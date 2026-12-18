@@ -33,6 +33,15 @@ export const INDEX_DIP_RSI_MAX = 30;
 export const INDEX_DIP_HOLD_DAYS = 5;
 /** 편도 비용(수수료 10bp + 슬리피지 2bp). 백테스트와 나란히 보려고 같은 값을 쓴다. */
 export const INDEX_DIP_COST = 0.0012;
+
+/**
+ * 일일 손실 차단기가 진입을 막지 않는 묶음. 차단기가 선 날의 1배 신호는 10년에 18 ~ 21건, 승률 78 ~ 81%,
+ * 5거래일 +2.2 ~ +3.0%였다(나머지 날 +0.5 ~ +0.6%, 최악 −3.1% vs −10.8%, 앞·뒤 5년 같은 부호) — 막으면
+ * 이 규칙의 가장 좋은 진입을 버린다(원칙 13, docs/specs/2026-12-18-current-rule-backtest.md).
+ * 3배도 같은 방향(+5.9 ~ +7.0%, 최악 −8.9%)이지만 계좌가 한도만큼 빠진 날 손절 없는 3배 ETF를 더 사지는
+ * 않기로 했다(2026-12-18 운영자 결정). 표본이 20건 안팎이라 근거는 중간이다.
+ */
+export const INDEX_DIP_LOSS_BREAKER_EXEMPT: readonly IndexDipGroup[] = ['1x'];
 /** 진입일 종가가 기록한 진입가와 이만큼 다르면 보유 중 분할로 본다 — 3배 ETF는 분할이 잦다. */
 const SPLIT_DIVERGENCE = 0.3;
 

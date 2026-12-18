@@ -2156,6 +2156,40 @@ describe('지수 실주문과 자금 배분', () => {
         expect(actions()).toEqual(['SPY:idx_skip_breaker']);
     });
 
+    it('일일 손실 차단기는 1배 묶음의 진입을 막지 않고 3배는 막는다', async () => {
+        market({ SPY: weak(dip), TQQQ: weak(dip) });
+        q.getTodayRealizedPnl.mockResolvedValue(-1_000_000);
+        await run(DECISION_NOW);
+        expect(entries()).toEqual([['SPY', 21, null]]);
+        expect(actions()).toEqual(['SPY:idx_entry', 'TQQQ:idx_skip_breaker']);
+        expect(decisionsOf()[0]!.detail).toMatchObject({ breakerExempt: 'daily_loss_limit' });
+        expect(decisionsOf()[1]!.detail).toMatchObject({ blockedBy: 'daily_loss_limit' });
+        expect(summary()).toMatchObject({ entriesBlockedBy: 'daily_loss_limit' });
+        // 운영자가 받는 차단 메일에 면제 사실이 적힌다.
+        expect(JSON.stringify(mockSendError.mock.calls)).toContain(
+            '1배 지수 ETF 묶음의 진입은 이 한도로 막지 않습니다',
+        );
+    });
+
+    it('손실 차단기에 거래 한도가 겹치면 1배도 막는다', async () => {
+        market({ SPY: weak(dip) });
+        q.getTodayRealizedPnl.mockResolvedValue(-1_000_000);
+        q.getTodayTradeCount.mockResolvedValue(20);
+        await run(DECISION_NOW);
+        expect(mockExecuteEntry).not.toHaveBeenCalled();
+        expect(actions()).toEqual(['SPY:idx_skip_breaker']);
+    });
+
+    it('손실 차단기에 시장 상태 조회 실패가 겹치면 1배도 막는다', async () => {
+        config.trading_mode = 'auto';
+        market({ SPY: weak(dip) });
+        q.getTodayRealizedPnl.mockResolvedValue(-1_000_000);
+        mockIsUsMarketOpen.mockRejectedValue(new Error('toss down'));
+        await run(DECISION_NOW);
+        expect(mockExecuteEntry).not.toHaveBeenCalled();
+        expect(actions()).toEqual(['SPY:idx_skip_breaker']);
+    });
+
     it('칸으로 1주를 못 사면 idx_skip_budget', async () => {
         market({ SPY: weak(dip) });
         mockCash.mockResolvedValue(200);
