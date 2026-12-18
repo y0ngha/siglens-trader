@@ -58,6 +58,19 @@ export interface SizingSnapshot {
     at: string;
 }
 
+export interface IndexDipStats {
+    closed: number;
+    winRate: number | null;
+    avgReturn: number | null;
+}
+
+/** 지수 저가 마감 트랙의 가상 장부 — 실제 주문·보유가 아니다. */
+export interface IndexDipSnapshot {
+    open: { symbol: string; entryDate: string; entryPrice: number }[];
+    '1x': IndexDipStats;
+    '3x': IndexDipStats;
+}
+
 export interface StatusResponse {
     running: boolean;
     tradingMode: string;
@@ -67,6 +80,7 @@ export interface StatusResponse {
     tradingEnabled?: boolean;
     maxTradesPerDay?: number;
     sizing?: SizingSnapshot | null;
+    indexDip?: IndexDipSnapshot | null;
 }
 
 export interface Position {

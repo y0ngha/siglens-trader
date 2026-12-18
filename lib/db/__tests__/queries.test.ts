@@ -55,6 +55,7 @@ import {
     setPositionStopPrice,
     hasDecisionPhaseSince,
     getNoPriceStreak,
+    getIndexDipRows,
     getTrackedTossOrderIds,
     getLatestSizing,
     getFirstSoftRegimeActiveSince,
@@ -1883,6 +1884,19 @@ describe('Cron audit log queries', () => {
             await finalizeStaleCronRuns(db as unknown as Db);
 
             expect(db.execute).toHaveBeenCalledTimes(1);
+        });
+    });
+
+    describe('getIndexDipRows', () => {
+        it('지수 트랙 심볼의 가상 매수·매도 행만 오래된 순으로 읽는다', async () => {
+            const rows = [{ symbol: 'QQQ', action: 'idx_buy', detail: {} }];
+            const db = createMockDb(rows);
+            expect(await getIndexDipRows(db as unknown as Db, ['QQQ', 'SPY'])).toEqual(rows);
+            const { sql, params } = new PgDialect().sqlToQuery(
+                db._chain.where.mock.calls[0]![0] as Parameters<PgDialect['sqlToQuery']>[0],
+            );
+            expect(sql).toContain('"symbol" in');
+            expect(params).toEqual(['QQQ', 'SPY', 'idx_buy', 'idx_sell']);
         });
     });
 

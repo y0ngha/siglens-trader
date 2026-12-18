@@ -117,11 +117,28 @@ export function slotsFromPrices(
     return { slots: 1, source: 'prices', coverage: coverageAt(eq), priceCount: sample.length };
 }
 
-/** 총자산과 칸 수에서 사이징 전부를 낸다. NaN·음수 총자산은 0 — 한도가 꺼지는 게 아니라 0이 된다. */
-export function deriveSizing(equity: number, reading: SlotsReading): Sizing {
+/**
+ * 총자산과 칸 수에서 사이징 전부를 낸다. NaN·음수 총자산은 0 — 한도가 꺼지는 게 아니라 0이 된다.
+ *
+ * `share`는 개별종목 묶음의 몫(0~1, `allocation.ts`)이다 — 칸과 노출 한도는 그 몫 안에서 나온다.
+ * `equity`는 계좌 전체를 그대로 기록한다. 일일 손실 한도는 **가장 큰 칸**의 16%다: 개별종목 칸과
+ * `otherSlotShare × 총자산`(지수 묶음의 명목 칸 — 몫 ÷ 4, 실제 칸 수와 무관하게 고정) 중 큰 쪽. 몫을 나눴다고 차단기까지 조여지면, 눌림에서 사는
+ * 전략이 눌린 날마다 막힌다.
+ */
+export function deriveSizing(
+    equity: number,
+    reading: SlotsReading,
+    share = 1,
+    otherSlotShare = 0,
+): Sizing {
     const eq = finite(equity) ? Math.max(0, equity) : 0;
     const slots = isValidSlots(reading.slots) ? reading.slots : MAX_SLOTS;
-    const slotBudget = eq / slots;
+    const part = finite(share) ? Math.min(1, Math.max(0, share)) : 1;
+    const slotBudget = (eq * part) / slots;
+    const largestSlot = Math.max(
+        slotBudget,
+        eq * (finite(otherSlotShare) ? Math.max(0, otherSlotShare) : 0),
+    );
     const maxPositionSize = Math.min(slotBudget, ABS_MAX_POSITION_USD);
     return {
         equity: eq,
@@ -131,7 +148,8 @@ export function deriveSizing(equity: number, reading: SlotsReading): Sizing {
         priceCount: reading.priceCount,
         slotBudget,
         maxPositionSize,
-        maxTotalExposure: Math.min(eq, ABS_MAX_TOTAL_EXPOSURE_USD),
-        dailyLossLimit: maxPositionSize * DAILY_LOSS_SLOT_FRACTION,
+        // 절대 상한은 계좌 전체에 건다 — 몫은 상한을 씌운 총자산에서 나눈다.
+        maxTotalExposure: Math.min(eq, ABS_MAX_TOTAL_EXPOSURE_USD) * part,
+        dailyLossLimit: Math.min(largestSlot, ABS_MAX_POSITION_USD) * DAILY_LOSS_SLOT_FRACTION,
     };
 }

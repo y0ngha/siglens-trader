@@ -29,6 +29,7 @@ vi.mock('../_lib/auth', () => ({
 const mockCheckSchemaReadiness = vi.fn().mockResolvedValue({ ready: true });
 // 승인 경로의 손실 한도·상태 화면의 사이징 표시가 읽는 execute 사이징 기록.
 const mockGetLatestSizing = vi.fn();
+const mockGetIndexDipRows = vi.fn();
 vi.mock('../../lib/db/schema-readiness', () => ({
     checkSchemaReadiness: (...args: unknown[]) => mockCheckSchemaReadiness(...args),
 }));
@@ -136,6 +137,7 @@ vi.mock('../../lib/db/queries', () => ({
     getTodayRealizedPnl: () => Promise.resolve(0),
     getTodayInflightOrderCount: () => Promise.resolve(0),
     getLatestSizing: (...args: unknown[]) => mockGetLatestSizing(...args),
+    getIndexDipRows: (...args: unknown[]) => mockGetIndexDipRows(...args),
     approvePendingOrder: (...args: unknown[]) => mockApprovePendingOrder(...args),
     revertPendingOrder: (...args: unknown[]) => mockRevertPendingOrder(...args),
     rejectPendingOrder: (...args: unknown[]) => mockRejectPendingOrder(...args),
@@ -177,6 +179,7 @@ function makeRequest(url: string, method = 'GET', body?: unknown): Request {
 
 beforeEach(() => {
     vi.resetAllMocks();
+    mockGetIndexDipRows.mockResolvedValue([]);
     mockGetLatestSizing.mockResolvedValue({
         sizing: { slots: 8, equity: 25000, dailyLossLimit: 500 },
         at: new Date('2026-01-01T00:00:00Z'),
@@ -232,6 +235,11 @@ describe('GET /api/status', () => {
             // dry_run이 아니면 브로커 실잔고 경로. 조회 실패는 null이고 UI가 `—`로 그린다.
             cashBalance: null,
             // 마지막 execute 런이 총자산에서 도출한 사이징(출처 무관 최신).
+            indexDip: {
+                open: [],
+                '1x': { closed: 0, winRate: null, avgReturn: null },
+                '3x': { closed: 0, winRate: null, avgReturn: null },
+            },
             sizing: {
                 slots: 8,
                 equity: 25000,
@@ -253,6 +261,27 @@ describe('GET /api/status', () => {
         res = await handler(makeRequest('https://example.com/api/status'));
         expect(res.status).toBe(200);
         expect((await res.json()).sizing).toBeNull();
+    });
+
+    it('지수 트랙의 가상 장부를 요약하고, 조회 실패는 null이다', async () => {
+        mockGetOpenPositions.mockResolvedValue([]);
+        mockGetConfigValue.mockResolvedValue(null);
+        mockGetTodayTradeCount.mockResolvedValue(0);
+        const at = (date: string, rest: object) => ({ idx: { date, ...rest } });
+        mockGetIndexDipRows.mockResolvedValue([
+            { symbol: 'QQQ', action: 'idx_buy', detail: at('2026-01-02', { price: 100 }) },
+            { symbol: 'QQQ', action: 'idx_sell', detail: at('2026-01-09', { netReturn: 0.02 }) },
+            { symbol: 'SOXL', action: 'idx_buy', detail: at('2026-01-09', { price: 50 }) },
+        ]);
+        const get = async () =>
+            (await (await handler(makeRequest('https://example.com/api/status'))).json()).indexDip;
+        expect(await get()).toEqual({
+            open: [{ symbol: 'SOXL', entryDate: '2026-01-09', entryPrice: 50 }],
+            '1x': { closed: 1, winRate: 1, avgReturn: 0.02 },
+            '3x': { closed: 0, winRate: null, avgReturn: null },
+        });
+        mockGetIndexDipRows.mockRejectedValue(new Error('db down'));
+        expect(await get()).toBeNull();
     });
 
     describe('보유 현금', () => {
@@ -1136,6 +1165,50 @@ describe('POST /api/config', () => {
         );
         expect(res.status).toBe(400);
         expect(mockSetConfigValue).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        'mr_enabled',
+        'idx_track_enabled',
+        'idx_orders_1x',
+        'idx_orders_3x',
+        'mr_weekend_entry_block',
+    ])('%s — boolean만 받는다', async (key) => {
+        mockSetConfigValue.mockResolvedValue(undefined);
+        const post = (value: unknown) =>
+            handler(
+                makeRequest('https://example.com/api/config', 'POST', {
+                    type: 'config',
+                    key,
+                    value,
+                }),
+            );
+        expect((await post('false')).status).toBe(400);
+        expect(mockSetConfigValue).not.toHaveBeenCalled();
+        expect((await post(false)).status).toBe(200);
+        expect(mockSetConfigValue).toHaveBeenLastCalledWith(fakeDb, key, false);
+    });
+
+    describe('자금 배분 몫 (alloc_etf_pct · alloc_lev_pct)', () => {
+        const post = (key: string, value: unknown) =>
+            handler(
+                makeRequest('https://example.com/api/config', 'POST', {
+                    type: 'config',
+                    key,
+                    value,
+                }),
+            );
+
+        it('0~100 정수만 받는다', async () => {
+            mockSetConfigValue.mockResolvedValue(undefined);
+            mockGetConfigValue.mockResolvedValue(null);
+            for (const bad of [-1, 101, 12.5, '50']) {
+                expect((await post('alloc_etf_pct', bad)).status).toBe(400);
+            }
+            expect(mockSetConfigValue).not.toHaveBeenCalled();
+            expect((await post('alloc_etf_pct', 60)).status).toBe(200);
+            expect(mockSetConfigValue).toHaveBeenLastCalledWith(fakeDb, 'alloc_etf_pct', 60);
+        });
     });
 
     it('mr_soft_regime_enabled must be a boolean', async () => {

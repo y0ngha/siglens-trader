@@ -77,6 +77,13 @@ async function handler(req: Request): Promise<Response> {
             'mr_stop_atr',
             'mr_regime_filter',
             'mr_soft_regime_enabled',
+            'mr_enabled',
+            'idx_track_enabled',
+            'idx_orders_1x',
+            'idx_orders_3x',
+            'alloc_etf_pct',
+            'alloc_lev_pct',
+            'mr_weekend_entry_block',
             'mr_soft_regime_max_positions',
             'dry_run_cost_bps',
             'digest_hour_kst',
@@ -89,6 +96,8 @@ async function handler(req: Request): Promise<Response> {
             'mr_max_hold_days',
             'mr_stop_atr',
             'mr_soft_regime_max_positions',
+            'alloc_etf_pct',
+            'alloc_lev_pct',
             'dry_run_cost_bps',
             'digest_hour_kst',
         ]);
@@ -97,6 +106,11 @@ async function handler(req: Request): Promise<Response> {
             'trading_enabled',
             'mr_regime_filter',
             'mr_soft_regime_enabled',
+            'mr_enabled',
+            'idx_track_enabled',
+            'idx_orders_1x',
+            'idx_orders_3x',
+            'mr_weekend_entry_block',
         ]);
 
         /**
@@ -116,6 +130,11 @@ async function handler(req: Request): Promise<Response> {
                 integer: true,
             },
             dry_run_cost_bps: { min: 0, max: 100 },
+            // 지수 ETF 묶음의 몫(총자산 대비 %). 합 ≤ 100은 설정 화면이 두 값을 함께 보고 막는다 — 키를 하나씩 저장하는
+            // 이 API에서 저장된 값과 견주면 두 값을 같이 바꿀 때 틀린다. 합이 넘은 채 저장돼도 런타임은 기본값을 쓴다
+            // (`allocationShares`).
+            alloc_etf_pct: { min: 0, max: 100, integer: true },
+            alloc_lev_pct: { min: 0, max: 100, integer: true },
             // 아침 다이제스트 시각(KST). 수면 모드는 00:00부터 이 시각 전까지 — 0은 "수면 모드 없음",
             // 24는 시각이 아니다. 범위는 quiet-hours의 DIGEST_HOUR_MIN/MAX와 같다.
             digest_hour_kst: { min: DIGEST_HOUR_MIN, max: DIGEST_HOUR_MAX, integer: true },

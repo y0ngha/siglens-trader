@@ -41,6 +41,8 @@ const configEntries: ConfigEntry[] = [
     { key: 'mr_soft_regime_enabled', value: false, updatedAt: new Date().toISOString() },
     { key: 'mr_soft_regime_max_positions', value: 4, updatedAt: new Date().toISOString() },
     { key: 'dry_run_cost_bps', value: 10, updatedAt: new Date().toISOString() },
+    { key: 'mr_enabled', value: true, updatedAt: new Date().toISOString() },
+    { key: 'idx_track_enabled', value: true, updatedAt: new Date().toISOString() },
 ];
 
 let watchlist = [
@@ -889,6 +891,11 @@ export const handlers = [
                 maxTotalExposure: 2000,
                 dailyLossLimit: 80,
                 at: new Date().toISOString(),
+            },
+            indexDip: {
+                open: [{ symbol: 'QQQ', entryDate: '2026-12-16', entryPrice: 612.4 }],
+                '1x': { closed: 12, winRate: 0.58, avgReturn: 0.0061 },
+                '3x': { closed: 9, winRate: 0.56, avgReturn: 0.0143 },
             },
             tradingEnabled: (tradingEnabled?.value as boolean) ?? true,
             maxTradesPerDay: (maxTradesPerDay?.value as number) ?? 20,

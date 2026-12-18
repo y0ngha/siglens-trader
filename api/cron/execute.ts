@@ -81,6 +81,21 @@ import { readDigestHour } from '../_lib/digest-hour.js';
 import { acquireLockDetailed, claimOnce, releaseLock } from '../../lib/lock.js';
 import { safeNumber } from '../../lib/validation.js';
 import { executeEntry, executeExit, type OrderOutcome, type TradingMode } from './_orders.js';
+import { runIndexDipTrack } from './_index-dip.js';
+import {
+    INDEX_DIP_GROUPS,
+    INDEX_DIP_HOLD_DAYS,
+    INDEX_DIP_SYMBOLS,
+    decideIndexDip,
+    indexGroupOf,
+    type IndexDipGroup,
+    type IndexDipReading,
+} from '../../lib/strategy/index-dip.js';
+import {
+    allocationShares,
+    indexSleeve,
+    largestIndexSlotShare,
+} from '../../lib/strategy/allocation.js';
 
 /**
  * execute 크론 — 일봉 RSI(2) 눌림매수(docs/specs/2026-09-24-daily-mean-reversion-design.md).
@@ -90,6 +105,11 @@ import { executeEntry, executeExit, type OrderOutcome, type TradingMode } from '
  * - **판단 단계**(장 마감 20분 전 창의 첫 틱, 하루 1회): 규칙 청산(MA5 회복·보유 기간)과 진입.
  *
  * 주문 실행은 `_orders.ts`가 한다 — 여기서는 무엇을 얼마나 할지만 정한다.
+ *
+ * 두 번째 트랙(지수 저가 마감)도 판단 틱에서 주문을 낸다 — 묶음(1배·3배)별 주문이 켜져 있을 때만
+ * (`idx_orders_1x`·`idx_orders_3x`). 그 묶음의 심볼은 지수 규칙이 사고팔고 RSI(2)는 건드리지 않는다.
+ * 총자산은 세 묶음이 겹치지 않게 나눠 쓴다(`lib/strategy/allocation.ts`). 판단 틱 끝의 `_index-dip.ts`는
+ * 주문과 무관한 가상 장부다.
  */
 
 type ExecuteDecision = CronDecisionInput & { symbol?: string; score: number };
@@ -113,6 +133,16 @@ const REGIME_SYMBOL = 'SPY';
 
 /** 같은 ET 날짜에 같은 경보 메일을 한 번만 — 여러 날 보유하는 전략에서는 매 틱 메일이 몇 시간씩 쌓인다(§4.5). */
 const DAILY_MAIL_TTL_SEC = 86_400;
+
+/** 진입 다음 날부터 오늘(ET)까지의 거래일 수 — 일봉 없이 보유 기간을 센다. */
+export function tradingDaysSince(openedAt: Date, now: Date): number {
+    const today = etDateOf(now);
+    let days = 0;
+    for (let t = openedAt.getTime() + 86_400_000; etDateOf(new Date(t)) <= today; t += 86_400_000) {
+        if (isUsTradingDay(new Date(t))) days++;
+    }
+    return days;
+}
 
 /**
  * 지금이 판단 창 안인가 — 거래일이고 마감까지 0분 초과 `DECISION_WINDOW_MIN`분 이하.
@@ -196,6 +226,8 @@ async function handler(req: Request): Promise<Response> {
 
     let finishState: CronRunFinish | null = null;
     const decisions: ExecuteDecision[] = [];
+    // 가상 트랙의 행은 따로 둔다 — `decisions`에 섞으면 요약·재시도 판정이 실제 판단과 구분되지 않는다.
+    let indexDipRows: CronDecisionInput[] = [];
 
     try {
         if (!isEtRegularSessionOpen(new Date())) {
@@ -268,6 +300,23 @@ async function handler(req: Request): Promise<Response> {
             const pendingSubmittedOrders = await getPendingSubmittedOrders(db);
             const openPositions = await getOpenPositions(db);
             const watchlistItems = decisionTick ? await getEnabledWatchlist(db) : [];
+            // 지수 트랙이 주문을 내는 묶음. 그 묶음의 심볼은 지수 규칙의 것이다 — RSI(2)의 진입·청산·손절이 보지 않는다.
+            const idxTrackOn = (await getConfigValue<unknown>(db, 'idx_track_enabled')) !== false;
+            const idxLive: Record<IndexDipGroup, boolean> = {
+                '1x': idxTrackOn && (await getConfigValue<unknown>(db, 'idx_orders_1x')) !== false,
+                '3x': idxTrackOn && (await getConfigValue<unknown>(db, 'idx_orders_3x')) !== false,
+            };
+            const idxGroup = (sym: string): IndexDipGroup | null => {
+                const group = indexGroupOf(sym);
+                return group && idxLive[group] ? group : null;
+            };
+            const allocation = allocationShares({
+                etfPct: await getConfigValue<unknown>(db, 'alloc_etf_pct'),
+                levPct: await getConfigValue<unknown>(db, 'alloc_lev_pct'),
+                live: idxLive,
+            });
+            const stockItems = watchlistItems.filter((w) => !idxGroup(w.symbol));
+            const idxSymbols = decisionTick ? INDEX_DIP_SYMBOLS.filter((sym) => idxGroup(sym)) : [];
 
             // --- 시세 프리페치. 판단 틱이면 관심종목과 국면 지수까지 ---
             const quotes = new Map<
@@ -280,6 +329,7 @@ async function handler(req: Request): Promise<Response> {
             for (const o of pendingSubmittedOrders) symbols.add(o.symbol);
             if (decisionTick) {
                 for (const w of watchlistItems) symbols.add(w.symbol);
+                for (const sym of idxSymbols) symbols.add(sym);
                 symbols.add(REGIME_SYMBOL);
             }
             // 마감으로 실행이 잘린 흔적. 시세 프리페치가 여기서 끊기면 판단 단계가 국면·후보
@@ -399,23 +449,31 @@ async function handler(req: Request): Promise<Response> {
                 console.error('[execute] 지난 사이징 기록 조회 실패 — 칸 수 기본값', err);
                 return null;
             });
+            const idxSlotShare = largestIndexSlotShare(allocation);
             const slotsReading: SlotsReading =
                 decisionTick && equity !== null
                     ? slotsFromPrices(
-                          equity,
-                          watchlistItems.map((w) => quotes.get(w.symbol)?.price ?? null),
-                          watchlistItems.length,
+                          equity * allocation.stock,
+                          stockItems.map((w) => quotes.get(w.symbol)?.price ?? null),
+                          stockItems.length,
                           lastPriced?.sizing.slots ?? null,
                       )
                     : carriedSlots(lastPriced?.sizing.slots ?? null);
             const sizing: Sizing | null =
-                equity !== null ? deriveSizing(equity, slotsReading) : null;
+                equity !== null
+                    ? deriveSizing(equity, slotsReading, allocation.stock, idxSlotShare)
+                    : null;
             // 총자산을 모르면(브로커 잔고 조회 실패) 손실 한도는 마지막 판단 기록의 총자산으로 잰다.
             // 그것도 없으면 손실 검사를 건너뛴다 — 그 상태의 판단 틱은 진입 자체를 하지 않는다(§5).
             const maxDailyLoss: number | null =
                 sizing?.dailyLossLimit ??
                 (lastPriced?.sizing.equity != null
-                    ? deriveSizing(lastPriced.sizing.equity, slotsReading).dailyLossLimit
+                    ? deriveSizing(
+                          lastPriced.sizing.equity,
+                          slotsReading,
+                          allocation.stock,
+                          idxSlotShare,
+                      ).dailyLossLimit
                     : null);
 
             // --- 차단기. 새 리스크만 막고 리스크 축소(청산)는 막지 않는다(원칙 7) ---
@@ -522,25 +580,36 @@ async function handler(req: Request): Promise<Response> {
             // 노출 한도의 단위는 **투입 원가**다 — 평가액이면 가격이 내릴수록 예산이 커진다.
             const costBasisOf = (p: { avgPrice: unknown; quantity: number }) =>
                 safeNumber(Number(p.avgPrice), 0) * p.quantity;
-            let currentExposure = openPositions.reduce((sum, p) => sum + costBasisOf(p), 0);
+            // 묶음별로 따로 센다 — 개별종목 한도(`sizing.maxTotalExposure`)에 지수 ETF가 섞이지 않게.
+            let currentExposure = 0;
+            const idxExposure: Record<IndexDipGroup, number> = { '1x': 0, '3x': 0 };
+            const addExposure = (sym: string, delta: number) => {
+                const group = idxGroup(sym);
+                if (group) idxExposure[group] = Math.max(0, idxExposure[group] + delta);
+                else currentExposure = Math.max(0, currentExposure + delta);
+            };
+            for (const p of openPositions) addExposure(p.symbol, costBasisOf(p));
             // in-flight 매수(`error` 포함 — 브로커가 갖고 있을 수 있다)와 semi_auto 승인 대기 매수도 노출이다.
             let pendingBuyExposure = 0;
             const pendingBuyExposureMissingPrice: string[] = [];
             for (const order of pendingSubmittedOrders) {
                 if (order.side !== 'buy') continue;
                 const px = priceOf(order.symbol);
-                if (px > 0) pendingBuyExposure += px * order.quantity;
-                else pendingBuyExposureMissingPrice.push(order.symbol);
+                if (px > 0) {
+                    pendingBuyExposure += px * order.quantity;
+                    addExposure(order.symbol, px * order.quantity);
+                } else pendingBuyExposureMissingPrice.push(order.symbol);
             }
             const approvals = await getPendingOrders(db);
             for (const pending of approvals) {
                 if (pending.side !== 'buy' || pending.status !== 'pending') continue;
                 const limit = safeNumber(Number(pending.priceLimit), 0);
                 const px = limit > 0 ? limit : priceOf(pending.symbol);
-                if (px > 0) pendingBuyExposure += px * pending.quantity;
-                else pendingBuyExposureMissingPrice.push(pending.symbol);
+                if (px > 0) {
+                    pendingBuyExposure += px * pending.quantity;
+                    addExposure(pending.symbol, px * pending.quantity);
+                } else pendingBuyExposureMissingPrice.push(pending.symbol);
             }
-            currentExposure += pendingBuyExposure;
 
             const orderCtx = { db, tradingMode, cronRunId, dispatcher, notifyError, dryRunCostBps };
             const killSwitchOff = async () =>
@@ -560,7 +629,7 @@ async function handler(req: Request): Promise<Response> {
                     reason,
                     isStopLoss,
                 });
-                currentExposure = Math.max(0, currentExposure + outcome.exposureDelta);
+                addExposure(position.symbol, outcome.exposureDelta);
                 // 소프트 국면 캡의 칸은 매도가 실제로 나갔을 때만 비운다 — 거절·수동확인·승인 대기 매도는
                 // 포지션이 그대로 남는다.
                 if (
@@ -629,7 +698,8 @@ async function handler(req: Request): Promise<Response> {
                         position.stopPrice == null
                             ? null
                             : safeNumber(Number(position.stopPrice), 0) || null;
-                    if (stopPrice === null && params.stopAtr > 0) {
+                    // 지수 트랙의 포지션은 손절이 없다(5거래일 보유가 규칙의 전부) — 손절가를 채우지 않는다.
+                    if (stopPrice === null && params.stopAtr > 0 && !idxGroup(position.symbol)) {
                         const bars = await fetchDailyBars(position.symbol, null, startedAt);
                         const openedDate = etDateOf(position.openedAt);
                         const atr = bars
@@ -783,6 +853,8 @@ async function handler(req: Request): Promise<Response> {
             // 판단 단계 — 하루 1회
             // =====================================================================
             let decisionPhaseDone = false;
+            // 주문을 내는 지수 묶음의 데이터가 비었다 — RSI(2)의 `mr_data_error`처럼 창의 다음 틱이 다시 본다.
+            let idxRetry = false;
             // 소프트 국면 캡의 그날 판독 + 컷 수 — 켜져 있을 때만 런 요약에 남긴다(원칙 3).
             let softRegimeSummary: Record<string, unknown> | null = null;
             if (decisionTick) {
@@ -812,6 +884,7 @@ async function handler(req: Request): Promise<Response> {
                     REGIME_SYMBOL,
                     ...stillHeld.map((p) => p.symbol),
                     ...watchlistItems.map((w) => w.symbol),
+                    ...idxSymbols,
                 ]);
                 const barsBySymbol = new Map<string, DailyBar[] | null>(
                     await Promise.all(
@@ -872,6 +945,50 @@ async function handler(req: Request): Promise<Response> {
                                 score: 0,
                                 detail: { reason: 'no_live_price' },
                             });
+                            continue;
+                        }
+                        const idxOwner = idxGroup(position.symbol);
+                        if (idxOwner) {
+                            // 지수 트랙의 포지션 — 5거래일째에 판다. MA5 회복·보유 기간 규칙은 적용하지 않는다.
+                            // 일봉이 없으면 달력으로 센다 — 손절이 없는 규칙이라 이 청산이 데이터 공백에 막히면 안 된다(원칙 7).
+                            const idxBars = barsBySymbol.get(position.symbol) ?? null;
+                            const idxHeld = idxBars
+                                ? holdDays(idxBars, etDateOf(position.openedAt))
+                                : tradingDaysSince(position.openedAt, startedAt);
+                            const idxDetail = {
+                                idx: {
+                                    date: etDateOf(startedAt),
+                                    price,
+                                    group: idxOwner,
+                                    holdDays: idxHeld,
+                                    ...(idxBars ? {} : { holdDaysSource: 'calendar' }),
+                                },
+                            };
+                            if (idxHeld < INDEX_DIP_HOLD_DAYS) {
+                                decisions.push({
+                                    symbol: position.symbol,
+                                    action: 'idx_keep',
+                                    score: 0,
+                                    detail: idxDetail,
+                                });
+                                continue;
+                            }
+                            if (await killSwitchOff()) {
+                                decisions.push({
+                                    symbol: position.symbol,
+                                    action: 'trading_disabled_mid_loop',
+                                    score: 0,
+                                });
+                                continue;
+                            }
+                            exitedSymbols.add(position.symbol);
+                            await exitPosition(
+                                position,
+                                'idx_exit',
+                                `지수 저가 마감 — 보유 ${idxHeld}거래일 도달 (한도 ${INDEX_DIP_HOLD_DAYS})`,
+                                false,
+                                idxDetail,
+                            );
                             continue;
                         }
                         const bars = barsBySymbol.get(position.symbol) ?? null;
@@ -948,11 +1065,14 @@ async function handler(req: Request): Promise<Response> {
                 // 장부와 브로커가 어긋나 사람 손을 기다리는 심볼은 브로커에 살아 있을 수 있다 — 칸을 차지한다.
                 for (const sym of needsReviewSymbols) inFlightBuySymbols.add(sym);
                 // 오늘 청산이 실제로 나간 종목만 뺀다(거절·수동확인·승인 대기 매도, 앞선 틱의 미체결 매도는 계속 보유).
-                const heldAfterExits = openPositions.filter((p) => !slotFreedSymbols.has(p.symbol));
+                // 소프트 캡이 세는 것은 개별종목이다 — 지수 트랙의 보유·주문은 뺀다.
+                const heldAfterExits = openPositions.filter(
+                    (p) => !slotFreedSymbols.has(p.symbol) && !idxGroup(p.symbol),
+                );
                 const openCount =
                     heldAfterExits.length +
                     [...inFlightBuySymbols].filter(
-                        (sym) => !heldAfterExits.some((p) => p.symbol === sym),
+                        (sym) => !idxGroup(sym) && !heldAfterExits.some((p) => p.symbol === sym),
                     ).length;
                 // 오늘 첫 실제 판독을 재사용한다 — 판단이 재시도되는 날 SPY가 50일선을 오가도 캡이 뒤집히지 않는다.
                 // 조회 실패는 재사용 없음(지금 판독)으로 처리한다.
@@ -991,7 +1111,199 @@ async function handler(req: Request): Promise<Response> {
                               },
                           }
                         : {};
-                const notHeldOrExited = watchlistItems.filter(
+                // ── 지수 트랙 진입 — 묶음마다 자기 몫 안에서. 개별종목보다 먼저 낸다(백테스트와 같은 순서).
+                for (const group of ['1x', '3x'] as const) {
+                    if (!idxLive[group]) continue;
+                    const members: readonly string[] = INDEX_DIP_GROUPS[group];
+                    const sleeve =
+                        equity === null
+                            ? null
+                            : indexSleeve(
+                                  equity,
+                                  allocation[group],
+                                  members.map((sym) => priceOf(sym)),
+                                  members.length,
+                              );
+                    const idxSignals: Array<{
+                        symbol: string;
+                        rsi2: number;
+                        reading: IndexDipReading;
+                    }> = [];
+                    for (const symbol of members) {
+                        // 보유 중이거나 오늘 판 종목은 다시 사지 않는다. 판 기록을 못 읽었으면 사지 않는 쪽이다.
+                        if (heldSymbols.has(symbol) || exitedSymbols.has(symbol)) continue;
+                        if (soldTodayQueryFailed || soldTodaySymbols.has(symbol)) continue;
+                        const bars =
+                            priceOf(symbol) > 0 ? (barsBySymbol.get(symbol) ?? null) : null;
+                        if (!bars) {
+                            idxRetry = true;
+                            decisions.push({
+                                symbol,
+                                action: 'idx_data_error',
+                                score: 0,
+                                detail: {
+                                    reason:
+                                        priceOf(symbol) > 0 ? 'bars_unavailable' : 'no_live_price',
+                                    live: true,
+                                },
+                            });
+                            continue;
+                        }
+                        const decided = decideIndexDip({
+                            bars,
+                            today: etDateOf(startedAt),
+                            open: null,
+                            lastExitDate: null,
+                        });
+                        if (decided.action === 'idx_data_error') {
+                            // 오늘 봉의 고가·저가를 못 받았으면(공급자의 quote 실패) 신호를 판단할 수 없다 — 기록하고 다시 본다.
+                            // 일봉 수 부족은 다시 봐도 같으므로 기록만 한다.
+                            if (decided.reason === 'no_today_range') idxRetry = true;
+                            decisions.push({
+                                symbol,
+                                action: 'idx_data_error',
+                                score: 0,
+                                detail: { reason: decided.reason, live: true },
+                            });
+                            continue;
+                        }
+                        if (decided.action === 'idx_buy') {
+                            idxSignals.push({
+                                symbol,
+                                rsi2: decided.reading.rsi2,
+                                reading: decided.reading,
+                            });
+                        }
+                    }
+                    for (const { symbol, reading } of rankSignals(idxSignals)) {
+                        const detail = { idx: { date: etDateOf(startedAt), ...reading, group } };
+                        if (Date.now() > runDeadlineMs) {
+                            deadlineHit = true;
+                            decisions.push({
+                                symbol,
+                                action: 'run_deadline',
+                                score: reading.rsi2,
+                                detail,
+                            });
+                            continue;
+                        }
+                        if (closeCutoffHit || closeCutoffNow()) {
+                            closeCutoffHit = true;
+                            decisions.push({
+                                symbol,
+                                action: 'close_cutoff',
+                                score: reading.rsi2,
+                                detail,
+                            });
+                            continue;
+                        }
+                        try {
+                            if (entryBlock) {
+                                decisions.push({
+                                    symbol,
+                                    action: 'idx_skip_breaker',
+                                    score: reading.rsi2,
+                                    detail: { ...detail, blockedBy: entryBlock.outcome },
+                                });
+                                continue;
+                            }
+                            if (inFlightBuySymbols.has(symbol)) {
+                                decisions.push({
+                                    symbol,
+                                    action: 'pending_order_in_progress',
+                                    score: reading.rsi2,
+                                    detail,
+                                });
+                                continue;
+                            }
+                            if (sleeve === null) {
+                                idxRetry = true;
+                                decisions.push({
+                                    symbol,
+                                    action: 'idx_data_error',
+                                    score: reading.rsi2,
+                                    detail: { ...detail, reason: 'equity_unavailable' },
+                                });
+                                continue;
+                            }
+                            const plan = planEntry({
+                                price: reading.price,
+                                fraction: 1,
+                                maxPositionSize: sleeve.slotBudget,
+                                maxTotalExposure: sleeve.budget,
+                                currentExposure: idxExposure[group],
+                                existingSymbolExposure: 0,
+                                availableCash: remainingBuyingPower,
+                                slotBudget: sleeve.slotBudget,
+                            });
+                            const budget = {
+                                fullBudget: plan.fullBudget,
+                                limitedBy: plan.limitedBy,
+                                equity,
+                                sleeve: sleeve.budget,
+                                slots: sleeve.slots,
+                                slotBudget: sleeve.slotBudget,
+                            };
+                            if (plan.quantity === 0) {
+                                decisions.push({
+                                    symbol,
+                                    action: 'idx_skip_budget',
+                                    score: reading.rsi2,
+                                    detail: { ...detail, budget },
+                                });
+                                continue;
+                            }
+                            if (await killSwitchOff()) {
+                                decisions.push({
+                                    symbol,
+                                    action: 'trading_disabled_mid_loop',
+                                    score: reading.rsi2,
+                                    detail,
+                                });
+                                continue;
+                            }
+                            const reason = `지수 저가 마감 — 200일선 위 · 당일 위치 ${(reading.ibs * 100).toFixed(0)}% · RSI(2) ${reading.rsi2.toFixed(1)} (현재 $${reading.price.toFixed(2)})`;
+                            const outcome = await executeEntry(orderCtx, {
+                                symbol,
+                                quantity: plan.quantity,
+                                price: reading.price,
+                                reason,
+                                stopPrice: null,
+                                score: reading.rsi2,
+                                remainingBuyingPower,
+                            });
+                            addExposure(symbol, outcome.exposureDelta);
+                            if (remainingBuyingPower !== null) {
+                                remainingBuyingPower = Math.max(
+                                    0,
+                                    remainingBuyingPower - outcome.cashDebit,
+                                );
+                            }
+                            decisions.push({
+                                symbol,
+                                action: outcome.action ?? 'idx_entry',
+                                score: reading.rsi2,
+                                executed: outcome.executed,
+                                reason,
+                                detail: {
+                                    ...detail,
+                                    budget: { ...budget, quantity: plan.quantity },
+                                    ...(outcome.order ? { order: outcome.order } : {}),
+                                },
+                            });
+                        } catch (err) {
+                            await notifyError(symbol, String(err));
+                            decisions.push({
+                                symbol,
+                                action: 'error',
+                                score: reading.rsi2,
+                                detail,
+                            });
+                        }
+                    }
+                }
+
+                const notHeldOrExited = stockItems.filter(
                     (w) => !heldSymbols.has(w.symbol) && !exitedSymbols.has(w.symbol),
                 );
                 // A1: 오늘 이미 팔렸거나 매도 진행 중인 심볼은 다시 사지 않는다(§3 "물타기 없음" —
@@ -1020,6 +1332,31 @@ async function handler(req: Request): Promise<Response> {
                             candidates.push(w);
                         }
                     }
+                }
+                // RSI(2) 트랙을 껐으면 신규 진입만 멈춘다 — 위의 손절·규칙 청산은 이미 돌았다(원칙 7).
+                if (
+                    candidates.length > 0 &&
+                    (await getConfigValue<unknown>(db, 'mr_enabled')) === false
+                ) {
+                    decisions.push({
+                        action: 'mr_track_off',
+                        score: 0,
+                        detail: mrDetail(null, regime, { candidates: candidates.length }),
+                    });
+                    candidates = [];
+                }
+                // 내일이 휴장(주말·공휴일)이면 신규 진입을 내지 않는다 — 주말을 낀 보유를 줄인다. 진입 전용(원칙 7).
+                if (
+                    candidates.length > 0 &&
+                    !isUsTradingDay(new Date(startedAt.getTime() + 86_400_000)) &&
+                    (await getConfigValue<unknown>(db, 'mr_weekend_entry_block')) !== false
+                ) {
+                    decisions.push({
+                        action: 'mr_skip_weekend',
+                        score: 0,
+                        detail: mrDetail(null, regime, { candidates: candidates.length }),
+                    });
+                    candidates = [];
                 }
                 // 캡만 켜져 있고(하드 필터 꺼짐) SPY를 못 읽고 재사용할 오늘 판독도 없으면, 진입 전체를 막지 않고
                 // 캡을 활성으로 가정해 여유(cap − 열린 포지션) 안에서 진행한다. 이 행은 `mr_data_error`라 진입이
@@ -1321,7 +1658,23 @@ async function handler(req: Request): Promise<Response> {
                         ),
                 );
                 decisionPhaseDone =
-                    !deadlineHit && !closeCutoffHit && !hadDataError && !marketStatusUnknown;
+                    !deadlineHit &&
+                    !closeCutoffHit &&
+                    !hadDataError &&
+                    !idxRetry &&
+                    !marketStatusUnknown;
+            }
+
+            // 두 번째 트랙 — 실주문이 모두 끝난 뒤에 돈다. 실패해도 이 런의 결과와 재시도 판정은 그대로다.
+            if (decisionTick && !deadlineHit) {
+                try {
+                    if ((await getConfigValue<unknown>(db, 'idx_track_enabled')) !== false) {
+                        indexDipRows = await runIndexDipTrack(db, startedAt);
+                    }
+                } catch (err) {
+                    console.error('[execute] 지수 트랙 기록 실패', err);
+                    indexDipRows = [{ action: 'idx_data_error', detail: { reason: String(err) } }];
+                }
             }
 
             if (deadlineHit) {
@@ -1348,6 +1701,8 @@ async function handler(req: Request): Promise<Response> {
                     pendingBuyExposureMissingPrice,
                     todayRealizedPnl: todayPnl,
                     todayUnrealizedChange: unrealizedToday,
+                    // 이번 런의 묶음별 몫(총자산 대비) — 주문을 내지 않는 지수 묶음은 0이다.
+                    allocation,
                     // 이번 런이 쓴 사이징 — 위험 틱·승인이 이어 쓰고 대시보드가 보여 준다(§4).
                     sizing: sizing ?? {
                         equity: null,
@@ -1399,11 +1754,8 @@ async function handler(req: Request): Promise<Response> {
         if (finishState) {
             await safe(finishCronRun(db, cronRunId, finishState));
             await safe(
-                insertCronDecisions(
-                    db,
-                    cronRunId,
-                    'execute',
-                    decisions.map((d) => ({
+                insertCronDecisions(db, cronRunId, 'execute', [
+                    ...decisions.map((d) => ({
                         symbol: d.symbol,
                         action: d.action,
                         score: d.score,
@@ -1411,7 +1763,8 @@ async function handler(req: Request): Promise<Response> {
                         reason: d.reason,
                         detail: d.detail,
                     })),
-                ),
+                    ...indexDipRows,
+                ]),
             );
         }
     }

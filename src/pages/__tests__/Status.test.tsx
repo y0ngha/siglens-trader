@@ -166,6 +166,29 @@ describe('StatusPage', () => {
         expect(screen.getByText('7')).toBeInTheDocument();
     });
 
+    it('지수 트랙의 가상 성과와 가상 보유를 보여 준다', async () => {
+        mockedApi.getStatus.mockResolvedValue({
+            ...defaultStatus,
+            indexDip: {
+                open: [{ symbol: 'QQQ', entryDate: '2026-12-16', entryPrice: 612.4 }],
+                '1x': { closed: 12, winRate: 0.58, avgReturn: -0.0061 },
+                '3x': { closed: 0, winRate: null, avgReturn: null },
+            },
+        });
+        renderWithQuery(<StatusPage />);
+        const card = await screen.findByTestId('index-dip');
+        expect(card).toHaveTextContent('12건 · 승률 58% · 평균 -0.61%');
+        expect(card).toHaveTextContent('청산 기록 없음');
+        expect(card).toHaveTextContent('QQQ $612.40');
+    });
+
+    it('지수 트랙 기록을 못 읽으면 카드를 그리지 않는다', async () => {
+        mockedApi.getStatus.mockResolvedValue({ ...defaultStatus, indexDip: null });
+        renderWithQuery(<StatusPage />);
+        await screen.findByText('시스템 상태');
+        expect(screen.queryByTestId('index-dip')).toBeNull();
+    });
+
     describe('자동 사이징 (2026-10-05) — 총자산에서 도출한 칸 수·한도', () => {
         const sizing = {
             equity: 2000,

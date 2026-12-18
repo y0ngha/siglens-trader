@@ -62,6 +62,12 @@ vi.mock('../../../lib/analysis/daily-bars', async (importOriginal) => ({
     fetchDailyBars: (...a: [string, number | null, Date]) => mockFetchDailyBars(...a),
 }));
 
+// 두 번째 트랙의 판단은 `_index-dip.test.ts`가 본다 — 여기서는 execute가 언제 부르고 무엇을 남기는지만 본다.
+const mockIndexDip = vi.fn();
+vi.mock('../_index-dip', () => ({
+    runIndexDipTrack: (...a: unknown[]) => mockIndexDip(...a),
+}));
+
 vi.mock('../../../lib/sleep', () => ({ sleep: async () => {} }));
 
 const mockQuote = vi.fn();
@@ -111,7 +117,7 @@ vi.mock('@y0ngha/siglens-core', async (importOriginal) => ({
     isEtRegularSessionOpen: (...a: unknown[]) => mockSessionOpen(...a),
 }));
 
-import { GET as handler, isInDecisionWindow } from '../execute';
+import { GET as handler, isInDecisionWindow, tradingDaysSince } from '../execute';
 import { etDayStart } from '../../../lib/analysis/daily-bars';
 
 // ---------------------------------------------------------------------------
@@ -195,6 +201,9 @@ beforeEach(() => {
         trading_enabled: true,
         trading_mode: 'dry_run',
         max_trades_per_day: 20,
+        // 지수 주문은 아래 '지수 실주문과 자금 배분'에서 켠다 — 나머지는 개별종목 몫 100%로 본다.
+        idx_orders_1x: false,
+        idx_orders_3x: false,
     };
     q.getConfigValue.mockImplementation(async (_db: unknown, key: string) => config[key] ?? null);
     for (const fn of [
@@ -231,6 +240,7 @@ beforeEach(() => {
     mockIsUsMarketOpen.mockResolvedValue(true);
     mockExecuteEntry.mockResolvedValue({ executed: true, exposureDelta: 5000, cashDebit: 5000 });
     mockExecuteExit.mockResolvedValue({ executed: true, exposureDelta: -1000, cashDebit: 0 });
+    mockIndexDip.mockResolvedValue([]);
     setBars({ SPY: rising() });
     setQuotes({ SPY: lastOf(rising()) });
     vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -1898,5 +1908,367 @@ describe('soft regime cap — SPY at/below SMA50 limits open positions (entries 
         await run(RISK_NOW);
         expect(mockExecuteExit).toHaveBeenCalledTimes(1);
         expect(mockExecuteEntry).not.toHaveBeenCalled();
+    });
+});
+
+describe('두 트랙', () => {
+    const dip = dipAbove();
+    const paper = [{ symbol: 'QQQ', action: 'idx_buy', detail: { idx: { date: '2026-01-05' } } }];
+    beforeEach(() => {
+        watch('AAA');
+        setBars({ SPY: rising(), AAA: dip, NVDA: dip });
+        setQuotes({ SPY: lastOf(rising()), AAA: lastOf(dip), NVDA: lastOf(dip) });
+        mockIndexDip.mockResolvedValue(paper);
+    });
+
+    it('판단 틱에서 지수 트랙을 기록하되 주문도 요약도 건드리지 않는다', async () => {
+        await run(DECISION_NOW);
+        expect(mockIndexDip).toHaveBeenCalledWith(fakeDb, DECISION_NOW);
+        expect(actions()).toEqual(['AAA:mr_buy', 'QQQ:idx_buy']);
+        expect(mockExecuteEntry).toHaveBeenCalledTimes(1);
+        expect(mockExecuteEntry.mock.invocationCallOrder[0]!).toBeLessThan(
+            mockIndexDip.mock.invocationCallOrder[0]!,
+        );
+        expect(summary()).toMatchObject({
+            symbolsEvaluated: 1,
+            decisionsByAction: { mr_buy: 1 },
+            decisionPhase: 'done',
+        });
+    });
+
+    it('위험 틱에서는 지수 트랙을 돌리지 않는다', async () => {
+        q.getOpenPositions.mockResolvedValue([position({ stopPrice: '1' })]);
+        await run(RISK_NOW);
+        expect(mockIndexDip).not.toHaveBeenCalled();
+    });
+
+    it('지수 트랙이 실패해도 RSI(2) 판단은 끝난 것으로 남는다', async () => {
+        mockIndexDip.mockRejectedValue(new Error('db down'));
+        await run(DECISION_NOW);
+        expect(actions()).toEqual(['AAA:mr_buy', '-:idx_data_error']);
+        expect(summary()).toMatchObject({ decisionPhase: 'done' });
+    });
+
+    it('지수 트랙을 끄면 기록하지 않는다', async () => {
+        config.idx_track_enabled = false;
+        await run(DECISION_NOW);
+        expect(mockIndexDip).not.toHaveBeenCalled();
+        expect(actions()).toEqual(['AAA:mr_buy']);
+    });
+
+    it('RSI(2) 트랙을 끄면 신규 매수만 멈추고 재난 손절은 그대로 나간다', async () => {
+        config.mr_enabled = false;
+        q.getOpenPositions.mockResolvedValue([position({ stopPrice: '9999' })]);
+        await run(DECISION_NOW);
+        expect(mockExecuteEntry).not.toHaveBeenCalled();
+        expect(mockExecuteExit).toHaveBeenCalledTimes(1);
+        expect(actions()).toEqual(['NVDA:mr_stop_atr', '-:mr_track_off', 'QQQ:idx_buy']);
+        expect(summary()).toMatchObject({ decisionPhase: 'done' });
+    });
+
+    it('RSI(2) 트랙을 꺼도 규칙 청산은 그대로 나간다', async () => {
+        config.mr_enabled = false;
+        const up = rising();
+        q.getOpenPositions.mockResolvedValue([position({ stopPrice: '1' })]);
+        setBars({ SPY: rising(), AAA: dip, NVDA: up });
+        setQuotes({ SPY: lastOf(rising()), AAA: lastOf(dip), NVDA: lastOf(up) });
+        await run(DECISION_NOW);
+        expect(mockExecuteExit).toHaveBeenCalledTimes(1);
+        expect(mockExecuteEntry).not.toHaveBeenCalled();
+    });
+});
+
+// ---------------------------------------------------------------------------
+// 지수 실주문과 자금 배분
+// ---------------------------------------------------------------------------
+describe('지수 실주문과 자금 배분', () => {
+    const up = rising();
+    const dip = dipAbove();
+    /** 마지막 봉이 당일 저가 근처에서 끝난다 — 당일 위치 ≈ 9%. */
+    const weak = (closes: number[]): DailyBar[] => {
+        const bars = series(closes);
+        const last = bars[bars.length - 1]!;
+        bars[bars.length - 1] = { ...last, high: last.close + 5, low: last.close - 0.5 };
+        return bars;
+    };
+    const ONE_X = ['SPY', 'QQQ', 'IWM', 'SMH'];
+    const THREE_X = ['UPRO', 'TQQQ', 'TNA', 'SOXL'];
+    /** 지수 8종은 조용한 상승 계열, `over`로 덮은 심볼만 다르게. */
+    function market(over: Record<string, DailyBar[] | null> = {}, noQuote: string[] = []) {
+        const bars: Record<string, DailyBar[] | null> = {};
+        for (const sym of [...ONE_X, ...THREE_X]) bars[sym] = series(up);
+        Object.assign(bars, over);
+        mockFetchDailyBars.mockImplementation(async (sym) => bars[sym] ?? null);
+        setQuotes(
+            Object.fromEntries(
+                Object.entries(bars).map(([sym, b]) => [
+                    sym,
+                    b && !noQuote.includes(sym) ? b[b.length - 1]!.close : null,
+                ]),
+            ),
+        );
+    }
+    const entries = () =>
+        mockExecuteEntry.mock.calls.map((c) => [c[1].symbol, c[1].quantity, c[1].stopPrice]);
+
+    beforeEach(() => {
+        config.idx_orders_1x = true;
+        config.idx_orders_3x = true;
+    });
+
+    it('1배 지수 신호는 자기 몫(50% ÷ 4칸) 안에서 사고 손절가를 두지 않는다', async () => {
+        market({ SPY: weak(dip) });
+        await run(DECISION_NOW);
+        // 총자산 25,000 × 50% ÷ 4칸 = 3,125 → 142.8달러짜리 21주.
+        expect(entries()).toEqual([['SPY', 21, null]]);
+        expect(actions()).toEqual(['SPY:idx_entry']);
+        expect(decisionsOf()[0]!.detail).toMatchObject({
+            idx: { group: '1x', date: '2026-01-05' },
+            budget: { sleeve: 12500, slots: 4, slotBudget: 3125, quantity: 21 },
+        });
+        expect(summary()).toMatchObject({
+            decisionPhase: 'done',
+            allocation: { stock: 0.35, '1x': 0.5, '3x': 0.15 },
+        });
+    });
+
+    it('3배 지수 신호는 15% 몫 안에서 산다', async () => {
+        market({ TQQQ: weak(dip) });
+        await run(DECISION_NOW);
+        // 25,000 × 15% ÷ 4칸 = 937.5 → 6주.
+        expect(entries()).toEqual([['TQQQ', 6, null]]);
+    });
+
+    it('지수를 먼저 사고, 지수 노출은 개별종목 한도를 깎지 않는다', async () => {
+        config.idx_orders_3x = false;
+        watch('AAA');
+        market({ SPY: weak(dip), AAA: series(dip) });
+        mockExecuteEntry.mockResolvedValueOnce({
+            executed: true,
+            exposureDelta: 12500,
+            cashDebit: 3000,
+        });
+        await run(DECISION_NOW);
+        // 개별종목 몫 50% = 12,500, 8칸 → 1,562.5 → 10주. 지수 노출 12,500이 섞였다면 0주다.
+        expect(entries()).toEqual([
+            ['SPY', 21, null],
+            ['AAA', 10, expect.any(Number)],
+        ]);
+        expect(summary()).toMatchObject({ allocation: { stock: 0.5, '1x': 0.5, '3x': 0 } });
+    });
+
+    it('주문을 내는 묶음의 심볼은 감시 종목에 있어도 RSI(2)가 사지 않는다', async () => {
+        watch('SPY', 'AAA');
+        // SPY는 RSI(2) 신호(급락)지만 당일 위치가 50%라 지수 신호는 아니다.
+        market({ SPY: series(dip), AAA: series(dip) });
+        await run(DECISION_NOW);
+        expect(actions()).toEqual(['AAA:mr_buy']);
+    });
+
+    it('지수 포지션은 5거래일째에 팔고 그 전에는 5일선을 넘어도 들고 간다', async () => {
+        market();
+        q.getOpenPositions.mockResolvedValue([
+            position({ id: 1, symbol: 'SPY', stopPrice: null }),
+            position({
+                id: 2,
+                symbol: 'TQQQ',
+                stopPrice: null,
+                openedAt: new Date('2025-12-31T20:47:00Z'),
+            }),
+        ]);
+        await run(DECISION_NOW);
+        expect(actions()).toEqual(['SPY:idx_keep', 'TQQQ:idx_exit']);
+        expect(mockExecuteExit).toHaveBeenCalledTimes(1);
+        expect(mockExecuteExit.mock.calls[0]![1]).toMatchObject({
+            position: { symbol: 'TQQQ' },
+            isStopLoss: false,
+        });
+        // 손절이 없는 규칙이다 — 비어 있는 손절가를 ATR로 채우지 않는다.
+        expect(q.setPositionStopPrice).not.toHaveBeenCalled();
+    });
+
+    it('지수 포지션의 일봉이 없어도 달력으로 세어 5거래일째에 판다', async () => {
+        market({ SPY: null, QQQ: null });
+        const quotes = Object.fromEntries([...ONE_X, ...THREE_X].map((sym) => [sym, 150]));
+        setQuotes(quotes);
+        q.getOpenPositions.mockResolvedValue([
+            // 12-26(금) 진입 → 12-29·30·31, 1-2, 1-5 = 5거래일(1-1 휴장).
+            position({
+                id: 1,
+                symbol: 'SPY',
+                stopPrice: null,
+                openedAt: new Date('2025-12-26T20:47:00Z'),
+            }),
+            // 12-29(월) 진입 → 4거래일.
+            position({
+                id: 2,
+                symbol: 'QQQ',
+                stopPrice: null,
+                openedAt: new Date('2025-12-29T20:47:00Z'),
+            }),
+        ]);
+        await run(DECISION_NOW);
+        expect(actions()).toEqual(['SPY:idx_exit', 'QQQ:idx_keep']);
+        expect(decisionsOf()[0]!.detail).toMatchObject({
+            idx: { holdDays: 5, holdDaysSource: 'calendar' },
+        });
+        expect(decisionsOf()[1]!.detail).toMatchObject({ idx: { holdDays: 4 } });
+    });
+
+    it('오늘 봉의 고가·저가가 없으면 신호를 내지 않고 기록한 뒤 다시 본다', async () => {
+        const flat = series(dip);
+        const last = flat[flat.length - 1]!;
+        flat[flat.length - 1] = { ...last, high: last.close, low: last.close };
+        market({ SPY: flat });
+        await run(DECISION_NOW);
+        expect(mockExecuteEntry).not.toHaveBeenCalled();
+        expect(decisionsOf()[0]).toMatchObject({
+            symbol: 'SPY',
+            action: 'idx_data_error',
+            detail: { reason: 'no_today_range' },
+        });
+        expect(summary().decisionPhase).toBeUndefined();
+    });
+
+    it('일봉 수가 모자란 지수는 기록만 하고 그날 판단은 끝낸다', async () => {
+        market({ SPY: series(rising(50)) });
+        await run(DECISION_NOW);
+        expect(decisionsOf()[0]).toMatchObject({
+            symbol: 'SPY',
+            action: 'idx_data_error',
+            detail: { reason: 'insufficient_history' },
+        });
+        expect(summary()).toMatchObject({ decisionPhase: 'done' });
+    });
+
+    it('묶음 종목의 시세가 없으면 기록하고 창의 다음 틱이 다시 본다', async () => {
+        market({ SPY: weak(dip) }, ['QQQ']);
+        await run(DECISION_NOW);
+        expect(actions()).toEqual(['QQQ:idx_data_error', 'SPY:idx_entry']);
+        expect(summary().decisionPhase).toBeUndefined();
+    });
+
+    it('일일 한도에 걸리면 지수 신규 진입도 막는다', async () => {
+        market({ SPY: weak(dip) });
+        q.getTodayTradeCount.mockResolvedValue(20);
+        await run(DECISION_NOW);
+        expect(mockExecuteEntry).not.toHaveBeenCalled();
+        expect(actions()).toEqual(['SPY:idx_skip_breaker']);
+    });
+
+    it('칸으로 1주를 못 사면 idx_skip_budget', async () => {
+        market({ SPY: weak(dip) });
+        mockCash.mockResolvedValue(200);
+        await run(DECISION_NOW);
+        expect(mockExecuteEntry).not.toHaveBeenCalled();
+        expect(actions()).toEqual(['SPY:idx_skip_budget']);
+    });
+
+    it('총자산을 모르면 지수도 사지 않고 다시 본다', async () => {
+        market({ SPY: weak(dip) });
+        mockCash.mockResolvedValue(null);
+        await run(DECISION_NOW);
+        expect(mockExecuteEntry).not.toHaveBeenCalled();
+        expect(decisionsOf()[0]).toMatchObject({
+            symbol: 'SPY',
+            action: 'idx_data_error',
+            detail: { reason: 'equity_unavailable' },
+        });
+        expect(summary().decisionPhase).toBeUndefined();
+    });
+
+    it('보유 중·주문 진행 중·오늘 판 지수는 다시 사지 않는다', async () => {
+        market({ SPY: weak(dip), QQQ: weak(dip), IWM: weak(dip) });
+        q.getOpenPositions.mockResolvedValue([position({ symbol: 'SPY', stopPrice: null })]);
+        q.getPendingSubmittedOrders.mockResolvedValue([
+            { symbol: 'QQQ', side: 'buy', quantity: 1, status: 'submitted' },
+        ]);
+        q.getSymbolsSoldSince.mockResolvedValue(new Set(['IWM']));
+        await run(DECISION_NOW);
+        expect(mockExecuteEntry).not.toHaveBeenCalled();
+        expect(actions()).toEqual(['SPY:idx_keep', 'QQQ:pending_order_in_progress']);
+    });
+
+    it('킬 스위치가 도중에 꺼지면 지수 주문도 내지 않는다', async () => {
+        market({ SPY: weak(dip) });
+        q.getOpenPositions.mockResolvedValue([
+            position({
+                symbol: 'TQQQ',
+                stopPrice: null,
+                openedAt: new Date('2025-12-31T20:47:00Z'),
+            }),
+        ]);
+        let reads = 0;
+        q.getConfigValue.mockImplementation(async (_db: unknown, key: string) =>
+            key === 'trading_enabled' ? ++reads === 1 : (config[key] ?? null),
+        );
+        await run(DECISION_NOW);
+        expect(mockExecuteEntry).not.toHaveBeenCalled();
+        expect(mockExecuteExit).not.toHaveBeenCalled();
+        expect(actions()).toEqual([
+            'TQQQ:trading_disabled_mid_loop',
+            'SPY:trading_disabled_mid_loop',
+        ]);
+    });
+
+    it('지수 주문이 던지면 error로 남기고 나머지는 계속한다', async () => {
+        watch('AAA');
+        market({ SPY: weak(dip), AAA: series(dip) });
+        mockExecuteEntry.mockRejectedValueOnce(new Error('toss down'));
+        await run(DECISION_NOW);
+        expect(actions()).toEqual(['SPY:error', 'AAA:mr_buy']);
+    });
+
+    it('지수 트랙을 끄면 주문도 꺼지고 그 심볼은 RSI(2) 규칙으로 돌아간다', async () => {
+        config.idx_track_enabled = false;
+        watch('SPY');
+        market({ SPY: weak(dip) });
+        await run(DECISION_NOW);
+        expect(actions()).toEqual(['SPY:mr_buy']);
+        expect(summary()).toMatchObject({ allocation: { stock: 1, '1x': 0, '3x': 0 } });
+    });
+});
+
+describe('휴장 전날 신규 진입 금지', () => {
+    /** 2026-01-09(금) 15:47 ET. */
+    const FRIDAY = new Date('2026-01-09T20:47:00Z');
+    const dip = dipAbove();
+    beforeEach(() => {
+        watch('AAA');
+        setBars({ SPY: rising(), AAA: dip, NVDA: rising() });
+        setQuotes({ SPY: lastOf(rising()), AAA: lastOf(dip), NVDA: lastOf(rising()) });
+    });
+
+    it('금요일에는 RSI(2) 신규 매수를 내지 않지만 청산은 그대로 한다', async () => {
+        q.getOpenPositions.mockResolvedValue([position({ stopPrice: '1' })]);
+        await run(FRIDAY);
+        expect(mockExecuteEntry).not.toHaveBeenCalled();
+        expect(mockExecuteExit).toHaveBeenCalledTimes(1);
+        expect(actions()).toEqual(['NVDA:mr_exit_ma5', '-:mr_skip_weekend']);
+        expect(summary()).toMatchObject({ decisionPhase: 'done' });
+    });
+
+    it('설정을 끄면 금요일에도 산다', async () => {
+        config.mr_weekend_entry_block = false;
+        await run(FRIDAY);
+        expect(actions()).toEqual(['AAA:mr_buy']);
+    });
+
+    it('내일이 거래일이면 막지 않는다', async () => {
+        await run(DECISION_NOW);
+        expect(actions()).toEqual(['AAA:mr_buy']);
+    });
+});
+
+describe('tradingDaysSince — 일봉 없이 세는 보유 거래일', () => {
+    const at = (date: string) => new Date(`${date}T20:47:00Z`);
+    it('진입일은 세지 않고 주말·공휴일을 건너뛴다', () => {
+        expect(tradingDaysSince(at('2026-01-05'), at('2026-01-05'))).toBe(0);
+        expect(tradingDaysSince(at('2026-01-02'), at('2026-01-05'))).toBe(1);
+        expect(tradingDaysSince(at('2025-12-26'), at('2026-01-05'))).toBe(5);
+    });
+    it('서머타임 전환을 끼어도 하루씩 센다', () => {
+        // 2026-03-08 전환. 3-06(금) 진입 → 3-09 ~ 3-13 = 5거래일.
+        expect(tradingDaysSince(at('2026-03-06'), new Date('2026-03-13T19:47:00Z'))).toBe(5);
     });
 });

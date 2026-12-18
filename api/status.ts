@@ -6,7 +6,9 @@ import {
     getConfigValue,
     getTodayTradeCount,
     getLatestSizing,
+    getIndexDipRows,
 } from '../lib/db/queries.js';
+import { INDEX_DIP_SYMBOLS, foldIndexDip, indexDipStats } from '../lib/strategy/index-dip.js';
 
 async function handler(req: Request): Promise<Response> {
     if (!(await isAuthenticated(req))) return new Response('Forbidden', { status: 403 });
@@ -34,6 +36,18 @@ async function handler(req: Request): Promise<Response> {
     // 대시보드가 따로 계산하면 감시 종목 시세가 없어 칸 수가 실제와 갈라진다.
     const latestSizing = await getLatestSizing(db).catch(() => null);
 
+    // 지수 저가 마감 트랙의 가상 장부. 조회 실패는 null — "기록 없음"과 구분한다.
+    const indexDip = await getIndexDipRows(db, INDEX_DIP_SYMBOLS)
+        .then((rows) => {
+            const book = foldIndexDip(rows);
+            return {
+                open: [...book.open.values()],
+                '1x': indexDipStats(book, '1x'),
+                '3x': indexDipStats(book, '3x'),
+            };
+        })
+        .catch(() => null);
+
     return Response.json({
         running: true,
         tradingMode: mode,
@@ -43,6 +57,7 @@ async function handler(req: Request): Promise<Response> {
         maxTradesPerDay: maxTradesPerDay ?? 20,
         cashBalance,
         sizing: latestSizing ? { ...latestSizing.sizing, at: latestSizing.at.toISOString() } : null,
+        indexDip,
     });
 }
 

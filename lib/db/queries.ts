@@ -1332,6 +1332,27 @@ export async function getCronRuns(
         .limit(Math.min(filters.limit ?? 200, 500));
 }
 
+/**
+ * 지수 저가 마감 트랙의 가상 매수·매도 행 전부, 오래된 순 — 장부를 여기서 복원한다(별도 테이블이 없다).
+ * 심볼을 받는 것은 `(symbol, created_at)` 인덱스를 타기 위해서다.
+ */
+export async function getIndexDipRows(db: Db, symbols: readonly string[]) {
+    return db
+        .select({
+            symbol: cronDecisions.symbol,
+            action: cronDecisions.action,
+            detail: cronDecisions.detail,
+        })
+        .from(cronDecisions)
+        .where(
+            and(
+                inArray(cronDecisions.symbol, [...symbols]),
+                inArray(cronDecisions.action, ['idx_buy', 'idx_sell']),
+            ),
+        )
+        .orderBy(asc(cronDecisions.id));
+}
+
 export async function getCronDecisions(db: Db, runId: string) {
     return db
         .select()
