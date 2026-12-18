@@ -1340,6 +1340,7 @@ describe('SettingsPage', () => {
         ['idx_orders_1x', '지수 주문 — 1배 ETF 비활성화'],
         ['idx_orders_3x', '지수 주문 — 3배 ETF 비활성화'],
         ['mr_weekend_entry_block', '휴장 전날 신규 매수 금지 비활성화'],
+        ['alloc_cash_bracket', '현금 구간 자동 배분 비활성화'],
     ])('전략 트랙 %s는 행이 없으면 ON이고 끌 수 있다', async (key, label) => {
         const user = userEvent.setup();
         mockedApi.getConfig.mockResolvedValue(mockConfig);

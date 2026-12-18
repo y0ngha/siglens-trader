@@ -83,6 +83,7 @@ async function handler(req: Request): Promise<Response> {
             'idx_orders_3x',
             'alloc_etf_pct',
             'alloc_lev_pct',
+            'alloc_cash_bracket',
             'mr_weekend_entry_block',
             'mr_soft_regime_max_positions',
             'dry_run_cost_bps',
@@ -110,6 +111,7 @@ async function handler(req: Request): Promise<Response> {
             'idx_track_enabled',
             'idx_orders_1x',
             'idx_orders_3x',
+            'alloc_cash_bracket',
             'mr_weekend_entry_block',
         ]);
 
