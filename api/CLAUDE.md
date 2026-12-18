@@ -63,6 +63,11 @@ bounds-checked (0 to 1,000,000), and strategy keys carry their own ranges (`NUME
 | `mr_regime_filter` | boolean | true |
 | `mr_soft_regime_enabled` | boolean — SPY ≤ SMA50이면 동시 보유를 아래 값으로 묶는다(신규 진입만, 옵션) | false |
 | `mr_soft_regime_max_positions` | integer 1–8 (SMA 기간 50은 상수 `SOFT_REGIME_MA_PERIOD`, 설정 아님) | 4 |
+| `mr_enabled` | boolean — RSI(2) 트랙. `false`면 신규 진입만 멈춘다(`mr_track_off`); 손절·규칙 청산은 계속 | true |
+| `idx_track_enabled` | boolean — 지수 저가 마감 트랙 전체(가상 장부 + 주문). `false`면 아래 두 주문 스위치도 꺼진 것으로 본다 | true |
+| `idx_orders_1x` / `idx_orders_3x` | boolean — 그 묶음(1배: SPY QQQ IWM SMH / 3배: UPRO TQQQ TNA SOXL)의 **실제 주문**. `false`면 그 묶음은 가상 기록만 하고 몫은 개별종목으로 돌아간다 | true |
+| `alloc_etf_pct` / `alloc_lev_pct` | integer 0–100, 합 ≤ 100 — 총자산 중 1배·3배 지수 ETF 몫(%). 나머지가 개별종목. 합 ≤ 100은 설정 화면이 두 값을 함께 보고 막는다(이 API는 키를 하나씩 받는다); 합이 넘은 채 저장되면 런타임은 기본값을 쓴다 | 50 / 15 |
+| `mr_weekend_entry_block` | boolean — 내일이 휴장이면 RSI(2) 신규 진입을 내지 않는다(`mr_skip_weekend`). 청산은 계속 | true |
 | `dry_run_cost_bps` | 0–100 (one-way) | 10 |
 
 The two `mr_soft_regime_*` keys have **no data migration**: like every `mr_*` key, the runtime reader
@@ -351,6 +356,9 @@ was submitted** — a re-entry, not the shares that order sold) is moved to `nee
 | Daily loss limit | — (derived) | slot × 16% | Realized today + **today's** unrealized change. Blocks entries and sets `forceFullExit`. $25k / 8 slots → $500 |
 | Regime filter | `mr_regime_filter` | on | SPY < SMA200 → no entries that day (`mr_regime_off`). Not a risk breaker, no mail |
 | Soft regime cap (option) | `mr_soft_regime_enabled` / `mr_soft_regime_max_positions` | off / 4 | SPY ≤ SMA50 → new entries only while `open positions < cap` (`mr_skip_soft_regime`). Open = held minus sells that actually went out today + in-flight buys (auto unfilled, semi_auto approvals) + needs_review symbols. A slot is used by an order that went out (filled, accepted, approval queued) or whose call threw after starting; rejected / unaffordable ones do not use one. SPY missing with only the cap on → cap assumed active, entries continue inside the room; the day's first real reading is reused on retried ticks. Existing positions and exits are never touched. Not a risk breaker, no mail |
+| Weekend entry block | `mr_weekend_entry_block` | on | Tomorrow is not a US trading day → one `mr_skip_weekend` row, no RSI(2) entries. Exits and the index track are untouched. Not a risk breaker, no mail |
+| Index orders | `idx_orders_1x` / `idx_orders_3x` (+ `idx_track_enabled`) | on | A live group's symbols belong to the index rule: excluded from RSI(2) candidates, the K price sample, the MA5 / time exits and the stop backfill. Decision tick only. Exit: `holdDays ≥ 5` → `idx_exit` (else `idx_keep`); with no bars the hold is counted on the calendar (`tradingDaysSince`) so a data gap cannot hold a stop-less position. Entry (before the stock loop): `decideIndexDip` = `idx_buy`, ranked by RSI(2), sized by `planEntry` with the group's slot (`indexSleeve`) and the group's own exposure, `stopPrice: null` → `idx_entry`. Same guards as the stock loop: run deadline, close cutoff, `entryBlock` → `idx_skip_breaker`, in-flight / needs_review → `pending_order_in_progress`, unknown equity → `idx_data_error`, quantity 0 → `idx_skip_budget`, kill switch re-read. Missing quote / bars, or a today-bar with no range, for a flat live-group symbol → `idx_data_error` and **no `decisionPhase: 'done'`** (the window retries); too few bars → row only. `summary.allocation` records the shares used |
+| Second track ledger (record-only) | `idx_track_enabled` | on | `_index-dip.ts` runs at the end of the decision tick, after every order, and only returns rows: `idx_buy` / `idx_sell` / `idx_hold` / `idx_data_error` (`detail.idx`). They are stored with the run but kept out of `decisionsByAction` and the 'done' check, so a failure there neither blocks nor retries the real decision. No orders, positions, cash or mail. `/api/status` → `indexDip` summarises the virtual book |
 | Budget | — (derived) / cash | slot / equity | `planEntry` quantity 0 → `mr_skip_budget`. Absolute caps $25k / $110k |
 
 **A risk breaker stops new risk, never risk reduction.** The loss breaker used to sum the unrealized P&L **since

@@ -153,6 +153,21 @@ function formatMrDetail(mr: MrDetail): string {
     return parts.join(' · ');
 }
 
+/** 지수 저가 마감 트랙(`detail.idx`) — 가상 기록(`idx_buy`·`idx_sell`)과 실제 주문(`idx_entry`·`idx_exit`)이 같은 모양을 쓴다. */
+function formatIndexDipDetail(detail: unknown): string | null {
+    if (!isRecord(detail) || !isRecord(detail.idx)) return null;
+    const { price, ibs, rsi2, sma200, holdDays, entryPrice, netReturn } = detail.idx;
+    const parts: string[] = [];
+    if (typeof price === 'number') parts.push(`가격 $${price.toFixed(2)}`);
+    if (typeof ibs === 'number') parts.push(`당일 위치 ${(ibs * 100).toFixed(0)}%`);
+    if (typeof rsi2 === 'number') parts.push(`RSI2 ${rsi2.toFixed(1)}`);
+    if (typeof sma200 === 'number') parts.push(`SMA200 $${sma200.toFixed(2)}`);
+    if (typeof holdDays === 'number') parts.push(`보유 ${holdDays}일`);
+    if (typeof entryPrice === 'number') parts.push(`진입 $${entryPrice.toFixed(2)}`);
+    if (typeof netReturn === 'number') parts.push(`수익률 ${(netReturn * 100).toFixed(2)}%`);
+    return parts.join(' · ');
+}
+
 type ReviewDetail = {
     dropCause: string | null;
     fraction: number | null;
@@ -368,6 +383,7 @@ function actionChipClass(action: string): string {
         case 'buy':
         case 'average_in':
         case 'mr_buy':
+        case 'idx_entry':
         case 'reviewed':
             return 'bg-green-500/10 text-green-400';
         case 'sell':
@@ -387,10 +403,15 @@ function actionChipClass(action: string): string {
         case 'gate_skipped_deadline':
         case 'entry_blocked':
         case 'mr_skip_breaker':
+        case 'idx_skip_breaker':
             return 'bg-orange-500/10 text-orange-400';
         case 'entry_deferred':
         case 'exit_deferred':
         case 'mr_regime_off':
+        case 'mr_track_off':
+        case 'mr_skip_weekend':
+        case 'idx_data_error':
+        case 'idx_skip_budget':
         case 'mr_skip_budget':
         case 'mr_skip_soft_regime':
         case 'skipped_insufficient_cash':
@@ -404,6 +425,9 @@ function actionChipClass(action: string): string {
             return 'bg-yellow-500/10 text-yellow-400';
         case 'mr_exit_ma5':
         case 'mr_exit_time':
+        case 'idx_buy':
+        case 'idx_sell':
+        case 'idx_exit':
         case 'order_submitted':
         case 'order_partial':
         case 'adopted_broker_order':
@@ -435,6 +459,28 @@ function decisionActionLabel(action: string): string {
             return '국면 필터';
         case 'mr_hold':
             return '신호 없음';
+        case 'mr_track_off':
+            return 'RSI(2) 매수 꺼짐';
+        case 'idx_buy':
+            return '지수 가상 매수';
+        case 'idx_sell':
+            return '지수 가상 매도';
+        case 'idx_hold':
+            return '지수 신호 없음';
+        case 'idx_data_error':
+            return '지수 데이터 오류';
+        case 'idx_entry':
+            return '지수 매수';
+        case 'idx_exit':
+            return '지수 보유기간 청산';
+        case 'idx_keep':
+            return '지수 보유 중';
+        case 'idx_skip_budget':
+            return '지수 예산 부족';
+        case 'idx_skip_breaker':
+            return '지수 한도 차단';
+        case 'mr_skip_weekend':
+            return '휴장 전날 매수 금지';
         case 'mr_exit_ma5':
             return 'MA5 회복 청산';
         case 'mr_exit_time':
@@ -749,6 +795,14 @@ function DecisionsList({ runId }: { runId: string }) {
                                     {text}
                                 </span>
                             ) : null;
+                        }
+                        const indexDip = formatIndexDipDetail(decision.detail);
+                        if (indexDip) {
+                            return (
+                                <span className="font-mono text-[10px] leading-relaxed text-neutral-500">
+                                    {indexDip}
+                                </span>
+                            );
                         }
                         // AI 리뷰(review cron) 결정 — detail이 { dropCause, fraction, confidence }
                         // 로 detail.mr 없이 바로 얹힌다. 이것도 없으면 raw JSON으로 떨어진다.

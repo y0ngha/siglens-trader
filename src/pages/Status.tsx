@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { api } from '@/lib/api';
-import type { CronRun, Position, SizingSnapshot, Trade } from '@/lib/api';
+import type { CronRun, IndexDipStats, Position, SizingSnapshot, Trade } from '@/lib/api';
 import { useOptimisticMutation } from '@/lib/useOptimisticMutation';
 import { ErrorMessage } from '@/components/ErrorMessage';
 import { LoadingSkeleton } from '@/components/LoadingSkeleton';
@@ -86,6 +86,14 @@ function sizingLabel(sizing: SizingSnapshot | null | undefined): string {
     if (sizing.equity == null) parts.push('잔고 조회 실패');
     else if (sizing.slotsSource !== 'prices') parts.push('이전 판단의 칸 수');
     return parts.join(' · ');
+}
+
+const signedPct = (v: number) => `${v > 0 ? '+' : ''}${(v * 100).toFixed(2)}%`;
+
+/** 지수 저가 마감 트랙의 가상 성과 한 줄. */
+function indexDipLabel(s: IndexDipStats): string {
+    if (s.winRate === null || s.avgReturn === null) return '청산 기록 없음';
+    return `${s.closed}건 · 승률 ${(s.winRate * 100).toFixed(0)}% · 평균 ${signedPct(s.avgReturn)}`;
 }
 
 function computePositionView(p: Position) {
@@ -324,6 +332,54 @@ export function StatusPage() {
                             </div>
                         </div>
                     </div>
+
+                    {/* 지수 저가 마감 트랙 — 주문이 없는 가상 기록. 기준값은 10년 백테스트의 거래당 성과다
+                        (docs/specs/2026-12-18-swing-backtest.md). */}
+                    {data.indexDip && (
+                        <div className="space-y-2">
+                            <h2 className="text-xs font-medium text-neutral-500">
+                                지수 저가 마감 (가상 기록)
+                            </h2>
+                            <div
+                                className="divide-y divide-[#262626] rounded-lg border border-[#262626] bg-[#141414]"
+                                data-testid="index-dip"
+                            >
+                                {(
+                                    [
+                                        ['1배 ETF', '1x', '승률 60% · 평균 +0.65%'],
+                                        ['3배 ETF', '3x', '승률 60% · 평균 +1.61%'],
+                                    ] as const
+                                ).map(([label, group, baseline]) => (
+                                    <div
+                                        key={group}
+                                        className="flex items-center justify-between gap-3 px-4 py-2.5"
+                                    >
+                                        <span className="shrink-0 text-xs text-neutral-400">
+                                            {label}
+                                        </span>
+                                        <div className="text-right">
+                                            <span className="font-mono text-xs text-neutral-300">
+                                                {indexDipLabel(data.indexDip![group])}
+                                            </span>
+                                            <p className="text-[10px] text-neutral-600">
+                                                백테스트 {baseline}
+                                            </p>
+                                        </div>
+                                    </div>
+                                ))}
+                                <div className="flex items-center justify-between gap-3 px-4 py-2.5">
+                                    <span className="shrink-0 text-xs text-neutral-400">
+                                        가상 보유
+                                    </span>
+                                    <span className="text-right font-mono text-xs text-neutral-300">
+                                        {data.indexDip.open
+                                            .map((o) => `${o.symbol} $${o.entryPrice.toFixed(2)}`)
+                                            .join(', ') || '없음'}
+                                    </span>
+                                </div>
+                            </div>
+                        </div>
+                    )}
 
                     {/* 계좌 상태 */}
                     <div className="space-y-2">

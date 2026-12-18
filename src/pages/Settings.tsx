@@ -126,6 +126,10 @@ function riskFieldLabel(key: string): string {
             return '재난 손절 ATR 배수';
         case 'mr_soft_regime_max_positions':
             return '최대 보유 수';
+        case 'alloc_etf_pct':
+            return '1배 ETF 몫';
+        case 'alloc_lev_pct':
+            return '3배 ETF 몫';
         case 'max_trades_per_day':
             return '일일 최대 거래 횟수';
         case 'dry_run_cash_usd':
@@ -245,6 +249,35 @@ export function SettingsPage() {
 
     const tradingEnabled = getConfigValue(configData.config, 'trading_enabled', true) === true;
 
+    // 두 트랙 모두 행이 없으면(기존 운영 DB) ON — 서버 기본값과 같다.
+    const tracks = [
+        {
+            key: 'mr_enabled',
+            label: 'RSI(2) 눌림매수',
+            helper: '감시 종목을 실제로 매매합니다. OFF면 신규 매수만 멈추고 보유 종목의 손절·청산은 계속합니다',
+        },
+        {
+            key: 'mr_weekend_entry_block',
+            label: '휴장 전날 신규 매수 금지',
+            helper: '다음 날이 주말·공휴일이면 RSI(2) 신규 매수를 내지 않습니다. 청산은 그대로 합니다',
+        },
+        {
+            key: 'idx_track_enabled',
+            label: '지수 저가 마감',
+            helper: '지수 ETF 8종의 신호와 가상 손익을 기록합니다. OFF면 아래 두 주문도 함께 멈춥니다(보유분은 RSI(2) 청산 규칙이 넘겨받습니다)',
+        },
+        {
+            key: 'idx_orders_1x',
+            label: '지수 주문 — 1배 ETF',
+            helper: 'SPY·QQQ·IWM·SMH를 실제로 매매합니다. 200일선 위 저가 마감에 사서 5거래일째에 팝니다',
+        },
+        {
+            key: 'idx_orders_3x',
+            label: '지수 주문 — 3배 ETF',
+            helper: 'UPRO·TQQQ·TNA·SOXL을 실제로 매매합니다. 손절이 없어 낙폭이 큽니다',
+        },
+    ].map((t) => ({ ...t, on: getConfigValue(configData.config, t.key, true) !== false }));
+
     const mrRegimeFilter = getConfigValue(configData.config, 'mr_regime_filter', true) === true;
     // 소프트 국면 캡은 옵션 — 행이 없으면(기존 운영 DB) OFF, 서버 기본값과 같다.
     const mrSoftRegime =
@@ -273,6 +306,8 @@ export function SettingsPage() {
         mr_max_hold_days: 10,
         mr_stop_atr: 5,
         mr_soft_regime_max_positions: 4,
+        alloc_etf_pct: 50,
+        alloc_lev_pct: 15,
         dry_run_cash_usd: 25000,
         dry_run_cost_bps: 10,
     };
@@ -326,6 +361,12 @@ export function SettingsPage() {
         const invalidEntries = entries.filter(([, val]) => isInvalidRiskValue(val));
         const validEntries = entries.filter(([, val]) => !isInvalidRiskValue(val));
         setSaveMessage(null);
+
+        // 두 몫은 함께 본다 — 서버는 키를 하나씩 받아 합을 알 수 없다. 합이 100을 넘으면 아무것도 보내지 않는다.
+        if (Number(getRiskValue('alloc_etf_pct')) + Number(getRiskValue('alloc_lev_pct')) > 100) {
+            setSaveMessage('오류: 1배 ETF 몫과 3배 ETF 몫의 합은 100 이하여야 합니다');
+            return;
+        }
 
         if (validEntries.length === 0) {
             if (invalidEntries.length > 0) {
@@ -435,6 +476,30 @@ export function SettingsPage() {
             </section>
 
             <HoldingsSync />
+
+            <section className="rounded-lg border border-[#262626] bg-[#141414] p-4">
+                <h2 className="text-sm font-semibold">전략 트랙</h2>
+                {tracks.map(({ key, label, helper, on }) => (
+                    <div key={key} className="mt-3 flex items-center justify-between gap-3">
+                        <div>
+                            <span className="text-xs text-neutral-400">{label}</span>
+                            <p className="text-[10px] text-neutral-600">{helper}</p>
+                        </div>
+                        <button
+                            type="button"
+                            onClick={() => mutate({ type: 'config', key, value: !on })}
+                            className={`min-h-[44px] min-w-[44px] rounded border px-2 py-1 text-xs ${
+                                on
+                                    ? 'border-green-500/30 bg-green-500/10 text-green-400'
+                                    : 'border-[#262626] bg-[#0a0a0a] text-neutral-500'
+                            }`}
+                            aria-label={`${label} ${on ? '비활성화' : '활성화'}`}
+                        >
+                            {on ? 'ON' : 'OFF'}
+                        </button>
+                    </div>
+                ))}
+            </section>
 
             {/* General */}
             <section className="rounded-lg border border-[#262626] bg-[#141414] p-4">
@@ -558,6 +623,22 @@ export function SettingsPage() {
                                 0,
                                 20,
                                 0.5,
+                            ],
+                            [
+                                'alloc_etf_pct',
+                                '1배 ETF 몫 (%)',
+                                '총자산 중 1배 지수 ETF에 쓰는 비율. 남는 몫이 개별종목입니다 (기본 50)',
+                                0,
+                                100,
+                                1,
+                            ],
+                            [
+                                'alloc_lev_pct',
+                                '3배 ETF 몫 (%)',
+                                '총자산 중 3배 지수 ETF에 쓰는 비율. 두 몫의 합은 100 이하 (기본 15)',
+                                0,
+                                100,
+                                1,
                             ],
                         ] as const
                     ).map(([key, label, helper, min, max, step]) => {

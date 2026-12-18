@@ -1334,6 +1334,61 @@ describe('SettingsPage', () => {
         });
     });
 
+    it.each([
+        ['mr_enabled', 'RSI(2) 눌림매수 비활성화'],
+        ['idx_track_enabled', '지수 저가 마감 비활성화'],
+        ['idx_orders_1x', '지수 주문 — 1배 ETF 비활성화'],
+        ['idx_orders_3x', '지수 주문 — 3배 ETF 비활성화'],
+        ['mr_weekend_entry_block', '휴장 전날 신규 매수 금지 비활성화'],
+    ])('전략 트랙 %s는 행이 없으면 ON이고 끌 수 있다', async (key, label) => {
+        const user = userEvent.setup();
+        mockedApi.getConfig.mockResolvedValue(mockConfig);
+        mockedApi.updateConfig.mockResolvedValue(undefined);
+        renderWithQuery(<SettingsPage />);
+
+        await user.click(await screen.findByLabelText(label));
+
+        expect(mockedApi.updateConfig).toHaveBeenCalledWith({ type: 'config', key, value: false });
+    });
+
+    it('자금 배분 몫은 기본 50 · 15로 보이고 바꿔 저장할 수 있다', async () => {
+        const user = userEvent.setup();
+        mockedApi.getConfig.mockResolvedValue(mockConfig);
+        mockedApi.updateConfig.mockResolvedValue(undefined);
+        renderWithQuery(<SettingsPage />);
+
+        const etf = await screen.findByLabelText('1배 ETF 몫 (%)');
+        expect(etf).toHaveValue(50);
+        expect(screen.getByLabelText('3배 ETF 몫 (%)')).toHaveValue(15);
+
+        await user.clear(etf);
+        await user.type(etf, '40');
+        await user.click(screen.getByRole('button', { name: '저장' }));
+
+        expect(mockedApi.updateConfig).toHaveBeenCalledWith({
+            type: 'config',
+            key: 'alloc_etf_pct',
+            value: 40,
+        });
+    });
+
+    it('두 몫의 합이 100을 넘으면 저장하지 않는다', async () => {
+        const user = userEvent.setup();
+        mockedApi.getConfig.mockResolvedValue(mockConfig);
+        mockedApi.updateConfig.mockResolvedValue(undefined);
+        renderWithQuery(<SettingsPage />);
+
+        const etf = await screen.findByLabelText('1배 ETF 몫 (%)');
+        await user.clear(etf);
+        await user.type(etf, '90');
+        await user.click(screen.getByRole('button', { name: '저장' }));
+
+        expect(mockedApi.updateConfig).not.toHaveBeenCalled();
+        expect(
+            screen.getByText('오류: 1배 ETF 몫과 3배 ETF 몫의 합은 100 이하여야 합니다'),
+        ).toBeInTheDocument();
+    });
+
     it('소프트 국면 캡이 켜져 있으면 ON으로 표시되고 끌 수 있다', async () => {
         const user = userEvent.setup();
         mockedApi.getConfig.mockResolvedValue({

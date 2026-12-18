@@ -66,6 +66,7 @@ DEFAULT, and indexing `user_id`. See the comment on `ownerUserId` in `schema.ts`
 | `hasDecisionPhaseSince(db, since)` | 이 시각 이후 판단 단계를 끝낸 execute 런(`summary.decisionPhase = 'done'`)이 있는가 — 하루 1회 멱등 |
 | `getMrSignalDecisionsSince(db, since)` / `hasTradeAuditCorrelation(db, id)` | 리뷰 대상 신호 조회와 리뷰 멱등 키 확인 |
 | `getLatestSizing(db, { pricedOnly })` | 최근 execute 런의 `summary.sizing`(총자산 연동 사이징). `pricedOnly` = 시세로 칸 수를 계산한 판단 틱만 — 위험 틱의 칸 수와 승인 경로의 손실 한도 출처. 손상된 jsonb는 null. `SizingRecord`는 lib/strategy를 import하지 않으려고 구조 타입으로 둔다 |
+| `getIndexDipRows(db, symbols)` | 지수 저가 마감 트랙의 `idx_buy`·`idx_sell` 행 전부(오래된 순). 가상 장부의 **유일한 원본**이라 `cron_decisions`를 지우면 기록도 사라진다 |
 | `getTodayRealizedPnl(db)` | Sums per-sell `realized_pnl` (recorded at execution as (sellPrice − cost basis) × qty) for today's non-dry/non-skipped sells |
 | `createOrderTracking(db, params)` | Insert order tracking record with idempotency key |
 | `updateOrderTracking(db, key, updates)` | Update order status/price by idempotency key |

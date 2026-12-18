@@ -1049,6 +1049,46 @@ describe('CronRunsPage', () => {
         expect(document.querySelector('pre')).toBeNull();
     });
 
+    it('지수 가상 매도 행을 사람이 읽는 문구로 보여 준다 (no raw JSON)', async () => {
+        const user = userEvent.setup();
+        mockedApi.getCronRuns.mockResolvedValue({ runs: [mockRuns[0]] });
+        mockedApi.getCronDecisions.mockResolvedValue({
+            decisions: [
+                {
+                    id: 404,
+                    runId: 'run-abc-1',
+                    cronType: 'execute',
+                    symbol: 'QQQ',
+                    action: 'idx_sell',
+                    executed: false,
+                    score: null,
+                    reason: null,
+                    detail: {
+                        idx: {
+                            date: '2026-12-18',
+                            price: 612.4,
+                            ibs: 0.12,
+                            rsi2: 21.3,
+                            sma200: 560,
+                            holdDays: 5,
+                            entryDate: '2026-12-11',
+                            entryPrice: 600,
+                            netReturn: 0.0183,
+                        },
+                    },
+                    createdAt: new Date().toISOString(),
+                },
+            ],
+        });
+        renderWithQuery(<CronRunsPage />);
+        await waitFor(() => expect(screen.getByText('COMPLETED')).toBeInTheDocument());
+        await user.click(screen.getByRole('button', { expanded: false }));
+
+        expect(await screen.findByText('지수 가상 매도')).toBeInTheDocument();
+        expect(screen.getByText(/당일 위치 12%.*보유 5일.*수익률 1\.83%/)).toBeInTheDocument();
+        expect(document.querySelector('pre')).toBeNull();
+    });
+
     it('renders a mr_skip_soft_regime row with the cap, open count and SPY SMA50 (no raw JSON)', async () => {
         const user = userEvent.setup();
         mockedApi.getCronRuns.mockResolvedValue({ runs: [mockRuns[0]] });
