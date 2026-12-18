@@ -1,5 +1,12 @@
 # Changelog
 
+# [0.43.0](https://github.com/y0ngha/siglens-trader/compare/v0.42.0...v0.43.0) (2026-12-18)
+
+
+### Features
+
+* 지수 저가 마감 트랙 실주문, 세 묶음 자금 배분, 휴장 전날 진입 금지 ([#106](https://github.com/y0ngha/siglens-trader/issues/106)) ([23f2e04](https://github.com/y0ngha/siglens-trader/commit/23f2e04915bea7213b879c95edb04a0a62c5c3cf))
+
 # [0.42.0](https://github.com/y0ngha/siglens-trader/compare/v0.41.0...v0.42.0) (2026-11-07)
 
 
