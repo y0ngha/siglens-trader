@@ -1,5 +1,12 @@
 # Changelog
 
+# [0.45.0](https://github.com/y0ngha/siglens-trader/compare/v0.44.0...v0.45.0) (2026-12-18)
+
+
+### Features
+
+* 현금 구간 자동 배분 — 매수 가능 현금이 작으면 지수 묶음 하나에만 쓴다 ([#108](https://github.com/y0ngha/siglens-trader/issues/108)) ([5a5f7aa](https://github.com/y0ngha/siglens-trader/commit/5a5f7aa71b44ec7513f669955286b74dfdf2f821))
+
 # [0.44.0](https://github.com/y0ngha/siglens-trader/compare/v0.43.0...v0.44.0) (2026-12-18)
 
 
