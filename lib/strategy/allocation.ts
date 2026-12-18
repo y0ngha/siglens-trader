@@ -41,6 +41,30 @@ export function allocationShares(p: {
     return { stock: (100 - x1 - x3) / 100, '1x': x1 / 100, '3x': x3 / 100 };
 }
 
+/**
+ * 현금 구간의 경계 — 런 시작 시점의 매수 가능 현금이 이 값 미만이면 그 현금을 작은 계좌로 보고 지수 묶음 하나에만 쓴다.
+ * 주문이 정수 주라서 $1,500 미만으로는 1배 ETF와 개별종목을 나눠 살 수 없고(3배 ETF만 4칸이 선다), $3,000 미만으로는
+ * 개별종목이 한두 종목에 몰린다. 10년 재생(오늘 가격 기준 계좌 $500 ~ $24,448 × 두 종목군 14칸)에서 구간 없이 돌린
+ * 것과 견줘 Sharpe가 13칸에서 같거나 높았다(나머지 0.84 → 0.83). $10,000 이상에서는 거의 걸리지 않아 결과가 같다.
+ * 경계는 민감하다 — 1,000 / 2,000과 2,000 / 4,000은 $1,000 ~ $3,000 계좌에서 더 나빴다.
+ * 근거: `docs/specs/2026-12-18-current-rule-backtest.md` §현금 구간.
+ */
+export const CASH_BRACKET_LEV_USD = 1_500;
+export const CASH_BRACKET_ETF_USD = 3_000;
+
+/**
+ * 현금이 구간에 들면 그 현금을 전부 받는 묶음, 아니면 null(설정 배분 그대로). 그 묶음이 주문을 내지 않으면
+ * 구간을 적용하지 않는다 — 운영자가 끈 묶음으로 돈을 몰지 않는다. 현금을 모르면 null.
+ */
+export function cashBracket(
+    cash: unknown,
+    live: Readonly<Record<IndexDipGroup, boolean>>,
+): IndexDipGroup | null {
+    if (typeof cash !== 'number' || !Number.isFinite(cash)) return null;
+    const group = cash < CASH_BRACKET_LEV_USD ? '3x' : cash < CASH_BRACKET_ETF_USD ? '1x' : null;
+    return group && live[group] ? group : null;
+}
+
 /** 지수 묶음 하나의 예산. `slots`가 0이면 살 수 없다. */
 export interface IndexSleeve {
     budget: number;

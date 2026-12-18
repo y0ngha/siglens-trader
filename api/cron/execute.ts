@@ -94,6 +94,7 @@ import {
 } from '../../lib/strategy/index-dip.js';
 import {
     allocationShares,
+    cashBracket,
     indexSleeve,
     largestIndexSlotShare,
 } from '../../lib/strategy/allocation.js';
@@ -432,6 +433,13 @@ async function handler(req: Request): Promise<Response> {
             // 틱의 총자산은 **모르는 것**으로 둔다: 평단으로 채우면 눌린 포지션만큼 부풀어 손실 한도·칸이
             // 커진다(2026-10-16 $4,079 → $4,300). 손실 한도는 마지막 기록으로 재고, 진입은 하지 않는다 —
             // 판단 틱이면 그 포지션의 `mr_data_error`로 'done'이 남지 않아 창의 다음 틱이 다시 본다.
+            // 현금 구간(옵션, 기본 ON) — 런 시작 현금이 작으면 그 현금을 작은 계좌로 보고 지수 묶음 하나에만 쓴다
+            // (`cashBracket`). 판단 틱의 진입 예산만 바꾼다 — 청산·손실 한도·칸 수 기록은 설정 배분 그대로다(원칙 7).
+            const runStartCash = remainingBuyingPower;
+            const bracket =
+                decisionTick && (await getConfigValue<unknown>(db, 'alloc_cash_bracket')) !== false
+                    ? cashBracket(runStartCash, idxLive)
+                    : null;
             const heldPriceMissing = openPositions.some((p) => priceOf(p.symbol) <= 0);
             const equity = heldPriceMissing
                 ? null
@@ -1115,15 +1123,23 @@ async function handler(req: Request): Promise<Response> {
                           }
                         : {};
                 // ── 지수 트랙 진입 — 묶음마다 자기 몫 안에서. 개별종목보다 먼저 낸다(백테스트와 같은 순서).
+                // 구간이 걸린 틱은 런 시작 현금이 새 계좌다 — 묶음 상한은 이번 런에 산 것만 세고, 이미 든 포지션은 그 밖이다.
+                const idxExposureBase: Record<IndexDipGroup, number> =
+                    bracket === null ? { '1x': 0, '3x': 0 } : { ...idxExposure };
                 for (const group of ['1x', '3x'] as const) {
                     if (!idxLive[group]) continue;
                     const members: readonly string[] = INDEX_DIP_GROUPS[group];
+                    // 구간의 묶음이 현금을 전부 받고 다른 묶음의 예산은 0이다(`idx_skip_budget`).
+                    const [sleeveBase, sleeveShare] =
+                        bracket === null
+                            ? [equity, allocation[group]]
+                            : [runStartCash, bracket === group ? 1 : 0];
                     const sleeve =
-                        equity === null
+                        equity === null || sleeveBase === null
                             ? null
                             : indexSleeve(
-                                  equity,
-                                  allocation[group],
+                                  sleeveBase,
+                                  sleeveShare,
                                   members.map((sym) => priceOf(sym)),
                                   members.length,
                               );
@@ -1244,7 +1260,7 @@ async function handler(req: Request): Promise<Response> {
                                 fraction: 1,
                                 maxPositionSize: sleeve.slotBudget,
                                 maxTotalExposure: sleeve.budget,
-                                currentExposure: idxExposure[group],
+                                currentExposure: idxExposure[group] - idxExposureBase[group],
                                 existingSymbolExposure: 0,
                                 availableCash: remainingBuyingPower,
                                 slotBudget: sleeve.slotBudget,
@@ -1256,6 +1272,7 @@ async function handler(req: Request): Promise<Response> {
                                 sleeve: sleeve.budget,
                                 slots: sleeve.slots,
                                 slotBudget: sleeve.slotBudget,
+                                ...(bracket ? { cashBracket: bracket } : {}),
                             };
                             if (plan.quantity === 0) {
                                 decisions.push({
@@ -1368,6 +1385,19 @@ async function handler(req: Request): Promise<Response> {
                         action: 'mr_skip_weekend',
                         score: 0,
                         detail: mrDetail(null, regime, { candidates: candidates.length }),
+                    });
+                    candidates = [];
+                }
+                // 현금 구간이 걸린 틱은 그 현금을 지수 묶음 하나에만 쓴다 — 개별종목 신규 진입은 없다. 진입 전용(원칙 7).
+                if (candidates.length > 0 && bracket !== null) {
+                    decisions.push({
+                        action: 'mr_skip_cash_bracket',
+                        score: 0,
+                        detail: mrDetail(null, regime, {
+                            candidates: candidates.length,
+                            cashBracket: bracket,
+                            cash: runStartCash,
+                        }),
                     });
                     candidates = [];
                 }
@@ -1716,6 +1746,8 @@ async function handler(req: Request): Promise<Response> {
                     todayUnrealizedChange: unrealizedToday,
                     // 이번 런의 묶음별 몫(총자산 대비) — 주문을 내지 않는 지수 묶음은 0이다.
                     allocation,
+                    // 현금 구간이 걸렸으면 그 묶음과 기준 현금 — 이 틱의 진입 예산은 위 몫이 아니라 이 현금에서 나왔다.
+                    ...(bracket ? { cashBracket: { group: bracket, cash: runStartCash } } : {}),
                     // 이번 런이 쓴 사이징 — 위험 틱·승인이 이어 쓰고 대시보드가 보여 준다(§4).
                     sizing: sizing ?? {
                         equity: null,

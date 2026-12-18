@@ -1172,6 +1172,7 @@ describe('POST /api/config', () => {
         'idx_track_enabled',
         'idx_orders_1x',
         'idx_orders_3x',
+        'alloc_cash_bracket',
         'mr_weekend_entry_block',
     ])('%s — boolean만 받는다', async (key) => {
         mockSetConfigValue.mockResolvedValue(undefined);

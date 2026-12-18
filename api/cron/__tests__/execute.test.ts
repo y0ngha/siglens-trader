@@ -2191,11 +2191,85 @@ describe('지수 실주문과 자금 배분', () => {
     });
 
     it('칸으로 1주를 못 사면 idx_skip_budget', async () => {
+        // 현금 구간을 끄고 설정 배분의 칸만 본다 — 200 × 50% ÷ 1칸 = 100 < 142.8.
+        config.alloc_cash_bracket = false;
         market({ SPY: weak(dip) });
         mockCash.mockResolvedValue(200);
         await run(DECISION_NOW);
         expect(mockExecuteEntry).not.toHaveBeenCalled();
         expect(actions()).toEqual(['SPY:idx_skip_budget']);
+    });
+
+    it('현금이 $1,500 미만이면 그 현금을 3배 묶음에만 쓴다 — 1배와 개별종목은 사지 않는다', async () => {
+        watch('AAA');
+        market({ SPY: weak(dip), TQQQ: weak(dip), AAA: series(dip) });
+        mockCash.mockResolvedValue(1000);
+        await run(DECISION_NOW);
+        // 현금 1,000이 계좌다: 3배 묶음 100% ÷ 4칸 = 250 → 142.8달러짜리 1주.
+        expect(entries()).toEqual([['TQQQ', 1, null]]);
+        expect(actions()).toEqual([
+            'SPY:idx_skip_budget',
+            'TQQQ:idx_entry',
+            '-:mr_skip_cash_bracket',
+        ]);
+        expect(decisionsOf()[0]!.detail).toMatchObject({
+            budget: { sleeve: 0, slots: 0, cashBracket: '3x' },
+        });
+        expect(decisionsOf()[1]!.detail).toMatchObject({
+            budget: { sleeve: 1000, slots: 4, slotBudget: 250, cashBracket: '3x' },
+        });
+        expect(decisionsOf()[2]!.detail).toMatchObject({
+            mr: { candidates: 1, cashBracket: '3x', cash: 1000 },
+        });
+        // 설정 배분 기록은 그대로 두고 구간을 따로 적는다. 구간 행은 데이터 오류가 아니라 판단은 끝난 것이다.
+        expect(summary()).toMatchObject({
+            decisionPhase: 'done',
+            allocation: { stock: 0.35, '1x': 0.5, '3x': 0.15 },
+            cashBracket: { group: '3x', cash: 1000 },
+        });
+    });
+
+    it('현금이 $1,500 이상 $3,000 미만이면 1배 묶음에만 쓴다', async () => {
+        market({ SPY: weak(dip), TQQQ: weak(dip) });
+        mockCash.mockResolvedValue(2000);
+        await run(DECISION_NOW);
+        // 현금 2,000 ÷ 4칸 = 500 → 3주.
+        expect(entries()).toEqual([['SPY', 3, null]]);
+        expect(actions()).toEqual(['SPY:idx_entry', 'TQQQ:idx_skip_budget']);
+        expect(summary()).toMatchObject({ cashBracket: { group: '1x', cash: 2000 } });
+    });
+
+    it('구간이 걸린 틱의 묶음 상한은 이미 든 포지션을 세지 않는다', async () => {
+        market({ TQQQ: weak(dip) });
+        // 3배 묶음에 원가 6,000이 이미 있다 — 현금 1,000짜리 예산에 넣어 세면 한 주도 못 산다.
+        q.getOpenPositions.mockResolvedValue([
+            position({ symbol: 'SOXL', stopPrice: null, quantity: 40, avgPrice: '150' }),
+        ]);
+        mockCash.mockResolvedValue(1000);
+        await run(DECISION_NOW);
+        expect(entries()).toEqual([['TQQQ', 1, null]]);
+        expect(actions()).toEqual(['SOXL:idx_keep', 'TQQQ:idx_entry']);
+    });
+
+    it('구간의 묶음이 주문을 내지 않으면 설정 배분 그대로 산다', async () => {
+        config.idx_orders_3x = false;
+        market({ SPY: weak(dip) });
+        mockCash.mockResolvedValue(1000);
+        await run(DECISION_NOW);
+        // 3배가 꺼져 있어 구간 없음: 1,000 × 50% ÷ 3칸 = 166.7 → 1주.
+        expect(entries()).toEqual([['SPY', 1, null]]);
+        expect(summary().cashBracket).toBeUndefined();
+    });
+
+    it('`alloc_cash_bracket`을 끄면 현금이 작아도 설정 배분 그대로 산다', async () => {
+        config.alloc_cash_bracket = false;
+        watch('AAA');
+        market({ SPY: weak(dip), AAA: series(dip) });
+        mockCash.mockResolvedValue(1000);
+        await run(DECISION_NOW);
+        expect(entries()[0]).toEqual(['SPY', 1, null]);
+        expect(actions()).not.toContain('-:mr_skip_cash_bracket');
+        expect(summary().cashBracket).toBeUndefined();
     });
 
     it('총자산을 모르면 지수도 사지 않고 다시 본다', async () => {

@@ -3,6 +3,7 @@ import {
     DEFAULT_ETF_PCT,
     DEFAULT_LEV_PCT,
     allocationShares,
+    cashBracket,
     indexSleeve,
     largestIndexSlotShare,
 } from '../allocation';
@@ -10,6 +11,33 @@ import { indexGroupOf } from '../index-dip';
 import { ABS_MAX_POSITION_USD, deriveSizing } from '../sizing';
 
 const both = { '1x': true, '3x': true };
+
+describe('cashBracket — 현금 구간', () => {
+    const live = { '1x': true, '3x': true };
+
+    it.each([
+        [0, '3x'],
+        [1499.99, '3x'],
+        [1500, '1x'],
+        [2999.99, '1x'],
+        [3000, null],
+        [24448.4, null],
+    ])('현금 %s → %s', (cash, group) => {
+        expect(cashBracket(cash, live)).toBe(group);
+    });
+
+    it('현금을 모르면 구간이 없다', () => {
+        for (const cash of [null, undefined, NaN, Infinity, '1000']) {
+            expect(cashBracket(cash, live)).toBeNull();
+        }
+    });
+
+    it('구간의 묶음이 주문을 내지 않으면 다른 묶음으로 넘기지 않고 구간을 쓰지 않는다', () => {
+        expect(cashBracket(1000, { '1x': true, '3x': false })).toBeNull();
+        expect(cashBracket(2000, { '1x': false, '3x': true })).toBeNull();
+        expect(cashBracket(2000, { '1x': true, '3x': false })).toBe('1x');
+    });
+});
 
 describe('allocationShares — 세 묶음의 몫', () => {
     it('기본값은 1배 50% · 3배 15% · 개별종목 35%', () => {

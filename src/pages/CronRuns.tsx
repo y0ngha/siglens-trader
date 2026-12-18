@@ -410,6 +410,7 @@ function actionChipClass(action: string): string {
         case 'mr_regime_off':
         case 'mr_track_off':
         case 'mr_skip_weekend':
+        case 'mr_skip_cash_bracket':
         case 'idx_data_error':
         case 'idx_skip_budget':
         case 'mr_skip_budget':
@@ -481,6 +482,8 @@ function decisionActionLabel(action: string): string {
             return '지수 한도 차단';
         case 'mr_skip_weekend':
             return '휴장 전날 매수 금지';
+        case 'mr_skip_cash_bracket':
+            return '현금 구간 — 지수 ETF만';
         case 'mr_exit_ma5':
             return 'MA5 회복 청산';
         case 'mr_exit_time':

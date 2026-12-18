@@ -276,6 +276,11 @@ export function SettingsPage() {
             label: '지수 주문 — 3배 ETF',
             helper: 'UPRO·TQQQ·TNA·SOXL을 실제로 매매합니다. 손절이 없어 낙폭이 큽니다',
         },
+        {
+            key: 'alloc_cash_bracket',
+            label: '현금 구간 자동 배분',
+            helper: '매수 가능 현금이 $3,000 미만이면 그 현금을 1배 지수 ETF에만, $1,500 미만이면 3배 지수 ETF에만 씁니다. 그 이상이면 아래 몫대로 나눕니다. 청산은 그대로 합니다',
+        },
     ].map((t) => ({ ...t, on: getConfigValue(configData.config, t.key, true) !== false }));
 
     const mrRegimeFilter = getConfigValue(configData.config, 'mr_regime_filter', true) === true;
