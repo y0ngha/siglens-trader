@@ -1,5 +1,12 @@
 # Changelog
 
+# [0.44.0](https://github.com/y0ngha/siglens-trader/compare/v0.43.0...v0.44.0) (2026-12-18)
+
+
+### Features
+
+* 일일 손실 차단기에서 1배 지수 묶음 진입 면제, 배분 근거 수치 정정 ([#107](https://github.com/y0ngha/siglens-trader/issues/107)) ([e5db0b4](https://github.com/y0ngha/siglens-trader/commit/e5db0b4bf777672e5b3ac509534acaf1191dd9c2))
+
 # [0.43.0](https://github.com/y0ngha/siglens-trader/compare/v0.42.0...v0.43.0) (2026-12-18)
 
 
