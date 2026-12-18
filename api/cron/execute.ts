@@ -85,6 +85,7 @@ import { runIndexDipTrack } from './_index-dip.js';
 import {
     INDEX_DIP_GROUPS,
     INDEX_DIP_HOLD_DAYS,
+    INDEX_DIP_LOSS_BREAKER_EXEMPT,
     INDEX_DIP_SYMBOLS,
     decideIndexDip,
     indexGroupOf,
@@ -487,16 +488,18 @@ async function handler(req: Request): Promise<Response> {
                 getTodayTradeCount(db),
                 getTodayInflightOrderCount(db),
             ]);
-            if (todayTradeCount + todayInflightCount >= maxTradesPerDay) {
-                entryBlock = { outcome: 'daily_trade_limit' };
-            }
+            const tradeLimitHit = todayTradeCount + todayInflightCount >= maxTradesPerDay;
+            if (tradeLimitHit) entryBlock = { outcome: 'daily_trade_limit' };
 
             const todayPnl = await getTodayRealizedPnl(db, tradingMode);
             let unrealizedToday = 0;
             const lossLimitText = maxDailyLoss === null ? '' : maxDailyLoss.toFixed(2);
             // 차단은 틱마다 다시 재는 그 틱의 판정이고 메일은 하루 1통이다 — "오늘 내내 금지"로 읽히지 않게.
             const lossRecheckNote =
-                '한도는 execute 틱마다 다시 계산합니다. 마감 20분 전 판단 틱에서 한도 안으로 돌아와 있으면 그날 진입은 정상적으로 이뤄집니다(이 메일은 하루 한 번만 보냅니다).';
+                '한도는 execute 틱마다 다시 계산합니다. 마감 20분 전 판단 틱에서 한도 안으로 돌아와 있으면 그날 진입은 정상적으로 이뤄집니다(이 메일은 하루 한 번만 보냅니다).' +
+                (INDEX_DIP_LOSS_BREAKER_EXEMPT.some((g) => idxLive[g])
+                    ? '\n1배 지수 ETF 묶음의 진입은 이 한도로 막지 않습니다.'
+                    : '');
             if (maxDailyLoss !== null && todayPnl < -maxDailyLoss) {
                 await notifyOncePerDay(
                     'daily-loss',
@@ -1175,8 +1178,18 @@ async function handler(req: Request): Promise<Response> {
                             });
                         }
                     }
+                    // 일일 손실 차단기만 선 날은 면제 묶음(1배)의 진입을 막지 않는다 — 눌린 날이 이 규칙이 사는
+                    // 날이다(`INDEX_DIP_LOSS_BREAKER_EXEMPT`). 거래 한도·시장 상태 조회 실패가 겹치면 그대로 막는다.
+                    const lossExempt =
+                        INDEX_DIP_LOSS_BREAKER_EXEMPT.includes(group) &&
+                        entryBlock?.outcome === 'daily_loss_limit' &&
+                        !tradeLimitHit &&
+                        !marketStatusUnknown;
                     for (const { symbol, reading } of rankSignals(idxSignals)) {
-                        const detail = { idx: { date: etDateOf(startedAt), ...reading, group } };
+                        const detail = {
+                            idx: { date: etDateOf(startedAt), ...reading, group },
+                            ...(lossExempt ? { breakerExempt: 'daily_loss_limit' } : {}),
+                        };
                         if (Date.now() > runDeadlineMs) {
                             deadlineHit = true;
                             decisions.push({
@@ -1198,7 +1211,7 @@ async function handler(req: Request): Promise<Response> {
                             continue;
                         }
                         try {
-                            if (entryBlock) {
+                            if (entryBlock && !lossExempt) {
                                 decisions.push({
                                     symbol,
                                     action: 'idx_skip_breaker',
