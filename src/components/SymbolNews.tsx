@@ -5,6 +5,25 @@ import { AnalysisHead, AnalyzeButton, SectionHeader } from '@/components/SymbolI
 import { shortDateTime, signed, tone } from '@/lib/trade';
 
 const NEWS_STALE_MS = 5 * 60_000;
+const PARTIAL_RETRY_MS = 60_000;
+
+/** 뉴스 탭의 조회. 일부를 못 읽은 답은 묵히지 않는다: 돌아오면 바로, 보고 있으면 1분 뒤에 다시 읽는다. */
+function useNewsQuery<T>(
+    name: string,
+    symbol: string,
+    read: (symbol: string, signal: AbortSignal) => Promise<T>,
+    isPartial: (data: T) => boolean,
+) {
+    const unless = (data: T | undefined, whenPartial: number) =>
+        data !== undefined && isPartial(data) ? whenPartial : NEWS_STALE_MS;
+    return useQuery({
+        queryKey: [name, symbol] as const,
+        queryFn: ({ queryKey: [, qSymbol], signal }) => read(qSymbol, signal),
+        staleTime: ({ state }) => unless(state.data, 0),
+        refetchInterval: ({ state }) => unless(state.data, PARTIAL_RETRY_MS),
+        retry: false,
+    });
+}
 
 /** 뉴스 탭. 고른 종목과 시장 전체를 오간다. 시장도 종목 하나처럼 다룬다(같은 화면, 같은 조회). */
 export function SymbolNews({ symbol }: { symbol: string }) {
@@ -36,13 +55,7 @@ export function SymbolNews({ symbol }: { symbol: string }) {
 
 /** 오늘과 최근에 크게 움직인 날, 그날 나온 뉴스. 시장도 같이 움직였으면 시장 뉴스를 함께 놓는다. */
 function BigMoves({ symbol }: { symbol: string }) {
-    const { data, isLoading } = useQuery({
-        queryKey: ['moves', symbol] as const,
-        queryFn: ({ queryKey: [, qSymbol], signal }) => api.getMoves(qSymbol, signal),
-        staleTime: NEWS_STALE_MS,
-        refetchInterval: NEWS_STALE_MS,
-        retry: false,
-    });
+    const { data, isLoading } = useNewsQuery('moves', symbol, api.getMoves, (d) => !d.complete);
     const notice = isLoading
         ? '불러오는 중…'
         : !data
@@ -125,13 +138,7 @@ function MoveRow({ day, isMarket, open }: { day: MoveDay; isMarket: boolean; ope
 
 /** AI가 정리한 "지금 주가를 움직이는 것"과 최근 머리기사. */
 function LatestNews({ symbol }: { symbol: string }) {
-    const { data, isLoading } = useQuery({
-        queryKey: ['news', symbol] as const,
-        queryFn: ({ queryKey: [, qSymbol], signal }) => api.getNews(qSymbol, signal),
-        staleTime: NEWS_STALE_MS,
-        refetchInterval: NEWS_STALE_MS,
-        retry: false,
-    });
+    const { data, isLoading } = useNewsQuery('news', symbol, api.getNews, (d) => !d.items);
     const analysis = data?.analysis;
     return (
         <>

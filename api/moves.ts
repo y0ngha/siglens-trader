@@ -4,6 +4,7 @@ import { koreanTitles, toHeadlines } from './_lib/headlines.js';
 import { tellingFirst } from '../lib/analysis/telling-news.js';
 import { getMarketDataProvider } from '../lib/data/fmp-market-data-provider.js';
 import { FmpNewsClient, MARKET_SYMBOL } from '../lib/data/fmp-news.js';
+import { isFinitePositive } from '../lib/validation.js';
 
 /**
  * "무엇 때문에 움직였나" — 오늘과, 최근 두 주에 크게 움직인 날마다 종목의 등락 · 시장의 등락 · 그날의 뉴스를 한 줄에 놓는다.
@@ -32,7 +33,10 @@ interface Close {
 
 async function dailyCloses(symbol: string, from: string): Promise<Close[]> {
     const bars = await getMarketDataProvider().getBars({ symbol, timeframe: '1Day', from });
-    return bars.map((b) => ({ date: dateOf(b.time * 1000), close: b.close }));
+    // 거래가 멈춘 종목은 오늘 봉의 가격이 0이나 null로 온다. 그대로 쓰면 −100%가 된다.
+    return bars
+        .filter((b) => isFinitePositive(b.close))
+        .map((b) => ({ date: dateOf(b.time * 1000), close: b.close }));
 }
 
 /** 그날의 등락(%)과 앞 거래일. 앞 종가가 없으면 null. */
@@ -93,7 +97,7 @@ async function read(symbol: string) {
     };
 
     const dates = [...new Set([latest, ...moves.moveDays.map((d) => d.date)])].sort().reverse();
-    const read = await Promise.all(
+    const rows = await Promise.all(
         dates.map(async (date) => {
             const own = moveOn(closes, date);
             if (!own) return null;
@@ -118,7 +122,7 @@ async function read(symbol: string) {
             };
         }),
     );
-    const days = read.filter((d) => d !== null);
+    const days = rows.filter((d) => d !== null);
     return {
         days,
         complete: benchmark !== null && days.every((d) => d.items && d.marketItems),
@@ -149,6 +153,8 @@ async function handler(req: Request): Promise<Response> {
         );
         return Response.json({
             symbol,
+            // false면 일부를 못 읽은 답이다. 화면이 묵히지 않고 다시 읽는다.
+            complete,
             days: days.map((d) => ({
                 ...d,
                 items: d.items && d.items.map(inKorean),

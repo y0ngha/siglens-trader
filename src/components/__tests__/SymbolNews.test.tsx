@@ -42,6 +42,7 @@ const analysis = {
     market: null,
     details: [],
 };
+const moves = (...days: MoveDay[]) => ({ symbol: 'NVDA', complete: true, days });
 const news = (over: object = {}) => ({ symbol: 'NVDA', items: [], analysis: null, ...over });
 
 const renderNews = () => {
@@ -57,7 +58,7 @@ const renderNews = () => {
 beforeEach(() => {
     vi.resetAllMocks();
     mocked.getNews.mockResolvedValue(news());
-    mocked.getMoves.mockResolvedValue({ symbol: 'NVDA', days: [day()] });
+    mocked.getMoves.mockResolvedValue(moves(day()));
     mocked.getAnalysisStatus.mockResolvedValue({ status: 'idle', error: null });
 });
 
@@ -65,6 +66,7 @@ describe('크게 움직인 날', () => {
     it('그날의 등락, S&P 500 등락, 뉴스를 보여준다. 가장 최근 날만 펴 둔다', async () => {
         mocked.getMoves.mockResolvedValue({
             symbol: 'NVDA',
+            complete: true,
             days: [
                 day(),
                 day({
@@ -91,10 +93,7 @@ describe('크게 움직인 날', () => {
     });
 
     it('worst: 못 읽은 것과 없는 것을 가른다', async () => {
-        mocked.getMoves.mockResolvedValue({
-            symbol: 'NVDA',
-            days: [day({ items: null, marketPct: null })],
-        });
+        mocked.getMoves.mockResolvedValue(moves(day({ items: null, marketPct: null })));
         renderNews();
         const row = (await screen.findByText(/-4.71%/)).closest('details')!;
         expect(row).toHaveTextContent('뉴스를 불러오지 못했습니다.');
@@ -103,10 +102,7 @@ describe('크게 움직인 날', () => {
     });
 
     it('worst: 시장도 함께 움직였는데 시장 뉴스를 못 읽었으면 그렇게 말한다', async () => {
-        mocked.getMoves.mockResolvedValue({
-            symbol: 'NVDA',
-            days: [day({ withMarket: true, marketItems: null })],
-        });
+        mocked.getMoves.mockResolvedValue(moves(day({ withMarket: true, marketItems: null })));
         renderNews();
         const row = (await screen.findByText('Nvidia drops 4%')).closest('details')!;
         expect(row).toHaveTextContent('시장 뉴스를 불러오지 못했습니다.');
@@ -121,7 +117,7 @@ describe('크게 움직인 날', () => {
     });
 
     it('edge: 새로 상장한 종목처럼 일봉이 없으면 없다고 말한다', async () => {
-        mocked.getMoves.mockResolvedValue({ symbol: 'NVDA', days: [] });
+        mocked.getMoves.mockResolvedValue(moves());
         renderNews();
         expect(await screen.findByText('최근 2주의 일봉이 없습니다.')).toBeInTheDocument();
     });
@@ -149,7 +145,7 @@ describe('시장', () => {
 
 describe('AI 요약과 최근 뉴스', () => {
     it('머리기사를 새 탭으로 여는 링크로 보여준다', async () => {
-        mocked.getMoves.mockResolvedValue({ symbol: 'NVDA', days: [] });
+        mocked.getMoves.mockResolvedValue(moves());
         mocked.getNews.mockResolvedValue(news({ items: [headline('1'), headline('2')] }));
         renderNews();
         expect(screen.getByText('뉴스를 불러오는 중…')).toBeInTheDocument();
@@ -178,10 +174,9 @@ describe('AI 요약과 최근 뉴스', () => {
         const user = renderNews();
         await screen.findByText('최근 7일 동안 뉴스가 없습니다.');
         mocked.getNews.mockResolvedValue(news({ analysis }));
-        mocked.getMoves.mockResolvedValue({
-            symbol: 'NVDA',
-            days: [day({ items: [headline('d1', '엔비디아 4% 하락')] })],
-        });
+        mocked.getMoves.mockResolvedValue(
+            moves(day({ items: [headline('d1', '엔비디아 4% 하락')] })),
+        );
         await user.click(screen.getByRole('button', { name: '분석 받기' }));
         expect(mocked.triggerAnalysis).toHaveBeenCalledWith(
             expect.objectContaining({ symbol: 'NVDA', type: 'news' }),
@@ -229,5 +224,31 @@ describe('AI 요약과 최근 뉴스', () => {
         mocked.getNews.mockRejectedValue(new ApiError(500, 'x'));
         renderNews();
         expect(await screen.findByRole('alert')).toHaveTextContent('뉴스를 불러오지 못했습니다.');
+    });
+
+    it('worst: 일부를 못 읽은 답은 묵히지 않는다. 다른 것을 보고 돌아오면 바로 다시 읽는다', async () => {
+        mocked.getNews.mockResolvedValue(news({ items: null }));
+        mocked.getMoves.mockResolvedValue({ ...moves(day({ items: null })), complete: false });
+        const user = renderNews();
+        await screen.findByRole('alert');
+        mocked.getNews.mockResolvedValue(news({ items: [headline('1')] }));
+        mocked.getMoves.mockResolvedValue(moves(day()));
+        await user.click(screen.getByRole('radio', { name: '시장' }));
+        await user.click(screen.getByRole('radio', { name: 'NVDA' }));
+        expect(await screen.findByRole('link', { name: /headline 1/ })).toBeInTheDocument();
+        expect(await screen.findByText('Nvidia drops 4%')).toBeInTheDocument();
+    });
+
+    it('다 읽은 답은 5분 동안 다시 묻지 않는다', async () => {
+        mocked.getNews.mockResolvedValue(news({ items: [headline('1')] }));
+        const user = renderNews();
+        await screen.findByRole('link', { name: /headline 1/ });
+        await user.click(screen.getByRole('radio', { name: '시장' }));
+        await user.click(screen.getByRole('radio', { name: 'NVDA' }));
+        await screen.findByRole('link', { name: /headline 1/ });
+        const asked = (fn: { mock: { calls: unknown[][] } }) =>
+            fn.mock.calls.filter(([symbol]) => symbol === 'NVDA').length;
+        expect(asked(mocked.getNews)).toBe(1);
+        expect(asked(mocked.getMoves)).toBe(1);
     });
 });

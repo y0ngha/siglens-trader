@@ -253,6 +253,27 @@ describe('GET /api/moves', () => {
         expect(m.news).toHaveBeenCalledTimes(called);
     });
 
+    it('worst: 오늘 봉의 가격이 0이나 null이면(거래 정지) 그 봉을 버린다. -100%라고 하지 않는다', async () => {
+        for (const close of [0, null]) {
+            vi.setSystemTime(Date.now() + 5 * 60_000);
+            m.bars.mockImplementation(async (symbol: string) =>
+                symbol === 'SPY'
+                    ? series({})
+                    : series({ '12-21': -4 }).map((b, i, all) =>
+                          i === all.length - 1 ? { ...b, close } : b,
+                      ),
+            );
+            expect((await days())[0]).toMatchObject({ date: '2026-12-21', changePct: -4 });
+        }
+    });
+
+    it('다 읽었는지를 같이 준다', async () => {
+        expect((await (await get()).json()).complete).toBe(true);
+        vi.setSystemTime(Date.now() + 5 * 60_000);
+        m.news.mockRejectedValue(new Error('FMP 429'));
+        expect((await (await get()).json()).complete).toBe(false);
+    });
+
     it('edge: 일봉이 거의 없으면(새로 상장) 빈 목록', async () => {
         m.bars.mockImplementation(async (symbol: string) =>
             symbol === 'SPY' ? series({}) : series({}).slice(-1),

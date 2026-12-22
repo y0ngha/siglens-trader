@@ -141,10 +141,14 @@ function toEarningsDate(value: RawFmpEarningsReport): string | null {
 
 /** FMP가 한 번에 주는 최대 기사 수. */
 const MAX_ARTICLES = 250;
+/** 이보다 적게 온 쪽이 마지막이다. 뒤에 더 있어도 한두 건 모자라게 오는 일이 있어 꽉 찼는지로 보지 않는다. */
+const LAST_PAGE_BELOW = 200;
+const MAX_PAGES = 4;
 
 function mapRawToNewsItem(raw: RawFmpNews, symbol: string, publishedAt: string): NewsItem {
     return {
-        id: hashUrlToId(raw.url),
+        // AI 카드는 "이 종목에 무슨 뜻인가"이고 id로 저장된다. 시장의 것을 종목 분석이 돌려쓰지 않게 가른다.
+        id: hashUrlToId(symbol === MARKET_SYMBOL ? `${MARKET_SYMBOL} ${raw.url}` : raw.url),
         symbol: raw.symbol ?? symbol,
         source: raw.publisher ?? raw.site,
         url: raw.url,
@@ -154,34 +158,46 @@ function mapRawToNewsItem(raw: RawFmpNews, symbol: string, publishedAt: string):
     };
 }
 
+/** 날짜를 읽을 수 없는 기사와 로펌 광고는 버린다. */
+const toNewsItems = (symbol: string, raw: RawFmpNews[]): NewsItem[] =>
+    raw.flatMap((n) => {
+        const publishedAt = tryNormalizeFmpPublishedDate(n.publishedDate);
+        return publishedAt === null || isLawFirmSolicitation(n.title)
+            ? []
+            : [mapRawToNewsItem(n, symbol, publishedAt)];
+    });
+
 /** FMP adapter for news and earnings data. Uses `fmpGet` for all HTTP calls. */
 export class FmpNewsClient {
     /** Fetch news articles for a symbol within the given time window (most recent first). */
     async fetchNews(symbol: string, range: NewsTimeRange): Promise<NewsItem[]> {
         const cutoff = computeCutoff(range);
-        // 시장 뉴스는 하루에 200건쯤 나온다. 종목의 건수로 자르면 몇 시간치만 남는다.
+        // 시장 뉴스는 평일 하루에 100건 넘게 나온다. 종목의 건수로 자르면 몇 시간치만 남는다.
         const limit = symbol === MARKET_SYMBOL ? MAX_ARTICLES : RANGE_TO_LIMIT[range];
-        const items = await this.request(symbol, { limit: String(limit) });
+        const items = toNewsItems(symbol, await this.request(symbol, { limit: String(limit) }));
         return items.filter((n) => new Date(n.publishedAt) >= cutoff);
     }
 
-    /** 그 날짜들(ET, `YYYY-MM-DD`, 양 끝 포함)의 뉴스, 최신순. */
-    fetchNewsBetween(symbol: string, from: string, to: string): Promise<NewsItem[]> {
-        return this.request(symbol, { from, to, limit: String(MAX_ARTICLES) });
+    /** 그 날짜들(ET, `YYYY-MM-DD`, 양 끝 포함)의 뉴스, 최신순. 연휴를 낀 시장 뉴스는 한 번에 다 오지 않아 이어서 받는다. */
+    async fetchNewsBetween(symbol: string, from: string, to: string): Promise<NewsItem[]> {
+        const all: RawFmpNews[] = [];
+        for (let page = 0; page < MAX_PAGES; page++) {
+            const rows = await this.request(symbol, {
+                from,
+                to,
+                limit: String(MAX_ARTICLES),
+                page: String(page),
+            });
+            all.push(...rows);
+            if (rows.length < LAST_PAGE_BELOW) break;
+        }
+        return toNewsItems(symbol, all);
     }
 
-    /** 날짜를 읽을 수 없는 기사와 로펌 광고는 버린다. */
-    private async request(symbol: string, params: Record<string, string>): Promise<NewsItem[]> {
-        const raw =
-            symbol === MARKET_SYMBOL
-                ? await fmpGet<RawFmpNews[]>('news/general-latest', params)
-                : await fmpGet<RawFmpNews[]>('news/stock', { symbols: symbol, ...params });
-        return raw.flatMap((n) => {
-            const publishedAt = tryNormalizeFmpPublishedDate(n.publishedDate);
-            return publishedAt === null || isLawFirmSolicitation(n.title)
-                ? []
-                : [mapRawToNewsItem(n, symbol, publishedAt)];
-        });
+    private request(symbol: string, params: Record<string, string>): Promise<RawFmpNews[]> {
+        return symbol === MARKET_SYMBOL
+            ? fmpGet<RawFmpNews[]>('news/general-latest', params)
+            : fmpGet<RawFmpNews[]>('news/stock', { symbols: symbol, ...params });
     }
 
     /** Fetch the latest earnings report for a symbol; returns `null` when unavailable. */

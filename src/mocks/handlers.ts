@@ -1436,6 +1436,7 @@ export const handlers = [
             new Date(Date.now() - ago * 86_400_000).toISOString().slice(0, 10);
         return HttpResponse.json({
             symbol,
+            complete: true,
             days: [
                 {
                     date: day(0),

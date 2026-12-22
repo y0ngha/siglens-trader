@@ -522,7 +522,8 @@ export const api = {
             analysis: ChartData['analysis'][number] | null;
         }>(`/news?symbol=${encodeURIComponent(symbol)}`, { signal }),
     getMoves: (symbol: string, signal?: AbortSignal) =>
-        fetchJson<{ symbol: string; days: MoveDay[] }>(
+        /** `complete`가 false면 일부를 못 읽은 답이다. */
+        fetchJson<{ symbol: string; complete: boolean; days: MoveDay[] }>(
             `/moves?symbol=${encodeURIComponent(symbol)}`,
             { signal },
         ),
