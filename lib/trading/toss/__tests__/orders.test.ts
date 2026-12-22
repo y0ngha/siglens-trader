@@ -338,7 +338,9 @@ describe('orders', () => {
         });
 
         it.each([
-            ['409 정정 거절', () => new FakeTossApiError('already-modified', 'x', 409), false],
+            ['409 이미 체결', () => new FakeTossApiError('already-filled', 'x', 409), false],
+            // "처리 중"을 다시 보낸 끝의 "이미 정정됨"은 우리의 앞 요청이 정정한 것일 수 있다.
+            ['409 이미 정정됨', () => new FakeTossApiError('already-modified', 'x', 409), true],
             ['429 호출 한도', () => new FakeTossApiError('rate-limited', 'x', 429), false],
             ['500', () => new FakeTossApiError('http-500', 'x', 500), true],
             ['408', () => new FakeTossApiError('timeout', 'x', 408), true],

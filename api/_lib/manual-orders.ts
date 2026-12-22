@@ -11,12 +11,8 @@ import { cancelOrder } from '../../lib/trading/account.js';
 import { getOrder } from '../../lib/trading/orders.js';
 import type { OrderDetail } from '../../lib/trading/types.js';
 
-/**
- * 화면의 목록처럼 빨리 끝나야 하는 호출(`quick`)이 한 계좌에 쓰는 시간과 건수. 넘으면 남은 것은 다음 호출이 묻는다 — 멈춘
- * 브로커 하나가 목록을 붙잡으면 안 된다.
- */
-const QUICK_BUDGET_MS = 8000;
-const QUICK_MAX = 20;
+/** 다시 묻는 데 한 계좌에 쓰는 시간. 보유 동기화가 잡는 크론 락(120초)보다 짧아야 한다. */
+const REFRESH_BUDGET_MS = 60_000;
 /** 주문은 모두 당일 유효다. 이만큼 지났는데도 브로커가 끝났다고 말하지 않으면 끝난 것으로 닫는다. */
 const DAY_ORDER_MS = 24 * 60 * 60 * 1000;
 /** 접수 기록만 있고 주문 번호가 없는 채 이만큼 지났으면 결과를 적기 전에 서버가 멈춘 것이다. */
@@ -85,9 +81,14 @@ export async function syncManualOrder(
     cancelReason?: string,
 ): Promise<ManualOrder> {
     const detail = await getOrder(order.brokerOrderId!);
+    if (detail.status === 'FILLED' && !(detail.filledQuantity > 0)) {
+        // 몇 주가 체결됐는지 모르는 "체결"은 못 읽은 것과 같다. 0주로 적으면 그 주식이 봇의 것으로 보인다.
+        throw new Error('체결 수량을 읽지 못했습니다');
+    }
     const update = {
         ...manualStatusFromDetail(detail),
-        ...(cancelReason && detail.status === 'CANCELED' ? { rejectReason: cancelReason } : {}),
+        // 상태를 읽었으니 앞선 조회가 남긴 "조회 실패"는 지운다.
+        rejectReason: (detail.status === 'CANCELED' && cancelReason) || null,
     };
     return (await updateManualOrder(db, order.id, update)) ?? order;
 }
@@ -154,7 +155,7 @@ async function refreshOne(db: Db, order: ManualOrder): Promise<boolean> {
 let turn = 0;
 /**
  * 결말이 안 난 수동 주문을 브로커에 다시 묻는다 — 주문 목록 조회, 보유 동기화, reconcile이 부른다. **지금 상태를 알지 못한
- * 종목**을 돌려준다(조회 실패, 주문 번호 없음, `quick`이라 못 물음): 그 종목의 수동 몫은 옛 값일 수 있다.
+ * 종목**을 돌려준다(조회 실패, 주문 번호 없음, 시간이 넘어 못 물음): 그 종목의 수동 몫은 옛 값일 수 있다.
  *
  * 체결됐는데 장부가 `pending`으로 남으면 그 주식이 "수동으로 산 주식"에서 빠져 봇 보유 대조가 불일치를 내고, 동기화가 봇
  * 포지션으로 흡수한다. 한 건의 실패는 넘긴다 — 다음 호출이 다시 묻는다.
@@ -162,12 +163,15 @@ let turn = 0;
  * 한 계좌의 주문은 차례로 묻는다. 지정가 여러 건을 한꺼번에 물으면 초당 호출 한도에 걸린다(메리츠는 주문 하나에
  * 당일 목록 전체를 읽는다).
  */
-export async function refreshManualOrders(db: Db, quick = false): Promise<Set<string>> {
+export async function refreshManualOrders(
+    db: Db,
+    { budgetMs = REFRESH_BUDGET_MS, max = Infinity } = {},
+): Promise<Set<string>> {
     const byBroker = new Map<string, ManualOrder[]>();
     for (const order of await getUnresolvedManualOrders(db)) {
         byBroker.set(order.broker, [...(byBroker.get(order.broker) ?? []), order]);
     }
-    const deadline = Date.now() + QUICK_BUDGET_MS;
+    const deadline = Date.now() + budgetMs;
     const unknown = new Set<string>();
     turn++;
     await Promise.all(
@@ -176,9 +180,9 @@ export async function refreshManualOrders(db: Db, quick = false): Promise<Set<st
             const first = turn % orders.length;
             const asked = [...orders.slice(first), ...orders.slice(0, first)];
             for (const [i, order] of asked.entries()) {
-                const skip = quick && (i >= QUICK_MAX || Date.now() > deadline);
                 const known =
-                    !skip &&
+                    i < max &&
+                    Date.now() <= deadline &&
                     (await refreshOne(db, order).catch((err) => {
                         console.warn('[manual-orders] 기록 실패', {
                             id: order.id,

@@ -53,7 +53,8 @@ interface ManualOrderUpdate {
     filledQuantity?: number;
     filledPrice?: number | null;
     brokerOrderId?: string;
-    rejectReason?: string;
+    /** null이면 지운다. */
+    rejectReason?: string | null;
     resolvedAt?: Date;
 }
 
@@ -90,36 +91,69 @@ async function updateLive(
  * 묻기 때문에, 취소나 체결과 겹친 옛 조회가 늦게 도착할 수 있다. 그것이 "미체결, 0주"로 덮으면 체결 수량이 수동 몫에서
  * 사라져 그 주식이 봇의 것으로 보인다.
  *
- * 정정됐는데(`replaced`) 그것을 잇는 주문이 장부에 없으면(증권사 앱에서 정정했다) "확인 필요"로 한 줄을 같이 적는다: 새
- * 주문은 증권사에 살아 있을 수 있다. 한 트랜잭션인 이유는 둘이다 — 끝난 행은 다시 묻지 않으므로 뒤의 쓰기만 실패하면 영영
- * 남지 않고, 동시에 온 둘째 조회는 행을 닫지 못해(0행) 또 적지 않는다.
+ * 주문을 끝낼 때는 그 주문의 정정까지 한 트랜잭션에서 맞춘다(`settleReplacement`) — 끝난 행은 다시 묻지 않으므로 뒤의
+ * 쓰기만 실패하면 영영 어긋난다. 같은 주문을 끝내려는 조회 둘은 행 잠금으로 한 줄로 세운다.
  */
 export async function updateManualOrder(
     db: Db,
     id: number,
     updates: ManualOrderUpdate,
 ): Promise<ManualOrder | undefined> {
-    if (updates.status !== 'replaced') {
+    if (!updates.resolvedAt) {
         return (await updateLive(db, id, updates)) ?? getManualOrder(db, id);
     }
     return db.transaction(async (tx) => {
-        const closed = await updateLive(tx, id, updates);
-        if (!closed) return getManualOrder(tx, id);
-        const rest = closed.quantity - closed.filledQuantity;
-        if (rest > 0 && !(await hasReplacement(tx, id))) {
-            await tx.insert(manualOrders).values({
-                broker: closed.broker,
-                symbol: closed.symbol,
-                side: closed.side,
-                quantity: rest,
-                limitPrice: closed.limitPrice,
-                clientOrderId: replacementKey(id),
-                status: 'error',
-                rejectReason: 'replacement-unknown',
-            });
-        }
-        return closed;
+        await tx
+            .select({ id: manualOrders.id })
+            .from(manualOrders)
+            .where(eq(manualOrders.id, id))
+            .for('update');
+        await updateLive(tx, id, updates);
+        const order = await getManualOrder(tx, id);
+        if (order) await settleReplacement(tx, order);
+        return order;
     });
+}
+
+/** 끝난 주문과 그 주문의 정정으로 적은 행들을 맞춘다. */
+async function settleReplacement(tx: DbOrTx, order: ManualOrder): Promise<void> {
+    const amends = like(manualOrders.clientOrderId, `${replacementPrefix(order.id)}%`);
+    /** 결과를 모르던 정정은 되지 않은 것이다. "확인 필요"로 남겨 두지 않는다. */
+    const closeUnknown = () =>
+        tx
+            .update(manualOrders)
+            .set({ status: 'rejected', rejectReason: 'not-amended', resolvedAt: new Date() })
+            .where(
+                and(amends, isNull(manualOrders.brokerOrderId), isNull(manualOrders.resolvedAt)),
+            );
+    // 정정되지 않은 채로 끝났다(체결, 취소).
+    if (order.status !== 'replaced') {
+        await closeUnknown();
+        return;
+    }
+    const rest = order.quantity - order.filledQuantity;
+    if (rest <= 0) return;
+    // 새 주문은 남은 수량만 잇는다. 정정하는 사이 더 체결됐으면 적어 둔 것보다 적다. 거절된 정정은 잇지 못한 것이다.
+    const successors = await tx
+        .update(manualOrders)
+        .set({ quantity: rest })
+        .where(and(amends, ne(manualOrders.status, 'rejected')))
+        .returning({ brokerOrderId: manualOrders.brokerOrderId });
+    if (successors.some((o) => o.brokerOrderId)) {
+        await closeUnknown();
+    } else if (successors.length === 0) {
+        // 잇는 주문이 장부에 없다(증권사 앱에서 정정했다). 새 주문은 증권사에 살아 있을 수 있어 "확인 필요"로 적는다.
+        await tx.insert(manualOrders).values({
+            broker: order.broker,
+            symbol: order.symbol,
+            side: order.side,
+            quantity: rest,
+            limitPrice: order.limitPrice,
+            clientOrderId: replacementKey(order.id),
+            status: 'error',
+            rejectReason: 'replacement-unknown',
+        });
+    }
 }
 
 /** 최근 수동 주문(계좌 컨텍스트 안이면 그 계좌만) — 살아 있는 주문이 먼저. */
@@ -139,21 +173,6 @@ export async function getRecentManualOrders(db: Db, limit = 30): Promise<ManualO
 const replacementPrefix = (originalId: number) => `amend-${originalId}-`;
 export const replacementKey = (originalId: number) =>
     `${replacementPrefix(originalId)}${crypto.randomUUID()}`;
-
-/** 이 주문을 잇는 정정 주문이 장부에 있는가. 거절된 정정은 잇지 못한 것이다(원주문이 그대로 살아 있다). */
-export async function hasReplacement(db: DbOrTx, originalId: number): Promise<boolean> {
-    const rows = await db
-        .select({ id: manualOrders.id })
-        .from(manualOrders)
-        .where(
-            and(
-                like(manualOrders.clientOrderId, `${replacementPrefix(originalId)}%`),
-                ne(manualOrders.status, 'rejected'),
-            ),
-        )
-        .limit(1);
-    return rows.length > 0;
-}
 
 /** 이 계좌에 걸려 있는 이 종목의 수동 주문. 브로커에 물을 수 있는 것(주문 번호가 있는 것)만. */
 export async function getLiveManualOrders(db: Db, symbol: string): Promise<ManualOrder[]> {
@@ -196,6 +215,8 @@ export async function getUnresolvedManualOrders(db: Db): Promise<ManualOrder[]> 
 /**
  * 종목별 "앱에서 수동으로 산 주식 수" — 체결을 **시간순으로** 더하되 0 아래로 내려가지 않는다. 지정가는 낸 순서와
  * 체결된 순서가 다르고 나눠 체결되기도 하므로, 주문이 아니라 체결 하나하나(`fills`)를 늘어놓는다.
+ * shortcut: `fills`의 시각은 체결된 때가 아니라 알게 된 때다. 두 조회 사이에 같은 종목의 매수와 매도가 모두 체결되면
+ * 순서가 뒤바뀔 수 있다(걸어 둔 매수와 매도가 함께 있을 때뿐이다). 메리츠가 당일 목록에 체결 시각을 주면 그것으로 바꾼다.
  *
  * 앱 밖에서 산 주식을 앱에서 팔면 그 매도는 이 장부에 없던 주식의 것이다. 단순 합(매수 − 매도)으로 두면 그 음수가
  * 남아 나중에 앱에서 산 주식을 지워 버리고(−10 뒤 +10 = 0), 그 주식이 봇 보유 대조에 "장부에 없는 보유"로 잡혀
@@ -209,18 +230,20 @@ export async function getManualNetBySymbol(db: Db): Promise<Map<string, number>>
             filledQuantity: manualOrders.filledQuantity,
             fills: manualOrders.fills,
             createdAt: manualOrders.createdAt,
-            resolvedAt: manualOrders.resolvedAt,
         })
         .from(manualOrders)
         .where(and(gt(manualOrders.filledQuantity, 0), brokerScope(manualOrders.broker)))
         .orderBy(manualOrders.id);
-    const fills = rows.flatMap((row) =>
-        (row.fills.length > 0
-            ? row.fills
-            : // 체결 이력이 생기기 전(0024 이전)의 행. 시장가뿐이라 끝난 시각이 체결된 시각이다.
-              [{ at: (row.resolvedAt ?? row.createdAt).getTime(), quantity: row.filledQuantity }]
-        ).map((fill) => ({ ...fill, symbol: row.symbol, buy: row.side === 'buy' })),
-    );
+    const fills = rows.flatMap((row) => {
+        const recorded = row.fills.reduce((sum, fill) => sum + fill.quantity, 0);
+        // 체결 이력이 생기기 전(0025 이전)에 체결된 몫. 그때는 시장가뿐이라 낸 시각이 체결된 시각이다.
+        const before = { at: row.createdAt.getTime(), quantity: row.filledQuantity - recorded };
+        return [before, ...row.fills].map((fill) => ({
+            ...fill,
+            symbol: row.symbol,
+            buy: row.side === 'buy',
+        }));
+    });
     const net = new Map<string, number>();
     for (const { symbol, quantity, buy } of fills.sort((a, b) => a.at - b.at)) {
         net.set(symbol, Math.max(0, (net.get(symbol) ?? 0) + (buy ? quantity : -quantity)));

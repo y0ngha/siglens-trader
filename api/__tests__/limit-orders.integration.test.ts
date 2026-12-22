@@ -23,7 +23,6 @@ import {
     getLiveManualOrders,
     getManualNetBySymbol,
     getUnresolvedManualOrders,
-    hasReplacement,
     insertManualOrder,
     replacementKey,
     updateManualOrder,
@@ -421,11 +420,18 @@ describe('장부 쿼리 (실제 DB)', () => {
             expect(filledQuantity).toBe(10);
         });
 
-        it('체결 이력이 생기기 전의 행은 끝난 시각에 다 체결된 것으로 본다', async () => {
-            await add({ side: 'sell', resolvedAt: daysAgo(2) });
-            await add({ resolvedAt: daysAgo(1) });
-            await add({ side: 'sell', filledQuantity: 4, resolvedAt: null, createdAt: new Date() });
+        it('체결 이력이 생기기 전의 체결은 낸 시각에 된 것으로 본다', async () => {
+            await add({ createdAt: daysAgo(1) });
+            await add({ side: 'sell', createdAt: daysAgo(2) });
+            await add({ side: 'sell', filledQuantity: 4 });
             expect(await net()).toBe(6);
+        });
+
+        it('worst: 이력이 생기기 전에 일부 체결된 주문이 나머지까지 체결돼도 앞의 체결분이 빠지지 않는다', async () => {
+            const buy = await add({ status: 'partial', filledQuantity: 3, createdAt: new Date(0) });
+            await learn(buy.id, 10, 'filled');
+            expect((await row(buy.id)).fills.map((f) => f.quantity)).toEqual([7]);
+            expect(await net()).toBe(10);
         });
     });
 
@@ -451,25 +457,14 @@ describe('장부 쿼리 (실제 DB)', () => {
         expect(found.map((o) => o.id)).toEqual([mine.id, sell.id]);
     });
 
-    it('정정을 잇는 주문이 있는지: 거절된 정정은 잇지 못한 것이다', async () => {
-        const original = await add({ status: 'pending' });
-        expect(await hasReplacement(db, original.id)).toBe(false);
-        await add({ clientOrderId: replacementKey(original.id), status: 'rejected' });
-        expect(await hasReplacement(db, original.id)).toBe(false);
-        await add({ clientOrderId: replacementKey(original.id), status: 'pending' });
-        expect(await hasReplacement(db, original.id)).toBe(true);
-        // 번호가 앞부분만 같은 다른 주문의 것과 섞이지 않는다.
-        expect(await hasReplacement(db, original.id * 10)).toBe(false);
-    });
-
-    describe('증권사 앱에서 정정한 주문', () => {
+    describe('정정된 주문과 그것을 잇는 주문', () => {
         const replaced = { status: 'replaced', filledQuantity: 4, resolvedAt: new Date() };
         const others = async (id: number) =>
             (await db.select().from(schema.manualOrders).orderBy(schema.manualOrders.id)).filter(
                 (o) => o.id !== id,
             );
 
-        it('원주문을 닫고 남은 수량의 "확인 필요" 한 줄을 적는다. 두 조회가 겹쳐도 한 줄이다', async () => {
+        it('증권사 앱에서 정정했으면 원주문을 닫고 남은 수량의 "확인 필요" 한 줄을 적는다. 두 조회가 겹쳐도 한 줄이다', async () => {
             const original = await add({
                 broker: 'meritz',
                 status: 'pending',
@@ -503,6 +498,73 @@ describe('장부 쿼리 (실제 DB)', () => {
             const full = await add({ status: 'pending', filledQuantity: 0 });
             await updateManualOrder(db, full.id, { ...replaced, filledQuantity: 10 });
             expect(await others(full.id)).toHaveLength(2);
+        });
+
+        it('worst: 증권사 앱과 여기서 동시에 정정했다: 우리 정정이 거절된 뒤 다시 보면 "확인 필요"를 적는다', async () => {
+            const original = await add({ status: 'pending', filledQuantity: 0 });
+            const ours = await add({
+                clientOrderId: replacementKey(original.id),
+                status: 'submitted',
+                filledQuantity: 0,
+            });
+            // 우리 정정이 가는 사이 목록 조회가 "정정됨"을 봤다. 잇는 주문이 있는 줄 안다.
+            await updateManualOrder(db, original.id, replaced);
+            await updateManualOrder(db, ours.id, { status: 'rejected', resolvedAt: new Date() });
+            for (let i = 0; i < 2; i++) await updateManualOrder(db, original.id, replaced);
+            expect((await others(original.id)).map((o) => [o.status, o.rejectReason])).toEqual([
+                ['rejected', null],
+                ['error', 'replacement-unknown'],
+            ]);
+        });
+
+        it('됐는지 모르던 정정은 원주문이 체결이나 취소로 끝나면 되지 않은 것으로 닫는다. 번호를 받은 주문은 그대로 둔다', async () => {
+            const original = await add({ status: 'pending', filledQuantity: 0 });
+            const amend = (over: object) =>
+                add({ clientOrderId: replacementKey(original.id), filledQuantity: 0, ...over });
+            await amend({ status: 'error', rejectReason: 'amend-unknown' });
+            await amend({ status: 'pending', brokerOrderId: 'b-9' });
+            await updateManualOrder(db, original.id, { status: 'filled', resolvedAt: new Date() });
+            expect((await others(original.id)).map((o) => [o.status, o.rejectReason])).toEqual([
+                ['rejected', 'not-amended'],
+                ['pending', null],
+            ]);
+        });
+
+        it('다시 정정해서 번호를 받았으면 됐는지 모르던 앞의 정정은 닫는다', async () => {
+            const original = await add({ status: 'pending', filledQuantity: 0 });
+            const amend = (over: object) =>
+                add({ clientOrderId: replacementKey(original.id), filledQuantity: 0, ...over });
+            await amend({ status: 'error', rejectReason: 'amend-unknown' });
+            await amend({ status: 'pending', brokerOrderId: 'b-9' });
+            await updateManualOrder(db, original.id, replaced);
+            expect((await others(original.id)).map((o) => o.status)).toEqual([
+                'rejected',
+                'pending',
+            ]);
+        });
+
+        it('worst: 정정하는 사이 더 체결됐으면 새 주문의 수량을 실제로 남은 만큼으로 줄인다. 크게 남으면 다음 정정에서 더 산다', async () => {
+            const original = await add({ status: 'pending', filledQuantity: 0 });
+            const next = await add({
+                clientOrderId: replacementKey(original.id),
+                status: 'pending',
+                filledQuantity: 0,
+                brokerOrderId: 'b-9',
+            });
+            await updateManualOrder(db, original.id, replaced);
+            expect((await row(next.id)).quantity).toBe(6);
+        });
+
+        it('번호의 앞부분만 같은 다른 주문의 정정과 섞이지 않는다', async () => {
+            const original = await add({ status: 'pending', filledQuantity: 0 });
+            const other = await add({
+                clientOrderId: replacementKey(original.id * 10),
+                status: 'pending',
+                filledQuantity: 0,
+            });
+            await updateManualOrder(db, original.id, replaced);
+            expect((await row(other.id)).quantity).toBe(10);
+            expect(await others(original.id)).toHaveLength(2);
         });
 
         it('worst: 새 줄을 적지 못하면 원주문도 닫지 않는다. 닫힌 주문은 다시 묻지 않아 영영 모른다', async () => {

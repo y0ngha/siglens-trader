@@ -140,6 +140,33 @@ const overSellable = (symbol: string, sellable: { quantity: number; botQuantity:
         409,
     );
 
+/** `work`를 이 시간까지만 기다린다. 넘으면 뒤에서 이어 간다. `work`는 던지지 않아야 한다. */
+function waitUpTo(work: Promise<unknown>, ms: number): Promise<unknown> {
+    let timer: ReturnType<typeof setTimeout>;
+    return Promise.race([
+        work,
+        new Promise((resolve) => {
+            timer = setTimeout(resolve, ms);
+        }),
+    ]).finally(() => clearTimeout(timer));
+}
+
+/** 주문을 내기 전에 걸린 주문을 다시 묻는 데 쓰는 시간. 손절이 느린 조회를 기다리면 안 된다. */
+const SETTLE_WAIT_MS = 3000;
+/**
+ * 이 종목에 걸어 둔 주문이 그사이 체결됐으면 먼저 적는다. 수동 몫은 체결된 순서로 세므로(`getManualNetBySymbol`) 이제 낼
+ * 주문의 체결이 앞선 체결보다 먼저 적히면 셈이 틀어진다. 못 물어도 주문은 낸다.
+ */
+async function settleResting(db: Db, symbol: string): Promise<void> {
+    try {
+        for (const resting of await getLiveManualOrders(db, symbol)) {
+            await syncManualOrder(db, resting).catch(() => undefined);
+        }
+    } catch (err) {
+        console.warn('[orders] 걸린 주문을 읽지 못함', { symbol, error: message(err) });
+    }
+}
+
 async function send(
     db: Db,
     symbol: string,
@@ -147,11 +174,7 @@ async function send(
     quantity: number,
     limitPrice?: number,
 ): Promise<Response> {
-    // 이 종목에 걸어 둔 주문이 그사이 체결됐으면 먼저 적는다. 수동 몫은 체결된 순서로 세므로(`getManualNetBySymbol`) 이
-    // 주문의 체결이 앞선 체결보다 먼저 적히면 셈이 틀어진다. 못 물어도 주문은 낸다.
-    for (const resting of await getLiveManualOrders(db, symbol)) {
-        await syncManualOrder(db, resting).catch(() => undefined);
-    }
+    await waitUpTo(settleResting(db, symbol), SETTLE_WAIT_MS);
     if (side === 'sell') {
         let sellable: Awaited<ReturnType<typeof manualSellable>>;
         try {
@@ -163,7 +186,13 @@ async function send(
     }
 
     const clientOrderId = crypto.randomUUID();
-    const row = await insertManualOrder(db, { symbol, side, quantity, clientOrderId, limitPrice });
+    let row: ManualOrder;
+    try {
+        row = await insertManualOrder(db, { symbol, side, quantity, clientOrderId, limitPrice });
+    } catch (err) {
+        // 던지지 않는다. 주문이 없는 502라야 예약 감시가 "나가지 않았다"로 알고 되돌린다 — 던지면 30일짜리 손절이 끝난다.
+        return json({ error: `주문을 기록하지 못해 내지 않았습니다: ${message(err)}` }, 502);
+    }
     let outcome;
     try {
         outcome = await (side === 'buy' ? executeBuyOrder : executeSellOrder)(
@@ -393,7 +422,8 @@ async function modifyPrice(
                     ? { status: 'pending', brokerOrderId: next.orderId }
                     : { status: 'error', rejectReason: 'no-order-id' },
             )) ?? row;
-        const latest = next.orderId
+        // 번호가 없으면 물을 수 없다: 못 받았거나, 그사이 원주문이 체결돼 이 행이 이미 닫혔다.
+        const latest = replacement.brokerOrderId
             ? await syncManualOrder(db, replacement).catch(() => replacement)
             : replacement;
         // 원주문의 마지막 체결 수량을 읽어 닫는다. 아직 정정 대기면 다음 조회가 닫는다.
@@ -485,24 +515,20 @@ async function replaceOrder(
 
 /** 목록을 주기 전에 브로커의 답을 기다려 주는 시간. */
 const REFRESH_WAIT_MS = 3000;
+/** 목록 조회 한 번이 한 계좌에 쓰는 시간과 건수. 넘으면 남은 것은 다음 조회가 묻는다. */
+const LIST_REFRESH = { budgetMs: 8000, max: 20 };
 let refreshing: Promise<unknown> | null = null;
 /**
  * 결말이 안 난 주문을 다시 묻되 오래 기다리지 않는다 — 한 증권사가 멈춰도 목록은 나가야 다른 계좌의 주문을 취소할 수
  * 있다. 다 못 물었으면 뒤에서 이어 가고, 화면의 다음 조회가 그 결과를 본다. 여러 탭이 물어도 한 번에 하나만 돈다.
  */
 function refreshSoon(db: Db): Promise<unknown> {
-    refreshing ??= refreshManualOrders(db, true)
+    refreshing ??= refreshManualOrders(db, LIST_REFRESH)
         .catch((err) => console.warn('[orders] refresh failed', err))
         .finally(() => {
             refreshing = null;
         });
-    let timer: ReturnType<typeof setTimeout>;
-    return Promise.race([
-        refreshing,
-        new Promise<void>((resolve) => {
-            timer = setTimeout(resolve, REFRESH_WAIT_MS);
-        }),
-    ]).finally(() => clearTimeout(timer));
+    return waitUpTo(refreshing, REFRESH_WAIT_MS);
 }
 
 async function handler(req: Request): Promise<Response> {

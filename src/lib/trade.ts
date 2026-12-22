@@ -101,6 +101,7 @@ const REASONS: Record<string, string> = {
     'no-order-id': '주문 번호를 받지 못했습니다. 증권사 앱에서 확인하세요',
     'replacement-unknown': '정정된 주문의 번호를 모릅니다. 증권사 앱에서 확인하세요',
     'amend-unknown': '정정됐는지 확인하지 못했습니다. 증권사 앱에서 확인하세요',
+    'not-amended': '기존 주문이 먼저 끝나 정정되지 않았습니다',
     'canceled-for-bot': '봇의 매도를 위해 취소했습니다',
     'lookup-failed': '결과를 조회하지 못했습니다. 증권사 앱에서 확인하세요',
     'insufficient-cash': '주문 가능 금액이 부족합니다',

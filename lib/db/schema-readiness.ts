@@ -65,7 +65,7 @@ function extractSqlState(err: unknown): string | undefined {
 }
 
 /**
- * Confirms `manual_orders.limit_price` (migration 0024) actually exists in the connected
+ * Confirms `manual_orders.fills` (migration 0025) actually exists in the connected
  * database before `/api/health?ready=true` reports healthy.
  *
  * **The probe always targets the most recently added table/column.** It used to read
@@ -93,7 +93,7 @@ export async function checkSchemaReadiness(
 ): Promise<SchemaReadinessResult> {
     try {
         await withTimeout(
-            db.select({ limitPrice: manualOrders.limitPrice }).from(manualOrders).limit(1),
+            db.select({ fills: manualOrders.fills }).from(manualOrders).limit(1),
             timeoutMs,
         );
         return { ready: true };

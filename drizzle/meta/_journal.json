@@ -173,8 +173,15 @@
     {
       "idx": 24,
       "version": "7",
-      "when": 1797960254728,
+      "when": 1797956353923,
       "tag": "0024_limit_orders_pct_triggers",
+      "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1797961595584,
+      "tag": "0025_manual_order_fills",
       "breakpoints": true
     }
   ]
