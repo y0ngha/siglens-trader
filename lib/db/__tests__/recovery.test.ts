@@ -181,7 +181,7 @@ describe('checkConsistency', () => {
         expect(matchSql).not.toContain('client_order_id');
     });
 
-    it('handles mixed results — some with trades, some without', async () => {
+    it('handles mixed results: some with trades, some without', async () => {
         const filledOrders = [
             {
                 id: 1,
@@ -272,7 +272,7 @@ describe('autoRecoverFilledOrders', () => {
         expect(mockDb.transaction).not.toHaveBeenCalled();
     });
 
-    it('recovers filled buy order without trade — creates trade + opens position', async () => {
+    it('recovers filled buy order without trade: creates trade + opens position', async () => {
         const mockDb = createChainableMockDb();
         const filledOrder = {
             id: 1,
@@ -334,7 +334,7 @@ describe('autoRecoverFilledOrders', () => {
         );
     });
 
-    it('recovers filled buy order — averages into existing position', async () => {
+    it('recovers filled buy order: averages into existing position', async () => {
         const mockDb = createChainableMockDb();
         const filledOrder = {
             id: 1,
@@ -370,7 +370,7 @@ describe('autoRecoverFilledOrders', () => {
         expect(mockOpenPosition).not.toHaveBeenCalled();
     });
 
-    it('recovers filled sell order — closes position when quantity matches', async () => {
+    it('recovers filled sell order: closes position when quantity matches', async () => {
         const mockDb = createChainableMockDb();
         const filledOrder = {
             id: 2,
@@ -405,7 +405,7 @@ describe('autoRecoverFilledOrders', () => {
         expect(mockReducePositionQuantity).not.toHaveBeenCalled();
     });
 
-    it('recovers filled sell order — reduces position when partial sell', async () => {
+    it('recovers filled sell order: reduces position when partial sell', async () => {
         const mockDb = createChainableMockDb();
         const filledOrder = {
             id: 2,
@@ -440,7 +440,7 @@ describe('autoRecoverFilledOrders', () => {
         expect(mockClosePosition).not.toHaveBeenCalled();
     });
 
-    it('주문 이후 새로 열린 포지션에는 매도 복구를 적용하지 않는다 — 재진입분을 닫아버린다', async () => {
+    it('주문 이후 새로 열린 포지션에는 매도 복구를 적용하지 않는다. 재진입분을 닫아버린다', async () => {
         const mockDb = createChainableMockDb();
         const filledOrder = {
             id: 2,
@@ -631,7 +631,7 @@ describe('autoRecoverFilledOrders', () => {
         expect(mockDb.transaction).not.toHaveBeenCalled();
     });
 
-    it('fails when filledPrice is non-numeric (NaN) — Number.isFinite guard', async () => {
+    it('fails when filledPrice is non-numeric (NaN): Number.isFinite guard', async () => {
         const mockDb = createChainableMockDb();
         const orderBadPrice = {
             id: 4,
@@ -657,7 +657,7 @@ describe('autoRecoverFilledOrders', () => {
         expect(mockDb.transaction).not.toHaveBeenCalled();
     });
 
-    it('sell with non-finite avgPrice — realizedPnl is undefined, still recovers trade', async () => {
+    it('sell with non-finite avgPrice: realizedPnl is undefined, still recovers trade', async () => {
         const mockDb = createChainableMockDb();
         const filledOrder = {
             id: 5,

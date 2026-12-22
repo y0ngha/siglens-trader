@@ -294,8 +294,8 @@ async function handler(req: Request): Promise<Response> {
                 tradingMode === 'auto'
                     ? '보유 포지션의 청산 신호는 계속 처리되어 전량 시장가로 청산됩니다 (킬 스위치를 켜면 청산도 즉시 중단됩니다).'
                     : tradingMode === 'semi_auto'
-                      ? '보유 포지션의 청산은 자동 실행되지 않고 승인 대기열에만 등록됩니다 — 대시보드에서 승인해야 체결됩니다.'
-                      : '※ dry_run 시뮬레이션 — 위 손익은 모의 포지션 기준이며, 청산도 시뮬레이션으로만 기록됩니다 (실제 주문 없음). 실계좌 사고가 아닙니다.';
+                      ? '보유 포지션의 청산은 자동 실행되지 않고 승인 대기열에만 등록됩니다. 대시보드에서 승인해야 체결됩니다.'
+                      : '※ dry_run 시뮬레이션: 위 손익은 모의 포지션 기준이며, 청산도 시뮬레이션으로만 기록됩니다 (실제 주문 없음). 실계좌 사고가 아닙니다.';
 
             const params = await readMrParams(db);
             const dryRunCostBps = await readDryRunCostBps(db);
@@ -459,7 +459,7 @@ async function handler(req: Request): Promise<Response> {
             // 기록을 이어 쓴다(§4) — 위험 틱은 감시 종목 시세를 받지 않는다. 총자산을 모르는 판단 틱도
             // 이어 쓴다: 0으로 계산하면 K=1이 나와 손실 한도가 8배 느슨해진다.
             const lastPriced = await getLatestSizing(db, { pricedOnly: true }).catch((err) => {
-                console.error('[execute] 지난 사이징 기록 조회 실패 — 칸 수 기본값', err);
+                console.error('[execute] 지난 사이징 기록 조회 실패: 칸 수 기본값', err);
                 return null;
             });
             const idxSlotShare = largestIndexSlotShare(allocation);
@@ -587,7 +587,7 @@ async function handler(req: Request): Promise<Response> {
             // 장부와 브로커가 어긋난 채 사람 손을 기다리는 심볼 — 신규 진입만 막는다. 조회 실패는 삼킨다.
             const needsReviewSymbols = new Set(
                 await getNeedsReviewSymbols(db, new Date(startedMs - 86_400_000)).catch((err) => {
-                    console.error('[execute] needs_review 조회 실패 — 진입 가드 미적용', err);
+                    console.error('[execute] needs_review 조회 실패: 진입 가드 미적용', err);
                     return [] as string[];
                 }),
             );
@@ -767,7 +767,7 @@ async function handler(req: Request): Promise<Response> {
                                       NO_PRICE_FORCED_EXIT_RUNS - 1,
                                   ).catch((err) => {
                                       console.error(
-                                          '[execute] 시세 공백 연속 조회 실패 — 강제 청산 보류',
+                                          '[execute] 시세 공백 연속 조회 실패: 강제 청산 보류',
                                           err,
                                       );
                                       return 0;
@@ -790,7 +790,7 @@ async function handler(req: Request): Promise<Response> {
                             await exitPosition(
                                 position,
                                 'mr_forced_exit',
-                                `일일 손실 한도 초과 — 가격 없이 시장가 전량 청산 (시세 공백 ${NO_PRICE_FORCED_EXIT_RUNS}틱 연속)`,
+                                `일일 손실 한도 초과: 가격 없이 시장가 전량 청산 (시세 공백 ${NO_PRICE_FORCED_EXIT_RUNS}틱 연속)`,
                                 true,
                                 {},
                             );
@@ -882,7 +882,7 @@ async function handler(req: Request): Promise<Response> {
                     soldTodaySymbols = await getSymbolsSoldSince(db, etDayStart(startedAt));
                 } catch (err) {
                     console.error(
-                        '[execute] getSymbolsSoldSince 조회 실패 — 오늘 진입 전체 차단',
+                        '[execute] getSymbolsSoldSince 조회 실패: 오늘 진입 전체 차단',
                         err,
                     );
                     soldTodaySymbols = new Set();
@@ -1000,7 +1000,7 @@ async function handler(req: Request): Promise<Response> {
                             await exitPosition(
                                 position,
                                 'idx_exit',
-                                `지수 저가 마감 — 보유 ${idxHeld}거래일 도달 (한도 ${INDEX_DIP_HOLD_DAYS})`,
+                                `지수 저가 마감: 보유 ${idxHeld}거래일 도달 (한도 ${INDEX_DIP_HOLD_DAYS})`,
                                 false,
                                 idxDetail,
                             );
@@ -1095,7 +1095,7 @@ async function handler(req: Request): Promise<Response> {
                     ? await getFirstSoftRegimeActiveSince(db, etDayStart(startedAt)).catch(
                           (err) => {
                               console.error(
-                                  '[execute] 소프트 캡 첫 판독 조회 실패 — 재사용 없음',
+                                  '[execute] 소프트 캡 첫 판독 조회 실패: 재사용 없음',
                                   err,
                               );
                               return null;
@@ -1296,7 +1296,7 @@ async function handler(req: Request): Promise<Response> {
                                 });
                                 continue;
                             }
-                            const reason = `지수 저가 마감 — 200일선 위 · 당일 위치 ${(reading.ibs * 100).toFixed(0)}% · RSI(2) ${reading.rsi2.toFixed(1)} (현재 $${reading.price.toFixed(2)})`;
+                            const reason = `지수 저가 마감: 200일선 위, 당일 위치 ${(reading.ibs * 100).toFixed(0)}%, RSI(2) ${reading.rsi2.toFixed(1)} (현재 $${reading.price.toFixed(2)})`;
                             const outcome = await executeEntry(orderCtx, {
                                 symbol,
                                 quantity: plan.quantity,
@@ -1629,7 +1629,7 @@ async function handler(req: Request): Promise<Response> {
                                 });
                                 continue;
                             }
-                            const reason = `RSI(2) ${reading.rsi2.toFixed(1)} < ${params.rsiEntry} · 200일선 위 눌림 (현재 $${reading.price.toFixed(2)}, SMA200 $${reading.sma200.toFixed(2)})`;
+                            const reason = `RSI(2) ${reading.rsi2.toFixed(1)} < ${params.rsiEntry}, 200일선 위 눌림 (현재 $${reading.price.toFixed(2)}, SMA200 $${reading.sma200.toFixed(2)})`;
                             entryCallStarted = true;
                             const outcome = await executeEntry(orderCtx, {
                                 symbol,
@@ -1727,7 +1727,7 @@ async function handler(req: Request): Promise<Response> {
 
             if (deadlineHit) {
                 await notifyError(
-                    '실행 시간 초과 — 일부 종목 미처리',
+                    '실행 시간 초과: 일부 종목 미처리',
                     `실행이 ${Math.round(RUN_DEADLINE_MS / 60_000)}분을 넘겨 남은 종목을 처리하지 않고 종료했습니다.\n` +
                         `다음 틱과 동시 실행되는 것을 막기 위한 정상 동작이지만, 반복되면 원인(대개 FMP 지연) 확인이 필요합니다.`,
                 );

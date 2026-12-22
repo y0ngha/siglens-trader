@@ -80,7 +80,7 @@ describe('HoldingsSync', () => {
         expect(screen.queryByText('AAPL')).toBeNull();
     });
 
-    it('broker를 주면 그 계좌 이름으로 그리고 그 계좌를 대조·적용한다', async () => {
+    it('broker를 주면 그 계좌 이름으로 그리고 그 계좌를 대조, 적용한다', async () => {
         mockedApi.previewHoldingsSync.mockResolvedValue(preview);
         mockedApi.applyHoldingsSync.mockResolvedValue({ applied: 3, items: [] });
         render(

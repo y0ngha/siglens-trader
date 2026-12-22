@@ -39,7 +39,7 @@ describe('VersionBadge', () => {
         await waitFor(() => expect(screen.getByText(/서버 1\.2\.3/)).toBeInTheDocument());
     });
 
-    it('두 버전이 다르면 새로고침 안내를 띄운다 — 이 컴포넌트의 존재 이유', async () => {
+    it('두 버전이 다르면 새로고침 안내를 띄운다. 이 컴포넌트의 존재 이유', async () => {
         // 새 서버에 옛 번들이 캐시로 붙어 있는 상태. 서버 버전만 봤다면 배포가
         // 반영됐다고 오인한다.
         mockHealth('1.3.0');
@@ -54,7 +54,7 @@ describe('VersionBadge', () => {
         expect(screen.queryByRole('status')).not.toBeInTheDocument();
     });
 
-    it("서버가 'unknown'이면 불일치로 보지 않는다 — 모른다와 다르다는 다르다", async () => {
+    it("서버가 'unknown'이면 불일치로 보지 않는다. 모른다와 다르다는 다르다", async () => {
         mockHealth('unknown');
         renderBadge();
         await waitFor(() => expect(screen.getByText(/서버 unknown/)).toBeInTheDocument());

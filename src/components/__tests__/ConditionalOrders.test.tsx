@@ -47,7 +47,7 @@ describe('describeCondition', () => {
     it('조건을 한 문장으로', () => {
         expect(describeCondition('price_gte', 200)).toBe('가격이 $200.00 이상이 되면');
         expect(describeCondition('price_lte', 150.5)).toBe('가격이 $150.50 이하가 되면');
-        expect(describeCondition('price_lte', null)).toBe('가격이 — 이하가 되면');
+        expect(describeCondition('price_lte', null)).toBe('가격이 - 이하가 되면');
         expect(describeCondition('at_close', null)).toBe('장 마감 직전에');
     });
 });
@@ -60,7 +60,7 @@ describe('ConditionalOrders', () => {
         expect(container).toBeEmptyDOMElement();
     });
 
-    it('걸린 조건은 조건·계좌·기한과 취소 버튼을, 끝난 조건은 결과를 보여준다', async () => {
+    it('걸린 조건은 조건, 계좌, 기한과 취소 버튼을, 끝난 조건은 결과를 보여준다', async () => {
         mockedApi.getConditions.mockResolvedValue([
             order(),
             order({ id: 2, side: 'buy', condition: 'at_close', triggerPrice: null }),
@@ -73,7 +73,7 @@ describe('ConditionalOrders', () => {
         renderList();
         const rows = await screen.findAllByRole('listitem');
         expect(rows).toHaveLength(7);
-        expect(rows[6]).toHaveTextContent('발동 — 주문 확인 필요');
+        expect(rows[6]).toHaveTextContent('발동: 주문 확인 필요');
         expect(rows[0]).toHaveTextContent('매도 AAPL 2주');
         expect(rows[0]).toHaveTextContent('가격이 $150.00 이하가 되면');
         expect(rows[0]).toHaveTextContent('까지');

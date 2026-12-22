@@ -65,7 +65,7 @@ const mockTrades = [
         quantity: 0,
         price: '520.00',
         executedAt: '2026-05-24T12:00:00Z',
-        reason: '잔고 부족 — 신호 75/100 매수 신호 발생했으나 최대 노출 한도 초과로 미실행',
+        reason: '잔고 부족: 신호 75/100 매수 신호 발생했으나 최대 노출 한도 초과로 미실행',
         mode: 'skipped',
         dismissedAt: null,
     },

@@ -84,7 +84,7 @@ describe('broker dispatch', () => {
         expect(toss.executeSellOrder).not.toHaveBeenCalled();
     });
 
-    it('worst: 모르는 BROKER는 throw — 오타가 조용히 토스 실주문으로 떨어지지 않는다', () => {
+    it('worst: 모르는 BROKER는 throw: 오타가 조용히 토스 실주문으로 떨어지지 않는다', () => {
         process.env.BROKER = 'meritzz';
         expect(() => getBroker()).toThrow(
             'Unknown BROKER "meritzz" (expected: toss | meritz | paper)',

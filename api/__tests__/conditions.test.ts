@@ -129,7 +129,7 @@ describe('/api/conditions', () => {
         expect(m.insert).not.toHaveBeenCalled();
     });
 
-    it('가격 조건을 고른 계좌로 건다 — 종목은 대문자로, 오늘만이면 오늘(ET) 자정까지', async () => {
+    it('가격 조건을 고른 계좌로 건다. 종목은 대문자로, 오늘만이면 오늘(ET) 자정까지', async () => {
         let broker: string | undefined;
         m.insert.mockImplementation(async (_db, p) => {
             broker = currentBroker();
@@ -159,7 +159,7 @@ describe('/api/conditions', () => {
         expect(ms).toBeGreaterThan(29 * 86_400_000);
     });
 
-    it('오늘만 유효한 조건과 장마감 주문은 장이 닫혀 있으면 409 — 한 번도 보지 못하고 만료된다', async () => {
+    it('오늘만 유효한 조건과 장마감 주문은 장이 닫혀 있으면 409: 한 번도 보지 못하고 만료된다', async () => {
         m.sessionOpen.mockReturnValue(false);
         expect((await post(valid)).status).toBe(409);
         const res = await post({ ...valid, condition: 'at_close' });
@@ -215,7 +215,7 @@ describe('조건 주문 감시 크론', () => {
         expect(m.quote).not.toHaveBeenCalled();
     });
 
-    it('두 번 읽어 둘 다 맞아야 낸다 — 한 번 튄 시세로는 나가지 않는다', async () => {
+    it('두 번 읽어 둘 다 맞아야 낸다. 한 번 튄 시세로는 나가지 않는다', async () => {
         m.active.mockResolvedValue([row()]);
         m.quote.mockResolvedValueOnce({ price: 149 }).mockResolvedValueOnce({ price: 151 });
         expect(await (await tick()).json()).toMatchObject({ fired: 0 });
@@ -223,7 +223,7 @@ describe('조건 주문 감시 크론', () => {
         expect(m.submit).not.toHaveBeenCalled();
     });
 
-    it('맞으면 발동을 먼저 잡고 그 계좌로 주문을 낸다 — 결과에 주문 번호를 남긴다', async () => {
+    it('맞으면 발동을 먼저 잡고 그 계좌로 주문을 낸다. 결과에 주문 번호를 남긴다', async () => {
         m.active.mockResolvedValue([row({ broker: 'meritz' })]);
         m.quote.mockResolvedValue({ price: 149.5 });
         expect(await (await tick()).json()).toEqual({ active: 1, expired: 0, fired: 1 });
@@ -250,7 +250,7 @@ describe('조건 주문 감시 크론', () => {
         expect(await (await tick()).json()).toMatchObject({ fired: 1 });
     });
 
-    it('시세를 못 읽으면(null·예외) 판단하지 않는다 — 0으로 보고 "이하" 조건을 내지 않는다', async () => {
+    it('시세를 못 읽으면(null, 예외) 판단하지 않는다. 0으로 보고 "이하" 조건을 내지 않는다', async () => {
         m.active.mockResolvedValue([row(), row({ id: 2, symbol: 'MSFT' })]);
         m.quote.mockImplementation(async (symbol: string) => {
             if (symbol === 'AAPL') return { price: null };
@@ -273,7 +273,7 @@ describe('조건 주문 감시 크론', () => {
         expect(m.quote).toHaveBeenCalledTimes(1);
     });
 
-    it('발동을 못 잡았으면(취소·다른 틱이 이겼다) 주문을 내지 않는다', async () => {
+    it('발동을 못 잡았으면(취소, 다른 틱이 이겼다) 주문을 내지 않는다', async () => {
         m.active.mockResolvedValue([row()]);
         m.quote.mockResolvedValue({ price: 100 });
         m.resolve.mockResolvedValue(undefined);
@@ -281,7 +281,7 @@ describe('조건 주문 감시 크론', () => {
         expect(m.submit).not.toHaveBeenCalled();
     });
 
-    it('장마감 주문은 마감 5분 전 창에서만 — 시세를 읽지 않고 낸다', async () => {
+    it('장마감 주문은 마감 5분 전 창에서만: 시세를 읽지 않고 낸다', async () => {
         m.active.mockResolvedValue([row({ condition: 'at_close', triggerPrice: null })]);
         m.minutesLeft.mockReturnValue(6);
         expect(await (await tick()).json()).toMatchObject({ fired: 0 });
@@ -305,7 +305,7 @@ describe('조건 주문 감시 크론', () => {
         });
     });
 
-    it('주문을 내기 전의 일시 장애(5xx, 주문 없음)는 조건을 되돌린다 — 다음 틱이 다시 본다', async () => {
+    it('주문을 내기 전의 일시 장애(5xx, 주문 없음)는 조건을 되돌린다. 다음 틱이 다시 본다', async () => {
         m.active.mockResolvedValue([row()]);
         m.quote.mockResolvedValue({ price: 100 });
         m.submit
@@ -324,7 +324,7 @@ describe('조건 주문 감시 크론', () => {
         expect(m.reactivate.mock.calls[1][2]).toBe('다시 시도합니다: HTTP 500');
     });
 
-    it('주문이 나갔을 수 있는 오류(주문이 실린 502)는 실패로 적지 않는다 — 다시 걸면 두 번째 주문이 된다', async () => {
+    it('주문이 나갔을 수 있는 오류(주문이 실린 502)는 실패로 적지 않는다. 다시 걸면 두 번째 주문이 된다', async () => {
         m.active.mockResolvedValue([row()]);
         m.quote.mockResolvedValue({ price: 100 });
         m.submit.mockResolvedValue(
@@ -359,7 +359,7 @@ describe('조건 주문 감시 크론', () => {
         expect(m.outcome.mock.calls[1][2].note).toBe('주문 거절: 사유 없음');
     });
 
-    it('한 조건의 예외가 다음 조건을 막지 않는다 — 발동 뒤의 예외는 failed로 남긴다', async () => {
+    it('한 조건의 예외가 다음 조건을 막지 않는다. 발동 뒤의 예외는 failed로 남긴다', async () => {
         m.active.mockResolvedValue([row(), row({ id: 2, symbol: 'MSFT' })]);
         m.quote.mockResolvedValue({ price: 100 });
         m.submit.mockRejectedValueOnce(new Error('socket hang up')).mockRejectedValueOnce('x');
@@ -371,7 +371,7 @@ describe('조건 주문 감시 크론', () => {
         expect(m.outcome).toHaveBeenCalledWith({ fake: 'db' }, 2, { failed: true, note: 'x' });
     });
 
-    it('발동을 잡기 전의 예외는 조건을 active로 둔다 — 다음 틱이 다시 본다', async () => {
+    it('발동을 잡기 전의 예외는 조건을 active로 둔다. 다음 틱이 다시 본다', async () => {
         m.active.mockResolvedValue([row(), row({ id: 2 })]);
         m.quote.mockResolvedValue({ price: 100 });
         m.resolve.mockRejectedValueOnce(new Error('db down'));
@@ -380,7 +380,7 @@ describe('조건 주문 감시 크론', () => {
         expect(m.outcome.mock.calls[0][1]).toBe(2);
     });
 
-    it('결과 기록이 실패해도 주문 실패로 적지 않고 틱은 끝난다 — 주문은 이미 나갔다', async () => {
+    it('결과 기록이 실패해도 주문 실패로 적지 않고 틱은 끝난다. 주문은 이미 나갔다', async () => {
         m.active.mockResolvedValue([row()]);
         m.quote.mockResolvedValue({ price: 100 });
         m.outcome.mockRejectedValue(new Error('db down'));

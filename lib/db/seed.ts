@@ -142,7 +142,7 @@ async function seedInto(db: NodePgDatabase) {
             quantity: 5,
             price: '189.50',
             executedAt: daysAgo(3),
-            reason: 'Score 78/100 — BUY (tech:85, news:70, opt:75, fund:65)',
+            reason: 'Score 78/100: BUY (tech:85, news:70, opt:75, fund:65)',
             mode: 'dry_run',
         },
         {
@@ -152,7 +152,7 @@ async function seedInto(db: NodePgDatabase) {
             quantity: 3,
             price: '875.20',
             executedAt: daysAgo(5),
-            reason: 'Score 82/100 — BUY (tech:90, news:80, opt:70, fund:75)',
+            reason: 'Score 82/100: BUY (tech:90, news:80, opt:70, fund:75)',
             mode: 'dry_run',
         },
         {
@@ -162,7 +162,7 @@ async function seedInto(db: NodePgDatabase) {
             quantity: 8,
             price: '248.60',
             executedAt: daysAgo(1),
-            reason: 'Score 71/100 — BUY (tech:75, news:65, opt:72, fund:60)',
+            reason: 'Score 71/100: BUY (tech:75, news:65, opt:72, fund:60)',
             mode: 'dry_run',
         },
         {
@@ -172,7 +172,7 @@ async function seedInto(db: NodePgDatabase) {
             quantity: 4,
             price: '176.30',
             executedAt: daysAgo(7),
-            reason: 'Score 73/100 — BUY (tech:80, news:68, opt:65, fund:70)',
+            reason: 'Score 73/100: BUY (tech:80, news:68, opt:65, fund:70)',
             mode: 'dry_run',
         },
         {
@@ -182,7 +182,7 @@ async function seedInto(db: NodePgDatabase) {
             quantity: 4,
             price: '181.90',
             executedAt: daysAgo(4),
-            reason: 'Score 28/100 — SELL (tech:20, news:35, opt:30, fund:40)',
+            reason: 'Score 28/100: SELL (tech:20, news:35, opt:30, fund:40)',
             mode: 'dry_run',
         },
         {
@@ -192,7 +192,7 @@ async function seedInto(db: NodePgDatabase) {
             quantity: 3,
             price: '428.50',
             executedAt: daysAgo(6),
-            reason: 'Score 76/100 — BUY (tech:82, news:72, opt:68, fund:78)',
+            reason: 'Score 76/100: BUY (tech:82, news:72, opt:68, fund:78)',
             mode: 'dry_run',
         },
         {
@@ -202,7 +202,7 @@ async function seedInto(db: NodePgDatabase) {
             quantity: 3,
             price: '435.20',
             executedAt: daysAgo(2),
-            reason: 'Score 25/100 — SELL (tech:18, news:30, opt:25, fund:35)',
+            reason: 'Score 25/100: SELL (tech:18, news:30, opt:25, fund:35)',
             mode: 'dry_run',
         },
         {
@@ -212,7 +212,7 @@ async function seedInto(db: NodePgDatabase) {
             quantity: 3,
             price: '192.80',
             executedAt: daysAgo(6),
-            reason: 'Score 29/100 — SELL (이전 포지션 정리)',
+            reason: 'Score 29/100: SELL (이전 포지션 정리)',
             mode: 'dry_run',
         },
         {
@@ -222,7 +222,7 @@ async function seedInto(db: NodePgDatabase) {
             quantity: 2,
             price: '890.40',
             executedAt: daysAgo(4),
-            reason: 'Score 26/100 — SELL (부분 익절)',
+            reason: 'Score 26/100: SELL (부분 익절)',
             mode: 'dry_run',
         },
         {
@@ -232,7 +232,7 @@ async function seedInto(db: NodePgDatabase) {
             quantity: 5,
             price: '255.30',
             executedAt: hoursAgo(6),
-            reason: 'Score 22/100 — SELL (tech:15, news:28, opt:20, fund:30)',
+            reason: 'Score 22/100: SELL (tech:15, news:28, opt:20, fund:30)',
             mode: 'dry_run',
         },
     ];
@@ -262,7 +262,7 @@ async function seedInto(db: NodePgDatabase) {
             side: 'buy',
             quantity: 3,
             priceLimit: '195.00',
-            analysisSummary: 'Score 74/100 — BUY (tech:82, news:70, opt:68, fund:72)',
+            analysisSummary: 'Score 74/100: BUY (tech:82, news:70, opt:68, fund:72)',
             signalScore: '74',
             expiresAt: new Date(Date.now() + 10 * 60 * 1000),
             status: 'pending',
@@ -272,7 +272,7 @@ async function seedInto(db: NodePgDatabase) {
             side: 'buy',
             quantity: 5,
             priceLimit: '178.50',
-            analysisSummary: 'Score 72/100 — BUY (tech:78, news:65, opt:70, fund:68)',
+            analysisSummary: 'Score 72/100: BUY (tech:78, news:65, opt:70, fund:68)',
             signalScore: '72',
             expiresAt: new Date(Date.now() + 12 * 60 * 1000),
             status: 'pending',

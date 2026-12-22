@@ -260,12 +260,12 @@ export function SettingsPage() {
         {
             key: 'mr_enabled',
             label: 'RSI(2) 눌림매수',
-            helper: '감시 종목을 실제로 매매합니다. OFF면 신규 매수만 멈추고 보유 종목의 손절·청산은 계속합니다',
+            helper: '감시 종목을 실제로 매매합니다. OFF면 신규 매수만 멈추고 보유 종목의 손절, 청산은 계속합니다',
         },
         {
             key: 'mr_weekend_entry_block',
             label: '휴장 전날 신규 매수 금지',
-            helper: '다음 날이 주말·공휴일이면 RSI(2) 신규 매수를 내지 않습니다. 청산은 그대로 합니다',
+            helper: '다음 날이 주말, 공휴일이면 RSI(2) 신규 매수를 내지 않습니다. 청산은 그대로 합니다',
         },
         {
             key: 'idx_track_enabled',
@@ -274,13 +274,13 @@ export function SettingsPage() {
         },
         {
             key: 'idx_orders_1x',
-            label: '지수 주문 — 1배 ETF',
-            helper: 'SPY·QQQ·IWM·SMH를 실제로 매매합니다. 200일선 위 저가 마감에 사서 5거래일째에 팝니다',
+            label: '지수 주문: 1배 ETF',
+            helper: 'SPY, QQQ, IWM, SMH를 실제로 매매합니다. 200일선 위 저가 마감에 사서 5거래일째에 팝니다',
         },
         {
             key: 'idx_orders_3x',
-            label: '지수 주문 — 3배 ETF',
-            helper: 'UPRO·TQQQ·TNA·SOXL을 실제로 매매합니다. 손절이 없어 낙폭이 큽니다',
+            label: '지수 주문: 3배 ETF',
+            helper: 'UPRO, TQQQ, TNA, SOXL을 실제로 매매합니다. 손절이 없어 낙폭이 큽니다',
         },
         {
             key: 'alloc_cash_bracket',
@@ -611,8 +611,8 @@ export function SettingsPage() {
             <section className="rounded-lg border border-[#262626] bg-[#141414] p-4">
                 <h2 className="text-sm font-semibold">전략 설정</h2>
                 <p className="mt-0.5 text-[10px] text-neutral-600">
-                    일봉 RSI(2) 눌림매수 — 200일선 위에서 단기 과매도를 사고, 5일선 회복·보유
-                    기간·재난 손절로 판다
+                    일봉 RSI(2) 눌림매수: 200일선 위에서 단기 과매도를 사고, 5일선 회복, 보유 기간,
+                    재난 손절로 판다
                 </p>
                 <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
                     {(
@@ -810,7 +810,7 @@ export function SettingsPage() {
             <section className="rounded-lg border border-[#262626] bg-[#141414] p-4">
                 <h2 className="text-sm font-semibold">매매 실행 주기</h2>
                 <p className="mt-0.5 text-[10px] text-neutral-600">
-                    가격 조건을 다시 판정하는 간격 — 손절 반응 지연의 상한
+                    가격 조건을 다시 판정하는 간격: 손절 반응 지연의 상한
                 </p>
                 <select
                     aria-label="매매 실행 주기"
@@ -831,7 +831,7 @@ export function SettingsPage() {
                     ))}
                 </select>
                 <p className="mt-2 text-[11px] leading-relaxed text-neutral-500">
-                    손절가 도달을 확인하는 간격입니다. 매수·청산 판단은 장 마감 20분 전에 하루 한
+                    손절가 도달을 확인하는 간격입니다. 매수, 청산 판단은 장 마감 20분 전에 하루 한
                     번만 합니다.
                 </p>
             </section>
@@ -940,7 +940,7 @@ export function SettingsPage() {
                             </div>
                             {ac.analysisType === 'entry_review' && (
                                 <p className="mt-0.5 text-[10px] text-neutral-600">
-                                    신호가 난 종목의 하락 원인을 판단해 기록만 합니다 — 주문에는
+                                    신호가 난 종목의 하락 원인을 판단해 기록만 합니다. 주문에는
                                     영향을 주지 않습니다
                                 </p>
                             )}
@@ -985,9 +985,9 @@ export function SettingsPage() {
             <section className="rounded-lg border border-[#262626] bg-[#141414] p-4">
                 <h2 className="text-sm font-semibold">투자 관리</h2>
                 <p className="mt-1 text-[11px] text-neutral-500" data-testid="auto-sizing-note">
-                    칸 수·종목당 금액·전체 투자 한도·일일 손실 한도는 설정하지 않습니다. 매 실행마다
-                    계좌 총자산(현금 + 보유 평가액)에서 자동 계산되고, 현재 값은 상태 화면의
-                    &lsquo;자동 사이징&rsquo;에 표시됩니다.
+                    칸 수, 종목당 금액, 전체 투자 한도, 일일 손실 한도는 설정하지 않습니다. 매
+                    실행마다 계좌 총자산(현금 + 보유 평가액)에서 자동 계산되고, 현재 값은 상태
+                    화면의 &lsquo;자동 사이징&rsquo;에 표시됩니다.
                 </p>
                 <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
                     {(
@@ -1005,7 +1005,7 @@ export function SettingsPage() {
                             [
                                 'dry_run_cost_bps',
                                 '모의 체결 비용 (bp, 편도)',
-                                'dry_run 체결가에 붙이는 수수료·슬리피지. 10bp = 0.1%',
+                                'dry_run 체결가에 붙이는 수수료, 슬리피지. 10bp = 0.1%',
                             ],
                         ] as const
                     ).map(([key, label, helper]) => {

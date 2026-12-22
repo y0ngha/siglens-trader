@@ -66,7 +66,7 @@ describe('POST /api/auth/logout', () => {
         expect(setCookieOf(res)).toContain('Max-Age=0');
     });
 
-    it('clears the cookie even if the delete fails — never strand a logged-in browser', async () => {
+    it('clears the cookie even if the delete fails: never strand a logged-in browser', async () => {
         const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
         mockDestroySession.mockRejectedValue(new Error('connection refused'));
 

@@ -39,7 +39,17 @@ export interface AnalysisDrawings {
     markers: ChartMarker[];
     lines: ChartLine[];
     levels: ChartLevel[];
+    /** 차트에 그려진 작도의 이름(헤드앤숄더, 엘리어트 파동, 피보나치 등). 선만 보고는 무슨 패턴인지 알 수 없다. */
+    patterns: string[];
 }
+
+/** 패턴이 아닌 작도의 이름. 패턴은 AI가 낸 이름(`patternSummaries`)을 쓴다. */
+const OVERLAY_NAMES: Record<string, string> = {
+    fibonacci: '피보나치',
+    elliott: '엘리어트 파동',
+    divergence: '다이버전스',
+    trendline: '추세선',
+};
 
 export interface ChartDrawings extends AnalysisDrawings {
     /** 선·가격선의 출처인 AI 기술적 분석의 시각. 저장된 분석이 없으면 null(캔들 패턴만 있다). */
@@ -99,7 +109,13 @@ export function analysisDrawings(
         }
     }
     const root = record(parsed);
-    const out: AnalysisDrawings = { markers: [], lines: [], levels: [] };
+    const out: AnalysisDrawings = { markers: [], lines: [], levels: [], patterns: [] };
+    const patternNames = new Map(
+        list(root.patternSummaries).map((p) => [
+            text(record(p).candidateId),
+            text(record(p).patternName),
+        ]),
+    );
     const patternLevels: ChartLevel[] = [];
     const point = (v: unknown) => {
         const p = record(v);
@@ -110,6 +126,7 @@ export function analysisDrawings(
 
     list(root.chartOverlays).forEach((overlay, group) => {
         const o = record(overlay);
+        const drawnBefore = out.lines.length + out.markers.length + patternLevels.length;
         for (const segment of list(o.segments)) {
             const s = record(segment);
             const from = point(s.from);
@@ -136,8 +153,13 @@ export function analysisDrawings(
                 });
             }
         }
+        if (out.lines.length + out.markers.length + patternLevels.length > drawnBefore) {
+            const name = patternNames.get(text(o.id)) || OVERLAY_NAMES[text(o.kind)];
+            if (name) out.patterns.push(name);
+        }
     });
 
+    out.patterns = [...new Set(out.patterns)];
     const distance = (l: ChartLevel) => (lastPrice ? Math.abs(l.price - lastPrice) : 0);
     out.levels.push(
         ...patternLevels.sort((a, b) => distance(a) - distance(b)).slice(0, MAX_PATTERN_LEVELS),

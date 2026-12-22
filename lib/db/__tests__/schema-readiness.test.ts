@@ -69,7 +69,7 @@ describe('checkSchemaReadiness', () => {
         expect(result.error).toContain(code);
     });
 
-    it('cause 체인 안쪽에만 있는 SQLSTATE도 찾아낸다 — 바깥 에러엔 code가 없다', async () => {
+    it('cause 체인 안쪽에만 있는 SQLSTATE도 찾아낸다. 바깥 에러엔 code가 없다', async () => {
         // 위 두 테스트는 "정상 DB를 unhealthy로 오판하지 않는다"는 안전한
         // 방향만 지킨다 — 탐색 로직을 통째로 비워도 통과한다. 이 테스트는
         // 반대로 **탐색이 실제로 cause를 파고드는지**를 고정한다.
@@ -83,7 +83,7 @@ describe('checkSchemaReadiness', () => {
         expect(result.error).toContain('42703');
     });
 
-    it('does NOT report not-ready on an unrelated SQLSTATE — narrow allow-list only', async () => {
+    it('does NOT report not-ready on an unrelated SQLSTATE: narrow allow-list only', async () => {
         // 57P03 = cannot_connect_now (DB restart / failover blip)
         const err = drizzleWrapped('the database system is starting up', '57P03');
         const db = createMockDb(vi.fn().mockRejectedValue(err));
@@ -101,7 +101,7 @@ describe('checkSchemaReadiness', () => {
         expect(result).toEqual({ ready: true });
     });
 
-    it('bounds a hung query — reports ready rather than blocking the health endpoint', async () => {
+    it('bounds a hung query: reports ready rather than blocking the health endpoint', async () => {
         // Never resolves/rejects: simulates a wedged connection. A short timeoutMs
         // must still make the probe return promptly instead of hanging the caller.
         const db = createMockDb(vi.fn().mockReturnValue(new Promise(() => {})));

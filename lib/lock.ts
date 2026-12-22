@@ -54,11 +54,11 @@ export async function acquireLockDetailed(
             process.env.VERCEL_ENV === 'production' || process.env.NODE_ENV === 'production';
         if (isProd) {
             console.error(
-                '[lock] Redis not configured in production — failing CLOSED (refusing lock) to prevent unlocked concurrent execution',
+                '[lock] Redis not configured in production: failing CLOSED (refusing lock) to prevent unlocked concurrent execution',
             );
             return { token: null, reason: 'unavailable' };
         }
-        console.warn('[lock] Redis not configured — lock disabled (dev mode)');
+        console.warn('[lock] Redis not configured: lock disabled (dev mode)');
         // In dev mode return a synthetic token so callers can proceed without Redis.
         return { token: `dev-${crypto.randomUUID()}` };
     }
@@ -110,7 +110,7 @@ export async function claimOnce(key: string, ttlSeconds: number): Promise<boolea
     try {
         return (await r.set(key, '1', { nx: true, ex: ttlSeconds })) === 'OK';
     } catch (err) {
-        console.error('[lock] claimOnce failed — not suppressing', key, err);
+        console.error('[lock] claimOnce failed: not suppressing', key, err);
         return true;
     }
 }

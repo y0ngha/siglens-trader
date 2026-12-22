@@ -43,7 +43,7 @@ function recoverIfChunkError(message: unknown): boolean {
     } catch {
         return false;
     }
-    console.warn('[chunk] 배포로 청크가 교체된 것으로 보입니다 — 새 문서를 받습니다.');
+    console.warn('[chunk] 배포로 청크가 교체된 것으로 보입니다. 새 문서를 받습니다.');
     window.location.reload();
     return true;
 }

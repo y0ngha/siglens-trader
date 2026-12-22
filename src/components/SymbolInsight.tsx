@@ -6,7 +6,7 @@ import { AVG_PRICE_COLOR, LEVEL_LEGEND, MA_LEGEND, PriceChart } from '@/componen
 import { signalLabel, signalVariant, typeLabel } from '@/lib/analysis-labels';
 
 const CHART_REFRESH_MS = 60_000;
-const num = (n: number | null) => (n == null ? '—' : n.toFixed(2));
+const num = (n: number | null) => (n == null ? '-' : n.toFixed(2));
 
 /** 일봉 차트(이동평균선·작도·내 평단 포함). 마지막 봉은 실시간 가격을 따라 움직인다. */
 export function SymbolChart({
@@ -81,9 +81,11 @@ export function SymbolChart({
             {showDrawings && hasDrawings && (
                 <p className="text-[10px] text-neutral-500">
                     {drawings.analyzedAt
-                        ? `선·가격선은 ${new Date(drawings.analyzedAt).toLocaleDateString('ko-KR')} AI 분석의 것입니다. `
+                        ? `선, 가격선은 ${new Date(drawings.analyzedAt).toLocaleDateString('ko-KR')} AI 분석의 것입니다. `
                         : ''}
                     ▲▼●는 최근 캔들 패턴입니다.
+                    {drawings.patterns.length > 0 &&
+                        ` 그려진 작도: ${drawings.patterns.join(', ')}.`}
                 </p>
             )}
         </div>
@@ -115,7 +117,7 @@ export function SymbolAnalysis({ symbol }: { symbol: string }) {
             </div>
             {analysis.length === 0 ? (
                 <p className="mt-1 text-xs text-neutral-500">
-                    저장된 AI 분석이 없습니다 — 받으면 차트에 패턴·지지·저항·진입·손절·목표가
+                    저장된 AI 분석이 없습니다. 받으면 차트에 패턴, 지지, 저항, 진입, 손절, 목표가
                     그려집니다.
                 </p>
             ) : (
@@ -253,8 +255,8 @@ function RuleReading({ rule }: { rule: ChartData['rule'] }) {
             </li>
             <li className={rule.entrySignal ? 'text-green-400' : 'text-neutral-400'}>
                 {rule.entrySignal
-                    ? '종목 조건 충족 — 눌림매수 신호 구간입니다.'
-                    : '종목 조건 미충족 — 봇은 지금 이 종목을 사지 않습니다.'}
+                    ? '종목 조건 충족: 눌림매수 신호 구간입니다.'
+                    : '종목 조건 미충족: 봇은 지금 이 종목을 사지 않습니다.'}
                 <span className="text-neutral-500"> 청산 기준 5일선 {num(rule.sma5)}</span>
             </li>
         </ul>

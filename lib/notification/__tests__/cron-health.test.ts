@@ -86,7 +86,7 @@ describe('assessCronHealth', () => {
         expect(issues.map((i) => i.kind).sort()).toEqual(['errors', 'silence']);
     });
 
-    it('counts an errored run as having run — a failure is not silence', () => {
+    it('counts an errored run as having run: a failure is not silence', () => {
         const issues = assessCronHealth([run({ status: 'error', startedAt: ago(HOUR) })], NOW);
         expect(issues.map((i) => i.kind)).toEqual(['errors']);
     });
@@ -133,7 +133,7 @@ describe('decision-phase check', () => {
         expect(assessCronHealth(healthy, now)).toEqual([]);
     });
 
-    it('does not raise no_decision while the kill switch is off (A11) — execute exits before the decision phase on purpose', () => {
+    it('does not raise no_decision while the kill switch is off (A11): execute exits before the decision phase on purpose', () => {
         expect(assessCronHealth(healthy, now, false, false)).toEqual([]);
         // omitting the arg defaults to enabled, preserving old callers' behavior
         expect(assessCronHealth(healthy, now, false)).toEqual([{ kind: 'no_decision' }]);

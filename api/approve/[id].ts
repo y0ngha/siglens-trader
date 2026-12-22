@@ -111,7 +111,7 @@ async function approveOrder(
         const tradeLimit = maxTradesPerDay ?? 20;
         const blocked =
             lossLimit === null
-                ? '사이징 기록 없음 — 일일 손실 한도를 알 수 없어 매수 승인을 거부합니다'
+                ? '사이징 기록 없음: 일일 손실 한도를 알 수 없어 매수 승인을 거부합니다'
                 : todayPnl < -lossLimit
                   ? `일일 손실 한도 초과 (실현 $${todayPnl.toFixed(2)} / 한도 $${lossLimit.toFixed(2)})`
                   : tradeCount + inflightCount >= tradeLimit
@@ -334,7 +334,7 @@ async function approveOrder(
                         quantity: actualQuantity,
                         price: filledPrice,
                         executedAt: new Date(),
-                        reason: `${order.analysisSummary ?? '수동 승인'} (포지션 미확인 — 수동 확인 필요)`,
+                        reason: `${order.analysisSummary ?? '수동 승인'} (포지션 미확인: 수동 확인 필요)`,
                         mode: bookedMode,
                         clientOrderId: bookingClientOrderId,
                     });

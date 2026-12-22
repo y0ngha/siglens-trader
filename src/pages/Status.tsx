@@ -85,7 +85,7 @@ function sizingLabel(sizing: SizingSnapshot | null | undefined): string {
     if (sizing.dailyLossLimit != null) parts.push(`손실 한도 ${formatUsd(sizing.dailyLossLimit)}`);
     if (sizing.equity == null) parts.push('잔고 조회 실패');
     else if (sizing.slotsSource !== 'prices') parts.push('이전 판단의 칸 수');
-    return parts.join(' · ');
+    return parts.join(', ');
 }
 
 const signedPct = (v: number) => `${v > 0 ? '+' : ''}${(v * 100).toFixed(2)}%`;
@@ -93,7 +93,7 @@ const signedPct = (v: number) => `${v > 0 ? '+' : ''}${(v * 100).toFixed(2)}%`;
 /** 지수 저가 마감 트랙의 가상 성과 한 줄. */
 function indexDipLabel(s: IndexDipStats): string {
     if (s.winRate === null || s.avgReturn === null) return '청산 기록 없음';
-    return `${s.closed}건 · 승률 ${(s.winRate * 100).toFixed(0)}% · 평균 ${signedPct(s.avgReturn)}`;
+    return `${s.closed}건, 승률 ${(s.winRate * 100).toFixed(0)}%, 평균 ${signedPct(s.avgReturn)}`;
 }
 
 function computePositionView(p: Position) {
@@ -117,7 +117,7 @@ function stopLabel(stopPrice: string | null | undefined, mrStopAtr: number): str
 
 /** MA5 회복 청산가(직전 4종가 평균) — 판단 틱에 현재가가 이 값을 넘으면 전량 청산. */
 function targetLabel(targetPrice: string | null | undefined): string {
-    return targetPrice != null ? `$${Number(targetPrice).toFixed(2)}` : '—';
+    return targetPrice != null ? `$${Number(targetPrice).toFixed(2)}` : '-';
 }
 
 function computePortfolio(positions: Position[]) {
@@ -346,8 +346,8 @@ export function StatusPage() {
                             >
                                 {(
                                     [
-                                        ['1배 ETF', '1x', '승률 60% · 평균 +0.65%'],
-                                        ['3배 ETF', '3x', '승률 60% · 평균 +1.61%'],
+                                        ['1배 ETF', '1x', '승률 60%, 평균 +0.65%'],
+                                        ['3배 ETF', '3x', '승률 60%, 평균 +1.61%'],
                                     ] as const
                                 ).map(([label, group, baseline]) => (
                                     <div
@@ -453,7 +453,7 @@ export function StatusPage() {
                                     className="font-mono text-sm font-medium"
                                     data-testid="cash-balance"
                                 >
-                                    {cashBalance != null ? formatUsd(cashBalance) : '—'}
+                                    {cashBalance != null ? formatUsd(cashBalance) : '-'}
                                 </span>
                             </div>
                             {/* 계좌가 여럿이면 계좌별 현금 — 봇은 계좌마다 따로 사이징한다. */}
@@ -464,13 +464,13 @@ export function StatusPage() {
                                         className="flex items-center justify-between px-4 py-2 pl-8"
                                     >
                                         <span className="text-xs text-neutral-500">
-                                            {brokerLabel(account.broker)} · 보유{' '}
+                                            {brokerLabel(account.broker)}, 보유{' '}
                                             {account.activePositions}종목
                                         </span>
                                         <span className="font-mono text-xs text-neutral-300">
                                             {account.cashBalance != null
                                                 ? formatUsd(account.cashBalance)
-                                                : '—'}
+                                                : '-'}
                                         </span>
                                     </div>
                                 ))}

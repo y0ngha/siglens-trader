@@ -5,7 +5,7 @@ import { positions } from '../schema';
 import { runWithBroker } from '../../broker-context';
 
 describe('brokerScope', () => {
-    it('컨텍스트 밖이면 조건이 없다 — 대시보드 조회는 전 계좌를 본다', () => {
+    it('컨텍스트 밖이면 조건이 없다. 대시보드 조회는 전 계좌를 본다', () => {
         expect(brokerScope(positions.broker)).toBeUndefined();
     });
 

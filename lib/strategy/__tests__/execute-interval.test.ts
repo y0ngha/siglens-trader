@@ -29,7 +29,7 @@ describe('isExecuteInterval', () => {
         expect(isExecuteInterval(12)).toBe(false);
     });
 
-    it('15·20·30·60분은 거부한다 — 마감 20분 창에 재시도 틱이 없다', () => {
+    it('15, 20, 30, 60분은 거부한다. 마감 20분 창에 재시도 틱이 없다', () => {
         for (const v of [15, 20, 30, 60]) expect(isExecuteInterval(v)).toBe(false);
     });
 
@@ -68,7 +68,7 @@ describe('isExecuteTick', () => {
         expect(firingMinutes(10)).toEqual([7, 17, 27, 37, 47, 57]);
     });
 
-    it('모든 허용 간격이 마감 20분 창(:40~:59)에 틱을 둘 이상 둔다 — 재시도 여지', () => {
+    it('모든 허용 간격이 마감 20분 창(:40~:59)에 틱을 둘 이상 둔다. 재시도 여지', () => {
         for (const interval of EXECUTE_INTERVALS) {
             expect(firingMinutes(interval).filter((m) => m >= 40).length).toBeGreaterThanOrEqual(2);
         }
@@ -85,13 +85,13 @@ describe('isExecuteTick', () => {
         for (const m of [3, 4, 5]) expect(isExecuteTick(at(m), 10)).toBe(false);
     });
 
-    it('초·밀리초는 판정에 영향을 주지 않는다', () => {
+    it('초, 밀리초는 판정에 영향을 주지 않는다', () => {
         expect(isExecuteTick(new Date(Date.UTC(2026, 7, 17, 15, 7, 59, 999)), 10)).toBe(true);
     });
 });
 
-describe('isExecuteTick — 지각 허용', () => {
-    it('1분 늦게 진입한 틱도 실행한다 — 감사 흔적 없이 사라지면 안 된다', () => {
+describe('isExecuteTick: 지각 허용', () => {
+    it('1분 늦게 진입한 틱도 실행한다. 감사 흔적 없이 사라지면 안 된다', () => {
         expect(isExecuteTick(new Date(Date.UTC(2026, 7, 17, 15, 8)), 10)).toBe(true);
     });
 

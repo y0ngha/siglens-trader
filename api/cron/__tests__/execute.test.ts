@@ -288,7 +288,7 @@ describe('idle ticks leave no audit row (§4.1)', () => {
     });
 });
 
-describe('risk phase — every tick', () => {
+describe('risk phase: every tick', () => {
     it('fires the disaster stop at or below stop_price, whole position, stop-loss event', async () => {
         q.getOpenPositions.mockResolvedValue([position()]);
         setQuotes({ NVDA: 89.5 });
@@ -349,7 +349,7 @@ describe('risk phase — every tick', () => {
     });
 });
 
-describe('equity-scaled sizing — slots and caps from the account (2026-10-05 spec)', () => {
+describe('equity-scaled sizing: slots and caps from the account (2026-10-05 spec)', () => {
     const budgetOf = (sym = 'AAA') =>
         (
             decisionsOf().find((d) => d.symbol === sym)!.detail as {
@@ -557,7 +557,7 @@ describe('equity-scaled sizing — slots and caps from the account (2026-10-05 s
     });
 });
 
-describe('decision phase — entries', () => {
+describe('decision phase: entries', () => {
     it('buys a signal: RSI(2) dip above SMA200 in an up regime, stop from ATR', async () => {
         watch('NVDA');
         const nvda = dipAbove();
@@ -692,7 +692,7 @@ describe('decision phase — entries', () => {
     });
 });
 
-describe('decision phase — rule exits', () => {
+describe('decision phase: rule exits', () => {
     it('MA5 reclaim sells the whole position', async () => {
         q.getOpenPositions.mockResolvedValue([position({ stopPrice: '1' })]);
         setBars({ SPY: rising(), NVDA: rising() }); // price above SMA5
@@ -725,7 +725,7 @@ describe('decision phase — rule exits', () => {
         expect(mockExecuteEntry).not.toHaveBeenCalled();
     });
 
-    it('bars missing: data error, even while the loss breaker is up — never a forced sell', async () => {
+    it('bars missing: data error, even while the loss breaker is up: never a forced sell', async () => {
         q.getOpenPositions.mockResolvedValue([position({ stopPrice: '1' })]);
         setBars({ SPY: rising(), NVDA: null });
         setQuotes({ SPY: lastOf(rising()), NVDA: 95 });
@@ -741,7 +741,7 @@ describe('decision phase — rule exits', () => {
     });
 });
 
-describe('daily loss breaker — today’s change (§4.5)', () => {
+describe('daily loss breaker: today’s change (§4.5)', () => {
     it('blocks entries on today’s drop, not on an old cumulative loss', async () => {
         watch('TSLA');
         const tsla = dipAbove();
@@ -811,7 +811,7 @@ describe('daily loss breaker — today’s change (§4.5)', () => {
         expect(mockClaimOnce).toHaveBeenCalledWith('mail:quote-divergence:2026-01-05:toss', 86_400);
     });
 
-    it('a >25% quote drop still counts as a loss — a corrupt-looking spike must not mask a real crash (A8)', async () => {
+    it('a >25% quote drop still counts as a loss: a corrupt-looking spike must not mask a real crash (A8)', async () => {
         q.getOpenPositions.mockResolvedValue([position({ quantity: 30, stopPrice: '1' })]);
         setQuotes({ NVDA: 40 }, { NVDA: 100 });
         await run(RISK_NOW);
@@ -917,7 +917,7 @@ describe('run-level outcomes', () => {
         expect(summary().decisionPhase).toBeUndefined();
     });
 
-    it('a held position without a live price makes this tick’s equity unknown — no inflated limit', async () => {
+    it('a held position without a live price makes this tick’s equity unknown: no inflated limit', async () => {
         q.getOpenPositions.mockResolvedValue([position({ quantity: 10, avgPrice: '100' })]);
         setQuotes({});
         await run(RISK_NOW);
@@ -990,7 +990,7 @@ describe('run-level outcomes', () => {
         expect(actions()).toEqual(['NVDA:skipped_no_price']);
     });
 
-    it('a failed quote is fetched once more after a pause — a transient 429 does not leave a gap', async () => {
+    it('a failed quote is fetched once more after a pause: a transient 429 does not leave a gap', async () => {
         config.trading_mode = 'auto';
         q.getTodayRealizedPnl.mockResolvedValue(-600);
         q.getOpenPositions.mockResolvedValue([position({ stopPrice: '1' })]);
@@ -1068,7 +1068,7 @@ describe('run-level outcomes', () => {
     });
 });
 
-describe('A1 — no re-buy on the exit day, even across runs', () => {
+describe('A1: no re-buy on the exit day, even across runs', () => {
     it('a symbol sold by an earlier run today is not bought back this tick', async () => {
         watch('NVDA');
         setBars({ SPY: rising(), NVDA: dipAbove() });
@@ -1120,7 +1120,7 @@ describe('A1 — no re-buy on the exit day, even across runs', () => {
     });
 });
 
-describe('A2 — SPY bars present but no live price fails closed on entries', () => {
+describe('A2: SPY bars present but no live price fails closed on entries', () => {
     it('treats a missing SPY live price as regime unavailable, not yesterday’s close', async () => {
         watch('NVDA');
         // SPY has bars (yesterday's EOD series) but no live quote today.
@@ -1132,7 +1132,7 @@ describe('A2 — SPY bars present but no live price fails closed on entries', ()
     });
 });
 
-describe('A4 — mr_stop_atr = 0 disables new stops without touching existing ones', () => {
+describe('A4: mr_stop_atr = 0 disables new stops without touching existing ones', () => {
     it('does not fetch bars or set a stop when mr_stop_atr is 0', async () => {
         config.mr_stop_atr = 0;
         q.getOpenPositions.mockResolvedValue([position({ stopPrice: null })]);
@@ -1143,7 +1143,7 @@ describe('A4 — mr_stop_atr = 0 disables new stops without touching existing on
     });
 });
 
-describe('A6 — silent stop backfill failure', () => {
+describe('A6: silent stop backfill failure', () => {
     it('records stop_backfill_failed and mails once per day when bars are unavailable', async () => {
         q.getOpenPositions.mockResolvedValue([
             position({ stopPrice: null, openedAt: new Date('2026-01-05T15:00:00Z') }),
@@ -1159,7 +1159,7 @@ describe('A6 — silent stop backfill failure', () => {
     });
 });
 
-describe('A7 — in-flight orders are read before open positions', () => {
+describe('A7: in-flight orders are read before open positions', () => {
     it('reads getPendingSubmittedOrders before getOpenPositions', async () => {
         // Use the decision tick so the idle-check's own getOpenPositions call (outside the
         // try block, only made on non-decision ticks) doesn't precede the pair we're pinning.
@@ -1173,7 +1173,7 @@ describe('A7 — in-flight orders are read before open positions', () => {
     });
 });
 
-describe('A5 — no new orders inside the last minute before the close', () => {
+describe('A5: no new orders inside the last minute before the close', () => {
     it('stops submitting once inside 1 minute of the close, marks closeCutoffHit, decisionPhase not done', async () => {
         watch('AAA', 'BBB');
         const aaa = dipAbove(3);
@@ -1194,7 +1194,7 @@ describe('A5 — no new orders inside the last minute before the close', () => {
     });
 });
 
-describe('T2 — kill switch re-check on exit paths never calls executeExit', () => {
+describe('T2: kill switch re-check on exit paths never calls executeExit', () => {
     const killSwitchFlipsAfterFirstRead = () => {
         let reads = 0;
         q.getConfigValue.mockImplementation(async (_db: unknown, key: string) =>
@@ -1238,7 +1238,7 @@ describe('T2 — kill switch re-check on exit paths never calls executeExit', ()
     });
 });
 
-describe('T4 — stop backfill ATR excludes the entry-day bar', () => {
+describe('T4: stop backfill ATR excludes the entry-day bar', () => {
     it('a wide range on the entry day does not skew the computed stop', async () => {
         const bars = series(Array(260).fill(100)); // constant ±1 range → ATR(14) = 2
         bars[bars.length - 1] = { ...bars[bars.length - 1]!, high: 1000, low: 1 }; // entry-day spike
@@ -1254,7 +1254,7 @@ describe('T4 — stop backfill ATR excludes the entry-day bar', () => {
     });
 });
 
-describe('T5 — a stop hit in the risk phase blocks the same-tick entry (A1)', () => {
+describe('T5: a stop hit in the risk phase blocks the same-tick entry (A1)', () => {
     it('no executeEntry for a symbol stopped out earlier in the same run', async () => {
         watch('NVDA');
         q.getOpenPositions.mockResolvedValue([position()]); // stop_price 90
@@ -1267,7 +1267,7 @@ describe('T5 — a stop hit in the risk phase blocks the same-tick entry (A1)', 
     });
 });
 
-describe('T6 — a deadline mid-run leaves decisionPhase unset', () => {
+describe('T6: a deadline mid-run leaves decisionPhase unset', () => {
     it('a slow prefetch that crosses the run deadline sets runDeadlineHit and skips decisionPhase', async () => {
         watch('NVDA', 'MSFT');
         setBars({ SPY: rising(), NVDA: dipAbove(), MSFT: rising() });
@@ -1288,7 +1288,7 @@ describe('T6 — a deadline mid-run leaves decisionPhase unset', () => {
     });
 });
 
-describe('T7 — wiring', () => {
+describe('T7: wiring', () => {
     it('passes dryRunCostBps 10 (default) to executeEntry', async () => {
         watch('NVDA');
         setBars({ SPY: rising(), NVDA: dipAbove() });
@@ -1332,7 +1332,7 @@ describe('T7 — wiring', () => {
     });
 });
 
-describe('T8 — a held position with no live price is a data error, not an exit', () => {
+describe('T8: a held position with no live price is a data error, not an exit', () => {
     it('records mr_data_error and never calls executeExit', async () => {
         q.getOpenPositions.mockResolvedValue([position({ stopPrice: '1' })]);
         setBars({ SPY: rising(), NVDA: rising() });
@@ -1344,7 +1344,7 @@ describe('T8 — a held position with no live price is a data error, not an exit
     });
 });
 
-describe('A10 — every entry-signal decision carries detail.mr.signal', () => {
+describe('A10: every entry-signal decision carries detail.mr.signal', () => {
     it('is set on mr_skip_budget, not only on mr_buy', async () => {
         mockCash.mockResolvedValue(1); // forces budget skip
         watch('NVDA');
@@ -1360,7 +1360,7 @@ describe('A10 — every entry-signal decision carries detail.mr.signal', () => {
 // 소프트 국면 캡 — SPY ≤ SMA50이면 동시 보유를 N개로 묶는다(신규 진입만, 옵션·기본 OFF)
 // ---------------------------------------------------------------------------
 
-describe('soft regime cap — SPY at/below SMA50 limits open positions (entries only)', () => {
+describe('soft regime cap: SPY at/below SMA50 limits open positions (entries only)', () => {
     /** SPY: 200일선 위지만 최근 급락으로 종가 < SMA50. */
     const spyBelow50 = () => dipAbove(3);
     const NAMES = ['AAA', 'BBB', 'CCC', 'DDD', 'EEE', 'FFF'] as const;
@@ -2118,7 +2118,7 @@ describe('지수 실주문과 자금 배분', () => {
         expect(decisionsOf()[1]!.detail).toMatchObject({ idx: { holdDays: 4 } });
     });
 
-    it('오늘 봉의 고가·저가가 없으면 신호를 내지 않고 기록한 뒤 다시 본다', async () => {
+    it('오늘 봉의 고가, 저가가 없으면 신호를 내지 않고 기록한 뒤 다시 본다', async () => {
         const flat = series(dip);
         const last = flat[flat.length - 1]!;
         flat[flat.length - 1] = { ...last, high: last.close, low: last.close };
@@ -2203,7 +2203,7 @@ describe('지수 실주문과 자금 배분', () => {
         expect(actions()).toEqual(['SPY:idx_skip_budget']);
     });
 
-    it('현금이 $1,500 미만이면 그 현금을 3배 묶음에만 쓴다 — 1배와 개별종목은 사지 않는다', async () => {
+    it('현금이 $1,500 미만이면 그 현금을 3배 묶음에만 쓴다. 1배와 개별종목은 사지 않는다', async () => {
         watch('AAA');
         market({ SPY: weak(dip), TQQQ: weak(dip), AAA: series(dip) });
         mockCash.mockResolvedValue(1000);
@@ -2288,7 +2288,7 @@ describe('지수 실주문과 자금 배분', () => {
         expect(summary().decisionPhase).toBeUndefined();
     });
 
-    it('보유 중·주문 진행 중·오늘 판 지수는 다시 사지 않는다', async () => {
+    it('보유 중, 주문 진행 중, 오늘 판 지수는 다시 사지 않는다', async () => {
         market({ SPY: weak(dip), QQQ: weak(dip), IWM: weak(dip) });
         q.getOpenPositions.mockResolvedValue([position({ symbol: 'SPY', stopPrice: null })]);
         q.getPendingSubmittedOrders.mockResolvedValue([
@@ -2371,9 +2371,9 @@ describe('휴장 전날 신규 진입 금지', () => {
     });
 });
 
-describe('tradingDaysSince — 일봉 없이 세는 보유 거래일', () => {
+describe('tradingDaysSince: 일봉 없이 세는 보유 거래일', () => {
     const at = (date: string) => new Date(`${date}T20:47:00Z`);
-    it('진입일은 세지 않고 주말·공휴일을 건너뛴다', () => {
+    it('진입일은 세지 않고 주말, 공휴일을 건너뛴다', () => {
         expect(tradingDaysSince(at('2026-01-05'), at('2026-01-05'))).toBe(0);
         expect(tradingDaysSince(at('2026-01-02'), at('2026-01-05'))).toBe(1);
         expect(tradingDaysSince(at('2025-12-26'), at('2026-01-05'))).toBe(5);

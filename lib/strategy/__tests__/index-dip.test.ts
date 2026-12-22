@@ -82,7 +82,7 @@ describe('decideIndexDip', () => {
         ['200일선 아래', dipBars({ close: 110, low: 109 })],
         // 직전 종가보다 올랐지만 당일 고점에서 크게 밀린 날 — 위치는 낮고 RSI(2)는 높다.
         ['RSI(2)가 높음', dipBars({ close: 152.5, low: 152, high: 160 })],
-    ])('%s — 사지 않는다', (_name, b) => {
+    ])('%s: 사지 않는다', (_name, b) => {
         expect(decide({ bars: b }).action).toBe('idx_hold');
     });
 
@@ -133,7 +133,7 @@ describe('decideIndexDip', () => {
     });
 });
 
-describe('foldIndexDip · indexDipStats', () => {
+describe('foldIndexDip, indexDipStats', () => {
     const row = (symbol: string | null, action: string, idx: unknown) => ({
         symbol,
         action,

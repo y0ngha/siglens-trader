@@ -186,6 +186,8 @@ export interface ChartDrawings {
         label: string;
         kind: 'support' | 'resistance' | 'entry' | 'stop' | 'target' | 'pattern';
     }>;
+    /** 차트에 그려진 작도의 이름(헤드앤숄더, 엘리어트 파동, 피보나치 등). */
+    patterns: string[];
     /** 선·가격선이 나온 AI 분석의 시각. 저장된 분석이 없으면 null. */
     analyzedAt: string | null;
 }

@@ -19,7 +19,7 @@ const UNIVERSE_2026_10_05 = [
 const kAt = (equity: number) =>
     slotsFromPrices(equity, UNIVERSE_2026_10_05, UNIVERSE_2026_10_05.length, null);
 
-describe('slotsFromPrices — 감시 종목 주가 커버리지로 칸 수', () => {
+describe('slotsFromPrices: 감시 종목 주가 커버리지로 칸 수', () => {
     it.each([
         [10, 1],
         [100, 1],
@@ -59,7 +59,7 @@ describe('slotsFromPrices — 감시 종목 주가 커버리지로 칸 수', () 
         expect(r.coverage).toBeCloseTo(21 / 39);
     });
 
-    it('총자산 0·음수·NaN은 1칸 — 어차피 살 수 없다', () => {
+    it('총자산 0, 음수, NaN은 1칸: 어차피 살 수 없다', () => {
         for (const eq of [0, -100, Number.NaN, Number.POSITIVE_INFINITY]) {
             const r = slotsFromPrices(eq, [10, 20], 2, null);
             expect(r.slots).toBe(1);
@@ -68,7 +68,7 @@ describe('slotsFromPrices — 감시 종목 주가 커버리지로 칸 수', () 
         }
     });
 
-    it('양수·유한이 아닌 가격(조회 실패)은 표본에서 뺀다', () => {
+    it('양수, 유한이 아닌 가격(조회 실패)은 표본에서 뺀다', () => {
         const r = slotsFromPrices(
             800,
             [50, null, 80, Number.NaN, -1, 0, Number.POSITIVE_INFINITY, '90', 100],
@@ -124,11 +124,11 @@ describe('carriedSlots', () => {
     });
 });
 
-describe('deriveSizing — 금액 한도는 총자산에서', () => {
+describe('deriveSizing: 금액 한도는 총자산에서', () => {
     const prices = (slots: number) =>
         ({ slots, source: 'prices', coverage: 0.8, priceCount: 39 }) as const;
 
-    it('$25,000·8칸: 칸 $3,125, 총 노출 $25,000, 손실 한도 $500(= 종전 설정, 총자산 2%)', () => {
+    it('$25,000, 8칸: 칸 $3,125, 총 노출 $25,000, 손실 한도 $500(= 종전 설정, 총자산 2%)', () => {
         expect(deriveSizing(25_000, prices(8))).toEqual({
             equity: 25_000,
             slots: 8,
@@ -142,7 +142,7 @@ describe('deriveSizing — 금액 한도는 총자산에서', () => {
         });
     });
 
-    it('$2,000·4칸: 칸 $500, 손실 한도 $80(총자산 4%)', () => {
+    it('$2,000, 4칸: 칸 $500, 손실 한도 $80(총자산 4%)', () => {
         const s = deriveSizing(2000, prices(4));
         expect(s.slotBudget).toBe(500);
         expect(s.maxPositionSize).toBe(500);
@@ -150,7 +150,7 @@ describe('deriveSizing — 금액 한도는 총자산에서', () => {
         expect(s.dailyLossLimit).toBeCloseTo(80);
     });
 
-    it('총자산이 터무니없어도(1e9) 절대 상한이 묶는다 — 손실 한도도 함께', () => {
+    it('총자산이 터무니없어도(1e9) 절대 상한이 묶는다. 손실 한도도 함께', () => {
         const s = deriveSizing(1e9, prices(8));
         expect(s.maxPositionSize).toBe(ABS_MAX_POSITION_USD);
         expect(s.maxTotalExposure).toBe(ABS_MAX_TOTAL_EXPOSURE_USD);
@@ -158,7 +158,7 @@ describe('deriveSizing — 금액 한도는 총자산에서', () => {
         expect(s.slotBudget).toBe(1e9 / 8);
     });
 
-    it('NaN·음수 총자산은 한도를 끄지 않고 0으로 만든다', () => {
+    it('NaN, 음수 총자산은 한도를 끄지 않고 0으로 만든다', () => {
         for (const eq of [Number.NaN, -500, Number.POSITIVE_INFINITY]) {
             const s = deriveSizing(eq, prices(4));
             expect(s.equity).toBe(0);
@@ -190,7 +190,7 @@ describe('accountEquity', () => {
         expect(accountEquity(Number.NaN, [])).toBeNull();
     });
 
-    it('음수 현금·수량, NaN 평단·가격은 0으로 방어', () => {
+    it('음수 현금, 수량, NaN 평단, 가격은 0으로 방어', () => {
         expect(
             accountEquity(-50, [
                 { quantity: -2, avgPrice: 100, price: 100 },

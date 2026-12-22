@@ -634,7 +634,7 @@ describe('SettingsPage', () => {
 
         expect(
             within(entryReviewItem!).getByText(
-                '신호가 난 종목의 하락 원인을 판단해 기록만 합니다 — 주문에는 영향을 주지 않습니다',
+                '신호가 난 종목의 하락 원인을 판단해 기록만 합니다. 주문에는 영향을 주지 않습니다',
             ),
         ).toBeInTheDocument();
 
@@ -1109,7 +1109,7 @@ describe('SettingsPage', () => {
     // 매매 실행 주기 — only 5/10 minutes
     // -----------------------------------------------------------------------
 
-    it('실행 주기 선택지는 5분·10분뿐이다', async () => {
+    it('실행 주기 선택지는 5분, 10분뿐이다', async () => {
         mockedApi.getConfig.mockResolvedValue(mockConfig);
 
         renderWithQuery(<SettingsPage />);
@@ -1308,7 +1308,7 @@ describe('SettingsPage', () => {
     // 소프트 국면 캡 — SPY 50일선 아래면 동시 보유 제한 (옵션, 기본 OFF)
     // -----------------------------------------------------------------------
 
-    it('소프트 국면 캡은 행이 없으면 OFF · 최대 보유 수 4로 보인다', async () => {
+    it('소프트 국면 캡은 행이 없으면 OFF, 최대 보유 수 4로 보인다', async () => {
         mockedApi.getConfig.mockResolvedValue(mockConfig);
 
         renderWithQuery(<SettingsPage />);
@@ -1337,8 +1337,8 @@ describe('SettingsPage', () => {
     it.each([
         ['mr_enabled', 'RSI(2) 눌림매수 비활성화'],
         ['idx_track_enabled', '지수 저가 마감 비활성화'],
-        ['idx_orders_1x', '지수 주문 — 1배 ETF 비활성화'],
-        ['idx_orders_3x', '지수 주문 — 3배 ETF 비활성화'],
+        ['idx_orders_1x', '지수 주문: 1배 ETF 비활성화'],
+        ['idx_orders_3x', '지수 주문: 3배 ETF 비활성화'],
         ['mr_weekend_entry_block', '휴장 전날 신규 매수 금지 비활성화'],
         ['alloc_cash_bracket', '현금 구간 자동 배분 비활성화'],
     ])('전략 트랙 %s는 행이 없으면 ON이고 끌 수 있다', async (key, label) => {
@@ -1352,7 +1352,7 @@ describe('SettingsPage', () => {
         expect(mockedApi.updateConfig).toHaveBeenCalledWith({ type: 'config', key, value: false });
     });
 
-    it('자금 배분 몫은 기본 50 · 15로 보이고 바꿔 저장할 수 있다', async () => {
+    it('자금 배분 몫은 기본 50, 15로 보이고 바꿔 저장할 수 있다', async () => {
         const user = userEvent.setup();
         mockedApi.getConfig.mockResolvedValue(mockConfig);
         mockedApi.updateConfig.mockResolvedValue(undefined);

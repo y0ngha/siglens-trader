@@ -215,7 +215,7 @@ async function handler(req: Request): Promise<Response> {
                     );
                     if (result.status !== 'done' && result.status !== 'cached') {
                         console.warn(
-                            '[review] 분석 실패 — 이 축 없이 리뷰한다',
+                            '[review] 분석 실패: 이 축 없이 리뷰한다',
                             symbol,
                             type,
                             result.error,
@@ -241,12 +241,7 @@ async function handler(req: Request): Promise<Response> {
                         modelId: config.modelId,
                     };
                 } catch (err) {
-                    console.warn(
-                        '[review] 분석 확보 실패 — 이 축 없이 리뷰한다',
-                        symbol,
-                        type,
-                        err,
-                    );
+                    console.warn('[review] 분석 확보 실패: 이 축 없이 리뷰한다', symbol, type, err);
                     return empty;
                 }
             };
@@ -275,7 +270,7 @@ async function handler(req: Request): Promise<Response> {
                         correlationId,
                     });
                 } catch (auditErr) {
-                    console.error('[review] 감사 행 기록 실패 — 이 신호는 다음 틱에 재시도된다', {
+                    console.error('[review] 감사 행 기록 실패: 이 신호는 다음 틱에 재시도된다', {
                         symbol,
                         correlationId,
                         auditErr,

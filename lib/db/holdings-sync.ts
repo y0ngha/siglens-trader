@@ -108,7 +108,7 @@ export function manualShortfallMessages(
         const manual = manualNet.get(h.symbol) ?? 0;
         if (bot <= 0 || manual <= 0 || h.quantity + 1e-9 >= bot + manual) return [];
         return [
-            `${h.symbol}: 브로커 ${h.quantity}주 < 봇 ${bot}주 + 앱에서 산 ${manual}주 — 수동 주식을 앱 밖에서 팔았거나 봇 매도가 장부에 오르지 않았습니다`,
+            `${h.symbol}: 브로커 ${h.quantity}주 < 봇 ${bot}주 + 앱에서 산 ${manual}주. 수동 주식을 앱 밖에서 팔았거나 봇 매도가 장부에 오르지 않았습니다`,
         ];
     });
 }

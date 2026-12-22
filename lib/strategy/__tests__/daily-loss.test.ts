@@ -50,7 +50,7 @@ describe('todayUnrealizedChange', () => {
         expect(r.missingPrice).toEqual(['A', 'B']);
     });
 
-    it('a divergent price on the loss side still counts — a corrupt-looking spike must not mask a real crash (A8)', () => {
+    it('a divergent price on the loss side still counts: a corrupt-looking spike must not mask a real crash (A8)', () => {
         const r = todayUnrealizedChange(
             [pos()],
             new Map([['A', { price: 10, previousClose: 100 }]]),
@@ -61,7 +61,7 @@ describe('todayUnrealizedChange', () => {
         expect(MAX_QUOTE_DIVERGENCE).toBe(0.25);
     });
 
-    it('a divergent price on the gain side is dropped to 0 — inflating gains is not the dangerous direction', () => {
+    it('a divergent price on the gain side is dropped to 0: inflating gains is not the dangerous direction', () => {
         const r = todayUnrealizedChange(
             [pos()],
             new Map([['A', { price: 200, previousClose: 100 }]]),

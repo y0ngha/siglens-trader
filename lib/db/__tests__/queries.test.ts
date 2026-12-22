@@ -501,7 +501,7 @@ describe('Analysis results queries', () => {
             expect(result).toEqual(mockReturned);
         });
 
-        it('APP_VERSION을 프롬프트 세대로 붙인다 — 호출부가 넘기지 않아도', async () => {
+        it('APP_VERSION을 프롬프트 세대로 붙인다. 호출부가 넘기지 않아도', async () => {
             // 프롬프트를 바꾼 전후를 데이터만으로 가르려면 어느 세대가 만든 행인지가 필요하다.
             // 인자가 아니라 여기서 붙이는 이유는 축 하나가 빠뜨려도 컴파일이 통과하기 때문이다.
             vi.stubEnv('APP_VERSION', 'v0.28.4');
@@ -834,7 +834,7 @@ describe('Positions queries', () => {
             expect(result).toBe(false);
         });
 
-        it('동수량은 매칭하지 않는다 (`>`) — 수량 0짜리 open 행을 남기지 않는다', async () => {
+        it('동수량은 매칭하지 않는다 (`>`): 수량 0짜리 open 행을 남기지 않는다', async () => {
             const db = createMockDb({ rowCount: 1 } as any);
 
             await reducePositionQuantity(db as unknown as Db, 1, 3);
@@ -917,7 +917,7 @@ describe('Trades queries', () => {
             await expect(getDryRunCashFlowUsd(db as unknown as Db)).resolves.toBe(0);
         });
 
-        it('행이 없어도 0 — 잔고 계산이 NaN으로 번지면 안 된다', async () => {
+        it('행이 없어도 0: 잔고 계산이 NaN으로 번지면 안 된다', async () => {
             const db = createMockDb([]);
             await expect(getDryRunCashFlowUsd(db as unknown as Db)).resolves.toBe(0);
         });
@@ -961,7 +961,7 @@ describe('Trades queries', () => {
             });
         });
 
-        it('fraction 0도 적재한다 — 0과 미상은 다르다', async () => {
+        it('fraction 0도 적재한다. 0과 미상은 다르다', async () => {
             const db = createMockDb(undefined);
 
             await insertTradeAudit(db as unknown as Db, {
@@ -1170,7 +1170,7 @@ describe('Trades queries', () => {
             expect(result.get('TSLA')).toBe(Date.parse('2026-08-18T14:05:00.000Z'));
         });
 
-        it('집계는 SQL에서 skipped·수량0 행을 빼고 창을 자른다 — 감사 행이 실체결을 밀어내지 못한다', async () => {
+        it('집계는 SQL에서 skipped, 수량0 행을 빼고 창을 자른다. 감사 행이 실체결을 밀어내지 못한다', async () => {
             const db = createMockDb([]);
 
             await getLastFillTimeBySymbol(
@@ -1894,7 +1894,7 @@ describe('Cron audit log queries', () => {
     });
 
     describe('getIndexDipRows', () => {
-        it('지수 트랙 심볼의 가상 매수·매도 행만 오래된 순으로 읽는다', async () => {
+        it('지수 트랙 심볼의 가상 매수, 매도 행만 오래된 순으로 읽는다', async () => {
             const rows = [{ symbol: 'QQQ', action: 'idx_buy', detail: {} }];
             const db = createMockDb(rows);
             expect(await getIndexDipRows(db as unknown as Db, ['QQQ', 'SPY'])).toEqual(rows);

@@ -218,7 +218,7 @@ function placeOrder(side: '1' | '2'): Resolver {
         const exch = state.listings[symbol];
         if (!exch || VENDOR[exch] !== body.ovrs_exch_vndr_idno) return err('3001', '종목 오류');
         if (body.oder_cls_code !== '05' || body.ovrs_stck_oder_prc !== '0') {
-            return err('IGW50002', '주문 구분·가격 오류');
+            return err('IGW50002', '주문 구분, 가격 오류');
         }
         if (!Number.isInteger(body.odqt) || (body.odqt as number) <= 0) {
             return err('IGW50002', '수량 오류');

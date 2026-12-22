@@ -12,7 +12,7 @@ import { ABS_MAX_POSITION_USD, deriveSizing } from '../sizing';
 
 const both = { '1x': true, '3x': true };
 
-describe('cashBracket — 현금 구간', () => {
+describe('cashBracket: 현금 구간', () => {
     const live = { '1x': true, '3x': true };
 
     it.each([
@@ -39,8 +39,8 @@ describe('cashBracket — 현금 구간', () => {
     });
 });
 
-describe('allocationShares — 세 묶음의 몫', () => {
-    it('기본값은 1배 50% · 3배 15% · 개별종목 35%', () => {
+describe('allocationShares: 세 묶음의 몫', () => {
+    it('기본값은 1배 50%, 3배 15%, 개별종목 35%', () => {
         expect(allocationShares({ etfPct: null, levPct: null, live: both })).toEqual({
             stock: 0.35,
             '1x': DEFAULT_ETF_PCT / 100,
@@ -57,7 +57,7 @@ describe('allocationShares — 세 묶음의 몫', () => {
         ).toEqual({ stock: 1, '1x': 0, '3x': 0 });
     });
 
-    it('설정값을 그대로 쓴다 — 0과 합 100도 유효', () => {
+    it('설정값을 그대로 쓴다. 0과 합 100도 유효', () => {
         expect(allocationShares({ etfPct: 0, levPct: 30, live: both })).toEqual({
             stock: 0.7,
             '1x': 0,
@@ -79,7 +79,7 @@ describe('allocationShares — 세 묶음의 몫', () => {
     });
 });
 
-describe('indexSleeve — 묶음의 칸', () => {
+describe('indexSleeve: 묶음의 칸', () => {
     it('네 종목을 모두 살 수 있으면 4칸', () => {
         expect(indexSleeve(25_000, 0.5, [600, 550, 230, 300], 4)).toEqual({
             budget: 12_500,
@@ -118,7 +118,7 @@ describe('indexSleeve — 묶음의 칸', () => {
         expect(indexSleeve(1_000_000, 1, [100], 4).slotBudget).toBe(ABS_MAX_POSITION_USD);
     });
 
-    it('절대 상한($110k)은 계좌 전체에 건다 — 몫은 상한 안에서 나눈다', () => {
+    it('절대 상한($110k)은 계좌 전체에 건다. 몫은 상한 안에서 나눈다', () => {
         expect(indexSleeve(400_000, 0.5, [100], 4).budget).toBe(55_000);
         const reading = { slots: 8, source: 'prices', coverage: 0.8, priceCount: 39 } as const;
         expect(deriveSizing(400_000, reading, 0.35, 0.125).maxTotalExposure).toBeCloseTo(38_500);
@@ -130,7 +130,7 @@ describe('indexSleeve — 묶음의 칸', () => {
     });
 });
 
-describe('largestIndexSlotShare · indexGroupOf', () => {
+describe('largestIndexSlotShare, indexGroupOf', () => {
     it('두 묶음의 명목 칸(몫 ÷ 4) 중 큰 쪽', () => {
         expect(largestIndexSlotShare({ stock: 0.35, '1x': 0.5, '3x': 0.15 })).toBe(0.125);
         expect(largestIndexSlotShare({ stock: 0.7, '1x': 0, '3x': 0.3 })).toBe(0.075);
@@ -144,14 +144,14 @@ describe('largestIndexSlotShare · indexGroupOf', () => {
     });
 });
 
-describe('deriveSizing — 개별종목 몫', () => {
+describe('deriveSizing: 개별종목 몫', () => {
     const reading = { slots: 8, source: 'prices', coverage: 0.8, priceCount: 39 } as const;
 
     it('몫이 1이면 종전과 같다', () => {
         expect(deriveSizing(25_000, reading, 1, 0)).toEqual(deriveSizing(25_000, reading));
     });
 
-    it('칸·노출 한도는 몫 안에서, 총자산 기록은 계좌 전체', () => {
+    it('칸, 노출 한도는 몫 안에서, 총자산 기록은 계좌 전체', () => {
         expect(deriveSizing(25_000, reading, 0.35, 0.125)).toMatchObject({
             equity: 25_000,
             slotBudget: 1_093.75,

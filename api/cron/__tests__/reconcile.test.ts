@@ -809,7 +809,7 @@ describe('reconcile cron handler', () => {
                 expect.objectContaining({ status: 'filled' }),
             );
             expect(mockSendErrorEmail).toHaveBeenCalledWith(
-                '부분체결 후 취소 — 수동 확인: AAPL',
+                '부분체결 후 취소, 수동 확인: AAPL',
                 expect.stringContaining('4주 부분체결 후 취소됨'),
                 'test@example.com',
             );
@@ -853,7 +853,7 @@ describe('reconcile cron handler', () => {
                 resolvedAt: expect.any(Date),
             });
             expect(mockSendErrorEmail).toHaveBeenCalledWith(
-                '부분체결 타임아웃 — 수동 확인: AAPL',
+                '부분체결 타임아웃, 수동 확인: AAPL',
                 expect.stringContaining('부분체결(6주 @ 191'),
                 'test@example.com',
             );
@@ -904,7 +904,7 @@ describe('reconcile cron handler', () => {
             expect(body.results).toEqual([{ id: 2, symbol: 'AAPL', action: 'waiting' }]);
         });
 
-        it('조회도 취소도 실패하면 상태를 유지한다 — 살아 있는 주문을 종료 처리하지 않는다', async () => {
+        it('조회도 취소도 실패하면 상태를 유지한다. 살아 있는 주문을 종료 처리하지 않는다', async () => {
             mockGetPendingSubmittedOrders.mockResolvedValue([oldOrderWith()]);
             mockGetOrder.mockRejectedValue(new Error('broker down'));
             mockCancelOrder.mockRejectedValue(new Error('cancel failed'));
@@ -916,7 +916,7 @@ describe('reconcile cron handler', () => {
             expect(body.results).toEqual([{ id: 1, symbol: 'AAPL', action: 'cancel_failed' }]);
         });
 
-        it('취소 실패가 6시간을 넘으면 needs_review로 종결한다 — 영구 in-flight를 만들지 않는다', async () => {
+        it('취소 실패가 6시간을 넘으면 needs_review로 종결한다. 영구 in-flight를 만들지 않는다', async () => {
             // 계속 in-flight로 두면 그 심볼의 신규 매수가 무기한 막히고 10분마다 메일이 나간다.
             mockGetPendingSubmittedOrders.mockResolvedValue([
                 oldOrderWith({ submittedAt: new Date(Date.now() - 7 * 60 * 60 * 1000) }),
@@ -1068,7 +1068,7 @@ describe('reconcile cron handler', () => {
             currency: 'USD',
         });
 
-        it('앱에서 수동으로 산 주식은 불일치가 아니다 — 대조 전에 수동 주문을 다시 묻는다', async () => {
+        it('앱에서 수동으로 산 주식은 불일치가 아니다. 대조 전에 수동 주문을 다시 묻는다', async () => {
             mockGetOpenPositions.mockResolvedValue([{ symbol: 'AAPL', quantity: '10' }]);
             mockGetHoldings.mockResolvedValue([usHolding('AAPL', 13)]);
             mockManualNet.mockResolvedValueOnce(new Map([['AAPL', 3]]));
@@ -1080,7 +1080,7 @@ describe('reconcile cron handler', () => {
             expect(mockSendErrorEmail).not.toHaveBeenCalled();
         });
 
-        it('수동 몫을 넘는 차이는 그대로 불일치다 — 수동 주문 재조회가 실패해도 대조한다', async () => {
+        it('수동 몫을 넘는 차이는 그대로 불일치다. 수동 주문 재조회가 실패해도 대조한다', async () => {
             mockGetOpenPositions.mockResolvedValue([{ symbol: 'AAPL', quantity: '10' }]);
             mockGetHoldings.mockResolvedValue([usHolding('AAPL', 15)]);
             mockManualNet.mockResolvedValueOnce(new Map([['AAPL', 3]]));
@@ -1091,7 +1091,7 @@ describe('reconcile cron handler', () => {
             expect(body.holdings).toEqual({ mismatchCount: 1 });
         });
 
-        it('worst: 수동 몫이 가리는 차이도 알린다 — 브로커 11주 < 봇 10주 + 수동 5주(봇 매도 미기장일 수 있다)', async () => {
+        it('worst: 수동 몫이 가리는 차이도 알린다. 브로커 11주 < 봇 10주 + 수동 5주(봇 매도 미기장일 수 있다)', async () => {
             mockGetOpenPositions.mockResolvedValue([{ symbol: 'AAPL', quantity: '10' }]);
             mockGetHoldings.mockResolvedValue([usHolding('AAPL', 11)]);
             mockManualNet.mockResolvedValueOnce(new Map([['AAPL', 5]]));
@@ -1676,7 +1676,7 @@ describe('reconcile cron handler', () => {
     });
 });
 
-describe('reconcile cron handler — 휴장일 보유 비교', () => {
+describe('reconcile cron handler: 휴장일 보유 비교', () => {
     beforeEach(() => {
         vi.clearAllMocks();
         vi.useFakeTimers();
@@ -1739,7 +1739,7 @@ describe('reconcile cron handler — 휴장일 보유 비교', () => {
         expect(mockGetHoldings).toHaveBeenCalled();
     });
 
-    it('주말에도 같은 규칙이 적용된다 — 스케줄이 평일이라 실제로는 거의 안 걸린다', async () => {
+    it('주말에도 같은 규칙이 적용된다. 스케줄이 평일이라 실제로는 거의 안 걸린다', async () => {
         vi.setSystemTime(new Date('2026-11-28T17:00:00.000Z')); // 토요일
         mockGetPendingSubmittedOrders.mockResolvedValue([]);
 

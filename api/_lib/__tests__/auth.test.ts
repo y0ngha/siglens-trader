@@ -395,7 +395,7 @@ describe('isAuthenticated', () => {
             }
         });
 
-        it('does not cache a lookup failure — the next request retries', async () => {
+        it('does not cache a lookup failure: the next request retries', async () => {
             const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
             mockResolveSessionUser.mockRejectedValue(new Error('connection refused'));
             const { getSessionUser } = await import('../auth');
@@ -454,7 +454,7 @@ describe('isAuthenticated', () => {
             ).resolves.toEqual(SESSION_USER);
         });
 
-        it('ignores DISABLE_AUTH — an identity cannot be faked into existence', async () => {
+        it('ignores DISABLE_AUTH: an identity cannot be faked into existence', async () => {
             vi.stubEnv('DISABLE_AUTH', 'true');
             vi.stubEnv('NODE_ENV', 'development');
 

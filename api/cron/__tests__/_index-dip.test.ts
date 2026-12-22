@@ -87,7 +87,7 @@ describe('runIndexDipTrack', () => {
         expect(idx.netReturn).toBeCloseTo(145 / 150 - 1 - 0.0024, 10);
     });
 
-    it('시세·일봉·당일 폭이 없으면 그 종목만 오류로 남긴다', async () => {
+    it('시세, 일봉, 당일 폭이 없으면 그 종목만 오류로 남긴다', async () => {
         mockQuote.mockImplementation(async (s: string) => ({ price: s === 'SPY' ? null : 145 }));
         mockBars.mockImplementation(async (s: string) =>
             s === 'IWM' ? null : s === 'SMH' ? bars({ high: 145, low: 145, close: 145 }) : dip,

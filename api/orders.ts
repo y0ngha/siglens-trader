@@ -202,7 +202,7 @@ async function send(
         });
         return json(
             {
-                error: `주문은 나갔습니다(${status}). 결과를 기록하지 못했습니다 — ${CHECK_APP}`,
+                error: `주문은 나갔습니다(${status}). 결과를 기록하지 못했습니다. ${CHECK_APP}`,
                 order: row,
             },
             502,

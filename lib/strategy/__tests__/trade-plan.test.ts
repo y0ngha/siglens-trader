@@ -606,7 +606,7 @@ describe('planExit', () => {
         expect(quantity).toBe(20);
     });
 
-    it('trigger is optional — omitting it does not change the result', () => {
+    it('trigger is optional: omitting it does not change the result', () => {
         expect(planExit({ positionQuantity: 20, fraction: 0.5 })).toBe(10);
     });
 

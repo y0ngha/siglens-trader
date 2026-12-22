@@ -67,7 +67,7 @@ function renderStatus() {
     );
 }
 
-describe('StatusPage — disaster stop + exit rule display', () => {
+describe('StatusPage: disaster stop + exit rule display', () => {
     beforeEach(() => {
         mockedApi.getStatus.mockResolvedValue(MOCK_STATUS);
         mockedApi.getTrades.mockResolvedValue([]);

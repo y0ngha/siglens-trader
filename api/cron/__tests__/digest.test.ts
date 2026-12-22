@@ -161,7 +161,7 @@ describe('digest cron', () => {
             expect(await res.json()).toEqual({ skipped: true, reason: 'already_ran_today' });
         });
 
-        it('worst: a locked or errored run earlier today is not "done" — the next hour retries', async () => {
+        it('worst: a locked or errored run earlier today is not "done": the next hour retries', async () => {
             digestRunsToday = [
                 { cronType: 'digest', status: 'skipped', outcome: 'locked' },
                 { cronType: 'digest', status: 'error', outcome: null },
@@ -321,7 +321,7 @@ describe('digest cron', () => {
             expect(Date.now() - since.getTime()).toBeGreaterThanOrEqual(100 * 3_600_000 - 1000);
         });
 
-        it('worst: 계좌가 둘이면 한 계좌만 판단이 없어도 경보한다 — 다른 계좌의 기록이 가리지 않는다', async () => {
+        it('worst: 계좌가 둘이면 한 계좌만 판단이 없어도 경보한다. 다른 계좌의 기록이 가리지 않는다', async () => {
             process.env.BROKER = 'toss,meritz';
             try {
                 const { currentBroker } = await import('../../../lib/broker-context');
@@ -343,7 +343,7 @@ describe('digest cron', () => {
             }
         });
 
-        it('does not alert no_decision while trading_enabled is false (A11) — execute exits before deciding on purpose', async () => {
+        it('does not alert no_decision while trading_enabled is false (A11): execute exits before deciding on purpose', async () => {
             withHealthEvent(['cron_health']);
             setHealthRuns([{ cronType: 'reconcile', status: 'completed', startedAt: new Date() }]);
             mockHasDecisionPhaseSince.mockResolvedValue(false);

@@ -281,7 +281,7 @@ describe('evaluateRuleExit', () => {
 describe('ma5ExitPrice', () => {
     const bar = (close: number) => ({ date: 'd', open: close, high: close, low: close, close });
 
-    it('직전 4종가 평균 — 그 가격을 넘는 오늘 종가부터 price > SMA5', () => {
+    it('직전 4종가 평균: 그 가격을 넘는 오늘 종가부터 price > SMA5', () => {
         const bars = [10, 20, 30, 40, 99].map(bar);
         expect(ma5ExitPrice(bars)).toBe(25);
         const sma5At = (p: number) => sma([10, 20, 30, 40, p], 5)!;

@@ -295,7 +295,7 @@ describe('GET /api/status', () => {
             };
         };
 
-        it('현금을 계좌별로 읽고 합계를 낸다 — 각 조회는 그 계좌의 컨텍스트에서 돈다', async () => {
+        it('현금을 계좌별로 읽고 합계를 낸다. 각 조회는 그 계좌의 컨텍스트에서 돈다', async () => {
             process.env.BROKER = 'toss,meritz';
             const { currentBroker } = await import('../../lib/broker-context');
             mockGetBuyingPower.mockImplementation(async () =>
@@ -310,7 +310,7 @@ describe('GET /api/status', () => {
             });
         });
 
-        it('worst: 한 계좌의 현금을 못 읽으면 합계는 null — 읽은 쪽만 더해 총액처럼 보이지 않는다', async () => {
+        it('worst: 한 계좌의 현금을 못 읽으면 합계는 null: 읽은 쪽만 더해 총액처럼 보이지 않는다', async () => {
             process.env.BROKER = 'toss,meritz';
             const { currentBroker } = await import('../../lib/broker-context');
             mockGetBuyingPower.mockImplementation(async () => {
@@ -379,7 +379,7 @@ describe('GET /api/status', () => {
             expect(mockGetBuyingPower).not.toHaveBeenCalled();
         });
 
-        it('dry_run 잔고는 0에서 멈춘다 — 음수 현금은 의미가 없다', async () => {
+        it('dry_run 잔고는 0에서 멈춘다. 음수 현금은 의미가 없다', async () => {
             mockGetOpenPositions.mockResolvedValue([]);
             mockGetConfigValue.mockImplementation((_db: unknown, key: string) =>
                 Promise.resolve(
@@ -407,7 +407,7 @@ describe('GET /api/status', () => {
             expect((await res.json()).cashBalance).toBe(7777);
         });
 
-        it('브로커 조회가 실패하면 null — 0으로 떨어뜨리지 않는다', async () => {
+        it('브로커 조회가 실패하면 null: 0으로 떨어뜨리지 않는다', async () => {
             // "못 읽었다"와 "현금이 없다"는 다른 상태다. 후자로 표시하면 운영자가
             // 있지도 않은 잔고 소진을 믿게 된다.
             mockGetOpenPositions.mockResolvedValue([]);
@@ -945,7 +945,7 @@ describe('POST /api/config', () => {
         expect(mockAddToWatchlist).toHaveBeenCalledWith(fakeDb, 'AAPL', 'Apple Inc.');
     });
 
-    it('watchlist cap is 30 — AI no longer runs per symbol, so the old cap of 5 is gone', async () => {
+    it('watchlist cap is 30: AI no longer runs per symbol, so the old cap of 5 is gone', async () => {
         mockGetAllWatchlist.mockResolvedValue(Array.from({ length: 49 }, (_, i) => ({ id: i })));
         mockAddToWatchlist.mockResolvedValue([{ id: 99, symbol: 'SPY' }]);
         const ok = await handler(
@@ -1258,7 +1258,7 @@ describe('POST /api/config', () => {
         'idx_orders_3x',
         'alloc_cash_bracket',
         'mr_weekend_entry_block',
-    ])('%s — boolean만 받는다', async (key) => {
+    ])('%s: boolean만 받는다', async (key) => {
         mockSetConfigValue.mockResolvedValue(undefined);
         const post = (value: unknown) =>
             handler(
@@ -1274,7 +1274,7 @@ describe('POST /api/config', () => {
         expect(mockSetConfigValue).toHaveBeenLastCalledWith(fakeDb, key, false);
     });
 
-    describe('자금 배분 몫 (alloc_etf_pct · alloc_lev_pct)', () => {
+    describe('자금 배분 몫 (alloc_etf_pct, alloc_lev_pct)', () => {
         const post = (key: string, value: unknown) =>
             handler(
                 makeRequest('https://example.com/api/config', 'POST', {
@@ -1885,7 +1885,7 @@ describe('GET /api/health', () => {
         expect(res.status).toBe(405);
     });
 
-    it('deep 검사는 인증을 요구한다 — 정합성 알림에 심볼·주문키가 들어간다', async () => {
+    it('deep 검사는 인증을 요구한다. 정합성 알림에 심볼, 주문키가 들어간다', async () => {
         mockIsAuthenticated.mockResolvedValue(false);
 
         const res = await handler(makeRequest('https://example.com/api/health?deep=true'));
@@ -1893,7 +1893,7 @@ describe('GET /api/health', () => {
         expect(res.status).toBe(403);
     });
 
-    it('얕은 헬스체크는 인증 없이 통과한다 — 업타임 모니터링용', async () => {
+    it('얕은 헬스체크는 인증 없이 통과한다. 업타임 모니터링용', async () => {
         mockIsAuthenticated.mockResolvedValue(false);
 
         const res = await handler(makeRequest('https://example.com/api/health'));
@@ -1901,7 +1901,7 @@ describe('GET /api/health', () => {
         expect(res.status).toBe(200);
     });
 
-    it('ready=true 스키마 준비 확인은 인증 없이 통과한다 — deploy.sh가 폴링', async () => {
+    it('ready=true 스키마 준비 확인은 인증 없이 통과한다. deploy.sh가 폴링', async () => {
         mockIsAuthenticated.mockResolvedValue(false);
         mockCheckSchemaReadiness.mockResolvedValue({ ready: true });
 
@@ -1942,7 +1942,7 @@ describe('GET /api/health', () => {
 // Analysis type allowlist
 // ---------------------------------------------------------------------------
 
-describe('POST /api/config — analysis type allowlist', () => {
+describe('POST /api/config: analysis type allowlist', () => {
     let handler: (req: Request) => Promise<Response>;
 
     beforeEach(async () => {
@@ -1996,7 +1996,7 @@ describe('POST /api/config — analysis type allowlist', () => {
 // Notification channel allowlist
 // ---------------------------------------------------------------------------
 
-describe('POST /api/config — notification channel allowlist', () => {
+describe('POST /api/config: notification channel allowlist', () => {
     let handler: (req: Request) => Promise<Response>;
 
     beforeEach(async () => {
@@ -2163,7 +2163,7 @@ describe('GET /api/cron-runs', () => {
         );
     });
 
-    it('ignores NaN limit (limit=abc) — passes limit: undefined', async () => {
+    it('ignores NaN limit (limit=abc): passes limit: undefined', async () => {
         mockGetCronRuns.mockResolvedValue([]);
 
         const res = await handler(makeRequest('https://example.com/api/cron-runs?limit=abc'));
@@ -2174,7 +2174,7 @@ describe('GET /api/cron-runs', () => {
         );
     });
 
-    it('ignores negative limit (limit=-5) — passes limit: undefined', async () => {
+    it('ignores negative limit (limit=-5): passes limit: undefined', async () => {
         mockGetCronRuns.mockResolvedValue([]);
 
         const res = await handler(makeRequest('https://example.com/api/cron-runs?limit=-5'));
@@ -2185,7 +2185,7 @@ describe('GET /api/cron-runs', () => {
         );
     });
 
-    it('ignores zero limit (limit=0) — passes limit: undefined', async () => {
+    it('ignores zero limit (limit=0): passes limit: undefined', async () => {
         mockGetCronRuns.mockResolvedValue([]);
 
         const res = await handler(makeRequest('https://example.com/api/cron-runs?limit=0'));
@@ -2196,7 +2196,7 @@ describe('GET /api/cron-runs', () => {
         );
     });
 
-    it('truncates float limit (limit=10.9) — passes limit: 10', async () => {
+    it('truncates float limit (limit=10.9): passes limit: 10', async () => {
         mockGetCronRuns.mockResolvedValue([]);
 
         const res = await handler(makeRequest('https://example.com/api/cron-runs?limit=10.9'));

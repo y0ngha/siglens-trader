@@ -27,7 +27,7 @@ describe('candlePatternMarkers (siglens-core 캔들 패턴)', () => {
         return bars;
     }
 
-    it('최근 봉의 패턴을 그 봉의 시각·이름·방향으로 돌려준다 — 상승 패턴은 봉 아래', () => {
+    it('최근 봉의 패턴을 그 봉의 시각, 이름, 방향으로 돌려준다. 상승 패턴은 봉 아래', () => {
         const markers = candlePatternMarkers(engulfing());
         expect(markers.length).toBeGreaterThan(0);
         expect(markers.length).toBeLessThanOrEqual(2); // 다봉 하나 + 단봉 하나까지
@@ -44,7 +44,7 @@ describe('candlePatternMarkers (siglens-core 캔들 패턴)', () => {
     });
 });
 
-describe('analysisDrawings (저장된 AI 기술적 분석 → 선·가격선)', () => {
+describe('analysisDrawings (저장된 AI 기술적 분석 → 선, 가격선)', () => {
     const overlay = {
         id: 'pattern:double_bottom:1',
         kind: 'pattern',
@@ -74,7 +74,7 @@ describe('analysisDrawings (저장된 AI 기술적 분석 → 선·가격선)', 
         ],
     };
 
-    it('작도의 선분·가격선·글자를 꺼낸다 — 같은 작도의 선은 같은 group', () => {
+    it('작도의 선분, 가격선, 글자를 꺼낸다. 같은 작도의 선은 같은 group', () => {
         const d = analysisDrawings(
             { chartOverlays: [overlay, { ...overlay, levels: [], labels: [] }] },
             times,
@@ -112,7 +112,7 @@ describe('analysisDrawings (저장된 AI 기술적 분석 → 선·가격선)', 
         ]);
     });
 
-    it('지지·저항(종류별 3개까지)과 진입·손절·목표 가격선', () => {
+    it('지지, 저항(종류별 3개까지)과 진입, 손절, 목표 가격선', () => {
         const d = analysisDrawings(
             {
                 keyLevels: {
@@ -140,7 +140,7 @@ describe('analysisDrawings (저장된 AI 기술적 분석 → 선·가격선)', 
         expect(d.lines).toEqual([]);
     });
 
-    it('core가 손절·목표를 고쳤으면(reconciledLevels) 고친 값을 긋는다 — AI의 틀린 값을 주문 화면에 긋지 않는다', () => {
+    it('core가 손절, 목표를 고쳤으면(reconciledLevels) 고친 값을 긋는다. AI의 틀린 값을 주문 화면에 긋지 않는다', () => {
         const d = analysisDrawings(
             {
                 actionRecommendation: {
@@ -168,7 +168,7 @@ describe('analysisDrawings (저장된 AI 기술적 분석 → 선·가격선)', 
         expect(d.levels).toEqual([{ price: 93, label: '손절', kind: 'stop' }]);
     });
 
-    it('worst: 틀린 선만 버린다 — 차트에 없는 봉, RSI pane, 거꾸로 된 선, 숫자가 아닌 가격', () => {
+    it('worst: 틀린 선만 버린다. 차트에 없는 봉, RSI pane, 거꾸로 된 선, 숫자가 아닌 가격', () => {
         const seg = (over: object) => ({ ...overlay.segments[0], ...over });
         const d = analysisDrawings(
             {
@@ -208,11 +208,54 @@ describe('analysisDrawings (저장된 AI 기술적 분석 → 선·가격선)', 
     it.each([null, undefined, 'not json', 42, [], { chartOverlays: {} }])(
         'edge: 결과가 %j면 빈 작도',
         (result) => {
-            expect(analysisDrawings(result, times)).toEqual({ markers: [], lines: [], levels: [] });
+            expect(analysisDrawings(result, times)).toEqual({
+                markers: [],
+                lines: [],
+                levels: [],
+                patterns: [],
+            });
         },
     );
 
-    it('패턴 가격선은 지금 가격에 가까운 4개까지 — 피보나치 11개가 가격축을 덮지 않는다', () => {
+    it('그려진 작도의 이름을 낸다: 패턴은 AI가 낸 이름, 나머지는 종류 이름, 아무것도 못 그린 작도는 뺀다', () => {
+        const seg = (a: number, b: number) => ({
+            pane: 'price',
+            from: { time: t(a), price: 100 },
+            to: { time: t(b), price: 110 },
+        });
+        const result = {
+            patternSummaries: [
+                { candidateId: 'pattern:head_and_shoulders:1', patternName: '헤드앤숄더' },
+                { candidateId: 'pattern:gone:1', patternName: '화면 밖 패턴' },
+            ],
+            chartOverlays: [
+                { id: 'pattern:head_and_shoulders:1', kind: 'pattern', segments: [seg(1, 5)] },
+                // 보이는 봉 밖의 점뿐이라 그려지지 않는다.
+                {
+                    id: 'pattern:gone:1',
+                    kind: 'pattern',
+                    segments: [
+                        {
+                            pane: 'price',
+                            from: { time: 1, price: 100 },
+                            to: { time: 2, price: 110 },
+                        },
+                    ],
+                },
+                { id: 'elliott:1', kind: 'elliott', segments: [seg(2, 6)] },
+                { id: 'fib:1', kind: 'fibonacci', levels: [{ price: 105, label: '50%' }] },
+                { id: 'fib:2', kind: 'fibonacci', segments: [seg(3, 7)] },
+                { id: 'x:1', kind: 'unknown', segments: [seg(3, 8)] },
+            ],
+        };
+        expect(analysisDrawings(result, times, 100).patterns).toEqual([
+            '헤드앤숄더',
+            '엘리어트 파동',
+            '피보나치',
+        ]);
+    });
+
+    it('패턴 가격선은 지금 가격에 가까운 4개까지: 피보나치 11개가 가격축을 덮지 않는다', () => {
         const prices = [160.4, 153.5, 148, 142.4, 134.5, 171.5, 184.2, 200.5, 52.6, 20.3, 118.2];
         const result = {
             chartOverlays: [
@@ -295,7 +338,7 @@ describe('AI 작도는 회원 등급의 분석에서 나온다 (siglens-core 등
         ]);
     });
 
-    it('비회원 등급이면 지지·저항·진입·손절·목표가 그려지지 않는다 — 등급을 내리면 작도가 사라진다', () => {
+    it('비회원 등급이면 지지, 저항, 진입, 손절, 목표가 그려지지 않는다. 등급을 내리면 작도가 사라진다', () => {
         const locked = filterAnalysisResult(analysis, 'free').lockedInfoDepth;
         expect(locked).toEqual(expect.arrayContaining(['entry', 'stoploss', 'target']));
         expect(kinds('free')).toEqual(['pattern']);

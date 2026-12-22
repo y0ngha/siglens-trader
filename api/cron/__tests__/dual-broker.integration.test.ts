@@ -211,7 +211,7 @@ describe('두 계좌 동시 운용 (paper + meritz, 실제 Postgres)', () => {
         expect(await doneBrokers()).toEqual(['paper']);
     }, 60_000);
 
-    it('다음 틱에 메리츠가 뒤늦게 산다 — 가상 계좌의 포지션·판단 기록에 막히지 않고, 가상 계좌는 다시 사지 않는다', async () => {
+    it('다음 틱에 메리츠가 뒤늦게 산다. 가상 계좌의 포지션, 판단 기록에 막히지 않고, 가상 계좌는 다시 사지 않는다', async () => {
         const { GET } = await import('../execute');
         const res = await GET(cronReq('execute'));
         expect(res.status).toBe(200);
@@ -282,7 +282,7 @@ describe('두 계좌 동시 운용 (paper + meritz, 실제 Postgres)', () => {
         );
     };
 
-    it('reconcile: 장부와 브로커 보유를 계좌별로 대조한다 — 한 계좌의 불일치는 그 계좌에만 잡힌다', async () => {
+    it('reconcile: 장부와 브로커 보유를 계좌별로 대조한다. 한 계좌의 불일치는 그 계좌에만 잡힌다', async () => {
         expect(await mismatches()).toEqual({ paper: 0, meritz: 0 });
 
         // 메리츠 장부만 1주 틀리게 만든다.
@@ -298,7 +298,7 @@ describe('두 계좌 동시 운용 (paper + meritz, 실제 Postgres)', () => {
             .where(eq(schema.positions.id, mz.id));
     }, 60_000);
 
-    it('보유 동기화는 계좌를 골라서 한다 — 메리츠 장부를 메리츠 보유로 고치고 가상 계좌는 건드리지 않는다', async () => {
+    it('보유 동기화는 계좌를 골라서 한다. 메리츠 장부를 메리츠 보유로 고치고 가상 계좌는 건드리지 않는다', async () => {
         const sync = await import('../../positions/sync');
         const at = (broker: string, init?: RequestInit) =>
             new Request(`http://localhost/api/positions/sync?broker=${broker}`, init);
@@ -368,7 +368,7 @@ describe('두 계좌 동시 운용 (paper + meritz, 실제 Postgres)', () => {
         return accounts.find((a) => a.broker === 'paper')!;
     };
 
-    it('수동 매수는 봇 장부에 닿지 않는다 — 포지션·체결·보유 대조가 그대로다', async () => {
+    it('수동 매수는 봇 장부에 닿지 않는다. 포지션, 체결, 보유 대조가 그대로다', async () => {
         const cashBefore = (await paperAccount()).cash;
         const res = await placeManual({ broker: 'paper', symbol: 'dip', side: 'buy', quantity: 3 });
         expect(res.status).toBe(200);
@@ -402,7 +402,7 @@ describe('두 계좌 동시 운용 (paper + meritz, 실제 Postgres)', () => {
         expect(await mismatches()).toEqual({ paper: 0, meritz: 0 });
     }, 60_000);
 
-    it('수동 매도는 수동 몫까지만 — 봇이 운용 중인 주식은 팔 수 없다', async () => {
+    it('수동 매도는 수동 몫까지만: 봇이 운용 중인 주식은 팔 수 없다', async () => {
         const refused = await placeManual({
             broker: 'paper',
             symbol: 'DIP',
@@ -429,7 +429,7 @@ describe('두 계좌 동시 운용 (paper + meritz, 실제 Postgres)', () => {
         expect(await mismatches()).toEqual({ paper: 0, meritz: 0 });
     }, 60_000);
 
-    it('수동 주문은 고른 계좌로 나간다 — 메리츠에서 사고 판다', async () => {
+    it('수동 주문은 고른 계좌로 나간다. 메리츠에서 사고 판다', async () => {
         const before = meritz.orders.length;
         const buy = await placeManual({
             broker: 'meritz',
@@ -466,7 +466,7 @@ describe('두 계좌 동시 운용 (paper + meritz, 실제 Postgres)', () => {
         expect(list.map((o) => o.broker).sort()).toEqual(['meritz', 'meritz', 'paper', 'paper']);
     }, 60_000);
 
-    it('봇 매수가 아직 포지션이 되지 않았으면 그 수량은 수동으로 팔 수 없다 (미체결·확인 필요)', async () => {
+    it('봇 매수가 아직 포지션이 되지 않았으면 그 수량은 수동으로 팔 수 없다 (미체결, 확인 필요)', async () => {
         // 가상 계좌: DIP 13주 = 봇 포지션 12 + 수동 1.
         const claim = (over: Partial<typeof schema.orderTracking.$inferInsert>) =>
             db.insert(schema.orderTracking).values({
@@ -508,7 +508,7 @@ describe('두 계좌 동시 운용 (paper + meritz, 실제 Postgres)', () => {
         expect((await paperAccount()).holdings[0]).toMatchObject({ manualQuantity: 1 });
     }, 60_000);
 
-    it('수동 몫은 시간순으로 센다 — 앱 밖에서 산 주식을 앱에서 판 기록이 나중에 산 주식을 지우지 않는다', async () => {
+    it('수동 몫은 시간순으로 센다. 앱 밖에서 산 주식을 앱에서 판 기록이 나중에 산 주식을 지우지 않는다', async () => {
         const { getManualNetBySymbol } = await import('../../../lib/db/manual-orders');
         const fill = (side: string, quantity: number) =>
             db.insert(schema.manualOrders).values({
@@ -594,7 +594,7 @@ describe('두 계좌 동시 운용 (paper + meritz, 실제 Postgres)', () => {
         expect(sell[0].quantity).toBe(4);
     }, 60_000);
 
-    describe('조건 주문 — 조건이 맞으면 서버가 수동 주문을 낸다', () => {
+    describe('조건 주문: 조건이 맞으면 서버가 수동 주문을 낸다', () => {
         const conditions = async (body: Record<string, unknown>) => {
             const { POST } = await import('../../conditions');
             return POST(
@@ -619,7 +619,7 @@ describe('두 계좌 동시 운용 (paper + meritz, 실제 Postgres)', () => {
             )[0];
         const manualCount = async () => (await db.select().from(schema.manualOrders)).length;
 
-        it('가격 조건: 닿기 전에는 기다리고, 닿으면 한 번만 나간다 — 봇 장부에는 닿지 않는다', async () => {
+        it('가격 조건: 닿기 전에는 기다리고, 닿으면 한 번만 나간다. 봇 장부에는 닿지 않는다', async () => {
             // 가상 계좌에 수동으로 FLAT 5주를 사 둔다.
             await placeManual({ broker: 'paper', symbol: 'FLAT', side: 'buy', quantity: 5 });
             const created = await conditions({
@@ -687,7 +687,7 @@ describe('두 계좌 동시 운용 (paper + meritz, 실제 Postgres)', () => {
             expect(await manualCount()).toBe(before);
         }, 60_000);
 
-        it('취소한 조건은 나가지 않는다 — 두 번째 취소와 끝난 조건의 취소는 409', async () => {
+        it('취소한 조건은 나가지 않는다. 두 번째 취소와 끝난 조건의 취소는 409', async () => {
             const { order } = await (
                 await conditions({
                     broker: 'meritz',
@@ -708,7 +708,7 @@ describe('두 계좌 동시 운용 (paper + meritz, 실제 Postgres)', () => {
             expect((await condition(order.id)).status).toBe('canceled');
         }, 60_000);
 
-        it('장마감 주문: 마감 5분 전 창에서만 나간다 — 고른 계좌(메리츠)로', async () => {
+        it('장마감 주문: 마감 5분 전 창에서만 나간다. 고른 계좌(메리츠)로', async () => {
             const { order } = await (
                 await conditions({
                     broker: 'meritz',
@@ -752,7 +752,7 @@ describe('두 계좌 동시 운용 (paper + meritz, 실제 Postgres)', () => {
             expect(await openPositions()).toHaveLength(0);
         }, 60_000);
 
-        it('유효 기간이 지난 조건은 만료된다 — 조건이 맞아 있어도 나가지 않는다', async () => {
+        it('유효 기간이 지난 조건은 만료된다. 조건이 맞아 있어도 나가지 않는다', async () => {
             const [row] = await db
                 .insert(schema.conditionalOrders)
                 .values({
@@ -771,7 +771,7 @@ describe('두 계좌 동시 운용 (paper + meritz, 실제 Postgres)', () => {
             expect(await manualCount()).toBe(before);
         }, 60_000);
 
-        it('주문 전의 일시 장애로 되돌린 조건은 다음 틱에 다시 나간다 — 이미 끝난 조건은 되돌리지 않는다', async () => {
+        it('주문 전의 일시 장애로 되돌린 조건은 다음 틱에 다시 나간다. 이미 끝난 조건은 되돌리지 않는다', async () => {
             const { reactivateConditionalOrder, resolveConditionalOrder } =
                 await import('../../../lib/db/conditional-orders');
             const [row] = await db

@@ -223,7 +223,7 @@ async function closeInAccount(
                 quantity: sellQuantity,
                 price: closePrice,
                 executedAt: new Date(),
-                reason: forceDbOnly ? '수동 청산 (강제 — 브로커 주문 없음)' : '수동 청산',
+                reason: forceDbOnly ? '수동 청산 (강제: 브로커 주문 없음)' : '수동 청산',
                 // 실제 모드를 기록한다. 종전에는 `'semi_auto'` 하드코딩이라 dry_run에서 누른
                 // 청산까지 `getTodayRealizedPnl`에 섞여 실계좌 손실 차단기를 오염시켰다.
                 mode: tradingMode,
