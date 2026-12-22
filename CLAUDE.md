@@ -220,7 +220,9 @@ accepted. Details: [`api/CLAUDE.md`](api/CLAUDE.md) §Authentication, [`lib/auth
   한 조건은 한 번만 나간다(`active → triggered`의 원자적 전이를 먼저 잡는다) — 주문이 거부되면 `failed`로 남기고 다시 두드리지 않는다.
   유효 기간은 오늘(ET) 또는 30일, 동시에 20개까지. 지정가가 아니다 — 체결가는 조건 가격과 다를 수 있다. 알림 메일은 없다(목록에서 본다).
 - **즉석 AI 분석**(`api/analysis/trigger.ts`): 고른 종목의 일봉 기술적 분석을 지금 돌려 저장한다 — 봇의 신호가 없던 종목에도 AI 작도가 생긴다.
-  review 크론과 같은 러너·같은 등급(`ANALYSIS_TIER`, siglens의 회원 등급 — 비회원 등급이면 core가 가격 레벨을 걸러 낸다). 주문과 무관하다.
+  review 크론과 같은 러너·같은 등급(`ANALYSIS_TIER`)으로, 요청한 회원(로그인한 운영자)의 id를 실어 낸다. 주문과 무관하다.
+  **작도는 회원 등급의 분석에서 나온다**: siglens-core는 비회원(`free`)에게 지지·저항·진입·손절·목표를 잠그고 회원(`member`)부터 연다 —
+  분석 등급을 내리면 작도가 패턴 선만 남는다(`api/_lib/__tests__/chart-drawings.test.ts`가 고정한다).
   30분 안에 받은 분석이 있으면 다시 돌리지 않고, 동시에 2건까지만 돈다.
 - 아직 없는 것: 지정가·정정·취소, 호가창, 분봉·지표 pane, 조건 발동 알림.
 

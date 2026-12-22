@@ -177,6 +177,11 @@ export interface RunAnalysisOptions {
     companyName: string;
     modelId: ModelId;
     userApiKey?: string;
+    /**
+     * 이 분석을 요청한 회원(로그인한 운영자)의 id — core의 `tierContext.userId`로 넘어간다. 크론이 돌리는 분석은
+     * 요청한 사람이 없어 비운다(익명). 등급은 어느 쪽이든 `ANALYSIS_TIER`다.
+     */
+    userId?: string | null;
     timeframe?: Timeframe;
     /** news enrich에 필요. factory가 항상 주입. */
     cardStore?: NewsCardStore;

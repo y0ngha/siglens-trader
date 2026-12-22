@@ -162,6 +162,16 @@ describe('runTechnicalAnalysis', () => {
         expect(mockedRun.mock.calls[0]![5]!.signal).toBeInstanceOf(AbortSignal);
     });
 
+    it('요청한 회원의 id를 core의 tierContext에 싣는다 — 등급은 그대로', async () => {
+        mockedRun.mockResolvedValue({ status: 'cached', result: {}, lockedInfoDepth: [] } as any);
+
+        await runTechnicalAnalysis({ ...baseOptions, userId: 'user-1' });
+
+        expect(mockedRun.mock.calls[0][5]).toMatchObject({
+            tierContext: { userId: 'user-1', tier: 'pro' },
+        });
+    });
+
     it('passes correct arguments to runAnalysis', async () => {
         mockedRun.mockResolvedValue({ status: 'cached', result: {}, lockedInfoDepth: [] } as any);
 
