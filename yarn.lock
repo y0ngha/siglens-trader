@@ -5907,6 +5907,13 @@ __metadata:
   languageName: node
   linkType: hard
 
+"fancy-canvas@npm:2.1.0":
+  version: 2.1.0
+  resolution: "fancy-canvas@npm:2.1.0"
+  checksum: 10c0/2b863b1548214ac793a5104154be389dbca6847c53c8bda88e4309f14bcdb498f4da21e368b573f3ab5f458d3b47c3f0ef731a7b90c8264b23c1cf0bfc9d1da3
+  languageName: node
+  linkType: hard
+
 "fast-content-type-parse@npm:^3.0.0":
   version: 3.0.0
   resolution: "fast-content-type-parse@npm:3.0.0"
@@ -7778,6 +7785,15 @@ __metadata:
     lightningcss-win32-x64-msvc:
       optional: true
   checksum: 10c0/70945bd55097af46fc9fab7f5ed09cd5869d85940a2acab7ee06d0117004a1d68155708a2d462531cea2fc3c67aefc9333a7068c80b0b78dd404c16838809e03
+  languageName: node
+  linkType: hard
+
+"lightweight-charts@npm:^5.2.1":
+  version: 5.4.0
+  resolution: "lightweight-charts@npm:5.4.0"
+  dependencies:
+    fancy-canvas: "npm:2.1.0"
+  checksum: 10c0/3822272ba7cf41f65f27da41ee374b0364c90151f2083ea4ca147ce5cee4ee016b4a89c4236dada5ed2ca123a7fbf03f8703dfac7244a8817a267c6a390cf5a4
   languageName: node
   linkType: hard
 
@@ -10230,6 +10246,7 @@ __metadata:
     husky: "npm:^9.1.7"
     jose: "npm:^6.2.3"
     jsdom: "npm:^26.1.0"
+    lightweight-charts: "npm:^5.2.1"
     lint-staged: "npm:^17.0.5"
     msw: "npm:^2.14.6"
     node-cron: "npm:^4.6.0"

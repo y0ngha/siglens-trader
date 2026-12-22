@@ -15,10 +15,12 @@ import {
     actionableItems,
     applyHoldingsSync,
     diffHoldings,
+    excludeManualHoldings,
     hashSyncItems,
     HoldingsSyncConflictError,
     type HoldingsSyncItem,
 } from '../../lib/db/holdings-sync.js';
+import { getManualNetBySymbol } from '../../lib/db/manual-orders.js';
 import { getHoldings } from '../../lib/trading/account.js';
 import { acquireLockDetailed, releaseLock } from '../../lib/lock.js';
 import { brokerKey } from '../_lib/brokers.js';
@@ -64,12 +66,20 @@ async function readState(db: Db): Promise<SyncState> {
 }
 
 async function computeItems(db: Db): Promise<HoldingsSyncItem[]> {
-    const [holdings, openPositions, managedSymbols] = await Promise.all([
+    const [holdings, openPositions, managedSymbols, manualNet] = await Promise.all([
         getHoldings(),
         getOpenPositions(db),
         getBotManagedSymbols(db),
+        getManualNetBySymbol(db),
     ]);
-    return actionableItems(diffHoldings(openPositions, holdings, managedSymbols));
+    // 앱에서 수동으로 산 주식은 봇 포지션에 흡수하지 않는다 — reconcile과 같은 기준.
+    return actionableItems(
+        diffHoldings(
+            openPositions,
+            excludeManualHoldings(holdings, openPositions, manualNet),
+            managedSymbols,
+        ),
+    );
 }
 
 function blockedResponse(state: SyncState): Response {

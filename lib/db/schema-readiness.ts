@@ -1,4 +1,4 @@
-import { positions } from './schema.js';
+import { manualOrders } from './schema.js';
 import type { Db } from './index.js';
 
 /** Health-probe query must not itself wedge the health endpoint if the database hangs. */
@@ -65,12 +65,13 @@ function extractSqlState(err: unknown): string | undefined {
 }
 
 /**
- * Confirms `positions.broker` (migration 0020) actually exists in the connected
+ * Confirms `manual_orders.broker` (migration 0021) actually exists in the connected
  * database before `/api/health?ready=true` reports healthy.
  *
- * **The probe always targets the most recently added column.** It used to read
- * `positions.stop_price` (0019); left there, an image deployed before 0020 would
- * pass readiness and then fail every position insert/read at runtime with `42703`.
+ * **The probe always targets the most recently added table/column.** It used to read
+ * `positions.broker` (0020); left there, an image deployed before 0021 would pass
+ * readiness and then fail the holdings comparison in every reconcile run with `42P01`.
+ * Migrations apply in order, so 0021 present implies 0020 (`positions.broker`) too.
  *
  * WHY THIS EXISTS: Drizzle never emits `SELECT *` — `.select()` builds an explicit
  * column list from the schema object. If this image's code ships before
@@ -92,7 +93,7 @@ export async function checkSchemaReadiness(
 ): Promise<SchemaReadinessResult> {
     try {
         await withTimeout(
-            db.select({ broker: positions.broker }).from(positions).limit(1),
+            db.select({ broker: manualOrders.broker }).from(manualOrders).limit(1),
             timeoutMs,
         );
         return { ready: true };

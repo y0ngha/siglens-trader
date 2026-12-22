@@ -14,6 +14,8 @@ Mobile-first PWA dashboard for monitoring and controlling the auto-trading syste
 - Mobile-first: `min-h-dvh`, safe area padding, 44px touch targets.
 - Watchlist max 50 items (`MAX_WATCHLIST_SIZE` in `api/config.ts`, mirrored in `src/mocks/handlers.ts`).
 - Trading mode and risk settings require explicit "저장" button (not auto-save).
+- Trade page (`/trade`, `pages/Trade.tsx`): 계좌 고르기 → 종목(검색 또는 보유 종목 누르기) → 수량 → 두 번 눌러 시장가 주문. 현재가와 전일 대비 변동은 5초마다 갱신한다. 시세를 못 읽으면 주문 버튼이 잠기고, 주문 내용이 바뀌면 확인 단계가 풀린다(확인한 것과 다른 주문이 나가면 안 된다). 봇이 운용 중인 수량은 매도 최대 수량에서 빠진다. 종목을 고르면 일봉 차트(`components/PriceChart.tsx`, lightweight-charts — siglens와 같은 라이브러리·구성: 캔들 + 거래량 + 5·20·200일선, 마지막 봉은 실시간 가격을 따라간다)와 분석 패널(`components/SymbolInsight.tsx`: siglens-core 지표, 봇 규칙의 판독, 저장된 AI 분석)이 붙는다. 차트를 못 읽어도 주문은 막지 않는다.
+- 입력칸 글자는 터치 기기에서 16px 이상이다(`index.css`의 `(max-width: 640px), (pointer: coarse)` 규칙) — iOS Safari가 16px 미만 입력칸에 포커스하면 화면을 확대한다. 입력칸에 더 작은 글자 크기를 강제하지 말 것(`!important` 금지).
 - Status page: portfolio overview, position targets table (buy/current/TP/SL), watchlist ON/OFF color badges, skipped trade alerts.
 
 ## React Query Pattern

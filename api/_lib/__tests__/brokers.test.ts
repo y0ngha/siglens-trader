@@ -39,6 +39,26 @@ describe('perBroker', () => {
         });
     });
 
+    it('?broker= 이면 그 계좌만 돌리고 응답을 그대로 돌려준다 — 스케줄러가 계좌별로 틱을 건다', async () => {
+        process.env.BROKER = 'toss,meritz';
+        const handler = vi.fn(async () => Response.json({ ran: currentBroker() }));
+        const res = await perBroker(handler)(
+            new Request('http://localhost/api/cron/execute?broker=meritz'),
+        );
+        expect(handler).toHaveBeenCalledTimes(1);
+        expect(await res.json()).toEqual({ ran: 'meritz' });
+    });
+
+    it('edge: 설정에 없는 계좌는 400이고 핸들러를 부르지 않는다', async () => {
+        process.env.BROKER = 'toss';
+        const handler = vi.fn(async () => Response.json({}));
+        const res = await perBroker(handler)(
+            new Request('http://localhost/api/cron/execute?broker=meritz'),
+        );
+        expect(res.status).toBe(400);
+        expect(handler).not.toHaveBeenCalled();
+    });
+
     it('병렬이다 — 느린 계좌가 다른 계좌를 기다리게 하지 않는다', async () => {
         process.env.BROKER = 'toss,meritz';
         const order: string[] = [];

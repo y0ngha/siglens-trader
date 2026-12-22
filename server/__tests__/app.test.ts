@@ -48,6 +48,23 @@ describe('startCron', () => {
         expect(() => startCron()).toThrow(/CRON_SECRET/);
     });
 
+    it('execute·reconcile은 계좌마다 따로 틱을 건다 — 느린 계좌가 다른 계좌의 틱을 버리지 않는다', () => {
+        process.env.CRON_SECRET = 'test-secret';
+        const originalBroker = process.env.BROKER;
+        try {
+            delete process.env.BROKER;
+            const single = startCron();
+            process.env.BROKER = 'toss,meritz';
+            const dual = startCron();
+            for (const task of [...single, ...dual]) void task.stop();
+            expect(single).toHaveLength(CRON_JOBS.length);
+            expect(dual).toHaveLength(CRON_JOBS.length + 2);
+        } finally {
+            if (originalBroker === undefined) delete process.env.BROKER;
+            else process.env.BROKER = originalBroker;
+        }
+    });
+
     it('개발 환경에서는 경고만 남기고 진행한다', () => {
         delete process.env.CRON_SECRET;
         process.env.NODE_ENV = 'test';

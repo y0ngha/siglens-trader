@@ -415,3 +415,33 @@ export const notificationQueue = pgTable(
         index('idx_notification_queue_sent_at').on(table.sentAt),
     ],
 );
+
+/**
+ * 수동 주문 장부 — 운영자가 매매 화면에서 직접 낸 주문. **봇의 장부(`positions`·`trades`·`order_tracking`)와 섞지 않는다**:
+ * 수동 체결이 `trades`에 들어가면 봇의 일일 거래 한도와 손실 차단기를 먹고, `positions`에 들어가면 봇이 그 주식을
+ * 제 규칙으로 판다.
+ *
+ * 체결된 수량의 종목별 순합(매수 − 매도)이 "앱에서 수동으로 산 주식"이고, reconcile·보유 동기화는 브로커 보유에서
+ * 그만큼을 빼고 봇 포지션과 대조한다(`lib/db/holdings-sync.ts`의 `excludeManualHoldings`).
+ */
+export const manualOrders = pgTable(
+    'manual_orders',
+    {
+        id: serial('id').primaryKey(),
+        broker: brokerColumn(),
+        symbol: text('symbol').notNull(),
+        side: text('side').notNull(), // buy | sell
+        quantity: integer('quantity').notNull(),
+        /** submitted → filled | partial | pending | rejected | canceled | error(결말 미확정) */
+        status: text('status').notNull(),
+        filledQuantity: integer('filled_quantity').default(0).notNull(),
+        filledPrice: numeric('filled_price'),
+        brokerOrderId: text('broker_order_id'),
+        clientOrderId: text('client_order_id').notNull().unique(),
+        rejectReason: text('reject_reason'),
+        createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+        resolvedAt: timestamp('resolved_at', { withTimezone: true }),
+        userId: ownerUserId(),
+    },
+    (table) => [index('idx_manual_orders_broker_created').on(table.broker, table.createdAt)],
+);

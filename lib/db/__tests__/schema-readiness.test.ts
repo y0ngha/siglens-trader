@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import type { Db } from '../index';
 import { checkSchemaReadiness } from '../schema-readiness';
-import { positions } from '../schema';
+import { manualOrders } from '../schema';
 
 /**
  * Minimal mock covering only the `.select({...}).from(...).limit(1)` chain
@@ -44,7 +44,7 @@ describe('checkSchemaReadiness', () => {
         // T3: the mock's `.from().limit` accepts any column, so without this the probe could
         // select nothing at all (or the wrong column) and every test above would still pass.
         expect((db as unknown as { select: ReturnType<typeof vi.fn> }).select).toHaveBeenCalledWith(
-            { broker: positions.broker },
+            { broker: manualOrders.broker },
         );
     });
 

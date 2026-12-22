@@ -32,6 +32,11 @@ vi.mock('../../../lib/db/holdings-sync', async (orig) => {
     return { ...real, applyHoldingsSync: (...a: unknown[]) => mockApply(...a) };
 });
 
+const mockManualNet = vi.fn();
+vi.mock('../../../lib/db/manual-orders', () => ({
+    getManualNetBySymbol: () => mockManualNet() ?? Promise.resolve(new Map()),
+}));
+
 const mockGetHoldings = vi.fn();
 vi.mock('../../../lib/trading/account', () => ({ getHoldings: () => mockGetHoldings() }));
 
@@ -106,6 +111,16 @@ describe('GET /api/positions/sync', () => {
         expect(body.items).toHaveLength(1);
         expect(body.items[0]).toMatchObject({ action: 'update', symbol: 'AAPL' });
         expect(typeof body.hash).toBe('string');
+    });
+
+    it('앱에서 수동으로 산 주식은 봇 포지션에 흡수하지 않는다', async () => {
+        // 기본 픽스처: 브로커 AAPL 수량이 봇 포지션보다 많다 → update. 그 차이가 수동 몫이면 바꿀 것이 없다.
+        const first = (await (await GET(req('GET'))).json()).items[0];
+        mockManualNet.mockResolvedValueOnce(
+            new Map([['AAPL', first.broker.quantity - first.db.quantity]]),
+        );
+        const body = await (await GET(req('GET'))).json();
+        expect(body.items.filter((i: { symbol: string }) => i.symbol === 'AAPL')).toEqual([]);
     });
 
     it('does not call the broker in dry_run', async () => {

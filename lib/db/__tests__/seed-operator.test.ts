@@ -153,6 +153,7 @@ describe('claimExistingData', () => {
             'config',
             'order_tracking',
             'notification_config',
+            'manual_orders',
         ];
         expect(Object.keys(claimed)).toEqual(owned);
 

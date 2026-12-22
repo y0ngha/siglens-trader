@@ -21,7 +21,7 @@ import type {
  * 장부(현금·보유·주문)는 Redis `paper:account` 한 키에 둔다(Redis가 없으면 프로세스 메모리 — 재시작하면 초기화).
  * 시작 현금은 `PAPER_CASH_USD`(기본 $10,000).
  *
- * shortcut: 읽고-고쳐-쓰기에 락이 없다, 한 계좌에 주문이 동시에 들어오는 경로(크론 + 수동 주문)가 잦아지면 Lua나 락으로 올린다.
+ * shortcut: 주문을 프로세스 안에서만 줄 세운다(`serialized`), 서버가 여러 대가 되면 Redis 락으로 올린다.
  */
 const KEY = 'paper:account';
 const DEFAULT_CASH_USD = 10_000;
@@ -74,6 +74,14 @@ const filled = (order: PaperOrder): OrderOutcome => ({
     filledQuantity: order.quantity,
     avgFilledPrice: order.price,
 });
+
+// 크론과 수동 주문이 같은 장부를 동시에 읽고-고쳐-쓰면 한쪽 체결이 사라진다 — 주문을 한 줄로 세운다.
+let queue: Promise<unknown> = Promise.resolve();
+function serialized<T>(fn: () => Promise<T>): Promise<T> {
+    const run = queue.then(fn, fn);
+    queue = run.catch(() => undefined);
+    return run;
+}
 
 async function execute(
     side: OrderSide,
@@ -132,9 +140,9 @@ const kstDate = (iso: string): string =>
 
 export const paperBroker: Broker = {
     executeBuyOrder: (symbol, quantity, clientOrderId) =>
-        execute('BUY', symbol, quantity, clientOrderId),
+        serialized(() => execute('BUY', symbol, quantity, clientOrderId)),
     executeSellOrder: (symbol, quantity, clientOrderId) =>
-        execute('SELL', symbol, quantity, clientOrderId),
+        serialized(() => execute('SELL', symbol, quantity, clientOrderId)),
 
     async getOrder(orderId): Promise<OrderDetail> {
         const order = (await load()).orders.find((o) => o.orderId === orderId);

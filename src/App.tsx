@@ -15,6 +15,7 @@ const TradesPage = lazy(() => import('./pages/Trades').then((m) => ({ default: m
 const AnalysisPage = lazy(() =>
     import('./pages/Analysis').then((m) => ({ default: m.AnalysisPage })),
 );
+const TradePage = lazy(() => import('./pages/Trade').then((m) => ({ default: m.TradePage })));
 const PendingPage = lazy(() => import('./pages/Pending').then((m) => ({ default: m.PendingPage })));
 const SettingsPage = lazy(() =>
     import('./pages/Settings').then((m) => ({ default: m.SettingsPage })),
@@ -64,7 +65,9 @@ function Dashboard({ user }: { user: SessionUser }) {
     const navItems: NavItem[] = [
         { to: '/', label: '상태', icon: '●', primary: true },
         { to: '/positions', label: '포지션', icon: '◆', primary: true },
-        { to: '/trades', label: '거래', icon: '↕', primary: true },
+        { to: '/trade', label: '매매', icon: '⇄', primary: true },
+        // 모바일 하단 탭은 5칸(4 + 더보기)이다 — 매매가 들어오면서 거래 내역은 더보기로 갔다.
+        { to: '/trades', label: '거래', icon: '↕', primary: false },
         { to: '/analysis', label: '분석', icon: '◎', primary: false },
         { to: '/audit', label: '감사', icon: '▦', primary: false },
         { to: '/pending', label: '승인', icon: '✓', badge: pendingCount, primary: true },
@@ -89,6 +92,7 @@ function Dashboard({ user }: { user: SessionUser }) {
                         <Routes>
                             <Route path="/" element={<StatusPage />} />
                             <Route path="/positions" element={<PositionsPage />} />
+                            <Route path="/trade" element={<TradePage />} />
                             <Route path="/trades" element={<TradesPage />} />
                             <Route path="/analysis" element={<AnalysisPage />} />
                             <Route path="/audit" element={<CronRunsPage />} />

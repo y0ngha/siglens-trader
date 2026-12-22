@@ -831,6 +831,44 @@ let mockSession: typeof MOCK_USER | null = MOCK_USER;
 
 // --- Handlers ---
 
+const MOCK_PREV_CLOSE: Record<string, number> = { AAPL: 189.5, NVDA: 875.2, TSLA: 242.8 };
+/** 호출마다 전일 종가의 ±2% 안에서 움직이는 가격 — 변동 표시를 화면에서 확인하려고. */
+function mockQuotePrice(symbol: string): number {
+    const base = MOCK_PREV_CLOSE[symbol] ?? 100;
+    return Math.round(base * (1 + Math.sin(Date.now() / 7000 + symbol.length) * 0.02) * 100) / 100;
+}
+const mockAccounts = [
+    {
+        broker: 'toss',
+        cash: 2000,
+        error: null as string | null,
+        holdings: [
+            {
+                symbol: 'AAPL',
+                quantity: 13,
+                avgPrice: 185.2,
+                currentPrice: 191.4,
+                botQuantity: 10,
+                manualQuantity: 3,
+            },
+        ],
+    },
+    {
+        broker: 'paper',
+        cash: 10000,
+        error: null as string | null,
+        holdings: [] as Array<{
+            symbol: string;
+            quantity: number;
+            avgPrice: number;
+            currentPrice: number;
+            botQuantity: number;
+            manualQuantity: number;
+        }>,
+    },
+];
+const mockManualOrders: Array<Record<string, unknown>> = [];
+
 export const handlers = [
     // Auth
     http.get('/api/auth/me', () =>
@@ -1199,6 +1237,130 @@ export const handlers = [
         runs.sort((a, b) => new Date(b.startedAt).getTime() - new Date(a.startedAt).getTime());
 
         return HttpResponse.json({ runs });
+    }),
+
+    // 매매 화면 — 계좌 둘(실계좌 꼴 하나 + 가상 계좌), 시세는 호출마다 조금씩 움직인다.
+    http.get('/api/accounts', () => HttpResponse.json(mockAccounts)),
+    http.get('/api/quote', ({ request }) => {
+        const symbol = (new URL(request.url).searchParams.get('symbol') ?? '').toUpperCase();
+        const price = mockQuotePrice(symbol);
+        const previousClose = MOCK_PREV_CLOSE[symbol] ?? 100;
+        const change = price - previousClose;
+        return HttpResponse.json({
+            symbol,
+            price,
+            previousClose,
+            change,
+            changePct: (change / previousClose) * 100,
+        });
+    }),
+    http.get('/api/chart', ({ request }) => {
+        const symbol = (new URL(request.url).searchParams.get('symbol') ?? '').toUpperCase();
+        const base = MOCK_PREV_CLOSE[symbol] ?? 100;
+        const today = Math.floor(Date.now() / 86_400_000) * 86_400;
+        const closes = Array.from(
+            { length: 130 },
+            (_, i) => base * (0.8 + i * 0.0015 + Math.sin(i / 6) * 0.03),
+        );
+        const avg = (i: number, n: number) =>
+            i + 1 < n ? null : closes.slice(i + 1 - n, i + 1).reduce((a, b) => a + b, 0) / n;
+        return HttpResponse.json({
+            symbol,
+            bars: closes.map((close, i) => ({
+                time: today - (129 - i) * 86_400,
+                open: closes[i - 1] ?? close,
+                high: close * 1.012,
+                low: close * 0.988,
+                close,
+                volume: 1_000_000,
+            })),
+            ma: {
+                5: closes.map((_, i) => avg(i, 5)),
+                20: closes.map((_, i) => avg(i, 20)),
+                200: closes.map(() => base * 0.85),
+            },
+            indicators: {
+                rsi14: 41.3,
+                macdHistogram: -0.42,
+                bollingerUpper: base * 1.05,
+                bollingerLower: base * 0.93,
+            },
+            rule: {
+                rsi2: 8.3,
+                rsiEntry: 10,
+                sma5: base * 0.99,
+                sma200: base * 0.85,
+                aboveTrend: true,
+                entrySignal: true,
+            },
+            analysis: [
+                {
+                    type: 'technical',
+                    signal: 'bullish',
+                    summary: '200일선 위에서 단기 눌림. 거래량은 평균 수준입니다.',
+                    analyzedAt: new Date().toISOString(),
+                },
+            ],
+        });
+    }),
+    http.get('/api/orders', () => HttpResponse.json(mockManualOrders)),
+    http.post('/api/orders', async ({ request }) => {
+        const body = (await request.json()) as {
+            broker: string;
+            symbol: string;
+            side: 'buy' | 'sell';
+            quantity: number;
+        };
+        const account = mockAccounts.find((a) => a.broker === body.broker);
+        if (!account)
+            return HttpResponse.json({ error: '설정되지 않은 계좌입니다.' }, { status: 400 });
+        const price = mockQuotePrice(body.symbol);
+        let holding = account.holdings.find((h) => h.symbol === body.symbol);
+        if (body.side === 'sell') {
+            const sellable = holding?.manualQuantity ?? 0;
+            if (body.quantity > sellable) {
+                return HttpResponse.json(
+                    { error: `${body.symbol}은(는) ${sellable}주까지 팔 수 있습니다.` },
+                    { status: 409 },
+                );
+            }
+            holding!.quantity -= body.quantity;
+            holding!.manualQuantity -= body.quantity;
+            account.cash += price * body.quantity;
+            account.holdings = account.holdings.filter((h) => h.quantity > 0);
+        } else {
+            if (price * body.quantity > account.cash) {
+                return HttpResponse.json({ error: '현금이 모자랍니다.' }, { status: 409 });
+            }
+            if (!holding) {
+                holding = {
+                    symbol: body.symbol,
+                    quantity: 0,
+                    avgPrice: price,
+                    currentPrice: price,
+                    botQuantity: 0,
+                    manualQuantity: 0,
+                };
+                account.holdings.push(holding);
+            }
+            holding.avgPrice =
+                (holding.avgPrice * holding.quantity + price * body.quantity) /
+                (holding.quantity + body.quantity);
+            holding.quantity += body.quantity;
+            holding.manualQuantity += body.quantity;
+            account.cash -= price * body.quantity;
+        }
+        const order = {
+            id: mockManualOrders.length + 1,
+            ...body,
+            status: 'filled',
+            filledQuantity: body.quantity,
+            filledPrice: String(price),
+            rejectReason: null,
+            createdAt: new Date().toISOString(),
+        };
+        mockManualOrders.unshift(order);
+        return HttpResponse.json({ order });
     }),
 
     // Search

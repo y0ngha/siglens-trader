@@ -9,13 +9,14 @@ no provider SDK. Result objects keep `{ rows, rowCount }` (`partialClosePosition
 
 | File | Responsibility |
 |------|---------------|
-| `schema.ts` | Drizzle table definitions (16 tables) |
+| `schema.ts` | Drizzle table definitions (17 tables) |
 | `index.ts` | `createDb()` factory (`pg` Pool, `max: 10`, 'connect'/'error' listeners that keep a dropped connection from killing the process), `Db` and `DbOrTx` type exports |
 | `connection-config.ts` | `buildPoolConfig(url)` — TLS policy + pool hardening (`connectionTimeoutMillis: 10_000`, `keepAlive: true`, `keepAliveInitialDelayMillis: 30_000`. The 10s bounds both a hung private-RDS connect AND waiting for a free slot when the pool is full — pg-pool cannot split them; it does not bound query run time. Without the initial delay, keepAlive falls back to the OS default of 7200s and is inert). A URL is local only if every effective host (URL host AND `host`/`hostaddr` query values) is a local host or socket path; local URLs keep the URL as-is; every other host gets `ssl: { rejectUnauthorized: true }` and the URL's `sslmode`/`ssl`/`uselibpqcompat`/`sslnegotiation` are stripped (`sslmode=disable`/`no-verify` throw). Reason: `pg` with no `sslmode` connects in plaintext, and `require`/`prefer`/`verify-ca` are `verify-full` aliases that print a deprecation warning. `channel_binding` is ignored by `pg` and left alone. RDS needs its CA bundle via `NODE_EXTRA_CA_CERTS` (set in the Dockerfile) |
 | `queries.ts` | 30+ query helper functions (all take `db: Db` or `db: DbOrTx` as first param) |
 | `recovery.ts` | DB consistency checker: `checkConsistency()` — finds filled orders without matching trades |
-| `holdings-sync.ts` | 브로커 보유 ↔ 열린 포지션 비교(`diffHoldings`, 순수 — reconcile 경보와 대시보드 동기화가 공유)와 적용(`applyHoldingsSync`, 한 트랜잭션, trades는 쓰지 않음). 브로커 타입은 구조 타입(`BrokerHoldingLike`)으로 받아 lib/trading에 기대지 않는다 |
-| `schema-readiness.ts` | `checkSchemaReadiness()` — probes that the most recently added column (currently `positions.broker`, migration 0020) exists, for `/api/health?ready=true`. Only 42703/42P01 report not-ready; anything else (timeout included) reports ready, since it can't prove a mismatch |
+| `holdings-sync.ts` | 브로커 보유 ↔ 열린 포지션 비교(`diffHoldings`, 순수 — reconcile 경보와 대시보드 동기화가 공유)와 적용(`applyHoldingsSync`, 한 트랜잭션, trades는 쓰지 않음). 브로커 타입은 구조 타입(`BrokerHoldingLike`)으로 받아 lib/trading에 기대지 않는다. `excludeManualHoldings` — 비교 전에 앱에서 수동으로 산 주식을 덜어낸다: `min(수동 순 체결, 보유 − 봇 포지션)`만큼(앱 밖에서 판 수동 주식 때문에 봇 포지션이 모자라 보이면 안 된다), 봇 포지션과 섞인 종목은 평단을 0으로 내려 DB 평단을 유지 |
+| `manual-orders.ts` | 수동 주문 장부(`manual_orders`) 쿼리 — 삽입·갱신·최근 목록·미확정 주문·종목별 순 체결 수량(`getManualNetBySymbol`)·브로커 id 조회. 계좌 컨텍스트를 따른다(`brokerScope`) |
+| `schema-readiness.ts` | `checkSchemaReadiness()` — probes that the most recently added table/column (currently `manual_orders.broker`, migration 0021) exists, for `/api/health?ready=true`. Only 42703/42P01 report not-ready; anything else (timeout included) reports ready, since it can't prove a mismatch |
 | `migrate.ts` | Migration runner script (CLI). The node-postgres migrator runs all pending migrations (and their journal rows) in **one transaction**; the pool is ended in `finally` so the process exits, and a failure sets exit code 1 (`reportFailure`). Constraints for new migrations: no `CREATE INDEX CONCURRENTLY` (apply by hand), a new enum value cannot be used by a later migration in the same batch (split into separate runs), and `ALTER TABLE` locks are held until the whole batch commits (ship big-table migrations alone). Runs from a developer machine only — the runtime image has no `drizzle/` folder; RDS is reached through the SSM tunnel with `sslmode=no-verify` (docs/DEPLOYMENT.md §1) |
 | `seed.ts` | Mock data seeder for dashboard preview (strategy defaults: `mr_*` (incl. `mr_soft_regime_enabled` false / `mr_soft_regime_max_positions` 4), `dry_run_cost_bps`, $25k paper deposit — slots and caps are derived from equity, not seeded) |
 | `seed-operator.ts` | Operator account provisioning + data-ownership backfill (CLI, `yarn db:seed-operator`) |
@@ -41,11 +42,12 @@ no provider SDK. Result objects keep `{ rows, rowCount }` (`partialClosePosition
 | `cron_decisions` | Per-symbol/per-order decision audit (action + reason + `detail.mr`, linked to cron_runs by run_id) |
 | `news_cards` | Per-news LLM summary cards (keyed by news id) |
 | `notification_queue` | Notifications deferred during quiet hours, drained by the morning digest cron |
+| `manual_orders` | 매매 화면에서 운영자가 직접 낸 주문(계좌별). **봇의 장부와 섞지 않는다** — 체결이 `trades`에 들어가면 봇의 일일 한도·손실 차단기를 먹고, `positions`에 들어가면 봇이 그 주식을 제 규칙으로 판다. 체결 수량의 종목별 순합이 "수동 몫" |
 
 ## Data Ownership
 
 `watchlist`, `analysis_model_config`, `positions`, `trades`, `trade_audit`, `pending_orders`,
-`config`, `order_tracking` and `notification_config` carry a `user_id` FK to `users`.
+`config`, `order_tracking`, `notification_config` and `manual_orders` carry a `user_id` FK to `users`.
 `db:seed-operator` backfills existing rows and sets the column DEFAULT to the operator,
 so the query helpers here **do not pass an owner** — Postgres fills it in.
 
@@ -75,7 +77,7 @@ DEFAULT, and indexing `user_id`. See the comment on `ownerUserId` in `schema.ts`
 
 ## Account scope (`broker` column)
 
-`positions`, `trades`, `order_tracking`, `pending_orders` and `cron_runs` carry `broker` (the account, default
+`positions`, `trades`, `order_tracking`, `pending_orders`, `cron_runs` and `manual_orders` carry `broker` (the account, default
 `toss` for rows older than migration 0020). The query helpers take no account argument — they read the async
 context (`lib/broker-context.ts`):
 

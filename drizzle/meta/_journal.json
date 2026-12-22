@@ -148,6 +148,13 @@
       "when": 1797943174371,
       "tag": "0020_dual_broker",
       "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1797944365061,
+      "tag": "0021_manual_orders",
+      "breakpoints": true
     }
   ]
 }

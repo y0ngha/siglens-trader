@@ -58,6 +58,19 @@ vi.mock('../../../lib/db/queries', () => ({
 }));
 const mockGetTrackedTossOrderIds = vi.fn();
 
+const mockManualNet = vi.fn();
+const mockManualBrokerIds = vi.fn();
+const mockRefreshManualOrders = vi.fn();
+vi.mock('../../../lib/db/manual-orders', () => ({
+    getManualNetBySymbol: () => mockManualNet() ?? Promise.resolve(new Map()),
+    getManualBrokerOrderIds: (...args: unknown[]) =>
+        mockManualBrokerIds(...args) ?? Promise.resolve(new Set()),
+}));
+vi.mock('../../_lib/manual-orders', () => ({
+    refreshManualOrders: (...args: unknown[]) =>
+        mockRefreshManualOrders(...args) ?? Promise.resolve(),
+}));
+
 const mockGetOrder = vi.fn();
 const mockListBrokerOrders = vi.fn();
 vi.mock('../../../lib/trading/orders', () => ({
@@ -468,6 +481,14 @@ describe('reconcile cron handler', () => {
             mockGetPendingSubmittedOrders.mockResolvedValue([sellNoId()]);
             mockListBrokerOrders.mockResolvedValue([brokerOrder()]);
             mockGetTrackedTossOrderIds.mockResolvedValue(new Set(['toss-found']));
+            const body = await (await handler(makeRequest(true))).json();
+            expect(body.results[0]).toMatchObject({ action: 'timeout' });
+        });
+
+        it('운영자의 수동 주문은 봇 주문에 붙이지 않는다 → timeout', async () => {
+            mockGetPendingSubmittedOrders.mockResolvedValue([sellNoId()]);
+            mockListBrokerOrders.mockResolvedValue([brokerOrder()]);
+            mockManualBrokerIds.mockResolvedValueOnce(new Set(['toss-found']));
             const body = await (await handler(makeRequest(true))).json();
             expect(body.results[0]).toMatchObject({ action: 'timeout' });
         });
@@ -1037,6 +1058,39 @@ describe('reconcile cron handler', () => {
     // -----------------------------------------------------------------------
 
     describe('holdings reconciliation', () => {
+        const usHolding = (symbol: string, quantity: number) => ({
+            symbol,
+            quantity,
+            avgPrice: 180,
+            currentPrice: 190,
+            pnl: 0,
+            marketCountry: 'US',
+            currency: 'USD',
+        });
+
+        it('앱에서 수동으로 산 주식은 불일치가 아니다 — 대조 전에 수동 주문을 다시 묻는다', async () => {
+            mockGetOpenPositions.mockResolvedValue([{ symbol: 'AAPL', quantity: '10' }]);
+            mockGetHoldings.mockResolvedValue([usHolding('AAPL', 13)]);
+            mockManualNet.mockResolvedValueOnce(new Map([['AAPL', 3]]));
+
+            const body = await (await handler(makeRequest(true))).json();
+
+            expect(body.holdings).toEqual({ mismatchCount: 0 });
+            expect(mockRefreshManualOrders).toHaveBeenCalled();
+            expect(mockSendErrorEmail).not.toHaveBeenCalled();
+        });
+
+        it('수동 몫을 넘는 차이는 그대로 불일치다 — 수동 주문 재조회가 실패해도 대조한다', async () => {
+            mockGetOpenPositions.mockResolvedValue([{ symbol: 'AAPL', quantity: '10' }]);
+            mockGetHoldings.mockResolvedValue([usHolding('AAPL', 15)]);
+            mockManualNet.mockResolvedValueOnce(new Map([['AAPL', 3]]));
+            mockRefreshManualOrders.mockRejectedValueOnce(new Error('db down'));
+
+            const body = await (await handler(makeRequest(true))).json();
+
+            expect(body.holdings).toEqual({ mismatchCount: 1 });
+        });
+
         it('alerts when DB position quantity differs from broker quantity', async () => {
             mockGetOpenPositions.mockResolvedValue([{ symbol: 'AAPL', quantity: '10' }]);
             mockGetHoldings.mockResolvedValue([

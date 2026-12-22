@@ -263,22 +263,24 @@ describe('두 계좌 동시 운용 (paper + meritz, 실제 Postgres)', () => {
         expect(await openPositions()).toHaveLength(2);
     }, 60_000);
 
-    it('reconcile: 장부와 브로커 보유를 계좌별로 대조한다 — 한 계좌의 불일치는 그 계좌에만 잡힌다', async () => {
+    /** reconcile을 한 번 돌리고 계좌별 보유 불일치 건수를 돌려준다. */
+    const mismatches = async () => {
         const { GET } = await import('../reconcile');
-        const mismatches = async () => {
-            await db.delete(schema.cronRuns).where(eq(schema.cronRuns.cronType, 'reconcile'));
-            expect((await GET(cronReq('reconcile'))).status).toBe(200);
-            const runs = await db
-                .select()
-                .from(schema.cronRuns)
-                .where(eq(schema.cronRuns.cronType, 'reconcile'));
-            return Object.fromEntries(
-                runs.map((r) => [
-                    r.broker,
-                    (r.summary as { holdingsMismatches?: number }).holdingsMismatches,
-                ]),
-            );
-        };
+        await db.delete(schema.cronRuns).where(eq(schema.cronRuns.cronType, 'reconcile'));
+        expect((await GET(cronReq('reconcile'))).status).toBe(200);
+        const runs = await db
+            .select()
+            .from(schema.cronRuns)
+            .where(eq(schema.cronRuns.cronType, 'reconcile'));
+        return Object.fromEntries(
+            runs.map((r) => [
+                r.broker,
+                (r.summary as { holdingsMismatches?: number }).holdingsMismatches,
+            ]),
+        );
+    };
+
+    it('reconcile: 장부와 브로커 보유를 계좌별로 대조한다 — 한 계좌의 불일치는 그 계좌에만 잡힌다', async () => {
         expect(await mismatches()).toEqual({ paper: 0, meritz: 0 });
 
         // 메리츠 장부만 1주 틀리게 만든다.
@@ -292,6 +294,125 @@ describe('두 계좌 동시 운용 (paper + meritz, 실제 Postgres)', () => {
             .update(schema.positions)
             .set({ quantity: 4 })
             .where(eq(schema.positions.id, mz.id));
+    }, 60_000);
+
+    const placeManual = async (order: Record<string, unknown>) => {
+        const { POST } = await import('../../orders');
+        return POST(
+            new Request('http://localhost/api/orders', {
+                method: 'POST',
+                body: JSON.stringify(order),
+            }),
+        );
+    };
+    const paperAccount = async () => {
+        const { GET } = await import('../../accounts');
+        const accounts = (await (
+            await GET(new Request('http://localhost/api/accounts'))
+        ).json()) as Array<{
+            broker: string;
+            cash: number;
+            holdings: Array<Record<string, unknown>>;
+        }>;
+        return accounts.find((a) => a.broker === 'paper')!;
+    };
+
+    it('수동 매수는 봇 장부에 닿지 않는다 — 포지션·체결·보유 대조가 그대로다', async () => {
+        const cashBefore = (await paperAccount()).cash;
+        const res = await placeManual({ broker: 'paper', symbol: 'dip', side: 'buy', quantity: 3 });
+        expect(res.status).toBe(200);
+        expect((await res.json()).order).toMatchObject({
+            broker: 'paper',
+            symbol: 'DIP',
+            side: 'buy',
+            status: 'filled',
+            filledQuantity: 3,
+            filledPrice: '104',
+        });
+
+        // 봇의 장부는 그대로다: 체결 2건(계좌별 매수 1건씩), 가상 계좌 포지션 12주.
+        expect(await db.select().from(schema.trades)).toHaveLength(2);
+        expect((await positionOf('paper'))?.quantity).toBe(12);
+        expect(await db.select().from(schema.orderTracking)).toHaveLength(2);
+
+        // 계좌에는 15주가 있고, 그중 3주가 수동 몫이다.
+        const account = await paperAccount();
+        expect(account.cash).toBeCloseTo(cashBefore - 3 * 104, 6);
+        expect(account.holdings).toEqual([
+            expect.objectContaining({
+                symbol: 'DIP',
+                quantity: 15,
+                botQuantity: 12,
+                manualQuantity: 3,
+            }),
+        ]);
+
+        // DIP는 봇 관리 종목이라, 수동 몫을 덜어내지 않으면 "DB 12주 vs 브로커 15주" 불일치다.
+        expect(await mismatches()).toEqual({ paper: 0, meritz: 0 });
+    }, 60_000);
+
+    it('수동 매도는 수동 몫까지만 — 봇이 운용 중인 주식은 팔 수 없다', async () => {
+        const refused = await placeManual({
+            broker: 'paper',
+            symbol: 'DIP',
+            side: 'sell',
+            quantity: 4,
+        });
+        expect(refused.status).toBe(409);
+        expect(await refused.json()).toMatchObject({ manualSellable: 3 });
+        expect(await db.select().from(schema.manualOrders)).toHaveLength(1);
+
+        const sold = await placeManual({
+            broker: 'paper',
+            symbol: 'DIP',
+            side: 'sell',
+            quantity: 2,
+        });
+        expect((await sold.json()).order).toMatchObject({ status: 'filled', filledQuantity: 2 });
+        expect((await paperAccount()).holdings[0]).toMatchObject({
+            quantity: 13,
+            botQuantity: 12,
+            manualQuantity: 1,
+        });
+        expect((await positionOf('paper'))?.quantity).toBe(12);
+        expect(await mismatches()).toEqual({ paper: 0, meritz: 0 });
+    }, 60_000);
+
+    it('수동 주문은 고른 계좌로 나간다 — 메리츠에서 사고 판다', async () => {
+        const before = meritz.orders.length;
+        const buy = await placeManual({
+            broker: 'meritz',
+            symbol: 'FLAT',
+            side: 'buy',
+            quantity: 1,
+        });
+        expect((await buy.json()).order).toMatchObject({ broker: 'meritz', status: 'filled' });
+        const sell = await placeManual({
+            broker: 'meritz',
+            symbol: 'FLAT',
+            side: 'sell',
+            quantity: 1,
+        });
+        expect((await sell.json()).order).toMatchObject({ broker: 'meritz', status: 'filled' });
+        expect(meritz.orders).toHaveLength(before + 2);
+
+        // 봇의 메리츠 포지션(DIP 4주)은 수동으로 팔 수 없다.
+        const refused = await placeManual({
+            broker: 'meritz',
+            symbol: 'DIP',
+            side: 'sell',
+            quantity: 1,
+        });
+        expect(refused.status).toBe(409);
+        expect(await db.select().from(schema.trades)).toHaveLength(2);
+
+        const { GET } = await import('../../orders');
+        const list = (await (
+            await GET(new Request('http://localhost/api/orders'))
+        ).json()) as Array<{
+            broker: string;
+        }>;
+        expect(list.map((o) => o.broker).sort()).toEqual(['meritz', 'meritz', 'paper', 'paper']);
     }, 60_000);
 
     it('worst: 메리츠 API가 죽어도 가상 계좌의 재난 손절은 나간다 (계좌 격리, 원칙 7)', async () => {
@@ -312,6 +433,15 @@ describe('두 계좌 동시 운용 (paper + meritz, 실제 Postgres)', () => {
         expect(sells).toHaveLength(1);
         expect(sells[0]).toMatchObject({ quantity: 12, symbol: 'DIP' });
         expect(Number(sells[0].realizedPnl)).toBeLessThan(0);
+
+        // 봇은 제 12주만 팔았다 — 수동으로 산 1주는 계좌에 남고, 봇 포지션으로 다시 잡히지 않는다.
+        expect((await paperAccount()).holdings[0]).toMatchObject({
+            symbol: 'DIP',
+            quantity: 1,
+            botQuantity: 0,
+            manualQuantity: 1,
+        });
+        expect(await mismatches()).toEqual({ paper: 0, meritz: 0 });
 
         // 메리츠 포지션은 장부에 그대로 — 닫힌 척하지 않는다.
         expect((await positionOf('meritz'))?.quantity).toBe(4);

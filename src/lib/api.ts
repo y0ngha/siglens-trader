@@ -147,6 +147,86 @@ export interface PendingOrder {
     broker?: string;
 }
 
+/** 현재가와 전일 대비. 가격을 못 읽으면 null(0이 아니다). */
+export interface Quote {
+    symbol: string;
+    price: number | null;
+    previousClose: number | null;
+    change: number | null;
+    changePct: number | null;
+}
+
+export interface ChartBar {
+    /** 그 거래일의 UTC 자정(초). */
+    time: number;
+    open: number;
+    high: number;
+    low: number;
+    close: number;
+    volume: number;
+}
+
+/** 일봉 차트 + siglens-core 지표 + 봇 규칙의 판독 + 저장된 AI 분석. */
+export interface ChartData {
+    symbol: string;
+    bars: ChartBar[];
+    /** 봉과 같은 길이. 기간이 모자란 앞쪽은 null. */
+    ma: Record<string, (number | null)[]>;
+    indicators: {
+        rsi14: number | null;
+        macdHistogram: number | null;
+        bollingerUpper: number | null;
+        bollingerLower: number | null;
+    };
+    /** 봉이 200개 미만이면 null. */
+    rule: {
+        rsi2: number | null;
+        rsiEntry: number;
+        sma5: number | null;
+        sma200: number | null;
+        aboveTrend: boolean;
+        entrySignal: boolean;
+    } | null;
+    analysis: Array<{
+        type: string;
+        signal: string | null;
+        summary: string | null;
+        analyzedAt: string | null;
+    }>;
+}
+
+/** 증권 계좌가 실제로 들고 있는 주식 한 종목 — 봇 몫과 수동 몫으로 갈린다. */
+export interface AccountHolding {
+    symbol: string;
+    quantity: number;
+    avgPrice: number;
+    currentPrice: number;
+    botQuantity: number;
+    /** 수동으로 팔 수 있는 수량(봇 몫 제외). */
+    manualQuantity: number;
+}
+
+export interface Account {
+    broker: string;
+    cash: number | null;
+    holdings: AccountHolding[] | null;
+    error: string | null;
+}
+
+/** 매매 화면에서 직접 낸 주문 — 봇의 거래 내역과 별개다. */
+export interface ManualOrder {
+    id: number;
+    broker: string;
+    symbol: string;
+    side: 'buy' | 'sell';
+    quantity: number;
+    status: string;
+    filledQuantity: number;
+    filledPrice: string | null;
+    rejectReason: string | null;
+    createdAt: string;
+}
+
 export interface TickerSearchResult {
     symbol: string;
     name: string;
@@ -259,6 +339,22 @@ export const api = {
                 body: JSON.stringify({ hash }),
             },
         ),
+    getQuote: (symbol: string, signal?: AbortSignal) =>
+        fetchJson<Quote>(`/quote?symbol=${encodeURIComponent(symbol)}`, { signal }),
+    getChart: (symbol: string, signal?: AbortSignal) =>
+        fetchJson<ChartData>(`/chart?symbol=${encodeURIComponent(symbol)}`, { signal }),
+    getAccounts: (signal?: AbortSignal) => fetchJson<Account[]>('/accounts', { signal }),
+    getManualOrders: (signal?: AbortSignal) => fetchJson<ManualOrder[]>('/orders', { signal }),
+    placeOrder: (order: {
+        broker: string;
+        symbol: string;
+        side: 'buy' | 'sell';
+        quantity: number;
+    }) =>
+        fetchJson<{ order: ManualOrder }>('/orders', {
+            method: 'POST',
+            body: JSON.stringify(order),
+        }),
     triggerAnalysis: (symbol: string) =>
         fetchJson('/analysis/trigger', { method: 'POST', body: JSON.stringify({ symbol }) }),
     dismissAlert: (id: number) =>

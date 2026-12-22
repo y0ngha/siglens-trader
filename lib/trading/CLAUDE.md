@@ -162,14 +162,15 @@ holdings comparison and manual close all work, which `dry_run` (that never calls
   process memory and resets on restart. Starting cash: `PAPER_CASH_USD` (default 10,000).
 - A repeated `clientOrderId` returns the first fill (the approve path's `approve-{id}`).
 - `cancelOrder` throws (nothing is ever open); `isUsMarketOpen` is always true — unscheduled closures are unknown to it.
-- No locking around read-modify-write: concurrent orders on the one account can lose an update. Fine for the
-  crons (one lock per account); revisit before a manual order path can race them.
+- Orders are serialized **in-process** (`serialized`) — the cron, an approval and a manual order can hit the one
+  book at the same moment, and an unserialized read-modify-write loses a fill. Several server processes would need
+  a Redis lock instead.
 
 ## Rules
 
-- Only called when `trading_mode === 'auto'`.
-- `dry_run` mode bypasses this layer entirely.
-- `semi_auto` mode calls this layer only after user approval.
+- The bot calls it only when `trading_mode === 'auto'`; `semi_auto` only after user approval; `dry_run` never.
+- Manual orders (`api/orders.ts`, the 매매 screen) call it in **every** mode — they are the operator's own orders,
+  not the bot's, and are booked in `manual_orders` only.
 - The selected broker's credentials must be set (`TOSS_*` or `MERITZ_*`); token issuance throws if missing.
 - Order input: symbol must be a non-empty string; quantity must be a positive integer.
 

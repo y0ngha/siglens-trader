@@ -132,10 +132,15 @@ run retries. `summary.holdingsMismatches` still counts every run.
 ## Per-account crons
 
 `execute` and `reconcile` are exported as `perBroker(handler)` (`api/_lib/brokers.ts`): with `BROKER=toss,meritz`
-the handler runs once per account, **in parallel and isolated**, each inside that account's context
-(`runWithBroker`). Everything below this heading describes one account's run. A throw in one account becomes that
-account's `{ error }`; the others finish. One account → the handler's response unchanged; several →
-`{ brokers: { toss: …, meritz: … } }` with the worst status code.
+the handler runs once per account, isolated, each inside that account's context (`runWithBroker`). Everything below
+this heading describes one account's run.
+
+- **The scheduler fires one tick per account** (`CRON_JOBS[].perAccount` → `/api/cron/execute?broker=<name>`), so
+  node-cron's `noOverlap` is per account. One combined tick would let a slow account (a run may take up to its 900s
+  deadline) swallow the other account's next ticks — no disaster-stop check, and possibly the day's decision retry.
+- Called over HTTP without `?broker=` the handler runs every account in parallel: a throw in one account becomes that
+  account's `{ error }`, the others finish, and the response is `{ brokers: { toss: …, meritz: … } }` with the worst
+  status code. With one account (or `?broker=`) the handler's response is returned unchanged; an unconfigured name is 400.
 
 Per account: the Redis lock (`cron:execute:lock:<broker>`, `cron:reconcile:lock:<broker>`), the once-a-day mail keys
 (`brokerKey`), the `cron_runs` row (`broker` column — so the once-a-day decision, the carried slot count, the soft
@@ -325,13 +330,35 @@ in-flight 가드, 손실 한도 기록이 모두 그 계좌의 것이다.
   "결말을 모른다"이고, 토스 멱등키는 10분만 유효해 그 뒤의 재승인은 새 주문으로 처리된다.
   확정은 reconcile이 브로커에 물어서 한다.
 
+## 수동 주문 (dashboard 경로)
+
+`매매` 화면의 엔드포인트. 봇의 장부와 분리된다는 것이 설계의 전부다 — 루트 `CLAUDE.md` §수동 매매.
+
+| Route | What |
+|---|---|
+| `GET /api/quote?symbol=` | 현재가·전일 종가·변동(금액, %). 가격을 못 읽으면 `price: null`(200) — 0이나 직전 값으로 채우지 않는다 |
+| `GET /api/chart?symbol=` | 일봉 차트 묶음: 최근 130봉(OHLCV), 5·20·200일선(봉과 같은 길이, 기간이 모자란 곳은 null), siglens-core `calculateIndicators`의 마지막 값(RSI(14)·MACD 히스토그램·볼린저), **봇 규칙의 판독**(`readSymbol` — RSI(2)·200일선·5일선, 종목 조건만 보고 국면·예산·한도는 보지 않는다; 봉 200개 미만이면 null), 저장된 AI 분석(유형별 최신 한 건의 신호·요약). 봉을 못 읽으면 502, 부가 정보 실패는 null·빈 배열. AI 분석을 **새로 돌리지 않는다** — LLM 호출은 여전히 review 크론뿐이다 |
+| `GET /api/accounts` | 계좌별 현금과 **브로커가 실제로 든** 미국 주식. 보유는 `botQuantity`(그 계좌의 열린 봇 포지션, `dry_run`이면 0)와 `manualQuantity`로 가른다. 한 계좌의 조회 실패는 그 계좌의 `error`; 봇 포지션을 못 읽으면 보유를 내지 않는다 |
+| `GET /api/orders` | 최근 수동 주문 30건. 그 전에 결말이 안 난 주문을 브로커에 다시 묻는다(`refreshManualOrders`) |
+| `POST /api/orders` `{ broker, symbol, side, quantity }` | 시장가 주문 |
+
+`POST /api/orders`:
+
+- 검증(400) → 정규장 확인(409) → 매도면 `getSellableQuantity − 봇 포지션`까지만(409, `manualSellable`; 못 읽으면 502로 거부 —
+  봇의 주식과 경계를 모르는 채로 팔지 않는다) → `manual_orders`에 `submitted`로 먼저 적고 → 주문 → 결과 기록.
+- 주문 호출이 **던지면 거절이 아니라 `error`(결말 미확정)**로 남기고 502를 준다. 브로커 id가 없으면 다시 물을 수 없으므로 화면이
+  증권사 앱 확인을 안내한다. 그런 주문이 실제로 체결됐다면 수동 몫에서 빠져 reconcile이 불일치로 알린다 — 의도된 경보다.
+- `trades`·`positions`·`order_tracking`에 쓰지 않는다. `trading_mode`·킬 스위치·일일 한도를 보지 않는다.
+- reconcile은 보유 대조 전에 `refreshManualOrders`를 부르고, id 없는 봇 주문을 브로커 목록에서 찾을 때 수동 주문의 id를 후보에서
+  뺀다(`getManualBrokerOrderIds`) — 수동 체결이 봇 주문에 붙어 봇 장부에 오르면 안 된다.
+
 ## Toss 보유 동기화 (dashboard 경로)
 
 `GET /api/positions/sync`가 미리보기, `POST { hash }`가 적용이다. 한 계좌의 일이다 — `?broker=<name>`으로 고르고(없으면 첫 번째 계좌,
 설정에 없는 이름은 400), 그 계좌의 크론 락 둘을 잡는다. 그 뒤는 계좌 하나일 때와 같다(설정 페이지 "Toss 보유 동기화" 카드,
 [`docs/specs/2026-11-06-holdings-sync-design.md`](../docs/specs/2026-11-06-holdings-sync-design.md)).
 비교는 reconcile과 **같은 함수**(`lib/db/holdings-sync.ts`의 `diffHoldings`)이고, 범위도 같다(US 보유 중
-봇 관리 심볼 + DB 열린 포지션). 수량·평단을 브로커 값으로 고치고(`update`), 브로커에 없는 포지션은 닫고
+봇 관리 심볼 + DB 열린 포지션, 앱에서 수동으로 산 주식은 `excludeManualHoldings`로 덜어낸 뒤). 수량·평단을 브로커 값으로 고치고(`update`), 브로커에 없는 포지션은 닫고
 (`close`, `close_price` NULL), 브로커에만 있는 보유는 연다(`open`, `stop_price` NULL → execute가 채움).
 소수 주는 내린다(정수 컬럼).
 

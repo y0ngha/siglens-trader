@@ -218,3 +218,29 @@ describe('가상 계좌 — Redis 장부', () => {
         expect((redis.client.set as ReturnType<typeof vi.fn>).mock.calls).toHaveLength(writes);
     });
 });
+
+describe('가상 계좌 — 동시 주문', () => {
+    it('worst: 크론과 수동 주문이 겹쳐도 체결이 사라지지 않는다 (주문을 한 줄로 세운다)', async () => {
+        // 시세 조회가 느려 두 주문의 읽고-고쳐-쓰기가 겹치는 상황.
+        price.fetch.mockImplementation(
+            () => new Promise((resolve) => setTimeout(() => resolve(100), 5)),
+        );
+        const outcomes = await Promise.all([
+            paper.executeBuyOrder('AAPL', 3, 'cron-1'),
+            paper.executeBuyOrder('AAPL', 2, 'manual-1'),
+            paper.executeBuyOrder('NVDA', 1, 'manual-2'),
+        ]);
+        expect(outcomes.map((o) => o.status)).toEqual(['filled', 'filled', 'filled']);
+        expect(await paper.getBuyingPower('USD')).toBe(10_000 - 600);
+        expect(await paper.getSellableQuantity('AAPL')).toBe(5);
+        expect(await paper.getSellableQuantity('NVDA')).toBe(1);
+    });
+
+    it('edge: 앞 주문이 던져도 뒤 주문은 나간다', async () => {
+        price.fetch.mockResolvedValueOnce(100);
+        const bad = paper.executeBuyOrder('', 1).catch((e: unknown) => e);
+        const good = paper.executeBuyOrder('AAPL', 1);
+        expect(await bad).toBeInstanceOf(Error);
+        expect((await good).status).toBe('filled');
+    });
+});
