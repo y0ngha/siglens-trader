@@ -425,7 +425,7 @@ describe('SymbolAnalysis', () => {
             mockedApi.getAnalysisStatus.mockResolvedValue({ status: 'idle', error: null });
             renderIn(<SymbolAnalysis symbol="NVDA" />);
             await user.click(await button());
-            expect(mockedApi.triggerAnalysis).toHaveBeenCalledWith('NVDA');
+            expect(mockedApi.triggerAnalysis).toHaveBeenCalledWith('NVDA', false);
             await waitFor(() => expect(mockedApi.getChart).toHaveBeenCalledTimes(2));
             expect(mockedApi.getAnalysisStatus).toHaveBeenCalledWith('NVDA', expect.anything());
             expect(await button()).toBeEnabled();
@@ -468,16 +468,25 @@ describe('SymbolAnalysis', () => {
             expect(screen.getByRole('button', { name: '분석 중…' })).toBeDisabled();
         });
 
-        it('방금 받은 분석이 있으면 돌리지 않고 차트만 다시 읽는다', async () => {
+        it('방금 받은 분석이 있으면 돌리지 않고 차트만 다시 읽는다 — 한 번 더 누르면 재분석한다', async () => {
             const user = userEvent.setup();
-            mockedApi.triggerAnalysis.mockResolvedValue({ status: 'fresh' });
+            mockedApi.triggerAnalysis.mockResolvedValueOnce({ status: 'fresh' });
             renderIn(<SymbolAnalysis symbol="NVDA" />);
             await user.click(await button());
+            expect(mockedApi.triggerAnalysis).toHaveBeenLastCalledWith('NVDA', false);
             expect(await screen.findByRole('status')).toHaveTextContent(
-                '방금 받은 분석이 있습니다.',
+                '방금 받은 분석이 있습니다. 다시 돌리려면 한 번 더 누르세요.',
             );
             expect(mockedApi.getAnalysisStatus).not.toHaveBeenCalled();
             await waitFor(() => expect(mockedApi.getChart).toHaveBeenCalledTimes(2));
+
+            mockedApi.triggerAnalysis.mockResolvedValueOnce({ status: 'running' });
+            mockedApi.getAnalysisStatus.mockResolvedValue({ status: 'idle', error: null });
+            await user.click(await screen.findByRole('button', { name: '다시 분석' }));
+            expect(mockedApi.triggerAnalysis).toHaveBeenLastCalledWith('NVDA', true);
+            await waitFor(() => expect(mockedApi.getChart).toHaveBeenCalledTimes(3));
+            // 재분석이 끝나면 평소 버튼으로 돌아온다 — 다음 누름은 다시 가드를 거친다.
+            expect(await button()).toBeEnabled();
         });
 
         it('시작이 거부되면 서버의 사유를, 그 밖의 실패는 그대로 보여준다', async () => {

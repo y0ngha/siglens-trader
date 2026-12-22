@@ -187,6 +187,28 @@ describe('/api/analysis/trigger', () => {
         expect(m.run).toHaveBeenCalledTimes(2);
     });
 
+    it('force면 방금 받은 분석이 있어도 다시 돌린다 — 돌고 있는 것과 동시 2건 상한은 그대로', async () => {
+        m.latest.mockResolvedValue({ timeframe: '1Day', analyzedAt: new Date() });
+        expect((await post({ symbol: 'AAPL', force: 'yes' })).status).toBe(200); // true만 받는다
+        const res = await post({ symbol: 'AAPL', force: true });
+        expect(res.status).toBe(202);
+        await settled('AAPL');
+        expect(m.run).toHaveBeenCalledTimes(1);
+        expect(m.save).toHaveBeenCalledTimes(1);
+
+        const finish: Array<(v: unknown) => void> = [];
+        m.run.mockImplementation(() => new Promise((r) => finish.push(r)));
+        await post({ symbol: 'AAPL', force: true });
+        expect((await post({ symbol: 'AAPL', force: true })).status).toBe(202);
+        await post({ symbol: 'MSFT', force: true });
+        expect((await post({ symbol: 'GOOG', force: true })).status).toBe(429);
+        await vi.waitFor(() => expect(finish).toHaveLength(2));
+        finish.forEach((f) => f({ status: 'done', result: {} }));
+        await settled('AAPL');
+        await settled('MSFT');
+        expect(m.run).toHaveBeenCalledTimes(3);
+    });
+
     it('기술적 분석이 꺼져 있으면 409', async () => {
         m.config.mockResolvedValue({ enabled: false, modelId: 'claude-x', useByok: false });
         expect((await post({ symbol: 'AAPL' })).status).toBe(409);

@@ -155,21 +155,26 @@ function AnalyzeButton({ symbol }: { symbol: string }) {
     const queryClient = useQueryClient();
     const [waiting, setWaiting] = useState(false);
     const [message, setMessage] = useState<string | null>(null);
+    // 방금 받은 분석이 있다는 답을 본 뒤의 누름은 재분석이다 — 모르고 눌러 LLM을 또 부르지는 않게 한 번 묻는다.
+    const [fresh, setFresh] = useState(false);
     useEffect(() => {
         setWaiting(false);
         setMessage(null);
+        setFresh(false);
     }, [symbol]);
 
     const start = useMutation({
-        mutationFn: () => api.triggerAnalysis(symbol),
+        mutationFn: () => api.triggerAnalysis(symbol, fresh),
         onMutate: () => setMessage(null),
         onSuccess: ({ status }) => {
             if (status === 'running') {
                 // 앞선 실행의 마지막 상태(idle)가 캐시에 남아 있으면 새 실행을 곧바로 끝난 것으로 읽는다.
                 queryClient.removeQueries({ queryKey: ['analysis-status', symbol] });
+                setFresh(false);
                 return setWaiting(true);
             }
-            setMessage('방금 받은 분석이 있습니다.');
+            setFresh(true);
+            setMessage('방금 받은 분석이 있습니다. 다시 돌리려면 한 번 더 누르세요.');
             void queryClient.invalidateQueries({ queryKey: ['chart', symbol] });
         },
         onError: (err) => setMessage(err instanceof ApiError ? err.displayMessage : String(err)),
@@ -198,7 +203,7 @@ function AnalyzeButton({ symbol }: { symbol: string }) {
                 onClick={() => start.mutate()}
                 className="min-h-11 rounded bg-[#1f1f1f] px-3 text-xs text-neutral-200 disabled:opacity-50"
             >
-                {busy ? '분석 중…' : 'AI 분석 받기'}
+                {busy ? '분석 중…' : fresh ? '다시 분석' : 'AI 분석 받기'}
             </button>
             {message && (
                 <span role="status" className="text-right text-[11px] text-yellow-500">

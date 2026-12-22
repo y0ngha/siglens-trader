@@ -419,10 +419,11 @@ export const api = {
             method: 'POST',
             body: JSON.stringify({ action: 'cancel', id }),
         }),
-    triggerAnalysis: (symbol: string) =>
+    /** `force` — 방금 받은 분석이 있어도 다시 돌린다. */
+    triggerAnalysis: (symbol: string, force = false) =>
         fetchJson<{ status: 'running' | 'fresh' }>('/analysis/trigger', {
             method: 'POST',
-            body: JSON.stringify({ symbol }),
+            body: JSON.stringify(force ? { symbol, force } : { symbol }),
         }),
     getAnalysisStatus: (symbol: string, signal?: AbortSignal) =>
         fetchJson<{ status: 'running' | 'idle'; error: string | null }>(
