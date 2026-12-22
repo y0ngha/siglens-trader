@@ -19,8 +19,8 @@ interface Level {
 /**
  * 호가창. 가격을 누르면 그 가격이 주문칸에 들어간다.
  *
- * 호가는 증권 계좌가 준다. 줄 수 있는 계좌가 없으면(가상 계좌만 쓸 때, 장애, 장이 닫혔을 때) 지금 가격 위아래의
- * 가격표를 잔량 없이 보여준다 — 눌러서 가격을 고르는 것은 그대로 된다.
+ * 호가는 증권 계좌가 준다. 줄 수 있는 계좌가 없거나(가상 계좌만 쓸 때, 장애) 단계가 모자라면(토스만 쓸 때, 장 시작
+ * 전후) 나머지 칸을 잔량 없는 가격으로 채운다 — 누를 수 있는 칸이 늘 같은 수로 있다.
  */
 export function OrderBook({
     symbol,
@@ -47,17 +47,15 @@ export function OrderBook({
     });
     // 조회에 실패하면 마지막 호가를 계속 보여주지 않는다. 멈춘 호가는 살아 있는 것처럼 보인다.
     const live = !isError && data?.source != null;
-    let asks: Level[] = [];
-    let bids: Level[] = [];
-    if (live) {
-        asks = data.asks.slice(0, LEVELS);
-        bids = data.bids.slice(0, LEVELS);
-    } else if (price != null) {
-        const ladder = priceLadder(price, LEVELS);
-        const level = (p: number) => ({ price: p, quantity: null });
-        asks = ladder.asks.map(level);
-        bids = ladder.bids.map(level);
-    }
+    const fill = (side: 'asks' | 'bids'): Level[] => {
+        const levels: Level[] = live ? data[side].slice(0, LEVELS) : [];
+        const from = levels.at(-1)?.price ?? price;
+        if (from == null) return levels;
+        const more = priceLadder(from, LEVELS - levels.length)[side];
+        return [...levels, ...more.map((p) => ({ price: p, quantity: null }))];
+    };
+    const asks = fill('asks');
+    const bids = fill('bids');
     const most = Math.max(1, ...[...asks, ...bids].map((l) => l.quantity ?? 0));
 
     const row = (level: Level, kind: 'ask' | 'bid') => (

@@ -50,7 +50,8 @@ The bot sends market orders only. The 매매 screen (`api/orders.ts`) also uses:
   was accepted but the id could not be read — never a guess). Known not to be applied → throw; sent but the outcome is
   unknown (timeout, 5xx, gateway code) → throw `UnknownOutcomeError`, which the caller must not report as a refusal. A
   quantity change is cancel + new order, done in `api/orders.ts`.
-- **`getOrderbook(symbol)`** — nearest price first on both sides; `null` when this account has no book.
+- **`getOrderbook(symbol)`** — nearest price first on both sides; `null` when this account has no book. For US stocks Toss
+  returns a single level per side, Meritz ten (measured on the live accounts, 2026-12-22, regular session).
 
 ## Authentication
 
@@ -168,7 +169,7 @@ How it differs from Toss — each of these shaped the implementation:
 
 Unverified against a live account (the spec is silent) — check on the first real order:
 the timezone of `oder_exec_ymdh` (read as KST; reconcile's adoption window depends on it), whether `oder_date` is the
-KST date (`listBrokerOrders` starts one day early, `findOrder` reads one day past the order's date), whether the order book needs a real-time quote subscription (all zeros → `null`), how an expired token is actually reported, whether order status
+KST date (`listBrokerOrders` starts one day early, `findOrder` reads one day past the order's date), how an expired token is actually reported, whether order status
 `4` (미접수) is terminal (read as `PENDING`), and whether a cancel row's `oder_date` is the original order's date.
 
 ## Paper (virtual account)

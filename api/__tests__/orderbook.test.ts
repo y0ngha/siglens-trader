@@ -65,6 +65,44 @@ describe('GET /api/orderbook', () => {
         expect(m.book).toHaveBeenCalledTimes(2);
     });
 
+    describe('고른 계좌의 호가가 얕으면(토스는 미국 주식에 1단계만 준다) 더 깊은 계좌의 것을 쓴다', () => {
+        const shallow = { asks: levels(101, 1, 1), bids: levels(100, -1, 1) };
+        const toss = () => get('?symbol=AAPL&broker=toss');
+        const answers = (byBroker: Record<string, () => Promise<unknown>>) =>
+            m.book.mockImplementation(() => byBroker[currentBroker()!]!());
+
+        it('메리츠의 10단계', async () => {
+            answers({ toss: async () => shallow, meritz: async () => BOOK });
+            const body = await (await toss()).json();
+            expect(body.source).toBe('meritz');
+            expect(body.asks).toHaveLength(10);
+            expect(m.book).toHaveBeenCalledTimes(2);
+        });
+
+        it.each([
+            ['실패한다', async () => Promise.reject(new Error('meritz 500'))],
+            ['없다', async () => null],
+            ['더 얕다', async () => ({ asks: levels(101, 1, 1), bids: [] })],
+        ])('worst: 다른 계좌가 %s: 얕은 호가라도 그대로 준다', async (_name, meritz) => {
+            answers({ toss: async () => shallow, meritz, paper: async () => null });
+            const res = await toss();
+            expect(res.status).toBe(200);
+            expect(await res.json()).toMatchObject({ source: 'toss', asks: shallow.asks });
+        });
+
+        it('worst: 다른 계좌가 멈추면 1초만 기다린다', async () => {
+            vi.useFakeTimers();
+            answers({
+                toss: async () => shallow,
+                meritz: () => new Promise(() => {}),
+                paper: async () => null,
+            });
+            const res = toss();
+            await vi.advanceTimersByTimeAsync(1000);
+            expect((await (await res).json()).source).toBe('toss');
+        });
+    });
+
     it('호가를 줄 계좌가 없으면 source가 null이고 목록이 빈다 (오류가 아니다)', async () => {
         m.book.mockResolvedValue(null);
         const res = await get();

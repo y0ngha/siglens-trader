@@ -1,12 +1,17 @@
 import { isAuthenticated } from './_lib/auth.js';
 import { configuredBrokers, runWithBroker } from '../lib/broker-context.js';
+import { sleep } from '../lib/sleep.js';
 import { getOrderbook, type Orderbook } from '../lib/trading/orders.js';
 
 const SYMBOL = /^[A-Z][A-Z0-9.-]{0,9}$/;
 /** 화면은 몇 초마다 묻고 탭이 여럿일 수 있다. 이만큼은 같은 답을 돌려쓴다. */
 const CACHE_MS = 1000;
-/** 화면에 보이는 단계 수. */
+/** 한쪽에 돌려주는 단계 수. */
 const DEPTH = 10;
+/** 두 쪽을 합쳐 이만큼 있으면 다른 계좌에 묻지 않는다(화면은 위아래 5단계씩 보여준다). */
+const ENOUGH = 10;
+/** 얕은 호가라도 받았으면 더 깊은 호가는 이만큼만 기다린다. */
+const DEEPER_WAIT_MS = 1000;
 
 interface Book {
     symbol: string;
@@ -17,17 +22,24 @@ interface Book {
 }
 const cache = new Map<string, { at: number; book: Promise<Book> }>();
 
+const levelsOf = (book: Orderbook) => book.asks.length + book.bids.length;
+
 /**
- * 호가는 계좌의 것이 아니라 시장의 것이다 — 고른 계좌가 줄 수 없으면(가상 계좌, 시세 권한 없음, 장애) 다른 계좌에
- * 묻는다. 아무도 답하지 못했는데 실패한 계좌가 있으면 그 오류를 던진다: "호가 없음"과 "조회 실패"는 다르다.
+ * 호가는 계좌의 것이 아니라 시장의 것이다 — 고른 계좌가 줄 수 없거나(가상 계좌, 시세 권한 없음, 장애) 얕게 주면(토스는
+ * 미국 주식에 1단계만 준다) 다른 계좌에도 물어 가장 깊은 것을 쓴다. 아무도 답하지 못했는데 실패한 계좌가 있으면 그
+ * 오류를 던진다: "호가 없음"과 "조회 실패"는 다르다.
  */
 async function read(symbol: string, broker: string): Promise<Book> {
+    let best: Book = { symbol, source: null, asks: [], bids: [] };
     let failure: unknown;
     for (const name of new Set([broker, ...configuredBrokers()])) {
         try {
-            const book = await runWithBroker(name, () => getOrderbook(symbol));
-            if (book && (book.asks.length || book.bids.length)) {
-                return {
+            const asked = runWithBroker(name, () => getOrderbook(symbol));
+            const book = await (best.source
+                ? Promise.race([asked, sleep(DEEPER_WAIT_MS).then(() => null)])
+                : asked);
+            if (book && levelsOf(book) > levelsOf(best)) {
+                best = {
                     symbol,
                     source: name,
                     asks: book.asks.slice(0, DEPTH),
@@ -37,9 +49,10 @@ async function read(symbol: string, broker: string): Promise<Book> {
         } catch (err) {
             failure ??= err;
         }
+        if (levelsOf(best) >= ENOUGH) break;
     }
-    if (failure !== undefined) throw failure;
-    return { symbol, source: null, asks: [], bids: [] };
+    if (!best.source && failure !== undefined) throw failure;
+    return best;
 }
 
 /** 종목 하나의 호가 10단계 — 매매 화면이 몇 초마다 부른다. */
