@@ -117,6 +117,8 @@ export function analysisDrawings(
         ]),
     );
     const patternLevels: ChartLevel[] = [];
+    // 패턴의 돌파선(넥라인)은 피보나치 비율선에 밀려 잘리면 안 된다. 상한과 따로 센다.
+    const breakoutLevels: ChartLevel[] = [];
     const point = (v: unknown) => {
         const p = record(v);
         return typeof p.time === 'number' && barTimes.has(p.time) && isFinitePositive(p.price)
@@ -126,7 +128,9 @@ export function analysisDrawings(
 
     list(root.chartOverlays).forEach((overlay, group) => {
         const o = record(overlay);
-        const drawnBefore = out.lines.length + out.markers.length + patternLevels.length;
+        const drawn = () =>
+            out.lines.length + out.markers.length + patternLevels.length + breakoutLevels.length;
+        const drawnBefore = drawn();
         for (const segment of list(o.segments)) {
             const s = record(segment);
             const from = point(s.from);
@@ -137,7 +141,10 @@ export function analysisDrawings(
         }
         for (const level of list(o.levels)) {
             const l = record(level);
-            if (isFinitePositive(l.price)) {
+            if (!isFinitePositive(l.price)) continue;
+            if (text(l.label) === 'breakout') {
+                breakoutLevels.push({ price: l.price, label: '돌파선', kind: 'pattern' });
+            } else {
                 patternLevels.push({ price: l.price, label: text(l.label), kind: 'pattern' });
             }
         }
@@ -153,7 +160,7 @@ export function analysisDrawings(
                 });
             }
         }
-        if (out.lines.length + out.markers.length + patternLevels.length > drawnBefore) {
+        if (drawn() > drawnBefore) {
             const name = patternNames.get(text(o.id)) || OVERLAY_NAMES[text(o.kind)];
             if (name) out.patterns.push(name);
         }
@@ -162,6 +169,7 @@ export function analysisDrawings(
     out.patterns = [...new Set(out.patterns)];
     const distance = (l: ChartLevel) => (lastPrice ? Math.abs(l.price - lastPrice) : 0);
     out.levels.push(
+        ...breakoutLevels,
         ...patternLevels.sort((a, b) => distance(a) - distance(b)).slice(0, MAX_PATTERN_LEVELS),
     );
 

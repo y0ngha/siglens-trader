@@ -277,6 +277,40 @@ describe('analysisDrawings (저장된 AI 기술적 분석 → 선, 가격선)', 
                 .map((l) => l.price),
         ).toEqual([160.4, 153.5, 148, 142.4]);
     });
+
+    it('패턴의 돌파선(이중 바닥, 삼중 천장, 컵앤핸들의 넥라인)은 상한 밖에서 늘 긋는다', () => {
+        const result = {
+            chartOverlays: [
+                // 지금 가격에서 가장 먼 레벨이지만 돌파선이라 잘리지 않는다.
+                { kind: 'pattern', levels: [{ price: 200, label: 'breakout' }] },
+                {
+                    kind: 'fibonacci',
+                    levels: [141, 142, 143, 144, 145].map((price) => ({
+                        price,
+                        label: `f${price}`,
+                    })),
+                },
+            ],
+        };
+        const { levels } = analysisDrawings(result, times, 141.44);
+        expect(levels[0]).toEqual({ price: 200, label: '돌파선', kind: 'pattern' });
+        // 돌파선 1 + 가까운 4개.
+        expect(levels.map((l) => l.price)).toEqual([200, 141, 142, 143, 144]);
+    });
+
+    it('돌파선만 그려진 패턴도 그려진 작도로 센다', () => {
+        const result = {
+            chartOverlays: [
+                { kind: 'pattern', id: 'c1', levels: [{ price: 150, label: 'breakout' }] },
+                { kind: 'pattern', id: 'c2', levels: [{ price: 'x', label: 'breakout' }] },
+            ],
+            patternSummaries: [
+                { candidateId: 'c1', patternName: '이중 바닥' },
+                { candidateId: 'c2', patternName: '컵앤핸들' },
+            ],
+        };
+        expect(analysisDrawings(result, times, 140).patterns).toEqual(['이중 바닥']);
+    });
 });
 
 /**

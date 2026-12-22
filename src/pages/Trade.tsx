@@ -5,12 +5,15 @@ import {
     api,
     ApiError,
     brokerLabel,
+    CHART_TIMEFRAMES,
     type Account,
     type AccountHolding,
+    type ChartTimeframe,
     type ManualOrder,
 } from '@/lib/api';
 import { TickerSearch } from '@/components/TickerSearch';
-import { SymbolAnalysis, SymbolChart } from '@/components/SymbolInsight';
+import { StopTargetForm } from '@/components/StopTargetForm';
+import { SymbolAnalysis, SymbolChart, SymbolNews } from '@/components/SymbolInsight';
 import { ConditionalOrders } from '@/components/ConditionalOrders';
 import { describeCondition } from '@/lib/conditions';
 
@@ -57,6 +60,9 @@ export function TradePage() {
     const [params, setParams] = useSearchParams();
     const broker = params.get('account');
     const rawSymbol = params.get('symbol')?.toUpperCase() ?? '';
+    const rawTimeframe = params.get('tf');
+    const timeframe: ChartTimeframe =
+        CHART_TIMEFRAMES.find(([value]) => value === rawTimeframe)?.[0] ?? '1Day';
     const symbol = SYMBOL.test(rawSymbol) ? rawSymbol : null;
     const setParam = (key: string, value: string) =>
         setParams(
@@ -292,6 +298,8 @@ export function TradePage() {
 
                     <SymbolChart
                         symbol={symbol}
+                        timeframe={timeframe}
+                        onTimeframe={(tf) => setParam('tf', tf)}
                         livePrice={price}
                         avgPrice={holding && holding.avgPrice > 0 ? holding.avgPrice : null}
                     />
@@ -505,7 +513,17 @@ export function TradePage() {
                 </section>
             )}
 
-            {symbol && <SymbolAnalysis symbol={symbol} />}
+            {symbol && account && holding && holding.manualQuantity > 0 && holding.avgPrice > 0 && (
+                <StopTargetForm
+                    broker={account.broker}
+                    symbol={symbol}
+                    avgPrice={holding.avgPrice}
+                    price={price}
+                    maxQuantity={holding.manualQuantity}
+                />
+            )}
+            {symbol && <SymbolAnalysis symbol={symbol} timeframe={timeframe} />}
+            {symbol && <SymbolNews symbol={symbol} />}
             <Holdings account={account} onPick={(h) => pick(h.symbol, 'sell')} />
             <ConditionalOrders />
             <RecentOrders orders={orders.data ?? []} />

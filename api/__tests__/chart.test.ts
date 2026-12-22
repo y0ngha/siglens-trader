@@ -91,6 +91,93 @@ describe('GET /api/chart', () => {
         expect(body.ma['5'].at(-1)).toBeCloseTo(100 + 257 * 0.2, 2);
     });
 
+    describe('시간축', () => {
+        const tf = (timeframe: string) =>
+            GET(new Request(`http://localhost/api/chart?symbol=aapl&timeframe=${timeframe}`));
+
+        it.each([
+            ['5Min', 10],
+            ['15Min', 30],
+            ['30Min', 60],
+            ['1Hour', 120],
+            ['4Hour', 365],
+            ['1Day', 500],
+        ])('%s: 그 시간축의 봉을 %i일치 읽는다', async (timeframe, days) => {
+            const before = Date.now();
+            const body = await (await tf(timeframe)).json();
+            expect(body.timeframe).toBe(timeframe);
+            const args = m.getBars.mock.calls[0][0];
+            expect(args).toMatchObject({ symbol: 'AAPL', timeframe });
+            const from = new Date(args.from).getTime();
+            expect(Math.abs(before - days * DAY * 1000 - from)).toBeLessThan(2 * DAY * 1000);
+        });
+
+        it('안 보내면 일봉, 모르는 값은 400', async () => {
+            expect((await (await get()).json()).timeframe).toBe('1Day');
+            for (const bad of ['1Week', 'toString', '']) {
+                m.getBars.mockClear();
+                const res = await tf(bad);
+                expect(res.status).toBe(400);
+                expect((await res.json()).error).toBe('Invalid timeframe');
+                expect(m.getBars).not.toHaveBeenCalled();
+            }
+        });
+
+        it('봇 규칙은 일봉 규칙이다: 다른 시간축에서는 읽지 않는다. 기본 분석은 어느 시간축에서나 한다', async () => {
+            m.getBars.mockResolvedValue(series(260, 3));
+            const hour = await (await tf('1Hour')).json();
+            expect(hour.rule).toBeNull();
+            expect(hour.basic).not.toBeNull();
+            expect((await (await get()).json()).rule).not.toBeNull();
+        });
+
+        it('AI 기술적 분석은 보는 시간축의 것만 쓴다(요약과 작도 모두)', async () => {
+            m.analysis.mockResolvedValue([
+                {
+                    analysisType: 'technical',
+                    timeframe: '1Day',
+                    result: { trend: 'bullish', keyLevels: { support: [{ price: 140 }] } },
+                    analyzedAt: '2026-12-22T15:00:00Z',
+                },
+                {
+                    analysisType: 'technical',
+                    timeframe: '1Hour',
+                    result: { trend: 'bearish', keyLevels: { support: [{ price: 150 }] } },
+                    analyzedAt: '2026-12-21T15:00:00Z',
+                },
+            ]);
+            const hour = await (await tf('1Hour')).json();
+            expect(hour.analysis).toMatchObject([{ type: 'technical', signal: 'bearish' }]);
+            expect(hour.drawings.levels).toEqual([{ price: 150, label: '지지', kind: 'support' }]);
+            const min = await (await tf('5Min')).json();
+            expect(min.analysis).toEqual([]);
+            expect(min.drawings.levels).toEqual([]);
+        });
+    });
+
+    describe('기본 분석 (AI 없이 봉만으로)', () => {
+        it('추세, 이동평균 넷, 배열, 거래량 비율, 신호를 싣는다. 차트 선은 다섯(200일선 포함)', async () => {
+            const body = await (await get()).json();
+            expect(Object.keys(body.ma)).toEqual(['5', '20', '60', '120', '200']);
+            expect(body.basic.maAlignment).toBe('bullish');
+            expect(['uptrend', 'downtrend', 'sideways']).toContain(body.basic.trend);
+            expect(Object.keys(body.basic.ma)).toEqual(['5', '20', '60', '120']);
+            // 소수 둘째 자리까지.
+            expect(body.basic.ma['5']).toBeCloseTo(100 + 257 * 0.2, 2);
+            expect(String(body.basic.ma['120']).split('.')[1]?.length ?? 0).toBeLessThanOrEqual(2);
+            expect(body.basic.volumeRatio).toBeGreaterThan(1);
+            expect(Array.isArray(body.basic.signals)).toBe(true);
+        });
+
+        it('edge: 봉이 적으면 장기 이동평균과 배열은 null: 있는 것만 준다', async () => {
+            m.getBars.mockResolvedValue(series(30));
+            const { basic } = await (await get()).json();
+            expect(basic.ma['120']).toBeNull();
+            expect(basic.ma['5']).not.toBeNull();
+            expect(basic.maAlignment).toBeNull();
+        });
+    });
+
     it('siglens-core 지표의 마지막 값을 싣는다 (계속 오른 종목: RSI 100, 밴드가 가격을 감싼다)', async () => {
         const { indicators, bars } = await (await get()).json();
         expect(indicators.rsi14).toBe(100);
@@ -125,10 +212,46 @@ describe('GET /api/chart', () => {
         m.analysis.mockResolvedValue([
             {
                 analysisType: 'technical',
-                result: { trend: 'bullish', summary: '상승 추세 유지', huge: 'x'.repeat(100) },
+                // 다른 시간축의 기술적 분석은 더 새것이어도 쓰지 않는다.
+                timeframe: '5Min',
+                result: { trend: 'bearish', summary: '5분봉' },
+                analyzedAt: '2026-12-22T16:00:00Z',
+            },
+            {
+                analysisType: 'technical',
+                timeframe: '1Day',
+                result: {
+                    trend: 'bullish',
+                    summary: '상승 추세 유지',
+                    huge: 'x'.repeat(100),
+                    patternSummaries: [
+                        {
+                            patternName: '이중 바닥',
+                            detected: true,
+                            trend: 'bullish',
+                            summary: '**넥라인** 돌파',
+                        },
+                        { patternName: '삼각형', detected: false, summary: '없음' },
+                        { detected: true, summary: '이름 없음' },
+                    ],
+                    candlePatterns: [{ patternName: '망치형', summary: '반전 조짐' }],
+                    strategyResults: [
+                        {
+                            strategyName: '엘리어트 파동',
+                            trend: 'bearish',
+                            summary: 'x'.repeat(700),
+                        },
+                        'junk',
+                    ],
+                },
                 analyzedAt: '2026-12-22T15:00:00Z',
             },
-            { analysisType: 'technical', result: { trend: 'bearish' }, analyzedAt: '2026-12-01' },
+            {
+                analysisType: 'technical',
+                timeframe: '1Day',
+                result: { trend: 'bearish' },
+                analyzedAt: '2026-12-01',
+            },
             {
                 analysisType: 'news',
                 result: JSON.stringify({ overallSentiment: 'neutral' }),
@@ -144,18 +267,34 @@ describe('GET /api/chart', () => {
                 signal: 'bullish',
                 summary: '상승 추세 유지',
                 analyzedAt: '2026-12-22T15:00:00Z',
+                // 찾은 패턴, 캔들, 전략의 해석: 굵게 표시는 지우고 긴 글은 자른다.
+                details: [
+                    {
+                        kind: 'pattern',
+                        name: '이중 바닥',
+                        trend: 'bullish',
+                        summary: '넥라인 돌파',
+                    },
+                    { kind: 'candle', name: '망치형', trend: null, summary: '반전 조짐' },
+                    {
+                        kind: 'strategy',
+                        name: '엘리어트 파동',
+                        trend: 'bearish',
+                        summary: 'x'.repeat(600),
+                    },
+                ],
             },
-            { type: 'news', signal: 'neutral', summary: null, analyzedAt: null },
-            { type: 'fundamental', signal: null, summary: null, analyzedAt: null },
-            { type: 'entry_review', signal: null, summary: null, analyzedAt: null },
+            { type: 'news', signal: 'neutral', summary: null, analyzedAt: null, details: [] },
+            { type: 'fundamental', signal: null, summary: null, analyzedAt: null, details: [] },
+            { type: 'entry_review', signal: null, summary: null, analyzedAt: null, details: [] },
         ]);
     });
 
     it.each([
         ['조회가 던짐', () => m.getBars.mockRejectedValue(new Error('FMP 429')), 'FMP 429'],
         ['문자열을 던짐', () => m.getBars.mockRejectedValue('boom'), 'boom'],
-        ['빈 계열', () => m.getBars.mockResolvedValue([]), '일봉이 없습니다'],
-        ['배열이 아님', () => m.getBars.mockResolvedValue(null), '일봉이 없습니다'],
+        ['빈 계열', () => m.getBars.mockResolvedValue([]), '봉이 없습니다'],
+        ['배열이 아님', () => m.getBars.mockResolvedValue(null), '봉이 없습니다'],
     ])('worst: 일봉 %s → 502', async (_name, arrange, text) => {
         arrange();
         const res = await get();
@@ -218,6 +357,41 @@ describe('GET /api/chart', () => {
             m.analysis.mockResolvedValue([technical({ timeframe: '1Hour' })]);
             const { drawings } = await (await get()).json();
             expect(drawings).toMatchObject({ lines: [], levels: [], analyzedAt: null });
+        });
+
+        it('기본 분석의 크로스 표식을 보이는 봉에만 얹는다', async () => {
+            // 길게 내리다 급하게 오른다: 20/50 골든크로스가 마지막 구간에서 난다.
+            const closes = [
+                ...Array.from({ length: 200 }, (_, i) => 200 - i * 0.4),
+                ...Array.from({ length: 60 }, (_, i) => 120 + i * 2.5),
+            ];
+            const cross = closes.map((close, i) => ({
+                time: 1_700_000_000 + i * DAY,
+                open: close,
+                high: close + 1,
+                low: close - 1,
+                close,
+                volume: 1000,
+            }));
+            m.getBars.mockResolvedValue(cross);
+            const body = await (await get()).json();
+            const golden = body.basic.signals.filter(
+                (s: { type: string }) => s.type === 'golden_cross',
+            );
+            const marks = body.drawings.markers.filter(
+                (x: { label: string }) => x.label === '골든',
+            );
+            const visible = new Set(body.bars.map((b: { time: number }) => b.time));
+            expect(marks).toEqual(
+                golden
+                    .filter((s: { time: number }) => visible.has(s.time))
+                    .map((s: { time: number }) => ({
+                        time: s.time,
+                        label: '골든',
+                        position: 'below',
+                        tone: 'bullish',
+                    })),
+            );
         });
 
         it('캔들 패턴 표식은 저장된 분석이 없어도 붙는다 (보이는 봉, 시간순)', async () => {

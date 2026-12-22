@@ -187,6 +187,78 @@ describe('/api/analysis/trigger', () => {
         expect(m.run).toHaveBeenCalledTimes(2);
     });
 
+    describe('시간축', () => {
+        const statusOf = async (symbol: string, timeframe: string) =>
+            (
+                await GET(
+                    new Request(
+                        `https://example.com/api/analysis/trigger?symbol=${symbol}&timeframe=${timeframe}`,
+                    ),
+                )
+            ).json();
+
+        it('고른 시간축으로 돌려 그 시간축으로 저장한다', async () => {
+            expect((await post({ symbol: 'AAPL', timeframe: '15Min' })).status).toBe(202);
+            for (let i = 0; i < 50 && (await statusOf('AAPL', '15Min')).status !== 'idle'; i++) {
+                await new Promise((r) => setTimeout(r, 5));
+            }
+            expect(m.run.mock.calls[0][0]).toMatchObject({ symbol: 'AAPL', timeframe: '15Min' });
+            expect(m.save.mock.calls[0][1]).toMatchObject({ timeframe: '15Min' });
+        });
+
+        it.each([['1Week'], [5], [''], [null]])('모르는 시간축 %j은 400', async (timeframe) => {
+            const res = await post({ symbol: 'AAPL', timeframe });
+            // null은 "안 보냄"과 같다: 일봉으로 돈다.
+            if (timeframe === null) {
+                expect(res.status).toBe(202);
+                await settled('AAPL');
+                return;
+            }
+            expect(res.status).toBe(400);
+            expect((await res.json()).error).toBe('시간축을 확인하세요.');
+            expect(m.run).not.toHaveBeenCalled();
+        });
+
+        it('진행 상태와 방금 받은 분석은 시간축마다 따로 본다', async () => {
+            let release!: () => void;
+            m.run.mockImplementationOnce(
+                () =>
+                    new Promise((resolve) => {
+                        release = () => resolve({ status: 'done', result: {} });
+                    }),
+            );
+            await post({ symbol: 'AAPL', timeframe: '1Hour' });
+            expect((await statusOf('AAPL', '1Hour')).status).toBe('running');
+            // 같은 종목의 다른 시간축은 돌고 있지 않다.
+            expect((await status('AAPL')).status).toBe('idle');
+            release();
+            for (let i = 0; i < 50 && (await statusOf('AAPL', '1Hour')).status !== 'idle'; i++) {
+                await new Promise((r) => setTimeout(r, 5));
+            }
+
+            // 일봉 분석을 방금 받았어도 1시간봉은 새로 돌린다. 1시간봉을 방금 받았으면 돌리지 않는다.
+            m.latest.mockResolvedValue({ timeframe: '1Day', analyzedAt: new Date() });
+            expect((await post({ symbol: 'AAPL', timeframe: '1Hour' })).status).toBe(202);
+            for (let i = 0; i < 50 && (await statusOf('AAPL', '1Hour')).status !== 'idle'; i++) {
+                await new Promise((r) => setTimeout(r, 5));
+            }
+            m.latest.mockResolvedValue({ timeframe: '1Hour', analyzedAt: new Date() });
+            expect(await (await post({ symbol: 'AAPL', timeframe: '1Hour' })).json()).toEqual({
+                status: 'fresh',
+            });
+        });
+
+        it('실패 사유도 시간축마다 따로 남는다', async () => {
+            m.run.mockResolvedValueOnce({ status: 'error', error: '봉 부족' });
+            await post({ symbol: 'MSFT', timeframe: '5Min' });
+            for (let i = 0; i < 50 && (await statusOf('MSFT', '5Min')).status !== 'idle'; i++) {
+                await new Promise((r) => setTimeout(r, 5));
+            }
+            expect((await statusOf('MSFT', '5Min')).error).toContain('봉 부족');
+            expect((await status('MSFT')).error).toBeNull();
+        });
+    });
+
     it('force면 방금 받은 분석이 있어도 다시 돌린다. 돌고 있는 것과 동시 2건 상한은 그대로', async () => {
         m.latest.mockResolvedValue({ timeframe: '1Day', analyzedAt: new Date() });
         expect((await post({ symbol: 'AAPL', force: 'yes' })).status).toBe(200); // true만 받는다

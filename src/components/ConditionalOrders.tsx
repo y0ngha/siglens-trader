@@ -79,6 +79,7 @@ function Row({
                     {active && (
                         <span className="text-neutral-500">
                             , {new Date(o.expiresAt).toLocaleDateString('ko-KR')}까지
+                            {o.groupId && ', 짝 조건(하나가 나가면 나머지 취소)'}
                         </span>
                     )}
                 </span>

@@ -1,21 +1,24 @@
-import { calculateIndicators } from '@y0ngha/siglens-core';
+import { calculateIndicators, type Timeframe } from '@y0ngha/siglens-core';
 import { getDb } from './_lib/db.js';
 import { isAuthenticated } from './_lib/auth.js';
+import { basicAnalysis, signalMarkers, type BasicAnalysis } from './_lib/basic-analysis.js';
 import {
     analysisDrawings,
     candlePatternMarkers,
     type ChartDrawings,
 } from './_lib/chart-drawings.js';
 import { readMrParams } from './_lib/mr-config.js';
+import { CHART_TIMEFRAMES } from './_lib/timeframes.js';
 import { getLatestAnalysisResults } from '../lib/db/queries.js';
 import { getMarketDataProvider } from '../lib/data/fmp-market-data-provider.js';
 import { readSymbol } from '../lib/strategy/mean-reversion.js';
 
 const SYMBOL = /^[A-Z][A-Z0-9.-]{0,9}$/;
-/** 200일선을 그리려면 화면에 보이는 봉보다 200봉이 더 필요하다 — 달력 500일이면 약 345거래일. */
-const LOOKBACK_DAYS = 500;
 const VISIBLE_BARS = 130;
-const MA_PERIODS = [5, 20, 200] as const;
+/** 단기, 중기, 중장기, 장기 + 봇 규칙의 추세선(200일). */
+const MA_PERIODS = [5, 20, 60, 120, 200] as const;
+/** AI 분석의 패턴, 캔들, 전략 해석 한 줄. 원문은 길어 앞부분만 보낸다. */
+const DETAIL_SUMMARY_CHARS = 600;
 
 const round = (n: number | null | undefined) =>
     typeof n === 'number' && Number.isFinite(n) ? Math.round(n * 100) / 100 : null;
@@ -33,10 +36,39 @@ function summarize(row: { analysisType: string; result: unknown; analyzedAt: Dat
     const signal = obj.trend ?? obj.overallSentiment ?? obj.signal;
     return {
         type: row.analysisType,
+        details: analysisDetails(obj),
         signal: typeof signal === 'string' ? signal : null,
         summary: typeof obj.summary === 'string' ? obj.summary : null,
         analyzedAt: row.analyzedAt,
     };
+}
+
+/**
+ * AI 기술적 분석이 찾은 패턴, 캔들, 전략의 해석. 차트의 선이 "무엇"인지와 "왜"인지를 화면에 적는다.
+ * 찾지 못했다고 한 항목(`detected: false`)과 이름이나 해석이 없는 항목은 뺀다.
+ */
+function analysisDetails(obj: Record<string, unknown>) {
+    const rows = (key: string, kind: 'pattern' | 'candle' | 'strategy', nameKey: string) =>
+        (Array.isArray(obj[key]) ? (obj[key] as unknown[]) : []).flatMap((raw) => {
+            const item = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+            const name = item[nameKey];
+            const summary = item.summary;
+            if (item.detected === false || typeof name !== 'string' || typeof summary !== 'string')
+                return [];
+            return [
+                {
+                    kind,
+                    name,
+                    trend: typeof item.trend === 'string' ? item.trend : null,
+                    summary: summary.replace(/\*\*/g, '').slice(0, DETAIL_SUMMARY_CHARS),
+                },
+            ];
+        });
+    return [
+        ...rows('patternSummaries', 'pattern', 'patternName'),
+        ...rows('candlePatterns', 'candle', 'patternName'),
+        ...rows('strategyResults', 'strategy', 'strategyName'),
+    ];
 }
 
 /**
@@ -54,35 +86,53 @@ async function handler(req: Request): Promise<Response> {
         .trim()
         .toUpperCase();
     if (!SYMBOL.test(symbol)) return Response.json({ error: 'Invalid symbol' }, { status: 400 });
+    const timeframe = (new URL(req.url, 'http://localhost').searchParams.get('timeframe') ??
+        '1Day') as Timeframe;
+    if (!Object.hasOwn(CHART_TIMEFRAMES, timeframe)) {
+        return Response.json({ error: 'Invalid timeframe' }, { status: 400 });
+    }
+    const daily = timeframe === '1Day';
 
     let bars;
     try {
-        const from = new Date(Date.now() - LOOKBACK_DAYS * 86_400_000).toISOString().slice(0, 10);
-        bars = await getMarketDataProvider().getBars({ symbol, timeframe: '1Day', from });
+        const from = new Date(Date.now() - CHART_TIMEFRAMES[timeframe] * 86_400_000)
+            .toISOString()
+            .slice(0, 10);
+        bars = await getMarketDataProvider().getBars({ symbol, timeframe, from });
     } catch (err) {
         return Response.json(
-            { error: `일봉 조회 실패: ${err instanceof Error ? err.message : String(err)}` },
+            { error: `봉 조회 실패: ${err instanceof Error ? err.message : String(err)}` },
             { status: 502 },
         );
     }
     if (!Array.isArray(bars) || bars.length === 0) {
-        return Response.json({ error: `${symbol}의 일봉이 없습니다.` }, { status: 502 });
+        return Response.json({ error: `${symbol}의 봉이 없습니다.` }, { status: 502 });
     }
 
     const db = getDb();
     const indicators = calculateIndicators(bars);
     const start = Math.max(0, bars.length - VISIBLE_BARS);
     const last = bars.length - 1;
+    // AI 없이 봉만으로 읽는 기본 분석. 계산이 던져도 차트는 나간다.
+    let basic: BasicAnalysis | null = null;
+    try {
+        basic = basicAnalysis(bars, indicators, daily);
+    } catch (err) {
+        console.warn('[chart] 기본 분석 계산 실패: 기본 분석 없이 보낸다', symbol, err);
+    }
 
-    const reading = readSymbol(
-        bars.map((b) => ({
-            date: new Date(b.time * 1000).toISOString().slice(0, 10),
-            open: b.open,
-            high: b.high,
-            low: b.low,
-            close: b.close,
-        })),
-    );
+    // 봇 규칙은 일봉 규칙이다. 다른 시간축에서는 읽지 않는다.
+    const reading = !daily
+        ? null
+        : readSymbol(
+              bars.map((b) => ({
+                  date: new Date(b.time * 1000).toISOString().slice(0, 10),
+                  open: b.open,
+                  high: b.high,
+                  low: b.low,
+                  close: b.close,
+              })),
+          );
     const [params, analysisRows] = await Promise.all([
         reading ? readMrParams(db).catch(() => null) : null,
         getLatestAnalysisResults(db, symbol).catch(() => []),
@@ -90,14 +140,16 @@ async function handler(req: Request): Promise<Response> {
     // 최신순으로 온다 — 유형마다 첫 행이 최신이다.
     const seen = new Set<string>();
     const analysis = analysisRows
+        // 기술적 분석은 보고 있는 시간축의 것만: 5분봉을 보면서 일봉 분석의 요약을 읽으면 안 된다.
+        .filter((r) => r.analysisType !== 'technical' || r.timeframe === timeframe)
         .filter((r) => !seen.has(r.analysisType) && seen.add(r.analysisType))
         .map(summarize);
 
     // 작도 — 화면에 보이는 봉 위에만 얹는다. 실패해도 차트는 나간다.
     const visibleTimes = new Set(bars.slice(start).map((b) => b.time));
-    // 일봉 분석만: 다른 시간축의 선은 이 차트의 봉에 맞지 않고, 그 가격선은 다른 시야의 것이다.
+    // 같은 시간축의 분석만: 다른 시간축의 선은 이 차트의 봉에 맞지 않고, 그 가격선은 다른 시야의 것이다.
     const technical = analysisRows.find(
-        (r) => r.analysisType === 'technical' && r.timeframe === '1Day',
+        (r) => r.analysisType === 'technical' && r.timeframe === timeframe,
     );
     let drawings: ChartDrawings = {
         markers: [],
@@ -109,7 +161,11 @@ async function handler(req: Request): Promise<Response> {
     try {
         const fromAi = analysisDrawings(technical?.result, visibleTimes, bars.at(-1)?.close);
         drawings = {
-            markers: [...candlePatternMarkers(bars), ...fromAi.markers]
+            markers: [
+                ...candlePatternMarkers(bars),
+                ...signalMarkers(basic?.signals ?? []),
+                ...fromAi.markers,
+            ]
                 .filter((m) => visibleTimes.has(m.time))
                 .sort((a, b) => a.time - b.time),
             lines: fromAi.lines,
@@ -123,6 +179,7 @@ async function handler(req: Request): Promise<Response> {
 
     return Response.json({
         symbol,
+        timeframe,
         bars: bars.slice(start).map((b) => ({
             time: b.time,
             open: b.open,
@@ -152,6 +209,11 @@ async function handler(req: Request): Promise<Response> {
                       entrySignal: reading.price > reading.sma200 && reading.rsi2 < params.rsiEntry,
                   }
                 : null,
+        basic: basic && {
+            ...basic,
+            ma: Object.fromEntries(Object.entries(basic.ma).map(([p, v]) => [p, round(v)])),
+            volumeRatio: round(basic.volumeRatio),
+        },
         analysis,
         drawings,
     });

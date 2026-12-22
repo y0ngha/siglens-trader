@@ -4,6 +4,7 @@ import { getDb } from '../_lib/db.js';
 import {
     expireConditionalOrders,
     getActiveConditionalOrders,
+    cancelConditionGroup,
     reactivateConditionalOrder,
     recordConditionalOutcome,
     resolveConditionalOrder,
@@ -117,6 +118,16 @@ async function handler(req: Request): Promise<Response> {
                 error: String(err),
             }),
         );
+        // 짝 조건(손절 + 익절): 주문이 나갔거나 나갔을 수 있으면 나머지를 취소한다. 나가지 않은 것이 확실하면
+        // (failed) 짝을 남긴다. 한쪽이 거절됐다고 다른 쪽 보호까지 사라지면 안 된다.
+        if (order.groupId && !outcome.failed) {
+            await cancelConditionGroup(db, order.groupId, order.id).catch((err) =>
+                console.error('[conditions] 짝 조건 취소 실패', {
+                    id: order.id,
+                    error: String(err),
+                }),
+            );
+        }
     }
     return Response.json({ active: active.length, expired, fired });
 }

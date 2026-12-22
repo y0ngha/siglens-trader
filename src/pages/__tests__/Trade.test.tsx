@@ -24,12 +24,39 @@ vi.mock('@/lib/api', async (orig) => {
 });
 // 차트·분석 패널은 자기 테스트(SymbolInsight.test.tsx)가 본다 — 여기서는 종목과 실시간 가격이 넘어가는지만.
 vi.mock('@/components/SymbolInsight', () => ({
-    SymbolChart: (p: { symbol: string; livePrice: number | null; avgPrice: number | null }) => (
+    SymbolChart: (p: {
+        symbol: string;
+        livePrice: number | null;
+        avgPrice: number | null;
+        timeframe: string;
+        onTimeframe: (tf: string) => void;
+    }) => (
         <div data-testid="chart">
             {p.symbol}:{String(p.livePrice)}:평단 {String(p.avgPrice)}
+            <button type="button" onClick={() => p.onTimeframe('1Hour')}>
+                시간축 {p.timeframe}
+            </button>
         </div>
     ),
-    SymbolAnalysis: ({ symbol }: { symbol: string }) => <div data-testid="analysis">{symbol}</div>,
+    SymbolAnalysis: (p: { symbol: string; timeframe: string }) => (
+        <div data-testid="analysis">
+            {p.symbol}:{p.timeframe}
+        </div>
+    ),
+    SymbolNews: ({ symbol }: { symbol: string }) => <div data-testid="news">{symbol}</div>,
+}));
+vi.mock('@/components/StopTargetForm', () => ({
+    StopTargetForm: (p: {
+        broker: string;
+        symbol: string;
+        avgPrice: number;
+        price: number | null;
+        maxQuantity: number;
+    }) => (
+        <div data-testid="stop-target">
+            {p.broker}:{p.symbol}:평단 {p.avgPrice}:현재가 {String(p.price)}:최대 {p.maxQuantity}
+        </div>
+    ),
 }));
 const mockedApi = vi.mocked(api);
 
@@ -229,6 +256,58 @@ describe('TradePage', () => {
         renderPage('/trade?symbol=%3Cscript%3E');
         await screen.findByRole('combobox', { name: '종목 검색' });
         expect(screen.queryByTestId('quote-price')).not.toBeInTheDocument();
+    });
+
+    it('시간축: 고르면 주소에 남고(새로고침해도 그대로), 차트와 분석이 같은 시간축을 본다. 이상한 값은 일봉', async () => {
+        const user = userEvent.setup();
+        const view = renderPage('/trade?symbol=NVDA');
+        expect(await screen.findByRole('button', { name: '시간축 1Day' })).toBeInTheDocument();
+        expect(screen.getByTestId('analysis')).toHaveTextContent('NVDA:1Day');
+        await user.click(screen.getByRole('button', { name: '시간축 1Day' }));
+        expect(await screen.findByRole('button', { name: '시간축 1Hour' })).toBeInTheDocument();
+        expect(screen.getByTestId('analysis')).toHaveTextContent('NVDA:1Hour');
+        expect(screen.getByTestId('news')).toHaveTextContent('NVDA');
+        view.unmount();
+
+        const deep = renderPage('/trade?symbol=NVDA&tf=15Min');
+        expect(await screen.findByRole('button', { name: '시간축 15Min' })).toBeInTheDocument();
+        deep.unmount();
+        renderPage('/trade?symbol=NVDA&tf=1Week');
+        expect(await screen.findByRole('button', { name: '시간축 1Day' })).toBeInTheDocument();
+    });
+
+    it('손절, 익절 걸기는 고른 계좌에 수동 몫이 있는 종목에만 보인다: 평단, 현재가, 수동 몫을 넘긴다', async () => {
+        mockedApi.getQuote.mockResolvedValue({
+            symbol: 'AAPL',
+            price: 110,
+            previousClose: 100,
+            change: 10,
+            changePct: 10,
+        });
+        const held = renderPage('/trade?account=toss&symbol=AAPL');
+        await waitFor(() =>
+            expect(screen.getByTestId('stop-target')).toHaveTextContent(
+                'toss:AAPL:평단 100:현재가 110:최대 3',
+            ),
+        );
+        held.unmount();
+
+        // 다른 계좌에는 그 종목이 없다.
+        const other = renderPage('/trade?account=paper&symbol=AAPL');
+        await waitFor(() => expect(screen.getByTestId('quote-price')).toBeInTheDocument());
+        expect(screen.queryByTestId('stop-target')).not.toBeInTheDocument();
+        other.unmount();
+
+        // 봇 몫만 있으면(수동 몫 0) 걸 수 없다: 봇의 주식은 봇이 판다.
+        mockedApi.getAccounts.mockResolvedValue([
+            {
+                ...accounts[0],
+                holdings: [{ ...accounts[0].holdings![0], botQuantity: 13, manualQuantity: 0 }],
+            },
+        ]);
+        renderPage('/trade?account=toss&symbol=AAPL');
+        await waitFor(() => expect(screen.getByTestId('quote-price')).toBeInTheDocument());
+        expect(screen.queryByTestId('stop-target')).not.toBeInTheDocument();
     });
 
     it('보유 종목을 누르면 매도로 열리고, 봇이 운용 중인 주식은 팔 수 없다', async () => {

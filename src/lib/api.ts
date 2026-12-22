@@ -193,8 +193,20 @@ export interface ChartDrawings {
 }
 
 /** 일봉 차트 + siglens-core 지표 + 봇 규칙의 판독 + 저장된 AI 분석 + 작도. */
+/** 차트 시간축(siglens-core가 지원하는 것 전부). */
+export const CHART_TIMEFRAMES = [
+    ['5Min', '5분'],
+    ['15Min', '15분'],
+    ['30Min', '30분'],
+    ['1Hour', '1시간'],
+    ['4Hour', '4시간'],
+    ['1Day', '일'],
+] as const;
+export type ChartTimeframe = (typeof CHART_TIMEFRAMES)[number][0];
+
 export interface ChartData {
     symbol: string;
+    timeframe: ChartTimeframe;
     bars: ChartBar[];
     /** 봉과 같은 길이. 기간이 모자란 앞쪽은 null. */
     ma: Record<string, (number | null)[]>;
@@ -213,13 +225,47 @@ export interface ChartData {
         aboveTrend: boolean;
         entrySignal: boolean;
     } | null;
+    /** AI 없이 봉만으로 읽은 기본 분석(siglens-core). 계산에 실패하면 null. */
+    basic: {
+        trend: 'uptrend' | 'downtrend' | 'sideways';
+        /** 5, 20, 60, 120일선의 마지막 값. */
+        ma: Record<string, number | null>;
+        /** 5 > 20 > 60 > 120이면 정배열(bullish). */
+        maAlignment: 'bullish' | 'bearish' | 'mixed' | null;
+        /** 마지막으로 끝난 봉의 거래량 ÷ 그 앞 20봉 평균. */
+        volumeRatio: number | null;
+        signals: Array<{
+            type: string;
+            label: string;
+            direction: 'bullish' | 'bearish';
+            /** `expected`는 아직 확정되지 않은 조짐. */
+            phase: 'confirmed' | 'expected';
+            time: number;
+        }>;
+    } | null;
     analysis: Array<{
         type: string;
         signal: string | null;
         summary: string | null;
         analyzedAt: string | null;
+        /** AI가 찾은 패턴, 캔들, 전략의 해석(기술적 분석에만 있다). */
+        details: Array<{
+            kind: 'pattern' | 'candle' | 'strategy';
+            name: string;
+            trend: string | null;
+            summary: string;
+        }>;
     }>;
     drawings: ChartDrawings;
+}
+
+/** 종목 뉴스 머리기사 한 건(원문 언어 그대로). */
+export interface NewsHeadline {
+    id: string;
+    title: string;
+    source: string;
+    url: string;
+    publishedAt: string;
 }
 
 /** 증권 계좌가 실제로 들고 있는 주식 한 종목 — 봇 몫과 수동 몫으로 갈린다. */
@@ -256,6 +302,8 @@ export interface ConditionalOrder {
     firedPrice: string | null;
     manualOrderId: number | null;
     note: string | null;
+    /** 짝 조건(손절 + 익절)의 묶음 번호. 짝이 없으면 null. */
+    groupId: string | null;
     createdAt: string;
 }
 
@@ -387,8 +435,15 @@ export const api = {
         ),
     getQuote: (symbol: string, signal?: AbortSignal) =>
         fetchJson<Quote>(`/quote?symbol=${encodeURIComponent(symbol)}`, { signal }),
-    getChart: (symbol: string, signal?: AbortSignal) =>
-        fetchJson<ChartData>(`/chart?symbol=${encodeURIComponent(symbol)}`, { signal }),
+    getChart: (symbol: string, timeframe: ChartTimeframe, signal?: AbortSignal) =>
+        fetchJson<ChartData>(`/chart?symbol=${encodeURIComponent(symbol)}&timeframe=${timeframe}`, {
+            signal,
+        }),
+    getNews: (symbol: string, signal?: AbortSignal) =>
+        fetchJson<{ symbol: string; items: NewsHeadline[] }>(
+            `/news?symbol=${encodeURIComponent(symbol)}`,
+            { signal },
+        ),
     getAccounts: (signal?: AbortSignal) => fetchJson<Account[]>('/accounts', { signal }),
     getManualOrders: (signal?: AbortSignal) => fetchJson<ManualOrder[]>('/orders', { signal }),
     placeOrder: (order: {
@@ -411,6 +466,8 @@ export const api = {
         condition: OrderCondition;
         triggerPrice?: number;
         validDays?: number;
+        /** 손절과 익절을 한 짝으로 묶는 번호. 하나가 나가면 서버가 나머지를 취소한다. */
+        groupId?: string;
     }) =>
         fetchJson<{ order: ConditionalOrder }>('/conditions', {
             method: 'POST',
@@ -422,14 +479,14 @@ export const api = {
             body: JSON.stringify({ action: 'cancel', id }),
         }),
     /** `force` — 방금 받은 분석이 있어도 다시 돌린다. */
-    triggerAnalysis: (symbol: string, force = false) =>
+    triggerAnalysis: (symbol: string, timeframe: ChartTimeframe, force = false) =>
         fetchJson<{ status: 'running' | 'fresh' }>('/analysis/trigger', {
             method: 'POST',
-            body: JSON.stringify(force ? { symbol, force } : { symbol }),
+            body: JSON.stringify(force ? { symbol, timeframe, force } : { symbol, timeframe }),
         }),
-    getAnalysisStatus: (symbol: string, signal?: AbortSignal) =>
+    getAnalysisStatus: (symbol: string, timeframe: ChartTimeframe, signal?: AbortSignal) =>
         fetchJson<{ status: 'running' | 'idle'; error: string | null }>(
-            `/analysis/trigger?symbol=${encodeURIComponent(symbol)}`,
+            `/analysis/trigger?symbol=${encodeURIComponent(symbol)}&timeframe=${timeframe}`,
             { signal },
         ),
     dismissAlert: (id: number) =>

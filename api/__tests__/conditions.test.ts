@@ -13,6 +13,7 @@ const m = vi.hoisted(() => ({
     resolve: vi.fn(),
     outcome: vi.fn(),
     reactivate: vi.fn(),
+    cancelGroup: vi.fn(),
     expire: vi.fn(),
     submit: vi.fn(),
 }));
@@ -36,6 +37,7 @@ vi.mock('../../lib/db/conditional-orders', () => ({
     resolveConditionalOrder: (...a: unknown[]) => m.resolve(...a),
     recordConditionalOutcome: (...a: unknown[]) => m.outcome(...a),
     reactivateConditionalOrder: (...a: unknown[]) => m.reactivate(...a),
+    cancelConditionGroup: (...a: unknown[]) => m.cancelGroup(...a),
     expireConditionalOrders: (...a: unknown[]) => m.expire(...a),
 }));
 vi.mock('../orders', () => ({ submitManualOrder: (...a: unknown[]) => m.submit(...a) }));
@@ -85,6 +87,7 @@ beforeEach(() => {
     m.resolve.mockImplementation(async (_db, id, status) => ({ id, status }));
     m.outcome.mockResolvedValue(undefined);
     m.reactivate.mockResolvedValue(undefined);
+    m.cancelGroup.mockResolvedValue(1);
     m.submit.mockResolvedValue(Response.json({ order: { id: 77, status: 'filled' } }));
     vi.spyOn(console, 'error').mockImplementation(() => {});
 });
@@ -123,6 +126,11 @@ describe('/api/conditions', () => {
         ['가격 NaN', { triggerPrice: 'abc' }],
         ['가격 과대', { triggerPrice: 1_000_001 }],
         ['유효 기간', { validDays: 7 }],
+        ['묶음 번호 모양', { groupId: 'a b' }],
+        ['묶음 번호 숫자', { groupId: 7 }],
+        ['묶음 번호가 너무 짧다', { groupId: 'abc' }],
+        ['매수는 묶지 않는다', { groupId: 'group-0001', side: 'buy' }],
+        ['장마감 주문은 묶지 않는다', { groupId: 'group-0001', condition: 'at_close' }],
     ])('400: %s', async (_name, over) => {
         const res = await post({ ...valid, ...over });
         expect(res.status).toBe(400);
@@ -339,6 +347,70 @@ describe('조건 주문 감시 크론', () => {
             failed: false,
             manualOrderId: 8,
             note: '주문 결과를 확인하지 못했습니다',
+        });
+    });
+
+    describe('짝 조건(손절 + 익절)', () => {
+        it('묶음 번호를 실어 건다. 없으면 null', async () => {
+            await post({
+                ...valid,
+                validDays: 30,
+                groupId: 'c0ffee00-0000-4000-8000-000000000001',
+            });
+            expect(m.insert.mock.calls[0][1].groupId).toBe('c0ffee00-0000-4000-8000-000000000001');
+            await post({ ...valid, validDays: 30 });
+            expect(m.insert.mock.calls[1][1].groupId).toBeNull();
+        });
+
+        it('주문이 나가면 같은 묶음의 나머지를 취소한다', async () => {
+            m.active.mockResolvedValue([row({ groupId: 'group-0001' })]);
+            m.quote.mockResolvedValue({ price: 100 });
+            await tick();
+            expect(m.cancelGroup).toHaveBeenCalledWith({ fake: 'db' }, 'group-0001', 1);
+            expect(m.outcome.mock.invocationCallOrder[0]).toBeLessThan(
+                m.cancelGroup.mock.invocationCallOrder[0],
+            );
+        });
+
+        it('결말을 모르는 주문(주문이 실린 502)도 나갔을 수 있으니 짝을 취소한다', async () => {
+            m.active.mockResolvedValue([row({ groupId: 'group-0001' })]);
+            m.quote.mockResolvedValue({ price: 100 });
+            m.submit.mockResolvedValue(
+                Response.json(
+                    { error: '확인 실패', order: { id: 8, status: 'error' } },
+                    { status: 502 },
+                ),
+            );
+            await tick();
+            expect(m.cancelGroup).toHaveBeenCalledTimes(1);
+        });
+
+        it('나가지 않은 것이 확실하면(거부, 거절, 되돌림) 짝을 남긴다. 한쪽 실패로 다른 쪽 보호가 사라지지 않는다', async () => {
+            m.active.mockResolvedValue([
+                row({ groupId: 'group-0001' }),
+                row({ id: 2, groupId: 'group-0002' }),
+                row({ id: 3, groupId: 'group-0003' }),
+            ]);
+            m.quote.mockResolvedValue({ price: 100 });
+            m.submit
+                .mockResolvedValueOnce(Response.json({ error: '팔 수 없음' }, { status: 409 }))
+                .mockResolvedValueOnce(Response.json({ order: { id: 5, status: 'rejected' } }))
+                .mockResolvedValueOnce(Response.json({ error: '조회 실패' }, { status: 502 }));
+            await tick();
+            expect(m.reactivate).toHaveBeenCalledTimes(1);
+            expect(m.cancelGroup).not.toHaveBeenCalled();
+        });
+
+        it('묶음이 없는 조건은 아무것도 취소하지 않는다. 짝 취소가 던져도 틱은 끝난다', async () => {
+            m.active.mockResolvedValue([row(), row({ id: 2, groupId: 'group-0002' })]);
+            m.quote.mockResolvedValue({ price: 100 });
+            m.cancelGroup.mockRejectedValue(new Error('db down'));
+            expect(await (await tick()).json()).toMatchObject({ fired: 2 });
+            expect(m.cancelGroup).toHaveBeenCalledTimes(1);
+            expect(console.error).toHaveBeenCalledWith(
+                '[conditions] 짝 조건 취소 실패',
+                expect.objectContaining({ id: 2 }),
+            );
         });
     });
 

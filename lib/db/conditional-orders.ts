@@ -1,4 +1,4 @@
-import { and, desc, eq, lt, sql } from 'drizzle-orm';
+import { and, desc, eq, lt, ne, sql } from 'drizzle-orm';
 import type { Db } from './index.js';
 import { conditionalOrders } from './schema.js';
 import { brokerScope } from './broker-scope.js';
@@ -17,6 +17,7 @@ export async function insertConditionalOrder(
         condition: Condition;
         triggerPrice: number | null;
         expiresAt: Date;
+        groupId?: string | null;
     },
 ): Promise<ConditionalOrder> {
     const rows = await db
@@ -104,6 +105,29 @@ export async function expireConditionalOrders(db: Db, now: Date): Promise<number
         .update(conditionalOrders)
         .set({ status: 'expired', resolvedAt: now })
         .where(and(eq(conditionalOrders.status, 'active'), lt(conditionalOrders.expiresAt, now)))
+        .returning({ id: conditionalOrders.id });
+    return rows.length;
+}
+
+/**
+ * 짝 조건(손절 + 익절)의 하나가 발동해 주문이 나갔다. 같은 묶음의 걸려 있는 나머지를 취소한다.
+ * `WHERE status = 'active'`라 이미 발동한 짝은 건드리지 않는다. 취소한 행 수를 돌려준다.
+ */
+export async function cancelConditionGroup(
+    db: Db,
+    groupId: string,
+    exceptId: number,
+): Promise<number> {
+    const rows = await db
+        .update(conditionalOrders)
+        .set({ status: 'canceled', resolvedAt: new Date(), note: '짝 조건이 발동해 취소했습니다.' })
+        .where(
+            and(
+                eq(conditionalOrders.groupId, groupId),
+                ne(conditionalOrders.id, exceptId),
+                eq(conditionalOrders.status, 'active'),
+            ),
+        )
         .returning({ id: conditionalOrders.id });
     return rows.length;
 }
