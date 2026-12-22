@@ -143,6 +143,14 @@ export const analysisResults = pgTable(
     ],
 );
 
+/**
+ * 이 행이 속한 증권 계좌(`lib/broker-context.ts`의 `BrokerName`).
+ *
+ * 봇은 계좌마다 따로 돈다 — 포지션·체결·주문·승인 대기·크론 런 모두 계좌별 장부다. DEFAULT `toss`는
+ * 이 컬럼이 생기기 전 행(전부 토스 계좌)을 채우기 위한 것이고, 쿼리 헬퍼는 항상 값을 명시해 넣는다.
+ */
+const brokerColumn = () => text('broker').default('toss').notNull();
+
 export const positions = pgTable(
     'positions',
     {
@@ -164,11 +172,13 @@ export const positions = pgTable(
          */
         stopPrice: numeric('stop_price'),
         status: text('status').default('open').notNull(),
+        broker: brokerColumn(),
         userId: ownerUserId(),
     },
     (table) => [
-        uniqueIndex('idx_positions_symbol_open')
-            .on(table.symbol)
+        // 한 계좌 한 종목 한 포지션. 같은 종목을 두 계좌가 각자 들 수 있다.
+        uniqueIndex('idx_positions_broker_symbol_open')
+            .on(table.broker, table.symbol)
             .where(sql`status = 'open'`),
         index('idx_positions_symbol_status').on(table.symbol, table.status),
     ],
@@ -190,6 +200,7 @@ export const trades = pgTable(
         clientOrderId: text('client_order_id'),
         realizedPnl: numeric('realized_pnl'),
         dismissedAt: timestamp('dismissed_at', { withTimezone: true }),
+        broker: brokerColumn(),
         userId: ownerUserId(),
         createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     },
@@ -225,6 +236,7 @@ export const pendingOrders = pgTable(
         createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
         expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
         status: text('status').default('pending').notNull(),
+        broker: brokerColumn(),
         userId: ownerUserId(),
     },
     (table) => [index('idx_pending_orders_status').on(table.status, table.expiresAt)],
@@ -250,6 +262,7 @@ export const orderTracking = pgTable('order_tracking', {
     submittedAt: timestamp('submitted_at', { withTimezone: true }).defaultNow().notNull(),
     resolvedAt: timestamp('resolved_at', { withTimezone: true }),
     cronRunId: text('cron_run_id'),
+    broker: brokerColumn(),
     userId: ownerUserId(),
 });
 
@@ -269,6 +282,8 @@ export const cronRuns = pgTable(
         id: serial('id').primaryKey(),
         runId: text('run_id').notNull().unique(),
         cronType: text('cron_type').notNull(), // technical|news|options|fundamental|congress|execute|reconcile|digest
+        /** 계좌별로 도는 크론(execute·reconcile·holdings_sync)의 계좌. 나머지 크론은 DEFAULT 그대로다. */
+        broker: brokerColumn(),
         status: text('status').notNull(), // running|completed|skipped|error
         outcome: text('outcome'),
         startedAt: timestamp('started_at', { withTimezone: true }).notNull(),

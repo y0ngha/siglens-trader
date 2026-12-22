@@ -21,6 +21,8 @@ import {
 } from '../../lib/db/holdings-sync.js';
 import { getHoldings } from '../../lib/trading/account.js';
 import { acquireLockDetailed, releaseLock } from '../../lib/lock.js';
+import { brokerKey } from '../_lib/brokers.js';
+import { activeBroker, configuredBrokers, runWithBroker } from '../../lib/broker-context.js';
 
 /**
  * Toss 보유 → DB 포지션 동기화 (docs/specs/2026-11-06-holdings-sync-design.md).
@@ -95,7 +97,10 @@ async function preview(db: Db): Promise<Response> {
 function brokerError(err: unknown): Response {
     const message = err instanceof Error ? err.message : String(err);
     console.warn('[positions/sync] broker holdings unavailable', { error: message });
-    return Response.json({ error: `Toss 보유 조회 실패: ${message}` }, { status: 502 });
+    return Response.json(
+        { error: `브로커(${activeBroker()}) 보유 조회 실패: ${message}` },
+        { status: 502 },
+    );
 }
 
 async function apply(db: Db, req: Request): Promise<Response> {
@@ -104,16 +109,19 @@ async function apply(db: Db, req: Request): Promise<Response> {
     if (!expectedHash) return Response.json({ error: 'hash가 필요합니다' }, { status: 400 });
 
     // 크론이 장부를 바꾸는 도중에 끼어들지 않는다. 둘 다 못 잡으면 하나라도 풀고 거부.
-    const execLock = await acquireLockDetailed(EXECUTE_LOCK_KEY, LOCK_TTL_SEC);
+    // 이 계좌의 크론 락 — 다른 계좌의 크론은 이 계좌의 장부를 건드리지 않는다.
+    const executeLockKey = brokerKey(EXECUTE_LOCK_KEY);
+    const reconcileLockKey = brokerKey(RECONCILE_LOCK_KEY);
+    const execLock = await acquireLockDetailed(executeLockKey, LOCK_TTL_SEC);
     if (!execLock.token) {
         return Response.json(
             { error: '매매 실행 크론이 돌고 있습니다. 잠시 뒤 다시 시도하세요.' },
             { status: 409 },
         );
     }
-    const recLock = await acquireLockDetailed(RECONCILE_LOCK_KEY, LOCK_TTL_SEC);
+    const recLock = await acquireLockDetailed(reconcileLockKey, LOCK_TTL_SEC);
     if (!recLock.token) {
-        await releaseLock(EXECUTE_LOCK_KEY, execLock.token).catch(() => {});
+        await releaseLock(executeLockKey, execLock.token).catch(() => {});
         return Response.json(
             { error: '정합성 크론이 돌고 있습니다. 잠시 뒤 다시 시도하세요.' },
             { status: 409 },
@@ -168,17 +176,25 @@ async function apply(db: Db, req: Request): Promise<Response> {
             throw err;
         }
     } finally {
-        await releaseLock(RECONCILE_LOCK_KEY, recLock.token).catch(() => {});
-        await releaseLock(EXECUTE_LOCK_KEY, execLock.token).catch(() => {});
+        await releaseLock(reconcileLockKey, recLock.token).catch(() => {});
+        await releaseLock(executeLockKey, execLock.token).catch(() => {});
     }
 }
 
 async function handler(req: Request): Promise<Response> {
     if (!(await isAuthenticated(req))) return new Response('Forbidden', { status: 403 });
     const db = getDb();
-    if (req.method === 'GET') return preview(db);
-    if (req.method === 'POST') return apply(db, req);
-    return new Response(null, { status: 405 });
+    // 동기화는 한 계좌의 일이다. `?broker=`가 없으면 첫 번째 계좌.
+    const brokers = configuredBrokers();
+    const broker = new URL(req.url).searchParams.get('broker') ?? brokers[0];
+    if (!(brokers as string[]).includes(broker)) {
+        return Response.json({ error: `설정되지 않은 계좌입니다: ${broker}` }, { status: 400 });
+    }
+    return runWithBroker(broker, async () => {
+        if (req.method === 'GET') return preview(db);
+        if (req.method === 'POST') return apply(db, req);
+        return new Response(null, { status: 405 });
+    });
 }
 
 export const GET = handler;

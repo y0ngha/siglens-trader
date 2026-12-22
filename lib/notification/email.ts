@@ -1,3 +1,4 @@
+import { activeBroker, configuredBrokers } from '../broker-context.js';
 import { Resend } from 'resend';
 
 function escapeHtml(str: string): string {
@@ -65,12 +66,17 @@ export interface ApprovalNotification {
 // is identical whether a notification fires immediately or via the digest.
 // ---------------------------------------------------------------------------
 
+/** 계좌가 여럿이면 어느 계좌의 일인지 제목에 싣는다 — 같은 종목 체결 메일이 계좌마다 온다. */
+function tag(): string {
+    return configuredBrokers().length > 1 ? `[Trader·${activeBroker()}]` : '[Trader]';
+}
+
 export function buildTradeExecutedEmail(trade: TradeNotification): {
     subject: string;
     html: string;
 } {
     return {
-        subject: `[Trader] ${trade.side.toUpperCase()} ${trade.symbol} — ${trade.quantity}주`,
+        subject: `${tag()} ${trade.side.toUpperCase()} ${trade.symbol} — ${trade.quantity}주`,
         html: `
             <h2>${trade.side === 'buy' ? '매수' : '매도'} 체결</h2>
             <p><strong>${escapeHtml(trade.symbol)}</strong> ${trade.quantity}주 @ $${trade.price}</p>
@@ -85,7 +91,7 @@ export function buildApprovalRequestEmail(order: ApprovalNotification): {
     html: string;
 } {
     return {
-        subject: `[Trader] 승인 요청: ${order.side.toUpperCase()} ${order.symbol}`,
+        subject: `${tag()} 승인 요청: ${order.side.toUpperCase()} ${order.symbol}`,
         html: `
             <h2>매매 승인 요청</h2>
             <p><strong>${escapeHtml(order.symbol)}</strong> ${order.side === 'buy' ? '매수' : '매도'} ${order.quantity}주</p>
@@ -98,7 +104,7 @@ export function buildApprovalRequestEmail(order: ApprovalNotification): {
 
 export function buildErrorEmail(subject: string, error: string): { subject: string; html: string } {
     return {
-        subject: `[Trader] 오류: ${subject}`,
+        subject: `${tag()} 오류: ${subject}`,
         html: `<pre>${escapeHtml(error)}</pre>`,
     };
 }

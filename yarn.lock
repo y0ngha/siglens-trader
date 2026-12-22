@@ -1527,6 +1527,31 @@ __metadata:
   languageName: node
   linkType: hard
 
+"@electric-sql/pglite-socket@npm:0.3.4":
+  version: 0.3.4
+  resolution: "@electric-sql/pglite-socket@npm:0.3.4"
+  peerDependencies:
+    "@electric-sql/pglite": 0.6.3
+    "@electric-sql/pglite-age": 0.1.3
+    "@electric-sql/pglite-pg_hashids": 0.1.3
+    "@electric-sql/pglite-pg_ivm": 0.1.3
+    "@electric-sql/pglite-pg_textsearch": 0.1.3
+    "@electric-sql/pglite-pg_uuidv7": 0.1.3
+    "@electric-sql/pglite-pgtap": 0.1.3
+    "@electric-sql/pglite-pgvector": 0.1.3
+  bin:
+    pglite-server: dist/scripts/server.js
+  checksum: 10c0/dd74d59409608a5d86f28dccf9452f2e243d63a74f3acb1e98ef0a19caf5b69de6c474fc0911d889a01e79d828778fe99a9158cd8ac150f0f8b2cbafac2d8e74
+  languageName: node
+  linkType: hard
+
+"@electric-sql/pglite@npm:0.6.3":
+  version: 0.6.3
+  resolution: "@electric-sql/pglite@npm:0.6.3"
+  checksum: 10c0/e2f0f3d6eb04793d569008baa2704dc9098370aee9aaf53152c8de4e2407dec8b5693a9629e89104195984a6d13fb52191f701fc1a6e2f44dd41535763b6a1bc
+  languageName: node
+  linkType: hard
+
 "@emnapi/core@npm:^1.10.0":
   version: 1.10.0
   resolution: "@emnapi/core@npm:1.10.0"
@@ -10173,6 +10198,8 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "siglens-trader@workspace:."
   dependencies:
+    "@electric-sql/pglite": "npm:0.6.3"
+    "@electric-sql/pglite-socket": "npm:0.3.4"
     "@eslint/js": "npm:^9.28.0"
     "@hono/node-server": "npm:^2.1.0"
     "@release-it/conventional-changelog": "npm:^10.0.6"

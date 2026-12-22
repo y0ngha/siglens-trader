@@ -34,6 +34,8 @@ async function fetchJson<T>(path: string, options?: RequestInit): Promise<T> {
     return res.json() as Promise<T>;
 }
 
+const syncQuery = (broker?: string) => (broker ? `?broker=${encodeURIComponent(broker)}` : '');
+
 export interface SessionUser {
     id: string;
     email: string;
@@ -71,6 +73,20 @@ export interface IndexDipSnapshot {
     '3x': IndexDipStats;
 }
 
+/** 증권 계좌 이름(`BROKER` env) → 화면 표기. 모르는 이름은 그대로 보여 준다. */
+const BROKER_LABELS: Record<string, string> = { toss: 'Toss', meritz: '메리츠', paper: '가상계좌' };
+export const brokerLabel = (broker: string): string => BROKER_LABELS[broker] ?? broker;
+
+/** 계좌 하나의 숫자 — 봇은 계좌마다 따로 돈다. */
+export interface AccountStatus {
+    broker: string;
+    /** 조회 실패는 null(0이 아니다). */
+    cashBalance: number | null;
+    activePositions: number;
+    todayTrades: number;
+    sizing: SizingSnapshot | null;
+}
+
 export interface StatusResponse {
     running: boolean;
     tradingMode: string;
@@ -81,6 +97,7 @@ export interface StatusResponse {
     maxTradesPerDay?: number;
     sizing?: SizingSnapshot | null;
     indexDip?: IndexDipSnapshot | null;
+    accounts?: AccountStatus[];
 }
 
 export interface Position {
@@ -96,6 +113,8 @@ export interface Position {
     targetPrice?: string | null;
     openedAt: string;
     status: string;
+    /** 이 포지션이 있는 증권 계좌. */
+    broker?: string;
 }
 
 export interface Trade {
@@ -111,6 +130,7 @@ export interface Trade {
     /** 매도 체결의 실현 손익(USD). 매수·skipped 행은 null. */
     realizedPnl?: string | null;
     dismissedAt: string | null;
+    broker?: string;
 }
 
 export interface PendingOrder {
@@ -124,6 +144,7 @@ export interface PendingOrder {
     createdAt: string;
     expiresAt: string;
     status: string;
+    broker?: string;
 }
 
 export interface TickerSearchResult {
@@ -227,12 +248,17 @@ export const api = {
             method: 'POST',
             body: JSON.stringify(price ? { price } : {}),
         }),
-    previewHoldingsSync: () => fetchJson<HoldingsSyncPreview>('/positions/sync'),
-    applyHoldingsSync: (hash: string) =>
-        fetchJson<{ applied: number; items: HoldingsSyncItem[] }>('/positions/sync', {
-            method: 'POST',
-            body: JSON.stringify({ hash }),
-        }),
+    /** `broker`를 생략하면 서버가 첫 번째 계좌를 쓴다. */
+    previewHoldingsSync: (broker?: string) =>
+        fetchJson<HoldingsSyncPreview>(`/positions/sync${syncQuery(broker)}`),
+    applyHoldingsSync: (hash: string, broker?: string) =>
+        fetchJson<{ applied: number; items: HoldingsSyncItem[] }>(
+            `/positions/sync${syncQuery(broker)}`,
+            {
+                method: 'POST',
+                body: JSON.stringify({ hash }),
+            },
+        ),
     triggerAnalysis: (symbol: string) =>
         fetchJson('/analysis/trigger', { method: 'POST', body: JSON.stringify({ symbol }) }),
     dismissAlert: (id: number) =>

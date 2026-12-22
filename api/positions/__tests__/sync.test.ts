@@ -1,4 +1,5 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { currentBroker } from '../../../lib/broker-context';
 
 const mockGetDb = vi.fn();
 vi.mock('../../_lib/db', () => ({ getDb: () => mockGetDb() }));
@@ -200,7 +201,7 @@ describe('POST /api/positions/sync', () => {
             .mockResolvedValueOnce({ token: 'e' })
             .mockResolvedValueOnce({ token: null, reason: 'contended' });
         expect((await POST(req('POST', { hash: 'x' }))).status).toBe(409);
-        expect(mockRelease).toHaveBeenCalledWith('cron:execute:lock', 'e');
+        expect(mockRelease).toHaveBeenCalledWith('cron:execute:lock:toss', 'e');
     });
 
     it('409 in dry_run', async () => {
@@ -255,5 +256,51 @@ describe('POST /api/positions/sync', () => {
             expect.any(String),
             expect.objectContaining({ error: 'weird' }),
         );
+    });
+});
+
+describe('계좌 지정 (?broker=)', () => {
+    afterEach(() => {
+        delete process.env.BROKER;
+    });
+    const at = (method: string, broker: string, body?: unknown) =>
+        new Request(`https://example.com/api/positions/sync?broker=${broker}`, {
+            method,
+            headers: { 'Content-Type': 'application/json' },
+            body: body === undefined ? undefined : JSON.stringify(body),
+        });
+
+    it('그 계좌의 컨텍스트에서 브로커를 읽고, 그 계좌의 크론 락을 잡는다', async () => {
+        process.env.BROKER = 'toss,meritz';
+        const seen: Array<string | undefined> = [];
+        mockGetHoldings.mockImplementation(async () => {
+            seen.push(currentBroker());
+            return [holding('AAPL', 6, 188)];
+        });
+        const hash = ((await (await GET(at('GET', 'meritz'))).json()) as { hash: string }).hash;
+        expect((await POST(at('POST', 'meritz', { hash }))).status).toBe(200);
+        expect(seen).toEqual(['meritz', 'meritz']);
+        expect(mockAcquire.mock.calls.map((c) => c[0])).toEqual([
+            'cron:execute:lock:meritz',
+            'cron:reconcile:lock:meritz',
+        ]);
+    });
+
+    it('502 문구에 계좌 이름이 실린다', async () => {
+        process.env.BROKER = 'toss,meritz';
+        mockGetHoldings.mockRejectedValue(new Error('down'));
+        const res = await GET(at('GET', 'meritz'));
+        expect(res.status).toBe(502);
+        expect((await res.json()).error).toBe('브로커(meritz) 보유 조회 실패: down');
+    });
+
+    it('worst: 설정되지 않은 계좌는 400 — 브로커도 락도 건드리지 않는다', async () => {
+        process.env.BROKER = 'toss';
+        for (const broker of ['meritz', 'nope']) {
+            const res = await POST(at('POST', broker, { hash: 'x' }));
+            expect(res.status).toBe(400);
+        }
+        expect(mockGetHoldings).not.toHaveBeenCalled();
+        expect(mockAcquire).not.toHaveBeenCalled();
     });
 });

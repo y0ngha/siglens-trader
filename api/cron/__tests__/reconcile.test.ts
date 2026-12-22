@@ -229,13 +229,16 @@ describe('reconcile cron handler', () => {
         it('acquires lock with 780s TTL (< maxDuration 800s)', async () => {
             await handler(makeRequest(true));
 
-            expect(mockAcquireLock).toHaveBeenCalledWith('cron:reconcile:lock', 780);
+            expect(mockAcquireLock).toHaveBeenCalledWith('cron:reconcile:lock:toss', 780);
         });
 
         it('releases lock after successful execution', async () => {
             await handler(makeRequest(true));
 
-            expect(mockReleaseLock).toHaveBeenCalledWith('cron:reconcile:lock', 'test-lock-token');
+            expect(mockReleaseLock).toHaveBeenCalledWith(
+                'cron:reconcile:lock:toss',
+                'test-lock-token',
+            );
         });
 
         it('releases lock even when handler throws', async () => {
@@ -243,7 +246,10 @@ describe('reconcile cron handler', () => {
 
             await expect(handler(makeRequest(true))).rejects.toThrow('DB error');
 
-            expect(mockReleaseLock).toHaveBeenCalledWith('cron:reconcile:lock', 'test-lock-token');
+            expect(mockReleaseLock).toHaveBeenCalledWith(
+                'cron:reconcile:lock:toss',
+                'test-lock-token',
+            );
         });
     });
 
@@ -1125,7 +1131,9 @@ describe('reconcile cron handler', () => {
             const body = await res.json();
 
             expect(mockClaimOnce).toHaveBeenCalledWith(
-                expect.stringMatching(/^mail:holdings-mismatch:\d{4}-\d{2}-\d{2}:[0-9a-f]{16}$/),
+                expect.stringMatching(
+                    /^mail:holdings-mismatch:toss:\d{4}-\d{2}-\d{2}:[0-9a-f]{16}$/,
+                ),
                 86_400,
             );
             expect(mockSendErrorEmail).not.toHaveBeenCalledWith(
@@ -1174,7 +1182,7 @@ describe('reconcile cron handler', () => {
                 mockGetHoldings.mockResolvedValue(holdings);
                 await handler(makeRequest(true));
                 const call = mockClaimOnce.mock.calls.find((c) =>
-                    String(c[0]).startsWith('mail:holdings-mismatch:'),
+                    String(c[0]).startsWith('mail:holdings-mismatch:toss:'),
                 );
                 return call?.[0];
             };
@@ -1204,7 +1212,7 @@ describe('reconcile cron handler', () => {
             await handler(makeRequest(true));
 
             const key = mockClaimOnce.mock.calls.find((c) =>
-                String(c[0]).startsWith('mail:holdings-mismatch:'),
+                String(c[0]).startsWith('mail:holdings-mismatch:toss:'),
             )?.[0];
             expect(key).toBeDefined();
             expect(mockReleaseLock).toHaveBeenCalledWith(key, '1');

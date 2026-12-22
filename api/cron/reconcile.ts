@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { verifyCronSecret } from '../_lib/cron-auth.js';
 import { getDb } from '../_lib/db.js';
 import { acquireLockDetailed, claimOnce, releaseLock } from '../../lib/lock.js';
+import { brokerKey, perBroker } from '../_lib/brokers.js';
 import { etDateOf } from '../../lib/analysis/daily-bars.js';
 import {
     getPendingSubmittedOrders,
@@ -80,7 +81,7 @@ async function handler(req: Request): Promise<Response> {
         detail?: unknown;
     }> = [];
 
-    const LOCK_KEY = 'cron:reconcile:lock';
+    const LOCK_KEY = brokerKey('cron:reconcile:lock');
     // TTL < maxDuration(800s): a hung run holds the lock for its whole life (no mid-run expiry/overlap), and a killed fn's lock can't outlive it.
     const lock = await acquireLockDetailed(LOCK_KEY, 780);
     const lockToken = lock.token;
@@ -582,7 +583,7 @@ async function handler(req: Request): Promise<Response> {
                 // 발송이 실패하면 키를 풀어 다음 런이 다시 보낸다 — 그러지 않으면 메일 장애 한 번이
                 // 그날 하루의 불일치 경보를 전부 지운다. (`claimOnce`는 값 '1'로 잡으므로 같은 값으로 지운다.)
                 if (mismatches.length > 0) {
-                    const mailKey = `mail:holdings-mismatch:${etDateOf(startedAt)}:${crypto
+                    const mailKey = `${brokerKey('mail:holdings-mismatch')}:${etDateOf(startedAt)}:${crypto
                         .createHash('sha256')
                         .update([...mismatches].sort().join('\n'))
                         .digest('hex')
@@ -672,4 +673,4 @@ async function handler(req: Request): Promise<Response> {
 
 // Vercel Node runtime: expose Web `Request`/`Response` handlers via named HTTP-method
 // exports. A bare `export default` would be treated as the legacy `(req, res)` handler.
-export const GET = handler;
+export const GET = perBroker(handler);

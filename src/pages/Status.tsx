@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { api } from '@/lib/api';
+import { api, brokerLabel } from '@/lib/api';
 import type { CronRun, IndexDipStats, Position, SizingSnapshot, Trade } from '@/lib/api';
 import { useOptimisticMutation } from '@/lib/useOptimisticMutation';
 import { ErrorMessage } from '@/components/ErrorMessage';
@@ -456,6 +456,24 @@ export function StatusPage() {
                                     {cashBalance != null ? formatUsd(cashBalance) : '—'}
                                 </span>
                             </div>
+                            {/* 계좌가 여럿이면 계좌별 현금 — 봇은 계좌마다 따로 사이징한다. */}
+                            {(data.accounts?.length ?? 0) > 1 &&
+                                data.accounts!.map((account) => (
+                                    <div
+                                        key={account.broker}
+                                        className="flex items-center justify-between px-4 py-2 pl-8"
+                                    >
+                                        <span className="text-xs text-neutral-500">
+                                            {brokerLabel(account.broker)} · 보유{' '}
+                                            {account.activePositions}종목
+                                        </span>
+                                        <span className="font-mono text-xs text-neutral-300">
+                                            {account.cashBalance != null
+                                                ? formatUsd(account.cashBalance)
+                                                : '—'}
+                                        </span>
+                                    </div>
+                                ))}
                             <div className="flex items-center justify-between px-4 py-2.5">
                                 <span className="text-xs text-neutral-400">총 자산</span>
                                 <span

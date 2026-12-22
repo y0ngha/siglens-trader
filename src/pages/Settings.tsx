@@ -221,6 +221,12 @@ export function SettingsPage() {
         queryFn: ({ signal }) => api.getConfig(signal) as Promise<ConfigData>,
     });
 
+    // 보유 동기화 카드를 계좌마다 하나씩 그리기 위한 계좌 목록. 못 읽으면 카드 하나(첫 번째 계좌).
+    const { data: status } = useQuery({
+        queryKey: ['status'],
+        queryFn: ({ signal }) => api.getStatus(signal),
+    });
+
     const updateMutation = useOptimisticMutation<unknown, ConfigData>({
         mutationFn: (body) => api.updateConfig(body),
         queryKey: ['config'],
@@ -480,7 +486,13 @@ export function SettingsPage() {
                 </div>
             </section>
 
-            <HoldingsSync />
+            {status?.accounts?.length ? (
+                status.accounts.map((account) => (
+                    <HoldingsSync key={account.broker} broker={account.broker} />
+                ))
+            ) : (
+                <HoldingsSync />
+            )}
 
             <section className="rounded-lg border border-[#262626] bg-[#141414] p-4">
                 <h2 className="text-sm font-semibold">전략 트랙</h2>

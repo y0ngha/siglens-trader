@@ -37,6 +37,7 @@ import crypto from 'node:crypto';
 import { verifyCronSecret } from '../_lib/cron-auth.js';
 import { getDb } from '../_lib/db.js';
 import { acquireLock, releaseLock } from '../../lib/lock.js';
+import { configuredBrokers, runWithBroker } from '../../lib/broker-context.js';
 import { readDigestHour } from '../_lib/digest-hour.js';
 import { isQuietHours, seoulDayStart } from '../../lib/notification/quiet-hours.js';
 import {
@@ -208,10 +209,15 @@ async function checkHealth(
             limit: 500,
         });
         // 판단 단계 검사는 조회 실패 시 생략한다(undefined) — 조회 실패를 "판단 없음"으로 알리면 헛경보다.
-        const decisionPhaseSeen = await hasDecisionPhaseSince(
-            db,
-            new Date(now.getTime() - DECISION_SILENCE_MS),
-        ).catch(() => undefined);
+        // 판단은 계좌마다 따로 돈다 — 한 계좌라도 판단이 없었으면 "없음"이다(한 계좌만 조용히 죽는 것을 잡는다).
+        const decisionSince = new Date(now.getTime() - DECISION_SILENCE_MS);
+        const decisionPhaseSeen = await Promise.all(
+            configuredBrokers().map((broker) =>
+                runWithBroker(broker, () => hasDecisionPhaseSince(db, decisionSince)),
+            ),
+        )
+            .then((seen) => seen.every(Boolean))
+            .catch(() => undefined);
         // 킬 스위치가 꺼져 있으면 execute가 판단 단계 전에 의도적으로 빠져나간다 — execute와
         // 같은 방식으로 읽어 no_decision 헛경보를 막는다(스펙 §6, A11).
         const tradingEnabled = (await getConfigValue<boolean>(db, 'trading_enabled')) ?? true;

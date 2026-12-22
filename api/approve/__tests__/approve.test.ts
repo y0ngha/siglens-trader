@@ -32,7 +32,11 @@ vi.mock('../../../lib/db/queries', () => ({
     approvePendingOrder: (...args: unknown[]) => mockApprovePendingOrder(...args),
     revertPendingOrder: (...args: unknown[]) => mockRevertPendingOrder(...args),
     rejectPendingOrder: (...args: unknown[]) => mockRejectPendingOrder(...args),
-    getPendingOrderById: (...args: unknown[]) => mockGetPendingOrderById(...args),
+    // 실제 행은 계좌(`broker`, NOT NULL)를 항상 갖는다 — 픽스처마다 쓰지 않고 여기서 채운다.
+    getPendingOrderById: async (...args: unknown[]) => {
+        const order = (await mockGetPendingOrderById(...args)) as object | null | undefined;
+        return order ? { broker: 'toss', ...order } : order;
+    },
     insertTrade: (...args: unknown[]) => mockInsertTrade(...args),
     openPosition: (...args: unknown[]) => mockOpenPosition(...args),
     getOpenPositionBySymbol: (...args: unknown[]) => mockGetOpenPositionBySymbol(...args),

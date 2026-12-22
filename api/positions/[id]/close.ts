@@ -1,3 +1,4 @@
+import { runWithBroker } from '../../../lib/broker-context.js';
 import crypto from 'node:crypto';
 import { isAuthenticated } from '../../_lib/auth.js';
 import { getDb } from '../../_lib/db.js';
@@ -47,6 +48,16 @@ async function handler(req: Request): Promise<Response> {
         return Response.json({ error: 'Position not found' }, { status: 404 });
     }
 
+    // 이 포지션의 계좌에서 청산한다 — 매도 주문·in-flight 가드·장부가 모두 그 계좌를 본다.
+    return runWithBroker(position.broker, () => closeInAccount(req, db, id, position));
+}
+
+async function closeInAccount(
+    req: Request,
+    db: ReturnType<typeof getDb>,
+    id: number,
+    position: Awaited<ReturnType<typeof getOpenPositions>>[number],
+): Promise<Response> {
     const tradingMode = (await getConfigValue<string>(db, 'trading_mode')) ?? 'dry_run';
 
     // Accept optional price from request body; fall back to the live quote, then avgPrice.

@@ -65,11 +65,11 @@ function extractSqlState(err: unknown): string | undefined {
 }
 
 /**
- * Confirms `positions.stop_price` (migration 0019) actually exists in the connected
+ * Confirms `positions.broker` (migration 0020) actually exists in the connected
  * database before `/api/health?ready=true` reports healthy.
  *
  * **The probe always targets the most recently added column.** It used to read
- * `analysis_results.timeframe` (0018); left there, an image deployed before 0019 would
+ * `positions.stop_price` (0019); left there, an image deployed before 0020 would
  * pass readiness and then fail every position insert/read at runtime with `42703`.
  *
  * WHY THIS EXISTS: Drizzle never emits `SELECT *` — `.select()` builds an explicit
@@ -92,7 +92,7 @@ export async function checkSchemaReadiness(
 ): Promise<SchemaReadinessResult> {
     try {
         await withTimeout(
-            db.select({ stopPrice: positions.stopPrice }).from(positions).limit(1),
+            db.select({ broker: positions.broker }).from(positions).limit(1),
             timeoutMs,
         );
         return { ready: true };

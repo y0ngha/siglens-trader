@@ -15,7 +15,7 @@ no provider SDK. Result objects keep `{ rows, rowCount }` (`partialClosePosition
 | `queries.ts` | 30+ query helper functions (all take `db: Db` or `db: DbOrTx` as first param) |
 | `recovery.ts` | DB consistency checker: `checkConsistency()` — finds filled orders without matching trades |
 | `holdings-sync.ts` | 브로커 보유 ↔ 열린 포지션 비교(`diffHoldings`, 순수 — reconcile 경보와 대시보드 동기화가 공유)와 적용(`applyHoldingsSync`, 한 트랜잭션, trades는 쓰지 않음). 브로커 타입은 구조 타입(`BrokerHoldingLike`)으로 받아 lib/trading에 기대지 않는다 |
-| `schema-readiness.ts` | `checkSchemaReadiness()` — probes that the most recently added column (currently `positions.stop_price`, migration 0019) exists, for `/api/health?ready=true`. Only 42703/42P01 report not-ready; anything else (timeout included) reports ready, since it can't prove a mismatch |
+| `schema-readiness.ts` | `checkSchemaReadiness()` — probes that the most recently added column (currently `positions.broker`, migration 0020) exists, for `/api/health?ready=true`. Only 42703/42P01 report not-ready; anything else (timeout included) reports ready, since it can't prove a mismatch |
 | `migrate.ts` | Migration runner script (CLI). The node-postgres migrator runs all pending migrations (and their journal rows) in **one transaction**; the pool is ended in `finally` so the process exits, and a failure sets exit code 1 (`reportFailure`). Constraints for new migrations: no `CREATE INDEX CONCURRENTLY` (apply by hand), a new enum value cannot be used by a later migration in the same batch (split into separate runs), and `ALTER TABLE` locks are held until the whole batch commits (ship big-table migrations alone). Runs from a developer machine only — the runtime image has no `drizzle/` folder; RDS is reached through the SSM tunnel with `sslmode=no-verify` (docs/DEPLOYMENT.md §1) |
 | `seed.ts` | Mock data seeder for dashboard preview (strategy defaults: `mr_*` (incl. `mr_soft_regime_enabled` false / `mr_soft_regime_max_positions` 4), `dry_run_cost_bps`, $25k paper deposit — slots and caps are derived from equity, not seeded) |
 | `seed-operator.ts` | Operator account provisioning + data-ownership backfill (CLI, `yarn db:seed-operator`) |
@@ -30,7 +30,7 @@ no provider SDK. Result objects keep `{ rows, rowCount }` (`partialClosePosition
 | `watchlist` | Symbols to monitor |
 | `analysis_model_config` | Per-analysis-type model + BYOK settings |
 | `analysis_results` | Latest analysis snapshots (JSONB). `app_version`은 이 결과를 만든 **프롬프트 세대**(배포 태그) — 프롬프트 원문은 저장하지 않으므로 전후 비교의 유일한 축이다 |
-| `positions` | Open/closed positions (unique index on symbol+open status). `stop_price` = disaster stop (NULL: no stop, or opened via approval/recovery — execute fills it) |
+| `positions` | Open/closed positions (unique index on broker+symbol+open status — one position per symbol **per account**). `stop_price` = disaster stop (NULL: no stop, or opened via approval/recovery — execute fills it) |
 | `trades` | Execution history (with reason + mode + cronRunId) |
 | `trade_audit` | AI 호출 1건의 **원문** — 나간 프롬프트와 받은 응답. 지금은 `kind = 'entry_review'`(기록 전용 리뷰, `correlation_id = review-<cron_decisions.id>`)만 쓰고, `entry`/`exit`는 2026-09-24 이전 사이징 게이트의 기록이다 |
 | `pending_orders` | Approval queue (semi_auto mode) |
@@ -72,6 +72,27 @@ DEFAULT, and indexing `user_id`. See the comment on `ownerUserId` in `schema.ts`
 | `updateOrderTracking(db, key, updates)` | Update order status/price by idempotency key |
 | `getPendingSubmittedOrders(db)` | Get all orders in 'submitted' status |
 | `expireOldPendingOrders(db)` | Mark expired pending orders |
+
+## Account scope (`broker` column)
+
+`positions`, `trades`, `order_tracking`, `pending_orders` and `cron_runs` carry `broker` (the account, default
+`toss` for rows older than migration 0020). The query helpers take no account argument — they read the async
+context (`lib/broker-context.ts`):
+
+- **Inside `runWithBroker(name, …)`** (crons, close / approve / sync): reads are filtered to that account
+  (`brokerScope(column)` in `broker-scope.ts`), inserts write it (`activeBroker()`).
+- **Outside** (dashboard lists, health): reads return every account; an insert goes to the first configured account.
+
+Scoped: `getOpenPositions`, `getOpenPositionBySymbol`, `getDryRunCashFlowUsd`, `getTodayTradeCount`,
+`getTodayInflightOrderCount`, `getTodayRealizedPnl`, `getPendingOrders`, `getTrackedTossOrderIds`,
+`getNeedsReviewSymbols`, `getBotManagedSymbols` (the order_tracking half), `getPendingSubmittedOrders`,
+`getSymbolsSoldSince`, `hasDecisionPhaseSince`, `getLatestSizing`, `getFirstSoftRegimeActiveSince`,
+`getNoPriceStreak`, and the filled-order scans in `recovery.ts`. By-id updates need no scope. **Not** scoped on
+purpose: `getRecentTrades` / `getCronRuns` (dashboard), `getMrSignalDecisionsSince` (one AI review per symbol) and
+`getIndexDipRows` (the virtual ledger is one record, written by the first account's run only).
+
+A new query over one of those five tables must decide which side it is on. Mocked-db tests cannot see a missing
+scope — `api/cron/__tests__/dual-broker.integration.test.ts` runs both accounts against a real Postgres (PGlite).
 
 ## DbOrTx Pattern
 

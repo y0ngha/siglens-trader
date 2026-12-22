@@ -1,6 +1,12 @@
 import { useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { api, ApiError, type HoldingsSyncItem, type HoldingsSyncPreview } from '@/lib/api';
+import {
+    api,
+    ApiError,
+    brokerLabel,
+    type HoldingsSyncItem,
+    type HoldingsSyncPreview,
+} from '@/lib/api';
 
 /**
  * Toss 보유 → DB 포지션 동기화 카드 (설정 페이지).
@@ -32,14 +38,16 @@ function errorText(err: unknown): string {
     return err instanceof ApiError ? err.displayMessage : String(err);
 }
 
-export function HoldingsSync() {
+/** `broker` — 대조할 증권 계좌. 생략하면 서버의 첫 번째 계좌(종전 동작). */
+export function HoldingsSync({ broker }: { broker?: string } = {}) {
+    const name = broker ? brokerLabel(broker) : 'Toss';
     const queryClient = useQueryClient();
     const [preview, setPreview] = useState<HoldingsSyncPreview | null>(null);
     const [result, setResult] = useState<string | null>(null);
     const [error, setError] = useState<string | null>(null);
 
     const previewMutation = useMutation({
-        mutationFn: () => api.previewHoldingsSync(),
+        mutationFn: () => api.previewHoldingsSync(broker),
         onMutate: () => {
             setError(null);
             setResult(null);
@@ -52,7 +60,7 @@ export function HoldingsSync() {
     });
 
     const applyMutation = useMutation({
-        mutationFn: (hash: string) => api.applyHoldingsSync(hash),
+        mutationFn: (hash: string) => api.applyHoldingsSync(hash, broker),
         onMutate: () => setError(null),
         onSuccess: (data) => {
             setPreview(null);
@@ -74,9 +82,9 @@ export function HoldingsSync() {
 
     return (
         <section className="rounded-lg border border-[#262626] bg-[#141414] p-4">
-            <h2 className="text-sm font-semibold">Toss 보유 동기화</h2>
+            <h2 className="text-sm font-semibold">{name} 보유 동기화</h2>
             <p className="mt-1 text-[10px] text-neutral-600">
-                봇이 다루는 종목의 DB 포지션(수량·평단)을 Toss 실제 보유에 맞춥니다. 거래 내역과
+                봇이 다루는 종목의 DB 포지션(수량·평단)을 {name} 실제 보유에 맞춥니다. 거래 내역과
                 손익에는 기록하지 않습니다.
             </p>
 
@@ -87,7 +95,7 @@ export function HoldingsSync() {
                     onClick={() => previewMutation.mutate()}
                     className="min-h-[44px] rounded border border-[#262626] px-3 py-1 text-xs text-neutral-300 hover:bg-[#1f1f1f] disabled:opacity-50"
                 >
-                    {previewMutation.isPending ? '비교 중…' : 'Toss와 비교'}
+                    {previewMutation.isPending ? '비교 중…' : `${name}와 비교`}
                 </button>
                 {canApply && (
                     <button
@@ -124,7 +132,7 @@ export function HoldingsSync() {
                 </p>
             )}
             {preview && preview.blockedBy !== 'dry_run' && items.length === 0 && (
-                <p className="mt-3 text-xs text-green-400">DB와 Toss 보유가 일치합니다.</p>
+                <p className="mt-3 text-xs text-green-400">DB와 {name} 보유가 일치합니다.</p>
             )}
 
             {items.length > 0 && (
@@ -134,7 +142,7 @@ export function HoldingsSync() {
                             <tr>
                                 <th className="py-1 pr-3 font-medium">종목</th>
                                 <th className="py-1 pr-3 font-medium">DB</th>
-                                <th className="py-1 pr-3 font-medium">Toss</th>
+                                <th className="py-1 pr-3 font-medium">{name}</th>
                                 <th className="py-1 font-medium">처리</th>
                             </tr>
                         </thead>

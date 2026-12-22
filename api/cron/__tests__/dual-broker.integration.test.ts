@@ -1,0 +1,348 @@
+// @vitest-environment node
+/**
+ * 두 계좌 동시 운용 통합 테스트 — 목 DB가 아니라 **실제 Postgres**(PGlite, 인프로세스)에 마이그레이션을
+ * 전부 올리고, execute · reconcile 크론과 수동 청산 엔드포인트를 그대로 돌린다.
+ *
+ * 계좌는 둘: 가상 계좌(`paper`, lib/trading/paper.ts)와 메리츠(실제 클라이언트 → MSW 가짜 서버).
+ * 가짜인 것은 시세·일봉(FMP)과 거래 달력뿐이다. 여기서 확인하는 것은 목으로는 볼 수 없는 것들 —
+ * 계좌 범위 조건이 실제 SQL로 맞는지, 한 종목을 두 계좌가 각자 들 수 있는지(유니크 인덱스),
+ * 한 계좌의 장애가 다른 계좌의 청산을 막지 않는지.
+ */
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { PGlite } from '@electric-sql/pglite';
+import { PGLiteSocketServer } from '@electric-sql/pglite-socket';
+import { Pool } from 'pg';
+import { drizzle } from 'drizzle-orm/node-postgres';
+import { migrate } from 'drizzle-orm/node-postgres/migrator';
+import { and, eq } from 'drizzle-orm';
+import { http, HttpResponse } from 'msw';
+import { setupServer } from 'msw/node';
+import * as schema from '../../../lib/db/schema';
+import type { Db } from '../../../lib/db';
+import type { DailyBar } from '../../../lib/strategy/mean-reversion';
+import {
+    BASE,
+    handlers,
+    resetState,
+    state as meritz,
+    type FakeOrder,
+} from '../../../lib/trading/meritz/__tests__/mock-server';
+
+const { ctx } = vi.hoisted(() => ({
+    ctx: { db: null as unknown, prices: {} as Record<string, number> },
+}));
+
+vi.mock('../../_lib/db', () => ({ getDb: () => ctx.db }));
+// 거래 달력: 지금이 거래일의 마감 10분 전(판단 창 안)이라고 본다. 시계는 실제 시계 그대로다 —
+// DB의 now()와 JS Date가 어긋나면 "오늘" 집계가 깨진다.
+vi.mock('@y0ngha/siglens-core', async (importOriginal) => ({
+    ...(await importOriginal<object>()),
+    isEtRegularSessionOpen: () => true,
+    isUsTradingDay: () => true,
+    minutesUntilUsMarketClose: () => 10,
+}));
+vi.mock('../../../lib/data/live-price', () => ({
+    fetchLivePrice: async (symbol: string) => ctx.prices[symbol] ?? null,
+    fetchLivePriceDetail: async (symbol: string) => {
+        const price = ctx.prices[symbol] ?? null;
+        return price == null
+            ? { source: 'fmp_quote', price: null, reason: 'empty_response' }
+            : { source: 'fmp_quote', price, previousClose: price };
+    },
+}));
+vi.mock('../../../lib/analysis/daily-bars', async (importOriginal) => ({
+    ...(await importOriginal<object>()),
+    fetchDailyBars: async (symbol: string, price: number) => bars(symbol, price),
+}));
+vi.mock('../../../lib/sleep', () => ({ sleep: async () => {} }));
+vi.mock('../../../lib/trading/_util', async (importOriginal) => ({
+    ...(await importOriginal<object>()),
+    delay: async () => {},
+}));
+
+/**
+ * 260거래일 일봉. 완만한 상승(80 → 110) 뒤 마지막 봉의 종가가 실시간 가격이다.
+ * DIP는 가격이 104라 200일선 위에서 이틀 연속 내린 꼴(RSI(2) ≈ 0) — 진입 신호. SPY·FLAT은 계속 오른다.
+ */
+function bars(symbol: string, price: number): DailyBar[] {
+    const out: DailyBar[] = [];
+    const day = new Date();
+    for (let i = 0; i < 260; i++) {
+        while (day.getUTCDay() === 0 || day.getUTCDay() === 6) day.setUTCDate(day.getUTCDate() - 1);
+        const close =
+            i === 0 ? price : symbol === 'DIP' && i === 1 ? 107 : 110 - (i - 1) * (30 / 258);
+        out.unshift({
+            date: day.toISOString().slice(0, 10),
+            open: close,
+            high: close + 1,
+            low: close - 1,
+            close,
+        });
+        day.setUTCDate(day.getUTCDate() - 1);
+    }
+    return out;
+}
+
+const kstStamp = (d: Date) => new Date(d.getTime() + 9 * 3_600_000).toISOString();
+
+/** 메리츠 가짜 서버가 체결과 함께 잔고·현금까지 움직이게 한다(기본 구현은 주문 목록만 쌓는다). */
+function wireMeritzAccount(cashUsd: number): void {
+    let cash = cashUsd;
+    const setCash = () => {
+        meritz.cash = [{ crcd: 'USD', oder_crnc_oder_able_camt: cash.toFixed(4) }];
+    };
+    setCash();
+    meritz.onOrder = (o: FakeOrder) => {
+        const now = kstStamp(new Date());
+        o.date = now.slice(0, 10).replaceAll('-', '');
+        o.time = now.slice(0, 19).replace('T', ' ');
+        meritz.today = o.date;
+        const price = ctx.prices[o.symbol];
+        o.fills.push({ qty: o.qty, price });
+        const held = meritz.holdings.find((h) => h.symbol === o.symbol);
+        const qty = Number(held?.qty ?? 0) + (o.side === '2' ? o.qty : -o.qty);
+        meritz.holdings = meritz.holdings.filter((h) => h.symbol !== o.symbol);
+        if (qty > 0) {
+            meritz.holdings.push({
+                symbol: o.symbol,
+                exch: o.exch,
+                qty: String(qty),
+                sellable: String(qty),
+            });
+        }
+        cash += (o.side === '2' ? -1 : 1) * o.qty * price;
+        setCash();
+    };
+}
+
+const msw = setupServer(...handlers);
+let pg: PGlite;
+let socket: PGLiteSocketServer;
+let pool: Pool;
+let db: Db;
+
+const cronReq = (name: string) =>
+    new Request(`http://localhost/api/cron/${name}?force=1`, {
+        headers: { authorization: 'Bearer test-secret' },
+    });
+
+const openPositions = () =>
+    db.select().from(schema.positions).where(eq(schema.positions.status, 'open'));
+const positionOf = async (broker: string) =>
+    (await openPositions()).find((p) => p.broker === broker && p.symbol === 'DIP');
+
+beforeAll(async () => {
+    pg = await PGlite.create();
+    socket = new PGLiteSocketServer({ db: pg, host: '127.0.0.1', port: 0 });
+    await socket.start();
+    // 연결 하나 — PGlite는 세션이 하나라, 연결이 여럿이면 한 계좌의 트랜잭션에 다른 계좌의 쿼리가 섞인다.
+    pool = new Pool({
+        connectionString: `postgres://postgres@${socket.getServerConn()}/postgres`,
+        max: 1,
+    });
+    db = drizzle(pool, { schema });
+    ctx.db = db;
+    await migrate(db, { migrationsFolder: 'drizzle' });
+
+    await db.insert(schema.watchlist).values([
+        { symbol: 'DIP', companyName: 'Dip Inc' },
+        { symbol: 'FLAT', companyName: 'Flat Inc' },
+    ]);
+    // 마이그레이션이 일부 설정 행을 이미 넣어 둔다 — 덮어쓴다.
+    const setConfig = (key: string, value: unknown) =>
+        db
+            .insert(schema.config)
+            .values({ key, value })
+            .onConflictDoUpdate({ target: schema.config.key, set: { value } });
+    await setConfig('trading_mode', 'auto');
+    // 지수 트랙은 이 테스트의 대상이 아니다 — 꺼 두면 몫 전부가 개별종목으로 간다.
+    await setConfig('idx_track_enabled', false);
+
+    Object.assign(process.env, {
+        BROKER: 'paper,meritz',
+        CRON_SECRET: 'test-secret',
+        DISABLE_AUTH: 'true',
+        PAPER_CASH_USD: '10000',
+        MERITZ_BASE_URL: BASE,
+        MERITZ_APP_KEY: 'app-key',
+        MERITZ_SECRET_KEY: 'secret-key',
+        MERITZ_MAC_ADDRESS: 'AABBCCDDEEFF',
+    });
+    delete process.env.UPSTASH_REDIS_REST_URL;
+    delete process.env.UPSTASH_REDIS_REST_TOKEN;
+
+    resetState();
+    meritz.listings = { DIP: 'OQ', FLAT: 'OQ' };
+    wireMeritzAccount(4000);
+    msw.listen({ onUnhandledRequest: 'error' });
+
+    ctx.prices = { DIP: 104, FLAT: 111, SPY: 111 };
+}, 60_000);
+
+afterAll(async () => {
+    msw.close();
+    await pool?.end();
+    await socket?.stop();
+    await pg?.close();
+});
+
+describe('두 계좌 동시 운용 (paper + meritz, 실제 Postgres)', () => {
+    const doneBrokers = async () =>
+        (await db.select().from(schema.cronRuns).where(eq(schema.cronRuns.cronType, 'execute')))
+            .filter(
+                (r) => (r.summary as { decisionPhase?: string } | null)?.decisionPhase === 'done',
+            )
+            .map((r) => r.broker)
+            .sort();
+
+    it('판단 틱에 메리츠가 죽어 있으면 가상 계좌만 사고, 메리츠의 판단은 끝난 것으로 적지 않는다', async () => {
+        msw.use(http.all(`${BASE}/*`, () => HttpResponse.error()));
+        const { GET } = await import('../execute');
+        const res = await GET(cronReq('execute'));
+        msw.resetHandlers();
+        const body = (await res.json()) as { brokers: Record<string, unknown> };
+        expect(Object.keys(body.brokers)).toEqual(['paper', 'meritz']);
+
+        expect((await openPositions()).map((p) => `${p.broker}:${p.symbol}`)).toEqual([
+            'paper:DIP',
+        ]);
+        expect(await doneBrokers()).toEqual(['paper']);
+    }, 60_000);
+
+    it('다음 틱에 메리츠가 뒤늦게 산다 — 가상 계좌의 포지션·판단 기록에 막히지 않고, 가상 계좌는 다시 사지 않는다', async () => {
+        const { GET } = await import('../execute');
+        const res = await GET(cronReq('execute'));
+        expect(res.status).toBe(200);
+
+        // 한 종목을 두 계좌가 각자 든다 — (broker, symbol) 유니크 인덱스.
+        const open = await openPositions();
+        expect(open.map((p) => `${p.broker}:${p.symbol}`).sort()).toEqual([
+            'meritz:DIP',
+            'paper:DIP',
+        ]);
+        const paper = open.find((p) => p.broker === 'paper')!;
+        const mz = open.find((p) => p.broker === 'meritz')!;
+        // 칸 = 총자산 ÷ 8, 정수 주: $10,000 → $1,250 → 12주, $4,000 → $500 → 4주.
+        expect(paper.quantity).toBe(12);
+        expect(mz.quantity).toBe(4);
+        expect(Number(paper.avgPrice)).toBe(104);
+        expect(Number(mz.avgPrice)).toBe(104);
+        // 재난 손절가는 진입 때 고정된다.
+        expect(Number(paper.stopPrice)).toBeLessThan(104);
+        expect(Number(mz.stopPrice)).toBeLessThan(104);
+
+        // 체결·주문 추적·런 기록이 전부 계좌를 달고 있다.
+        const trades = await db.select().from(schema.trades);
+        expect(trades.map((t) => `${t.broker}:${t.side}:${t.quantity}`).sort()).toEqual([
+            'meritz:buy:4',
+            'paper:buy:12',
+        ]);
+        const tracked = await db.select().from(schema.orderTracking);
+        expect(tracked.map((o) => `${o.broker}:${o.status}`).sort()).toEqual([
+            'meritz:filled',
+            'paper:filled',
+        ]);
+        expect(tracked.find((o) => o.broker === 'meritz')!.tossOrderId).toMatch(/^\d{8}-\d+$/);
+        expect(tracked.find((o) => o.broker === 'paper')!.tossOrderId).toMatch(/^paper-/);
+        expect(await doneBrokers()).toEqual(['meritz', 'paper']);
+
+        // 브로커 쪽 실제 잔고도 각자 움직였다.
+        const { runWithBroker } = await import('../../../lib/broker-context');
+        const { getBuyingPower, getHoldings } = await import('../../../lib/trading/account');
+        expect(await runWithBroker('paper', () => getBuyingPower('USD'))).toBe(10_000 - 12 * 104);
+        expect(await runWithBroker('meritz', () => getBuyingPower('USD'))).toBe(4000 - 4 * 104);
+        expect(await runWithBroker('paper', () => getHoldings())).toMatchObject([
+            { symbol: 'DIP', quantity: 12 },
+        ]);
+    }, 60_000);
+
+    it('두 계좌 모두 판단을 끝낸 뒤의 틱은 아무것도 더 사지 않는다 (계좌별 하루 1회 판단)', async () => {
+        const { GET } = await import('../execute');
+        await GET(cronReq('execute'));
+        expect(await db.select().from(schema.trades)).toHaveLength(2);
+        expect(await openPositions()).toHaveLength(2);
+    }, 60_000);
+
+    it('reconcile: 장부와 브로커 보유를 계좌별로 대조한다 — 한 계좌의 불일치는 그 계좌에만 잡힌다', async () => {
+        const { GET } = await import('../reconcile');
+        const mismatches = async () => {
+            await db.delete(schema.cronRuns).where(eq(schema.cronRuns.cronType, 'reconcile'));
+            expect((await GET(cronReq('reconcile'))).status).toBe(200);
+            const runs = await db
+                .select()
+                .from(schema.cronRuns)
+                .where(eq(schema.cronRuns.cronType, 'reconcile'));
+            return Object.fromEntries(
+                runs.map((r) => [
+                    r.broker,
+                    (r.summary as { holdingsMismatches?: number }).holdingsMismatches,
+                ]),
+            );
+        };
+        expect(await mismatches()).toEqual({ paper: 0, meritz: 0 });
+
+        // 메리츠 장부만 1주 틀리게 만든다.
+        const mz = (await positionOf('meritz'))!;
+        await db
+            .update(schema.positions)
+            .set({ quantity: 5 })
+            .where(eq(schema.positions.id, mz.id));
+        expect(await mismatches()).toEqual({ paper: 0, meritz: 1 });
+        await db
+            .update(schema.positions)
+            .set({ quantity: 4 })
+            .where(eq(schema.positions.id, mz.id));
+    }, 60_000);
+
+    it('worst: 메리츠 API가 죽어도 가상 계좌의 재난 손절은 나간다 (계좌 격리, 원칙 7)', async () => {
+        const stop = Number((await positionOf('paper'))!.stopPrice);
+        ctx.prices.DIP = Math.floor(stop) - 1;
+        msw.use(http.all(`${BASE}/*`, () => HttpResponse.error()));
+
+        const { GET } = await import('../execute');
+        const res = await GET(cronReq('execute'));
+        msw.resetHandlers();
+        expect(res.status).toBeLessThan(500);
+
+        expect(await positionOf('paper')).toBeUndefined();
+        const sells = await db
+            .select()
+            .from(schema.trades)
+            .where(and(eq(schema.trades.side, 'sell'), eq(schema.trades.broker, 'paper')));
+        expect(sells).toHaveLength(1);
+        expect(sells[0]).toMatchObject({ quantity: 12, symbol: 'DIP' });
+        expect(Number(sells[0].realizedPnl)).toBeLessThan(0);
+
+        // 메리츠 포지션은 장부에 그대로 — 닫힌 척하지 않는다.
+        expect((await positionOf('meritz'))?.quantity).toBe(4);
+        expect(
+            await db
+                .select()
+                .from(schema.trades)
+                .where(and(eq(schema.trades.side, 'sell'), eq(schema.trades.broker, 'meritz'))),
+        ).toHaveLength(0);
+    }, 60_000);
+
+    it('수동 청산은 그 포지션의 계좌로 주문이 나간다', async () => {
+        const mz = (await positionOf('meritz'))!;
+        const sellsBefore = meritz.orders.filter((o) => o.side === '1').length;
+        const { POST } = await import('../../positions/[id]/close');
+        const res = await POST(
+            new Request(`http://localhost/api/positions/${mz.id}/close`, {
+                method: 'POST',
+                body: '{}',
+            }),
+        );
+        expect(res.status).toBe(200);
+
+        expect(meritz.orders.filter((o) => o.side === '1')).toHaveLength(sellsBefore + 1);
+        expect(meritz.holdings).toEqual([]);
+        expect(await openPositions()).toHaveLength(0);
+        const sell = await db
+            .select()
+            .from(schema.trades)
+            .where(and(eq(schema.trades.side, 'sell'), eq(schema.trades.broker, 'meritz')));
+        expect(sell).toHaveLength(1);
+        expect(sell[0].quantity).toBe(4);
+    }, 60_000);
+});

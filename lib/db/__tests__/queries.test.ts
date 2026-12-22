@@ -1036,6 +1036,7 @@ describe('Trades queries', () => {
                 cronRunId: 'run-456',
                 clientOrderId: undefined,
                 realizedPnl: undefined,
+                broker: 'toss',
             });
             expect(db._chain.returning).toHaveBeenCalled();
             expect(result).toEqual(mockReturned);
@@ -1067,6 +1068,7 @@ describe('Trades queries', () => {
                 cronRunId: undefined,
                 clientOrderId: undefined,
                 realizedPnl: undefined,
+                broker: 'toss',
             });
         });
 
@@ -1100,6 +1102,7 @@ describe('Trades queries', () => {
                 cronRunId: 'run-789',
                 clientOrderId: 'uuid-client-order-123',
                 realizedPnl: '250.75',
+                broker: 'toss',
             });
             expect(db._chain.returning).toHaveBeenCalled();
             expect(result).toEqual(mockReturned);
@@ -1204,7 +1207,9 @@ describe('Trades queries', () => {
 
             expect(db.selectDistinct).toHaveBeenCalled();
             expect(result).toEqual(['AAPL', 'NVDA']);
-            expect(renderSqlText(db._chain.where.mock.calls[0]![0])).toContain('needs_review');
+            // 계좌 컨텍스트 밖이라 조건은 and()로 한 겹 싸인 채 그대로다.
+            const cond = db._chain.where.mock.calls[0]![0] as { queryChunks: unknown[] };
+            expect(renderSqlText(cond.queryChunks[0])).toContain('needs_review');
         });
 
         it('없으면 빈 배열', async () => {
@@ -1343,6 +1348,7 @@ describe('Pending orders queries', () => {
                 signalScore: '0.85',
                 expiresAt,
                 status: 'pending',
+                broker: 'toss',
             });
             expect(db._chain.returning).toHaveBeenCalled();
             expect(result).toEqual(mockReturned);
@@ -1368,6 +1374,7 @@ describe('Pending orders queries', () => {
                 signalScore: undefined,
                 expiresAt,
                 status: 'pending',
+                broker: 'toss',
             });
         });
     });
@@ -1529,6 +1536,7 @@ describe('Order tracking queries', () => {
                 tossOrderId: undefined,
                 status: 'submitted',
                 cronRunId: 'exec-abc',
+                broker: 'toss',
             });
             expect(db._chain.returning).toHaveBeenCalled();
             expect(result).toEqual(mockReturned);
@@ -1658,12 +1666,9 @@ describe('Order tracking queries', () => {
             expect(db._chain.from).toHaveBeenCalled();
             expect(db._chain.where).toHaveBeenCalled();
             // where() must be called with an inArray() over all unfilled-in-flight statuses
-            const expectedWhere = inArray(orderTracking.status, [
-                'submitted',
-                'pending',
-                'partial',
-                'error',
-            ]);
+            const expectedWhere = and(
+                inArray(orderTracking.status, ['submitted', 'pending', 'partial', 'error']),
+            );
             expect(db._chain.where).toHaveBeenCalledWith(expectedWhere);
             expect(db._chain.orderBy).toHaveBeenCalled();
             expect(result).toEqual(mockRows);
@@ -1695,6 +1700,7 @@ describe('Cron audit log queries', () => {
                 cronType: 'technical',
                 status: 'running',
                 startedAt,
+                broker: 'toss',
             });
             expect(db._chain.onConflictDoNothing).toHaveBeenCalled();
         });
@@ -2496,6 +2502,7 @@ describe('getBotManagedSymbols', () => {
         expect(db.select).toHaveBeenCalledTimes(1);
         expect(db.selectDistinct).toHaveBeenCalledTimes(1);
         // watchlist는 전체 행 — enabled 조건을 걸면 비활성 종목의 고아 체결을 놓친다.
-        expect(db._chain.where).not.toHaveBeenCalled();
+        // order_tracking 쪽만 계좌 범위 조건을 받는다(컨텍스트 밖이라 undefined = 전 계좌).
+        expect(db._chain.where.mock.calls).toEqual([[undefined]]);
     });
 });

@@ -129,6 +129,22 @@ The mismatch mail is deduped per ET day by a hash of its sorted content (`claimO
 mismatch mails at once, an unchanged one at most daily; a failed send releases the key so the next
 run retries. `summary.holdingsMismatches` still counts every run.
 
+## Per-account crons
+
+`execute` and `reconcile` are exported as `perBroker(handler)` (`api/_lib/brokers.ts`): with `BROKER=toss,meritz`
+the handler runs once per account, **in parallel and isolated**, each inside that account's context
+(`runWithBroker`). Everything below this heading describes one account's run. A throw in one account becomes that
+account's `{ error }`; the others finish. One account → the handler's response unchanged; several →
+`{ brokers: { toss: …, meritz: … } }` with the worst status code.
+
+Per account: the Redis lock (`cron:execute:lock:<broker>`, `cron:reconcile:lock:<broker>`), the once-a-day mail keys
+(`brokerKey`), the `cron_runs` row (`broker` column — so the once-a-day decision, the carried slot count, the soft
+regime lock and the no-price streak are per account), cash, equity, sizing, exposure and both daily limits.
+Shared: config, the watchlist, quotes and daily bars (FMP calls are bounded by the process-wide semaphore), and the
+index track's virtual ledger — only the **first** account's run writes it. Mail subjects carry the account
+(`[Trader·meritz]`) when more than one is configured. The digest's `no_decision` check requires a finished decision
+on **every** account.
+
 ## Execute Cron Flow
 
 Design: [`docs/specs/2026-09-24-daily-mean-reversion-design.md`](../docs/specs/2026-09-24-daily-mean-reversion-design.md) §4.
@@ -279,6 +295,9 @@ quantity`(평가액)였는데, 그러면 가격이 내릴수록 남은 예산이
 
 ## 수동 청산 / 승인 (dashboard 경로)
 
+수동 청산과 승인은 **그 행의 계좌**(`positions.broker` / `pending_orders.broker`) 컨텍스트에서 돈다 — 매도 주문,
+in-flight 가드, 손실 한도 기록이 모두 그 계좌의 것이다.
+
 `POST /api/positions/:id/close`는 **`dry_run`이 아닌 모든 모드에서 브로커 주문을 낸다.**
 `semi_auto`도 승인 경로(`shouldPlaceLiveOrder = semi_auto || auto`)가 실주문을 내므로 그 모드의
 포지션은 실계좌에 실재한다 — DB만 닫으면 손절·강제청산 어디에도 닿지 않는 유령 보유가 된다.
@@ -308,7 +327,8 @@ quantity`(평가액)였는데, 그러면 가격이 내릴수록 남은 예산이
 
 ## Toss 보유 동기화 (dashboard 경로)
 
-`GET /api/positions/sync`가 미리보기, `POST { hash }`가 적용이다(설정 페이지 "Toss 보유 동기화" 카드,
+`GET /api/positions/sync`가 미리보기, `POST { hash }`가 적용이다. 한 계좌의 일이다 — `?broker=<name>`으로 고르고(없으면 첫 번째 계좌,
+설정에 없는 이름은 400), 그 계좌의 크론 락 둘을 잡는다. 그 뒤는 계좌 하나일 때와 같다(설정 페이지 "Toss 보유 동기화" 카드,
 [`docs/specs/2026-11-06-holdings-sync-design.md`](../docs/specs/2026-11-06-holdings-sync-design.md)).
 비교는 reconcile과 **같은 함수**(`lib/db/holdings-sync.ts`의 `diffHoldings`)이고, 범위도 같다(US 보유 중
 봇 관리 심볼 + DB 열린 포지션). 수량·평단을 브로커 값으로 고치고(`update`), 브로커에 없는 포지션은 닫고

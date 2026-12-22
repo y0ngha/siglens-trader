@@ -19,6 +19,8 @@ import {
     newsCards,
     notificationQueue,
 } from './schema.js';
+import { activeBroker } from '../broker-context.js';
+import { brokerScope } from './broker-scope.js';
 
 // ---------------------------------------------------------------------------
 // Watchlist
@@ -255,14 +257,23 @@ export async function getAllLatestAnalysisResults(db: Db) {
 // ---------------------------------------------------------------------------
 
 export async function getOpenPositions(db: Db) {
-    return db.select().from(positions).where(eq(positions.status, 'open'));
+    return db
+        .select()
+        .from(positions)
+        .where(and(eq(positions.status, 'open'), brokerScope(positions.broker)));
 }
 
 export async function getOpenPositionBySymbol(db: Db, symbol: string) {
     const rows = await db
         .select()
         .from(positions)
-        .where(and(eq(positions.symbol, symbol), eq(positions.status, 'open')))
+        .where(
+            and(
+                eq(positions.symbol, symbol),
+                eq(positions.status, 'open'),
+                brokerScope(positions.broker),
+            ),
+        )
         .limit(1);
     return rows[0] ?? null;
 }
@@ -288,6 +299,7 @@ export async function openPosition(
             stopPrice: params.stopPrice == null ? null : String(params.stopPrice),
             openedAt: new Date(),
             status: 'open',
+            broker: activeBroker(),
         })
         .returning();
 }
@@ -410,6 +422,7 @@ export async function insertTrade(
             cronRunId: params.cronRunId,
             clientOrderId: params.clientOrderId,
             realizedPnl: params.realizedPnl != null ? String(params.realizedPnl) : undefined,
+            broker: activeBroker(),
         })
         .returning();
 }
@@ -485,7 +498,7 @@ export async function getDryRunCashFlowUsd(db: Db): Promise<number> {
             ), 0)`,
         })
         .from(trades)
-        .where(eq(trades.mode, 'dry_run'));
+        .where(and(eq(trades.mode, 'dry_run'), brokerScope(trades.broker)));
     const flow = Number(rows[0]?.flow ?? 0);
     return Number.isFinite(flow) ? flow : 0;
 }
@@ -532,8 +545,11 @@ export async function getTodayTradeCount(db: Db) {
         .select({ count: sql<number>`count(*)` })
         .from(trades)
         .where(
-            sql`${trades.executedAt} AT TIME ZONE 'America/New_York' >= date_trunc('day', now() AT TIME ZONE 'America/New_York')
+            and(
+                sql`${trades.executedAt} AT TIME ZONE 'America/New_York' >= date_trunc('day', now() AT TIME ZONE 'America/New_York')
                 AND ${trades.mode} != 'skipped'`,
+                brokerScope(trades.broker),
+            ),
         );
     return Number(rows[0]?.count ?? 0);
 }
@@ -550,8 +566,11 @@ export async function getTodayInflightOrderCount(db: Db): Promise<number> {
         .select({ count: sql<number>`count(*)` })
         .from(orderTracking)
         .where(
-            sql`${orderTracking.submittedAt} AT TIME ZONE 'America/New_York' >= date_trunc('day', now() AT TIME ZONE 'America/New_York')
+            and(
+                sql`${orderTracking.submittedAt} AT TIME ZONE 'America/New_York' >= date_trunc('day', now() AT TIME ZONE 'America/New_York')
                 AND ${orderTracking.status} IN ('submitted', 'pending', 'partial', 'error')`,
+                brokerScope(orderTracking.broker),
+            ),
         );
     return Number(rows[0]?.count ?? 0);
 }
@@ -618,6 +637,7 @@ async function getTodayRealizedPnlWhere(db: Db, modeFilter: SQL): Promise<number
                 // (Postgres numeric은 IEEE와 달리 `'NaN' = 'NaN'`이 참이므로 등호로 거른다.)
                 sql`${trades.realizedPnl}::numeric != 'NaN'::numeric`,
                 sql`${trades.executedAt} AT TIME ZONE 'America/New_York' >= date_trunc('day', now() AT TIME ZONE 'America/New_York')`,
+                brokerScope(trades.broker),
             ),
         );
     return Number(rows[0]?.pnl ?? 0);
@@ -650,6 +670,7 @@ export async function insertPendingOrder(
             signalScore: params.signalScore != null ? String(params.signalScore) : undefined,
             expiresAt: params.expiresAt,
             status: 'pending',
+            broker: activeBroker(),
         })
         .returning();
 }
@@ -658,7 +679,13 @@ export async function getPendingOrders(db: Db) {
     return db
         .select()
         .from(pendingOrders)
-        .where(and(eq(pendingOrders.status, 'pending'), sql`${pendingOrders.expiresAt} > now()`))
+        .where(
+            and(
+                eq(pendingOrders.status, 'pending'),
+                sql`${pendingOrders.expiresAt} > now()`,
+                brokerScope(pendingOrders.broker),
+            ),
+        )
         .orderBy(desc(pendingOrders.createdAt));
 }
 
@@ -781,6 +808,7 @@ export async function createOrderTracking(
             clientOrderId: params.clientOrderId,
             status: params.status,
             cronRunId: params.cronRunId,
+            broker: activeBroker(),
         })
         .onConflictDoUpdate({
             target: orderTracking.idempotencyKey,
@@ -834,7 +862,9 @@ export async function getTrackedTossOrderIds(db: Db, orderIds: string[]): Promis
     const rows = await db
         .select({ tossOrderId: orderTracking.tossOrderId })
         .from(orderTracking)
-        .where(inArray(orderTracking.tossOrderId, orderIds));
+        .where(
+            and(inArray(orderTracking.tossOrderId, orderIds), brokerScope(orderTracking.broker)),
+        );
     return new Set(rows.map((r) => r.tossOrderId).filter((x): x is string => x != null));
 }
 
@@ -854,7 +884,10 @@ export async function getNeedsReviewSymbols(db: Db, since: Date): Promise<string
         .selectDistinct({ symbol: orderTracking.symbol })
         .from(orderTracking)
         .where(
-            sql`${orderTracking.status} = 'needs_review' AND ${orderTracking.submittedAt} >= ${since}`,
+            and(
+                sql`${orderTracking.status} = 'needs_review' AND ${orderTracking.submittedAt} >= ${since}`,
+                brokerScope(orderTracking.broker),
+            ),
         );
     return rows.map((r) => r.symbol);
 }
@@ -871,7 +904,10 @@ export async function getNeedsReviewSymbols(db: Db, since: Date): Promise<string
 export async function getBotManagedSymbols(db: Db): Promise<Set<string>> {
     const [watchRows, orderRows] = await Promise.all([
         db.select({ symbol: watchlist.symbol }).from(watchlist),
-        db.selectDistinct({ symbol: orderTracking.symbol }).from(orderTracking),
+        db
+            .selectDistinct({ symbol: orderTracking.symbol })
+            .from(orderTracking)
+            .where(brokerScope(orderTracking.broker)),
     ]);
     return new Set([...watchRows.map((r) => r.symbol), ...orderRows.map((r) => r.symbol)]);
 }
@@ -881,7 +917,12 @@ export async function getPendingSubmittedOrders(db: Db) {
     return db
         .select()
         .from(orderTracking)
-        .where(inArray(orderTracking.status, [...INFLIGHT_ORDER_STATUSES]))
+        .where(
+            and(
+                inArray(orderTracking.status, [...INFLIGHT_ORDER_STATUSES]),
+                brokerScope(orderTracking.broker),
+            ),
+        )
         .orderBy(orderTracking.submittedAt);
 }
 
@@ -904,7 +945,13 @@ export async function getSymbolsSoldSince(db: Db, since: Date): Promise<Set<stri
         db
             .selectDistinct({ symbol: trades.symbol })
             .from(trades)
-            .where(and(eq(trades.side, 'sell'), gte(trades.executedAt, since))),
+            .where(
+                and(
+                    eq(trades.side, 'sell'),
+                    gte(trades.executedAt, since),
+                    brokerScope(trades.broker),
+                ),
+            ),
         db
             .selectDistinct({ symbol: orderTracking.symbol })
             .from(orderTracking)
@@ -913,6 +960,7 @@ export async function getSymbolsSoldSince(db: Db, since: Date): Promise<Set<stri
                     eq(orderTracking.side, 'sell'),
                     gte(orderTracking.submittedAt, since),
                     sql`${orderTracking.status} NOT IN ('rejected', 'canceled')`,
+                    brokerScope(orderTracking.broker),
                 ),
             ),
     ]);
@@ -1009,6 +1057,7 @@ export async function startCronRun(
             cronType: params.cronType,
             status: 'running',
             startedAt: params.startedAt,
+            broker: activeBroker(),
         })
         .onConflictDoNothing();
 }
@@ -1115,6 +1164,7 @@ export async function hasDecisionPhaseSince(db: Db, since: Date): Promise<boolea
                 eq(cronRuns.cronType, 'execute'),
                 gte(cronRuns.startedAt, since),
                 sql`${cronRuns.summary}->>'decisionPhase' = 'done'`,
+                brokerScope(cronRuns.broker),
             ),
         )
         .limit(1);
@@ -1177,6 +1227,8 @@ export async function getLatestSizing(
         eq(cronRuns.cronType, 'execute'),
         sql`${cronRuns.summary}->'sizing' is not null`,
     ];
+    const scope = brokerScope(cronRuns.broker);
+    if (scope) conds.push(scope);
     if (opts.pricedOnly) {
         conds.push(sql`${cronRuns.summary}->'sizing'->>'slotsSource' = 'prices'`);
     }
@@ -1209,6 +1261,7 @@ export async function getFirstSoftRegimeActiveSince(db: Db, since: Date): Promis
                 gte(cronRuns.startedAt, since),
                 sql`${cronRuns.summary}->'softRegime' is not null`,
                 sql`coalesce(${cronRuns.summary}->'softRegime'->>'assumed', 'false') <> 'true'`,
+                brokerScope(cronRuns.broker),
             ),
         )
         .orderBy(asc(cronRuns.startedAt))
@@ -1254,6 +1307,7 @@ export async function getNoPriceStreak(
                 ne(cronRuns.runId, currentRunId),
                 lte(cronRuns.startedAt, before),
                 gte(cronRuns.startedAt, new Date(before.getTime() - 2 * 3_600_000)),
+                brokerScope(cronRuns.broker),
             ),
         )
         .orderBy(desc(cronRuns.startedAt))

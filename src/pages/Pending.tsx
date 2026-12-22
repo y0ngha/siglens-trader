@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { api } from '@/lib/api';
+import { api, brokerLabel } from '@/lib/api';
 import type { PendingOrder } from '@/lib/api';
 import { Badge } from '@/components/Badge';
 import { EmptyState } from '@/components/EmptyState';
@@ -115,6 +115,12 @@ export function PendingPage() {
                             <div className="flex items-center justify-between">
                                 <div className="flex items-center gap-2">
                                     <span className="text-sm font-semibold">{order.symbol}</span>
+                                    {order.broker && (
+                                        <Badge
+                                            label={brokerLabel(order.broker)}
+                                            variant="neutral"
+                                        />
+                                    )}
                                     <Badge
                                         label={order.side === 'buy' ? '매수' : '매도'}
                                         variant={order.side === 'buy' ? 'green' : 'red'}

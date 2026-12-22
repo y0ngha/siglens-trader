@@ -12,6 +12,9 @@ import {
     sendTradeExecutedEmail,
     sendApprovalRequestEmail,
     sendErrorEmail,
+    buildTradeExecutedEmail,
+    buildApprovalRequestEmail,
+    buildErrorEmail,
     type TradeNotification,
     type ApprovalNotification,
 } from '../email';
@@ -246,6 +249,50 @@ describe('email notification module', () => {
             await expect(sendErrorEmail('Test', 'error')).rejects.toThrow(
                 'RESEND_API_KEY is required',
             );
+        });
+    });
+
+    describe('제목의 계좌 표시', () => {
+        afterEach(() => {
+            delete process.env.BROKER;
+        });
+        const trade = {
+            symbol: 'AAPL',
+            side: 'buy',
+            quantity: 3,
+            price: 100,
+            reason: 'r',
+            mode: 'auto',
+        };
+
+        it('계좌가 하나면 종전 제목 그대로', () => {
+            expect(buildTradeExecutedEmail(trade).subject).toBe('[Trader] BUY AAPL — 3주');
+            expect(buildErrorEmail('x', 'y').subject).toBe('[Trader] 오류: x');
+        });
+
+        it('계좌가 여럿이면 어느 계좌의 일인지 싣는다', async () => {
+            process.env.BROKER = 'toss,meritz';
+            const { runWithBroker } = await import('../../broker-context');
+            expect(runWithBroker('meritz', () => buildTradeExecutedEmail(trade).subject)).toBe(
+                '[Trader·meritz] BUY AAPL — 3주',
+            );
+            expect(runWithBroker('toss', () => buildErrorEmail('x', 'y').subject)).toBe(
+                '[Trader·toss] 오류: x',
+            );
+            expect(
+                runWithBroker(
+                    'meritz',
+                    () =>
+                        buildApprovalRequestEmail({
+                            symbol: 'AAPL',
+                            side: 'sell',
+                            quantity: 1,
+                            score: 0,
+                            reason: 'r',
+                            approveUrl: null,
+                        }).subject,
+                ),
+            ).toBe('[Trader·meritz] 승인 요청: SELL AAPL');
         });
     });
 });

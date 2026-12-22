@@ -114,7 +114,12 @@ const mockGetCronRuns = vi.fn();
 const mockGetCronDecisions = vi.fn();
 
 vi.mock('../../lib/db/queries', () => ({
-    getOpenPositions: (...args: unknown[]) => mockGetOpenPositions(...args),
+    // 실제 행은 계좌(`broker`, NOT NULL)를 항상 갖는다 — 픽스처마다 쓰지 않고 여기서 채운다.
+    getOpenPositions: async (...args: unknown[]) =>
+        ((await mockGetOpenPositions(...args)) as object[] | undefined)?.map((p) => ({
+            broker: 'toss',
+            ...p,
+        })),
     getDryRunCashFlowUsd: (...args: unknown[]) => mockGetDryRunCashFlowUsd(...args),
     getConfigValue: (...args: unknown[]) => mockGetConfigValue(...args),
     getTodayTradeCount: (...args: unknown[]) => mockGetTodayTradeCount(...args),
@@ -132,7 +137,11 @@ vi.mock('../../lib/db/queries', () => ({
     updateAnalysisConfig: (...args: unknown[]) => mockUpdateAnalysisConfig(...args),
     updateNotificationConfig: (...args: unknown[]) => mockUpdateNotificationConfig(...args),
     getPendingOrders: (...args: unknown[]) => mockGetPendingOrders(...args),
-    getPendingOrderById: (...args: unknown[]) => mockGetPendingOrderById(...args),
+    // 실제 행은 계좌(`broker`, NOT NULL)를 항상 갖는다 — 픽스처마다 쓰지 않고 여기서 채운다.
+    getPendingOrderById: async (...args: unknown[]) => {
+        const order = (await mockGetPendingOrderById(...args)) as object | null | undefined;
+        return order ? { broker: 'toss', ...order } : order;
+    },
     // 승인 경로가 리스크 차단기를 재확인한다. 기본값은 "여유 있음".
     getTodayRealizedPnl: () => Promise.resolve(0),
     getTodayInflightOrderCount: () => Promise.resolve(0),
@@ -246,8 +255,76 @@ describe('GET /api/status', () => {
                 dailyLossLimit: 500,
                 at: '2026-01-01T00:00:00.000Z',
             },
+            // 계좌별 숫자 — 계좌가 하나여도 싣는다.
+            accounts: [
+                {
+                    broker: 'toss',
+                    cashBalance: null,
+                    activePositions: 2,
+                    todayTrades: 5,
+                    sizing: {
+                        slots: 8,
+                        equity: 25000,
+                        dailyLossLimit: 500,
+                        at: '2026-01-01T00:00:00.000Z',
+                    },
+                },
+            ],
         });
         expect(mockGetLatestSizing).toHaveBeenCalledWith(fakeDb);
+    });
+
+    describe('계좌가 둘일 때', () => {
+        afterEach(() => {
+            delete process.env.BROKER;
+        });
+
+        const accountsOf = async () => {
+            mockGetOpenPositions.mockResolvedValue([]);
+            mockGetConfigValue.mockResolvedValue('auto');
+            mockGetTodayTradeCount.mockResolvedValue(0);
+            const data = await (
+                await handler(makeRequest('https://example.com/api/status'))
+            ).json();
+            return {
+                total: data.cashBalance,
+                cash: data.accounts.map((a: { broker: string; cashBalance: number | null }) => [
+                    a.broker,
+                    a.cashBalance,
+                ]),
+            };
+        };
+
+        it('현금을 계좌별로 읽고 합계를 낸다 — 각 조회는 그 계좌의 컨텍스트에서 돈다', async () => {
+            process.env.BROKER = 'toss,meritz';
+            const { currentBroker } = await import('../../lib/broker-context');
+            mockGetBuyingPower.mockImplementation(async () =>
+                currentBroker() === 'toss' ? 1000 : 250.5,
+            );
+            expect(await accountsOf()).toEqual({
+                total: 1250.5,
+                cash: [
+                    ['toss', 1000],
+                    ['meritz', 250.5],
+                ],
+            });
+        });
+
+        it('worst: 한 계좌의 현금을 못 읽으면 합계는 null — 읽은 쪽만 더해 총액처럼 보이지 않는다', async () => {
+            process.env.BROKER = 'toss,meritz';
+            const { currentBroker } = await import('../../lib/broker-context');
+            mockGetBuyingPower.mockImplementation(async () => {
+                if (currentBroker() === 'meritz') throw new Error('meritz down');
+                return 1000;
+            });
+            expect(await accountsOf()).toEqual({
+                total: null,
+                cash: [
+                    ['toss', 1000],
+                    ['meritz', null],
+                ],
+            });
+        });
     });
 
     it('sizing is null when there is no record or the lookup fails', async () => {
@@ -413,7 +490,14 @@ describe('GET /api/positions', () => {
         const res = await handler(makeRequest('https://example.com/api/positions'));
         expect(res.status).toBe(200);
         expect(await res.json()).toEqual([
-            { id: 1, symbol: 'AAPL', status: 'open', currentPrice: '101.5', targetPrice: '25.00' },
+            {
+                broker: 'toss',
+                id: 1,
+                symbol: 'AAPL',
+                status: 'open',
+                currentPrice: '101.5',
+                targetPrice: '25.00',
+            },
         ]);
     });
 
@@ -423,7 +507,7 @@ describe('GET /api/positions', () => {
 
         const res = await handler(makeRequest('https://example.com/api/positions'));
         expect(await res.json()).toEqual([
-            { id: 1, symbol: 'AAPL', status: 'open', targetPrice: null },
+            { broker: 'toss', id: 1, symbol: 'AAPL', status: 'open', targetPrice: null },
         ]);
         expect(mockFetchDailyBars).not.toHaveBeenCalled();
     });
