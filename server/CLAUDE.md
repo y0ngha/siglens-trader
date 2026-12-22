@@ -57,8 +57,9 @@ list in core and the broker remains the backstop for live orders.
 | reconcile | `*/10 13-21 * * 1-5` | 10 minutes | Order timeout detection + DB consistency; must be more frequent than the order TTL. |
 | digest | `0 * * * *` | hourly, daily | The delivery hour is `config.digest_hour_kst` (default 10 KST), so the handler gates itself: before that hour it returns without an audit row; the first run at/after it flushes the quiet-hours queue (a box that was down at the hour delivers next hour, not next day); each Seoul day gets one flush **or** one cron-health check — once a `digest` row since 00:00 KST is `completed` or `skipped/queue_empty`, later runs return without an audit row (`locked`/`error` runs don't count, so a failed send retries hourly). **Every day, not weekdays** — Friday-night events must reach the operator on Saturday morning. |
 | review | `*/10 16-21 * * 1-5` | 10 minutes | Record-only AI review of today's signals (`api/cron/review.ts`). Starts at 16 UTC so an early-close decision (12:40 ET = 16:40 UTC in EST) is covered. A tick with nothing to review writes no audit row. |
+| conditions | `* 13-21 * * 1-5` | 1 minute | Conditional-order watcher (`api/cron/conditions.ts`): expires old conditions, and during the regular session fires the ones whose condition holds as manual orders. Not per-account (each row names its account). Writes no audit row — the condition row is the record. |
 
 The five hourly analysis crons (technical / news / options / fundamental / congress) and their cadence windows were
 removed on 2026-09-24 with the move to the daily RSI(2) rule
 ([`docs/specs/2026-09-24-daily-mean-reversion-design.md`](../docs/specs/2026-09-24-daily-mean-reversion-design.md)).
-AI analysis now runs only inside `review`, only for symbols that signalled, with reasoning off.
+AI analysis now runs only inside `review`, only for symbols that signalled, with reasoning off. The one other caller is the operator pressing `AI 분석 받기` on the trade screen (`POST /api/analysis/trigger`).

@@ -31,7 +31,7 @@ import {
 } from '../../../lib/trading/meritz/__tests__/mock-server';
 
 const { ctx } = vi.hoisted(() => ({
-    ctx: { db: null as unknown, prices: {} as Record<string, number> },
+    ctx: { db: null as unknown, prices: {} as Record<string, number>, minutesLeft: 10 },
 }));
 
 vi.mock('../../_lib/db', () => ({ getDb: () => ctx.db }));
@@ -41,7 +41,7 @@ vi.mock('@y0ngha/siglens-core', async (importOriginal) => ({
     ...(await importOriginal<object>()),
     isEtRegularSessionOpen: () => true,
     isUsTradingDay: () => true,
-    minutesUntilUsMarketClose: () => 10,
+    minutesUntilUsMarketClose: () => ctx.minutesLeft,
 }));
 vi.mock('../../../lib/data/live-price', () => ({
     fetchLivePrice: async (symbol: string) => ctx.prices[symbol] ?? null,
@@ -593,4 +593,246 @@ describe('두 계좌 동시 운용 (paper + meritz, 실제 Postgres)', () => {
         expect(sell).toHaveLength(1);
         expect(sell[0].quantity).toBe(4);
     }, 60_000);
+
+    describe('조건 주문 — 조건이 맞으면 서버가 수동 주문을 낸다', () => {
+        const conditions = async (body: Record<string, unknown>) => {
+            const { POST } = await import('../../conditions');
+            return POST(
+                new Request('http://localhost/api/conditions', {
+                    method: 'POST',
+                    body: JSON.stringify(body),
+                }),
+            );
+        };
+        const watch = async () => {
+            const { GET } = await import('../conditions');
+            const res = await GET(cronReq('conditions'));
+            expect(res.status).toBe(200);
+            return res.json();
+        };
+        const condition = async (id: number) =>
+            (
+                await db
+                    .select()
+                    .from(schema.conditionalOrders)
+                    .where(eq(schema.conditionalOrders.id, id))
+            )[0];
+        const manualCount = async () => (await db.select().from(schema.manualOrders)).length;
+
+        it('가격 조건: 닿기 전에는 기다리고, 닿으면 한 번만 나간다 — 봇 장부에는 닿지 않는다', async () => {
+            // 가상 계좌에 수동으로 FLAT 5주를 사 둔다.
+            await placeManual({ broker: 'paper', symbol: 'FLAT', side: 'buy', quantity: 5 });
+            const created = await conditions({
+                broker: 'paper',
+                symbol: 'flat',
+                side: 'sell',
+                quantity: 2,
+                condition: 'price_lte',
+                triggerPrice: 105,
+                validDays: 30,
+            });
+            expect(created.status).toBe(200);
+            const { order } = await created.json();
+            expect(order).toMatchObject({ broker: 'paper', symbol: 'FLAT', status: 'active' });
+
+            const before = await manualCount();
+            expect(await watch()).toMatchObject({ active: 1, fired: 0 });
+            expect(await manualCount()).toBe(before);
+
+            ctx.prices.FLAT = 104;
+            const tradesBefore = (await db.select().from(schema.trades)).length;
+            expect(await watch()).toMatchObject({ fired: 1 });
+            const fired = await condition(order.id);
+            expect(fired).toMatchObject({ status: 'triggered', firedPrice: '104', note: null });
+            const [sold] = await db
+                .select()
+                .from(schema.manualOrders)
+                .where(eq(schema.manualOrders.id, fired.manualOrderId!));
+            expect(sold).toMatchObject({
+                broker: 'paper',
+                symbol: 'FLAT',
+                side: 'sell',
+                status: 'filled',
+                filledQuantity: 2,
+                filledPrice: '104',
+            });
+            // 다음 틱은 같은 조건을 다시 내지 않는다.
+            expect(await watch()).toMatchObject({ active: 0, fired: 0 });
+            expect(await manualCount()).toBe(before + 1);
+            expect((await db.select().from(schema.trades)).length).toBe(tradesBefore);
+            expect((await paperAccount()).holdings).toContainEqual(
+                expect.objectContaining({ symbol: 'FLAT', quantity: 3, manualQuantity: 3 }),
+            );
+            ctx.prices.FLAT = 111;
+        }, 60_000);
+
+        it('조건이 맞았는데 주문이 거부되면 failed로 남기고 다시 두드리지 않는다 (수동 몫보다 많은 매도)', async () => {
+            const { order } = await (
+                await conditions({
+                    broker: 'paper',
+                    symbol: 'FLAT',
+                    side: 'sell',
+                    quantity: 50,
+                    condition: 'price_gte',
+                    triggerPrice: 100,
+                    validDays: 30,
+                })
+            ).json();
+            const before = await manualCount();
+            expect(await watch()).toMatchObject({ fired: 1 });
+            const failed = await condition(order.id);
+            expect(failed.status).toBe('failed');
+            expect(failed.note).toContain('3주까지 팔 수 있습니다');
+            expect(await watch()).toMatchObject({ active: 0, fired: 0 });
+            expect(await manualCount()).toBe(before);
+        }, 60_000);
+
+        it('취소한 조건은 나가지 않는다 — 두 번째 취소와 끝난 조건의 취소는 409', async () => {
+            const { order } = await (
+                await conditions({
+                    broker: 'meritz',
+                    symbol: 'FLAT',
+                    side: 'buy',
+                    quantity: 1,
+                    condition: 'price_gte',
+                    triggerPrice: 100,
+                    validDays: 30,
+                })
+            ).json();
+            expect(order.broker).toBe('meritz');
+            expect((await conditions({ action: 'cancel', id: order.id })).status).toBe(200);
+            expect((await conditions({ action: 'cancel', id: order.id })).status).toBe(409);
+            const sent = meritz.orders.length;
+            expect(await watch()).toMatchObject({ active: 0, fired: 0 });
+            expect(meritz.orders).toHaveLength(sent);
+            expect((await condition(order.id)).status).toBe('canceled');
+        }, 60_000);
+
+        it('장마감 주문: 마감 5분 전 창에서만 나간다 — 고른 계좌(메리츠)로', async () => {
+            const { order } = await (
+                await conditions({
+                    broker: 'meritz',
+                    symbol: 'FLAT',
+                    side: 'buy',
+                    quantity: 1,
+                    condition: 'at_close',
+                })
+            ).json();
+            const sent = meritz.orders.length;
+            expect(await watch()).toMatchObject({ active: 1, fired: 0 });
+            expect(meritz.orders).toHaveLength(sent);
+
+            ctx.minutesLeft = 4;
+            try {
+                // 창 안에서는 새로 걸 수 없다 — 지금 시장가로 내라고 답한다.
+                expect(
+                    (
+                        await conditions({
+                            broker: 'meritz',
+                            symbol: 'FLAT',
+                            side: 'buy',
+                            quantity: 1,
+                            condition: 'at_close',
+                        })
+                    ).status,
+                ).toBe(409);
+                expect(await watch()).toMatchObject({ fired: 1 });
+            } finally {
+                ctx.minutesLeft = 10;
+            }
+            expect(meritz.orders).toHaveLength(sent + 1);
+            const fired = await condition(order.id);
+            expect(fired).toMatchObject({ status: 'triggered', firedPrice: null });
+            const [bought] = await db
+                .select()
+                .from(schema.manualOrders)
+                .where(eq(schema.manualOrders.id, fired.manualOrderId!));
+            expect(bought).toMatchObject({ broker: 'meritz', side: 'buy', status: 'filled' });
+            // 봇의 메리츠 장부는 그대로다(앞 시나리오에서 닫혔다).
+            expect(await openPositions()).toHaveLength(0);
+        }, 60_000);
+
+        it('유효 기간이 지난 조건은 만료된다 — 조건이 맞아 있어도 나가지 않는다', async () => {
+            const [row] = await db
+                .insert(schema.conditionalOrders)
+                .values({
+                    broker: 'paper',
+                    symbol: 'FLAT',
+                    side: 'buy',
+                    quantity: 1,
+                    condition: 'price_gte',
+                    triggerPrice: '1',
+                    expiresAt: new Date(Date.now() - 1000),
+                })
+                .returning();
+            const before = await manualCount();
+            expect(await watch()).toMatchObject({ expired: 1, fired: 0 });
+            expect((await condition(row.id)).status).toBe('expired');
+            expect(await manualCount()).toBe(before);
+        }, 60_000);
+
+        it('주문 전의 일시 장애로 되돌린 조건은 다음 틱에 다시 나간다 — 이미 끝난 조건은 되돌리지 않는다', async () => {
+            const { reactivateConditionalOrder, resolveConditionalOrder } =
+                await import('../../../lib/db/conditional-orders');
+            const [row] = await db
+                .insert(schema.conditionalOrders)
+                .values({
+                    broker: 'paper',
+                    symbol: 'FLAT',
+                    side: 'sell',
+                    quantity: 1,
+                    condition: 'price_gte',
+                    triggerPrice: '100',
+                    expiresAt: new Date(Date.now() + 86_400_000),
+                })
+                .returning();
+            await resolveConditionalOrder(db, row.id, 'triggered', 111);
+            await reactivateConditionalOrder(db, row.id, '다시 시도합니다: HTTP 502');
+            expect(await condition(row.id)).toMatchObject({
+                status: 'active',
+                firedPrice: null,
+                resolvedAt: null,
+                note: '다시 시도합니다: HTTP 502',
+            });
+            expect(await watch()).toMatchObject({ fired: 1 });
+            const done = await condition(row.id);
+            expect(done.status).toBe('triggered');
+            expect(done.manualOrderId).not.toBeNull();
+            // triggered가 아닌 조건(취소·만료·실패)은 되살아나지 않는다.
+            const [canceled] = await db
+                .select()
+                .from(schema.conditionalOrders)
+                .where(eq(schema.conditionalOrders.status, 'canceled'));
+            await reactivateConditionalOrder(db, canceled.id, 'x');
+            expect((await condition(canceled.id)).status).toBe('canceled');
+        }, 60_000);
+
+        it('목록은 걸려 있는 것을 먼저 보여준다', async () => {
+            await conditions({
+                broker: 'paper',
+                symbol: 'FLAT',
+                side: 'buy',
+                quantity: 1,
+                condition: 'price_lte',
+                triggerPrice: 1,
+                validDays: 30,
+            });
+            const { GET } = await import('../../conditions');
+            const rows = (await (
+                await GET(new Request('http://localhost/api/conditions'))
+            ).json()) as Array<{ status: string }>;
+            expect(rows[0].status).toBe('active');
+            expect(rows.map((r) => r.status).sort()).toEqual(
+                [
+                    'active',
+                    'canceled',
+                    'expired',
+                    'failed',
+                    'triggered',
+                    'triggered',
+                    'triggered',
+                ].sort(),
+            );
+        }, 60_000);
+    });
 });

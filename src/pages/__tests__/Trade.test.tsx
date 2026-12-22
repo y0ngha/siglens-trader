@@ -16,6 +16,9 @@ vi.mock('@/lib/api', async (orig) => {
             getQuote: vi.fn(),
             placeOrder: vi.fn(),
             searchTickers: vi.fn(),
+            getConditions: vi.fn(),
+            createCondition: vi.fn(),
+            cancelCondition: vi.fn(),
         },
     };
 });
@@ -94,6 +97,8 @@ beforeEach(() => {
         changePct: 2.0408,
     });
     mockedApi.placeOrder.mockResolvedValue({ order: filled() });
+    mockedApi.getConditions.mockResolvedValue([]);
+    mockedApi.createCondition.mockResolvedValue({ order: {} as never });
 });
 
 describe('TradePage', () => {
@@ -341,5 +346,142 @@ describe('TradePage', () => {
         mockedApi.getAccounts.mockRejectedValue(new ApiError(500, 'boom'));
         renderPage();
         expect(await screen.findByRole('alert')).toHaveTextContent('계좌를 불러오지 못했습니다');
+    });
+
+    describe('조건 주문 · 장마감 주문', () => {
+        const submitButton = (name: RegExp) => screen.getByRole('button', { name });
+
+        it('가격 도달 시: 조건 가격이 지금보다 낮으면 "이하가 되면" — 두 번 눌러 조건을 건다(주문은 나가지 않는다)', async () => {
+            const user = userEvent.setup();
+            renderPage();
+            await pickSymbol(user);
+            await waitFor(() =>
+                expect(screen.getByTestId('quote-price')).toHaveTextContent('$200.00'),
+            );
+            await user.click(screen.getByRole('radio', { name: '가격 도달 시' }));
+            // 조건 가격을 넣기 전에는 잠긴다.
+            expect(submitButton(/조건 가격을 입력하세요/)).toBeDisabled();
+
+            await user.type(screen.getByRole('textbox', { name: '조건 가격' }), '18a0.5.');
+            expect(screen.getByRole('textbox', { name: '조건 가격' })).toHaveValue('180.5');
+            await user.click(submitButton(/가격이 \$180\.50 이하가 되면 매수 1주/));
+            await user.click(submitButton(/한 번 더 누르면 조건 걸기/));
+
+            await waitFor(() =>
+                expect(mockedApi.createCondition).toHaveBeenCalledWith({
+                    broker: 'toss',
+                    symbol: 'NVDA',
+                    side: 'buy',
+                    quantity: 1,
+                    condition: 'price_lte',
+                    triggerPrice: 180.5,
+                    validDays: 1,
+                }),
+            );
+            expect(mockedApi.placeOrder).not.toHaveBeenCalled();
+            expect(await screen.findByRole('status')).toHaveTextContent(
+                /조건을 걸었습니다: NVDA 1주 매수 — 가격이 \$180\.50 이하가 되면/,
+            );
+            // 걸고 나면 "지금"으로 돌아온다 — 다음 누름이 또 조건이 되지 않게.
+            expect(screen.getByRole('radio', { name: '지금' })).toBeChecked();
+        });
+
+        it('조건 가격이 지금보다 높으면 "이상이 되면", 30일을 고르면 30일 — 조건 매수는 현금으로 막지 않는다', async () => {
+            const user = userEvent.setup();
+            renderPage();
+            await pickSymbol(user);
+            await waitFor(() =>
+                expect(screen.getByTestId('quote-price')).toHaveTextContent('$200.00'),
+            );
+            // 10주 = $2,000 > 현금 $1,000. 지금 주문이면 잠기지만 조건 주문은 받는다.
+            await user.click(screen.getByRole('button', { name: '10주' }));
+            expect(submitButton(/매수 10주/)).toBeDisabled();
+            await user.click(screen.getByRole('radio', { name: '가격 도달 시' }));
+            await user.type(screen.getByRole('textbox', { name: '조건 가격' }), '250');
+            await user.click(screen.getByRole('radio', { name: '30일' }));
+            // 예상 금액은 조건 가격으로 센다.
+            expect(screen.getByTestId('order-amount')).toHaveTextContent('$2,500.00');
+            await user.click(submitButton(/가격이 \$250\.00 이상이 되면 매수 10주/));
+            await user.click(submitButton(/한 번 더 누르면 조건 걸기/));
+            await waitFor(() =>
+                expect(mockedApi.createCondition).toHaveBeenCalledWith(
+                    expect.objectContaining({
+                        condition: 'price_gte',
+                        triggerPrice: 250,
+                        validDays: 30,
+                        quantity: 10,
+                    }),
+                ),
+            );
+        });
+
+        it('조건 매도는 수동 몫까지만 — 봇의 주식에는 조건도 걸 수 없다', async () => {
+            const user = userEvent.setup();
+            mockedApi.getQuote.mockResolvedValue({
+                symbol: 'AAPL',
+                price: 110,
+                previousClose: 110,
+                change: 0,
+                changePct: 0,
+            });
+            renderPage();
+            await user.click(await screen.findByRole('button', { name: 'AAPL 선택' }));
+            await waitFor(() =>
+                expect(screen.getByTestId('quote-price')).toHaveTextContent('$110.00'),
+            );
+            await user.click(screen.getByRole('radio', { name: '장 마감 직전' }));
+            await user.click(screen.getByRole('button', { name: '5주' }));
+            expect(submitButton(/장 마감 직전에 매도 5주/)).toBeDisabled();
+            expect(screen.getByText(/팔 수 있는 수량은 3주입니다/)).toBeInTheDocument();
+        });
+
+        it('장 마감 직전: 가격·기간 없이 건다', async () => {
+            const user = userEvent.setup();
+            renderPage();
+            await pickSymbol(user);
+            await waitFor(() =>
+                expect(screen.getByTestId('quote-price')).toHaveTextContent('$200.00'),
+            );
+            await user.click(screen.getByRole('radio', { name: '장 마감 직전' }));
+            expect(screen.queryByRole('textbox', { name: '조건 가격' })).not.toBeInTheDocument();
+            expect(screen.getByText(/마감 5분 전에 시장가로 냅니다/)).toBeInTheDocument();
+            await user.click(submitButton(/장 마감 직전에 매수 1주/));
+            await user.click(submitButton(/한 번 더 누르면 조건 걸기/));
+            await waitFor(() =>
+                expect(mockedApi.createCondition).toHaveBeenCalledWith({
+                    broker: 'toss',
+                    symbol: 'NVDA',
+                    side: 'buy',
+                    quantity: 1,
+                    condition: 'at_close',
+                }),
+            );
+        });
+
+        it('조건을 바꾸면 확인 단계가 풀리고, 서버가 거부하면 사유를 보여준다', async () => {
+            const user = userEvent.setup();
+            mockedApi.createCondition.mockRejectedValue(
+                new ApiError(
+                    409,
+                    JSON.stringify({ error: '장마감 주문은 미국 정규장 중에만 걸 수 있습니다.' }),
+                ),
+            );
+            renderPage();
+            await pickSymbol(user);
+            await waitFor(() =>
+                expect(screen.getByTestId('quote-price')).toHaveTextContent('$200.00'),
+            );
+            await user.click(screen.getByRole('radio', { name: '가격 도달 시' }));
+            await user.type(screen.getByRole('textbox', { name: '조건 가격' }), '150');
+            await user.click(submitButton(/이하가 되면 매수 1주/));
+            expect(submitButton(/한 번 더 누르면 조건 걸기/)).toBeInTheDocument();
+            await user.click(screen.getByRole('radio', { name: '장 마감 직전' }));
+            expect(screen.queryByRole('button', { name: /한 번 더/ })).not.toBeInTheDocument();
+            await user.click(submitButton(/장 마감 직전에 매수 1주/));
+            await user.click(submitButton(/한 번 더 누르면 조건 걸기/));
+            expect(await screen.findByRole('alert')).toHaveTextContent(
+                '장마감 주문은 미국 정규장 중에만 걸 수 있습니다.',
+            );
+        });
     });
 });

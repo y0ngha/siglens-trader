@@ -337,10 +337,13 @@ in-flight 가드, 손실 한도 기록이 모두 그 계좌의 것이다.
 | Route | What |
 |---|---|
 | `GET /api/quote?symbol=` | 현재가·전일 종가·변동(금액, %). 가격을 못 읽으면 `price: null`(200) — 0이나 직전 값으로 채우지 않는다 |
-| `GET /api/chart?symbol=` | 일봉 차트 묶음: 최근 130봉(OHLCV), 5·20·200일선(봉과 같은 길이, 기간이 모자란 곳은 null), siglens-core `calculateIndicators`의 마지막 값(RSI(14)·MACD 히스토그램·볼린저), **봇 규칙의 판독**(`readSymbol` — RSI(2)·200일선·5일선, 종목 조건만 보고 국면·예산·한도는 보지 않는다; 봉 200개 미만이면 null), 저장된 AI 분석(유형별 최신 한 건의 신호·요약), **작도**(`drawings`, `_lib/chart-drawings.ts`): 최근 캔들 패턴 표식(siglens-core가 봉에서 바로 찾는다 — 다봉 하나 + 단봉 하나까지)과 최신 **일봉** AI 기술적 분석의 선분(`chartOverlays`의 가격 pane 선)·가격선(작도의 레벨, 지지·저항 각 3개까지, 진입·손절·목표). AI JSON은 모양을 믿지 않는다 — 숫자가 아닌 가격, 보이는 봉 밖의 점은 그 선만 버린다. 다른 시간축의 분석은 쓰지 않는다. 봉을 못 읽으면 502, 부가 정보 실패는 null·빈 배열(작도 계산이 던지면 작도만 비운다). AI 분석을 **새로 돌리지 않는다** — LLM 호출은 여전히 review 크론뿐이다 |
+| `GET /api/chart?symbol=` | 일봉 차트 묶음: 최근 130봉(OHLCV), 5·20·200일선(봉과 같은 길이, 기간이 모자란 곳은 null), siglens-core `calculateIndicators`의 마지막 값(RSI(14)·MACD 히스토그램·볼린저), **봇 규칙의 판독**(`readSymbol` — RSI(2)·200일선·5일선, 종목 조건만 보고 국면·예산·한도는 보지 않는다; 봉 200개 미만이면 null), 저장된 AI 분석(유형별 최신 한 건의 신호·요약), **작도**(`drawings`, `_lib/chart-drawings.ts`): 최근 캔들 패턴 표식(siglens-core가 봉에서 바로 찾는다 — 다봉 하나 + 단봉 하나까지)과 최신 **일봉** AI 기술적 분석의 선분(`chartOverlays`의 가격 pane 선)·가격선(작도의 레벨, 지지·저항 각 3개까지, 진입·손절·목표). AI JSON은 모양을 믿지 않는다 — 숫자가 아닌 가격, 보이는 봉 밖의 점은 그 선만 버린다. 다른 시간축의 분석은 쓰지 않는다. 봉을 못 읽으면 502, 부가 정보 실패는 null·빈 배열(작도 계산이 던지면 작도만 비운다). 이 엔드포인트는 AI 분석을 **새로 돌리지 않는다** — 돌리는 것은 review 크론과 `POST /api/analysis/trigger`다 |
 | `GET /api/accounts` | 계좌별 현금과 **브로커가 실제로 든** 미국 주식. 보유는 `botQuantity`(그 계좌의 열린 봇 포지션, `dry_run`이면 0)와 `manualQuantity`로 가른다. 한 계좌의 조회 실패는 그 계좌의 `error`; 봇 포지션을 못 읽으면 보유를 내지 않는다 |
 | `GET /api/orders` | 최근 수동 주문 30건. 그 전에 결말이 안 난 주문을 브로커에 다시 묻는다(`refreshManualOrders`) |
 | `POST /api/orders` `{ broker, symbol, side, quantity }` | 시장가 주문 |
+| `GET /api/conditions` | 조건 주문 50건(걸려 있는 것이 먼저) |
+| `POST /api/conditions` `{ broker, symbol, side, quantity, condition, triggerPrice?, validDays? }` / `{ action: 'cancel', id }` | 조건 주문 걸기 / 취소 — 아래 §조건 주문 |
+| `POST /api/analysis/trigger` `{ symbol }` / `GET ?symbol=` | 즉석 AI 기술적 분석(일봉) 시작 / 진행 상태 — 아래 §즉석 AI 분석 |
 
 `POST /api/orders`:
 
@@ -357,6 +360,39 @@ in-flight 가드, 손실 한도 기록이 모두 그 계좌의 것이다.
 - `trades`·`positions`·`order_tracking`에 쓰지 않는다. `trading_mode`·킬 스위치·일일 한도를 보지 않는다.
 - reconcile은 보유 대조 전에 `refreshManualOrders`를 부르고, id 없는 봇 주문을 브로커 목록에서 찾을 때 수동 주문의 id를 후보에서
   뺀다(`getManualBrokerOrderIds`) — 수동 체결이 봇 주문에 붙어 봇 장부에 오르면 안 된다.
+
+## 조건 주문 (dashboard 경로 + conditions 크론)
+
+"조건이 맞으면 내는 수동 주문"이다. 조건이 맞은 뒤는 `POST /api/orders`와 **같은 함수**(`submitManualOrder`)라서 정규장 확인,
+계좌·종목별 직렬화, 봇 몫을 뺀 매도 가드, `manual_orders` 기록이 그대로 적용된다. 봇의 장부·한도·킬 스위치와 무관하다.
+
+- `condition`: `price_gte`(가격 ≥ `triggerPrice`) · `price_lte`(가격 ≤) · `at_close`(마감까지 `AT_CLOSE_MINUTES` = 5분 이하).
+  방향은 화면이 지금 가격에서 정해 보낸다(조건 가격이 지금보다 높으면 `price_gte`).
+- 걸 때: 검증(400) → 오늘만 유효한 조건(`validDays` 1, `at_close`는 늘 오늘)은 정규장 중에만(409 — 닫힌 뒤에 걸면 한 번도 보지 못하고
+  만료된다), `at_close`는 창 안이면 409 → 걸린 조건이 `MAX_ACTIVE_CONDITIONS`(20)이면 409 → 고른 계좌로 삽입.
+  만료는 오늘(ET) 자정 또는 30일 뒤. 걸 때는 보유·현금을 보지 않는다 — 발동할 때의 값이 기준이다.
+- 감시(`cron/conditions.ts`, `* 13-21 * * 1-5`, 계좌별 틱이 아니다 — 행에 계좌가 있다): 만료 처리 → 정규장이 아니면 끝 → 걸린 조건마다
+  판단. 가격 조건은 **두 번 읽어 둘 다 맞을 때만** 낸다(깨진 한 틱이 실제 주문이 되면 안 된다). 시세를 못 읽으면 그 틱은 넘긴다.
+- **한 조건은 한 번만 나간다**: `resolveConditionalOrder`가 `WHERE status = 'active'`로 `triggered`를 먼저 잡고, 잡은 쪽만 주문을 낸다.
+  취소도 같은 관문이라 발동과 취소가 겹치면 하나만 이긴다(늦은 취소는 409). 잡은 뒤 프로세스가 죽으면 그 조건은 `triggered`인 채
+  주문 기록(`manual_order_id`)이 없다 — 다시 내지 않는다(화면이 "주문 목록 확인"으로 보여준다).
+- 발동 뒤의 결과는 셋으로 가른다. 주문이 **나가지 않은 것이 확실**하면(거절, 4xx 거부 — 봇의 주식·잔고) `failed` + `note`, **다시 시도하지
+  않는다.** 주문을 내기 **전의 일시 장애**(5xx이고 응답에 주문이 없다 — 매도 가능 수량 조회 실패 등)는 `active`로 되돌려 다음 틱이 다시 본다
+  (`reactivateConditionalOrder`; 30일짜리 손절 조건이 조회 한 번의 실패로 죽으면 안 된다). **결말을 모르면**(주문이 실린 502 — 브로커 호출이
+  던졌다, 주문 번호를 못 받았다, 기록 실패) 실패로 적지 않고 `triggered` + `note`로 둔다 — 실패로 보이면 운영자가 다시 걸어 두 번째 주문이
+  나간다. 결과 기록 자체의 실패도 주문 실패로 적지 않는다.
+- `cron_runs` 감사 행을 쓰지 않는다(1분 크론) — 조건 행 자체가 기록이다(`fired_price`, `resolved_at`, `manual_order_id`, `note`).
+  메일도 없다.
+
+## 즉석 AI 분석 (dashboard 경로)
+
+`POST /api/analysis/trigger`는 그 종목의 **일봉 기술적 분석**을 review 크론과 같은 러너(`runTechnicalAnalysis`, `ANALYSIS_TIER`)로 돌려
+`analysis_results`에 저장한다. 차트의 AI 작도(`/api/chart`의 `drawings`)가 그 행에서 나온다. 주문과 무관하다.
+
+- 요청 안에서 기다리지 않는다: 시작하고 202 `{ status: 'running' }`. 화면이 `GET ?symbol=`으로 끝났는지(`idle`)와 마지막 실패 사유를 묻는다.
+- 비용 가드: 30분 안에 받은 일봉 분석이 있으면 200 `{ status: 'fresh' }`(돌리지 않는다), 같은 종목이 돌고 있으면 그대로 202,
+  동시에 2건까지(429), 기술적 분석이 꺼져 있으면 409. 런 하나의 시한은 300초.
+- 진행 상태와 마지막 오류는 **프로세스 메모리**에 있다 — 재시작하면 사라지고(결과는 DB에 있으면 남는다), 서버가 여러 대면 맞지 않는다.
 
 ## Toss 보유 동기화 (dashboard 경로)
 

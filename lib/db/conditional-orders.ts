@@ -1,0 +1,109 @@
+import { and, desc, eq, lt, sql } from 'drizzle-orm';
+import type { Db } from './index.js';
+import { conditionalOrders } from './schema.js';
+import { brokerScope } from './broker-scope.js';
+import { activeBroker } from '../broker-context.js';
+
+export const CONDITIONS = ['price_gte', 'price_lte', 'at_close'] as const;
+export type Condition = (typeof CONDITIONS)[number];
+export type ConditionalOrder = typeof conditionalOrders.$inferSelect;
+
+export async function insertConditionalOrder(
+    db: Db,
+    params: {
+        symbol: string;
+        side: 'buy' | 'sell';
+        quantity: number;
+        condition: Condition;
+        triggerPrice: number | null;
+        expiresAt: Date;
+    },
+): Promise<ConditionalOrder> {
+    const rows = await db
+        .insert(conditionalOrders)
+        .values({
+            ...params,
+            triggerPrice: params.triggerPrice == null ? null : String(params.triggerPrice),
+            broker: activeBroker(),
+        })
+        .returning();
+    return rows[0];
+}
+
+/** 최근 조건 주문(계좌 컨텍스트 안이면 그 계좌만) — 걸려 있는 것이 먼저. */
+export async function getRecentConditionalOrders(db: Db, limit = 50): Promise<ConditionalOrder[]> {
+    return db
+        .select()
+        .from(conditionalOrders)
+        .where(brokerScope(conditionalOrders.broker))
+        .orderBy(sql`(${conditionalOrders.status} = 'active') desc`, desc(conditionalOrders.id))
+        .limit(limit);
+}
+
+/** 걸려 있는 조건 주문 — 감시 크론은 컨텍스트 밖에서 불러 전 계좌의 것을 본다. */
+export async function getActiveConditionalOrders(db: Db): Promise<ConditionalOrder[]> {
+    return db
+        .select()
+        .from(conditionalOrders)
+        .where(and(eq(conditionalOrders.status, 'active'), brokerScope(conditionalOrders.broker)))
+        .orderBy(conditionalOrders.id);
+}
+
+/**
+ * active → `status`. 이미 다른 상태면 undefined — 한 조건이 두 번 나가지 않게 하는 유일한 관문이다
+ * (감시 틱이 겹치거나, 발동과 취소가 같은 순간에 와도 하나만 이긴다).
+ */
+export async function resolveConditionalOrder(
+    db: Db,
+    id: number,
+    status: 'triggered' | 'canceled',
+    firedPrice?: number | null,
+): Promise<ConditionalOrder | undefined> {
+    const rows = await db
+        .update(conditionalOrders)
+        .set({
+            status,
+            resolvedAt: new Date(),
+            firedPrice: firedPrice == null ? undefined : String(firedPrice),
+        })
+        .where(and(eq(conditionalOrders.id, id), eq(conditionalOrders.status, 'active')))
+        .returning();
+    return rows[0];
+}
+
+/** 발동한 조건의 결과 — 낸 수동 주문, 또는 주문이 거부·실패한 사유(`failed`). */
+export async function recordConditionalOutcome(
+    db: Db,
+    id: number,
+    outcome: { failed: boolean; manualOrderId?: number; note?: string },
+): Promise<void> {
+    await db
+        .update(conditionalOrders)
+        .set({
+            status: outcome.failed ? 'failed' : 'triggered',
+            manualOrderId: outcome.manualOrderId,
+            note: outcome.note,
+        })
+        .where(eq(conditionalOrders.id, id));
+}
+
+/**
+ * triggered → active. 발동을 잡았지만 주문을 **내기 전에** 일시 장애로 막힌 조건을 다음 틱이 다시 보게 한다.
+ * 주문이 나갔을 수 있는 경우에는 부르지 않는다 — 두 번째 주문이 된다.
+ */
+export async function reactivateConditionalOrder(db: Db, id: number, note: string): Promise<void> {
+    await db
+        .update(conditionalOrders)
+        .set({ status: 'active', resolvedAt: null, firedPrice: null, note })
+        .where(and(eq(conditionalOrders.id, id), eq(conditionalOrders.status, 'triggered')));
+}
+
+/** 유효 기간이 지난 조건을 닫는다. 닫은 건수. */
+export async function expireConditionalOrders(db: Db, now: Date): Promise<number> {
+    const rows = await db
+        .update(conditionalOrders)
+        .set({ status: 'expired', resolvedAt: now })
+        .where(and(eq(conditionalOrders.status, 'active'), lt(conditionalOrders.expiresAt, now)))
+        .returning({ id: conditionalOrders.id });
+    return rows.length;
+}

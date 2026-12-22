@@ -211,9 +211,18 @@ accepted. Details: [`api/CLAUDE.md`](api/CLAUDE.md) §Authentication, [`lib/auth
   (가상 계좌 `paper`만 가짜 돈). 시장가뿐이라 미국 정규장에서만 받는다.
 - 봇의 총자산은 계좌 현금 + 봇 포지션이다 — 수동으로 사면 현금이 줄어 봇의 칸이 그만큼 작아진다.
 - 종목을 고르면 일봉 차트와 분석(siglens-core 지표 · 봇 규칙의 판독 · 저장된 AI 분석)을 같이 보여준다(`api/chart.ts`). 차트에는 작도가 얹힌다 —
-  캔들 패턴 표식(siglens-core, 모든 종목)과 저장된 AI 기술적 분석의 패턴·추세선·가격선(봇의 진입 신호가 났던 종목만 있다),
-  고른 계좌에서 그 종목을 들고 있으면 평단 점선. AI 분석을 새로 돌리지는 않는다.
-- 아직 없는 것: 지정가·정정·취소, 호가창, 조건 주문, 분봉·지표 pane·즉석 AI 분석.
+  캔들 패턴 표식(siglens-core, 모든 종목)과 저장된 AI 기술적 분석의 패턴·추세선·가격선(봇의 진입 신호가 났거나 `AI 분석 받기`를 누른 종목),
+  고른 계좌에서 그 종목을 들고 있으면 평단 점선.
+- **조건 주문 · 장마감 주문**(`api/conditions.ts`, `api/cron/conditions.ts`, `conditional_orders`): "가격이 이 값 이상 / 이하가 되면" 또는
+  "장 마감 직전에"(마감 5분 전) 시장가로 내는 **수동 주문의 예약**이다. 조건은 서버가 정규장 중 1분마다 본다 — 화면을 닫아도 유효하다.
+  조건이 맞으면 매매 화면의 주문과 같은 함수(`submitManualOrder`)로 나가므로 같은 규칙을 탄다: 봇의 주식은 팔지 않고, 봇의 장부에 닿지 않고,
+  `trading_mode`·킬 스위치와 무관하다(가상 계좌가 아니면 실제 주문). 가격 조건은 두 번 읽어 둘 다 맞을 때만 내고, 시세를 못 읽으면 넘긴다.
+  한 조건은 한 번만 나간다(`active → triggered`의 원자적 전이를 먼저 잡는다) — 주문이 거부되면 `failed`로 남기고 다시 두드리지 않는다.
+  유효 기간은 오늘(ET) 또는 30일, 동시에 20개까지. 지정가가 아니다 — 체결가는 조건 가격과 다를 수 있다. 알림 메일은 없다(목록에서 본다).
+- **즉석 AI 분석**(`api/analysis/trigger.ts`): 고른 종목의 일봉 기술적 분석을 지금 돌려 저장한다 — 봇의 신호가 없던 종목에도 AI 작도가 생긴다.
+  review 크론과 같은 러너·같은 등급(`ANALYSIS_TIER`, siglens의 회원 등급 — 비회원 등급이면 core가 가격 레벨을 걸러 낸다). 주문과 무관하다.
+  30분 안에 받은 분석이 있으면 다시 돌리지 않고, 동시에 2건까지만 돈다.
+- 아직 없는 것: 지정가·정정·취소, 호가창, 분봉·지표 pane, 조건 발동 알림.
 
 ## AI Entry Review (기록 전용)
 
@@ -223,8 +232,9 @@ accepted. Details: [`api/CLAUDE.md`](api/CLAUDE.md) §Authentication, [`lib/auth
 ## Cron Schedule (요약)
 
 Cron은 node-cron으로 **인프로세스** 실행되고 스케줄은 UTC다 (`server/app.ts`의 `CRON_JOBS`):
-`execute`(5분 호출, 5·10분 게이트), `reconcile`(10분), `digest`(매시, 설정 시각 `digest_hour_kst` 이후 하루 1회 발송), `review`(10분, 16-21 UTC).
-시간당 분석 크론은 없다 — AI 분석은 `review`가 신호 종목에만 부른다.
+`execute`(5분 호출, 5·10분 게이트), `reconcile`(10분), `digest`(매시, 설정 시각 `digest_hour_kst` 이후 하루 1회 발송), `review`(10분, 16-21 UTC),
+`conditions`(1분, 13-21 UTC — 조건 주문 감시).
+시간당 분석 크론은 없다 — AI 분석은 `review`가 신호 종목에, 그리고 운영자가 매매 화면에서 누른 종목에만 돈다.
 
 - 스케줄 표 → [`server/CLAUDE.md`](server/CLAUDE.md)
 - execute의 위험 단계·판단 단계, 차단기, quiet hours(00:00부터 `digest_hour_kst` 전까지, 기본 00:00–09:59 KST) → [`api/CLAUDE.md`](api/CLAUDE.md)

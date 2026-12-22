@@ -11,6 +11,8 @@ import {
 } from '@/lib/api';
 import { TickerSearch } from '@/components/TickerSearch';
 import { SymbolAnalysis, SymbolChart } from '@/components/SymbolInsight';
+import { ConditionalOrders } from '@/components/ConditionalOrders';
+import { describeCondition } from '@/lib/conditions';
 
 /** 주소의 종목은 운영자가 고친 글자일 수 있다 — 서버와 같은 모양만 받는다. */
 const SYMBOL = /^[A-Z][A-Z0-9.-]{0,9}$/;
@@ -24,6 +26,13 @@ const SYMBOL = /^[A-Z][A-Z0-9.-]{0,9}$/;
 const QUOTE_REFRESH_MS = 5000;
 const CONFIRM_WINDOW_MS = 5000;
 type Side = 'buy' | 'sell';
+/** 지금 시장가 · 가격이 닿으면 · 장 마감 직전 — 뒤의 둘은 서버가 조건을 보다가 시장가로 낸다. */
+type Timing = 'now' | 'price' | 'close';
+const TIMING_LABEL: Record<Timing, string> = {
+    now: '지금',
+    price: '가격 도달 시',
+    close: '장 마감 직전',
+};
 
 const usd = (n: number) =>
     n.toLocaleString('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 2 });
@@ -65,6 +74,9 @@ export function TradePage() {
     const [quantityText, setQuantityText] = useState('1');
     const quantity = Number(quantityText) || 0;
     const [armed, setArmed] = useState(false);
+    const [timing, setTiming] = useState<Timing>('now');
+    const [triggerText, setTriggerText] = useState('');
+    const [validDays, setValidDays] = useState(1);
     const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
 
     const accounts = useQuery({
@@ -93,13 +105,36 @@ export function TradePage() {
             : price && account?.cash != null
               ? Math.floor(account.cash / price)
               : null;
-    const amount = price != null ? price * quantity : null;
-    const overMax = maxQuantity != null && quantity > maxQuantity;
+    // 조건 매수는 현금으로 막지 않는다 — 조건이 맞을 때의 가격과 현금은 지금 알 수 없다(그때 브로커가 판단한다).
+    const overMax =
+        maxQuantity != null && quantity > maxQuantity && (timing === 'now' || side === 'sell');
+    const triggerPrice = Number(triggerText);
+    const triggerOk = timing !== 'price' || (Number.isFinite(triggerPrice) && triggerPrice > 0);
+    // 방향은 지금 가격에서 정한다: 조건 가격이 지금보다 높으면 "이상이 되면", 낮으면 "이하가 되면".
+    const condition =
+        timing === 'close'
+            ? 'at_close'
+            : price != null && triggerPrice >= price
+              ? 'price_gte'
+              : 'price_lte';
+    const conditionText = describeCondition(condition, timing === 'price' ? triggerPrice : null);
+    // 가격 조건이면 예상 금액은 조건 가격으로 센다 — 그 가격 근처에서 나갈 주문이다.
+    const amountPrice = timing === 'price' && triggerOk ? triggerPrice : price;
+    const amount = amountPrice != null ? amountPrice * quantity : null;
     const canOrder =
-        account != null && symbol != null && price != null && quantity >= 1 && !overMax;
+        account != null &&
+        symbol != null &&
+        price != null &&
+        quantity >= 1 &&
+        !overMax &&
+        triggerOk;
 
     // 주문 내용이 바뀌면 확인 단계를 푼다 — 확인한 것과 다른 주문이 나가면 안 된다.
-    useEffect(() => setArmed(false), [account?.broker, symbol, side, quantity]);
+    useEffect(
+        () => setArmed(false),
+        // condition: 확인하는 사이 가격이 조건 가격을 넘나들면 "이하"가 "이상"으로 바뀐다 — 다시 확인받는다.
+        [account?.broker, symbol, side, quantity, timing, triggerText, validDays, condition],
+    );
     useEffect(() => {
         if (!armed) return;
         const timer = setTimeout(() => setArmed(false), CONFIRM_WINDOW_MS);
@@ -121,6 +156,33 @@ export function TradePage() {
             void queryClient.invalidateQueries({ queryKey: ['manual-orders'] });
         },
     });
+
+    const reserve = useMutation({
+        mutationFn: () =>
+            api.createCondition({
+                broker: account!.broker,
+                symbol: symbol!,
+                side,
+                quantity,
+                condition,
+                ...(timing === 'price' ? { triggerPrice, validDays } : {}),
+            }),
+        onMutate: () => setNotice(null),
+        onSuccess: () => {
+            setNotice({
+                ok: true,
+                text: `조건을 걸었습니다: ${symbol} ${quantity}주 ${side === 'buy' ? '매수' : '매도'} — ${conditionText}. 화면을 닫아도 서버가 봅니다.`,
+            });
+            setTiming('now');
+            setTriggerText('');
+        },
+        onError: (err) => setNotice({ ok: false, text: errorText(err) }),
+        onSettled: () => {
+            setArmed(false);
+            void queryClient.invalidateQueries({ queryKey: ['conditions'] });
+        },
+    });
+    const submit = timing === 'now' ? place : reserve;
 
     const pick = (next: string, nextSide: Side = side) => {
         setSymbol(next);
@@ -259,6 +321,82 @@ export function TradePage() {
                         ))}
                     </div>
 
+                    <div
+                        className="mt-2 grid grid-cols-3 gap-2"
+                        role="radiogroup"
+                        aria-label="주문 시점"
+                    >
+                        {(Object.keys(TIMING_LABEL) as Timing[]).map((t) => (
+                            <button
+                                key={t}
+                                type="button"
+                                role="radio"
+                                aria-checked={timing === t}
+                                onClick={() => setTiming(t)}
+                                className={`min-h-[44px] rounded text-xs font-medium ${
+                                    timing === t
+                                        ? 'bg-[#2a2a2a] text-neutral-100'
+                                        : 'bg-[#1f1f1f] text-neutral-400'
+                                }`}
+                            >
+                                {TIMING_LABEL[t]}
+                            </button>
+                        ))}
+                    </div>
+                    {timing === 'price' && (
+                        <div className="mt-2 flex items-center gap-2">
+                            <input
+                                aria-label="조건 가격"
+                                inputMode="decimal"
+                                placeholder={
+                                    price != null ? `조건 가격 (지금 ${usd(price)})` : '조건 가격'
+                                }
+                                value={triggerText}
+                                onChange={(e) =>
+                                    setTriggerText(
+                                        e.target.value
+                                            .replace(/[^\d.]/g, '')
+                                            .replace(/(\..*)\./g, '$1')
+                                            .slice(0, 10),
+                                    )
+                                }
+                                className="min-h-[44px] w-full rounded border border-[#262626] bg-[#0a0a0a] px-3 font-mono"
+                            />
+                            <div
+                                className="flex shrink-0 gap-1"
+                                role="radiogroup"
+                                aria-label="유효 기간"
+                            >
+                                {[1, 30].map((d) => (
+                                    <button
+                                        key={d}
+                                        type="button"
+                                        role="radio"
+                                        aria-checked={validDays === d}
+                                        onClick={() => setValidDays(d)}
+                                        className={`min-h-[44px] rounded px-3 text-xs ${
+                                            validDays === d
+                                                ? 'bg-[#2a2a2a] text-neutral-100'
+                                                : 'bg-[#1f1f1f] text-neutral-400'
+                                        }`}
+                                    >
+                                        {d === 1 ? '오늘' : '30일'}
+                                    </button>
+                                ))}
+                            </div>
+                        </div>
+                    )}
+                    {timing !== 'now' && (
+                        <p className="mt-2 text-[11px] text-neutral-500">
+                            {timing === 'price' && triggerOk && triggerText
+                                ? `${conditionText} 시장가로 ${sideLabel}합니다. `
+                                : timing === 'close'
+                                  ? '마감 5분 전에 시장가로 냅니다(오늘만). '
+                                  : ''}
+                            조건은 서버가 1분마다 봅니다 — 체결가는 조건 가격과 다를 수 있습니다.
+                        </p>
+                    )}
+
                     <div className="mt-3 flex items-center gap-2">
                         <button
                             type="button"
@@ -317,9 +455,11 @@ export function TradePage() {
                         <span className="font-mono text-neutral-200" data-testid="order-amount">
                             {amount != null ? usd(amount) : '—'}
                         </span>
-                        {side === 'buy' && amount != null && account?.cash != null && !overMax && (
-                            <> · 주문 뒤 현금 {usd(account.cash - amount)}</>
-                        )}
+                        {timing === 'now' &&
+                            side === 'buy' &&
+                            amount != null &&
+                            account?.cash != null &&
+                            !overMax && <> · 주문 뒤 현금 {usd(account.cash - amount)}</>}
                     </p>
                     {overMax && (
                         <p className="mt-1 text-xs text-yellow-500">
@@ -335,17 +475,23 @@ export function TradePage() {
 
                     <button
                         type="button"
-                        disabled={!canOrder || place.isPending}
-                        onClick={() => (armed ? place.mutate() : setArmed(true))}
+                        disabled={!canOrder || submit.isPending}
+                        onClick={() => (armed ? submit.mutate() : setArmed(true))}
                         className={`mt-3 min-h-[52px] w-full rounded-lg text-sm font-semibold disabled:opacity-40 ${sideColor}`}
                     >
-                        {place.isPending
+                        {submit.isPending
                             ? '주문 중…'
-                            : armed
-                              ? `한 번 더 누르면 주문 — ${symbol} ${quantity}주 시장가 ${sideLabel}`
-                              : quantity >= 1
-                                ? `${sideLabel} ${quantity}주`
-                                : '수량을 입력하세요'}
+                            : quantity < 1
+                              ? '수량을 입력하세요'
+                              : !triggerOk
+                                ? '조건 가격을 입력하세요'
+                                : timing === 'now'
+                                  ? armed
+                                      ? `한 번 더 누르면 주문 — ${symbol} ${quantity}주 시장가 ${sideLabel}`
+                                      : `${sideLabel} ${quantity}주`
+                                  : armed
+                                    ? `한 번 더 누르면 조건 걸기 — ${conditionText} ${symbol} ${quantity}주 ${sideLabel}`
+                                    : `${conditionText} ${sideLabel} ${quantity}주`}
                     </button>
 
                     {notice && (
@@ -361,6 +507,7 @@ export function TradePage() {
 
             {symbol && <SymbolAnalysis symbol={symbol} />}
             <Holdings account={account} onPick={(h) => pick(h.symbol, 'sell')} />
+            <ConditionalOrders />
             <RecentOrders orders={orders.data ?? []} />
         </div>
     );

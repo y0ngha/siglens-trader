@@ -1,25 +1,133 @@
 import { isAuthenticated } from '../_lib/auth.js';
+import { getDb } from '../_lib/db.js';
+import {
+    getAnalysisConfig,
+    getEnabledWatchlist,
+    getLatestAnalysisResult,
+    saveAnalysisResult,
+} from '../../lib/db/queries.js';
+import { runTechnicalAnalysis } from '../../lib/analysis/run-technical.js';
+import { extractSourceAnalyzedAt } from '../../lib/analysis/source-time.js';
+import { getAnalysisReasoning } from '../../lib/analysis/types.js';
+import type { RunAnalysisOptions } from '../../lib/analysis/types.js';
+import { priorAnalysisStore, resolveApiKey, withDeadline } from '../cron/_analysis-io.js';
 
-async function handler(req: Request): Promise<Response> {
+/**
+ * 즉석 AI 기술적 분석 — 매매 화면에서 고른 종목의 일봉 분석을 지금 돌려 저장한다. 차트의 AI 작도(패턴·추세선·지지·저항·
+ * 진입·손절·목표)는 저장된 분석에서 나오므로, 이 버튼이 봇의 신호가 없던 종목에도 작도를 만든다.
+ *
+ * review 크론과 같은 러너·같은 tier(`ANALYSIS_TIER` = 회원 등급 — 비회원 등급이면 core가 가격 레벨을 걸러 낸다)로 돈다.
+ * **주문과 무관하다** — 결과는 `analysis_results`에만 쌓인다.
+ *
+ * LLM 호출은 수십 초가 걸려 요청 안에서 기다리지 않는다: POST는 시작만 하고 202를 주고, 화면이 GET으로 끝났는지 묻는다.
+ */
+const SYMBOL = /^[A-Z][A-Z0-9.-]{0,9}$/;
+const TIMEFRAME = '1Day';
+/** 이보다 새 분석이 있으면 다시 돌리지 않는다 — 일봉 분석은 몇 분 사이에 달라지지 않고, 호출마다 돈이 든다. */
+const FRESH_MS = 30 * 60_000;
+const DEADLINE_MS = 300_000;
+const MAX_RUNNING = 2;
+
+// shortcut: 진행 상태가 프로세스 메모리에 있다, 서버를 여러 대로 늘리면 DB나 Redis로 옮긴다.
+const running = new Set<string>();
+const lastError = new Map<string, string>();
+
+const json = (body: unknown, status = 200) => Response.json(body, { status });
+
+async function run(symbol: string, modelId: string, useByok: boolean): Promise<void> {
+    const db = getDb();
+    const deadlineMs = Date.now() + DEADLINE_MS;
+    const name = (await getEnabledWatchlist(db)).find((w) => w.symbol === symbol)?.companyName;
+    const result = await withDeadline(
+        runTechnicalAnalysis({
+            symbol,
+            companyName: name ?? symbol,
+            modelId: modelId as RunAnalysisOptions['modelId'],
+            userApiKey: useByok ? resolveApiKey(modelId) : undefined,
+            timeframe: TIMEFRAME,
+            priorAnalysisStore: priorAnalysisStore(db),
+            deadlineMs,
+            reasoning: getAnalysisReasoning('technical'),
+        }),
+        DEADLINE_MS,
+    );
+    if (result.status !== 'done' && result.status !== 'cached') {
+        throw new Error(result.error ?? '분석 결과가 없습니다');
+    }
+    const savedAt = new Date();
+    await saveAnalysisResult(db, {
+        symbol,
+        analysisType: 'technical',
+        result: result.result,
+        modelId,
+        timeframe: TIMEFRAME,
+        analyzedAt: savedAt,
+        sourceAnalyzedAt: extractSourceAnalyzedAt(result.result, savedAt),
+    });
+}
+
+async function post(req: Request): Promise<Response> {
     if (!(await isAuthenticated(req))) return new Response('Forbidden', { status: 403 });
     if (req.method !== 'POST') return new Response(null, { status: 405 });
 
-    let body: { symbol?: string };
-    try {
-        body = (await req.json()) as { symbol?: string };
-    } catch {
-        return Response.json({ error: 'Invalid JSON' }, { status: 400 });
-    }
-
+    const body = (await req.json().catch(() => null)) as { symbol?: unknown } | null;
+    if (!body) return json({ error: 'Invalid JSON' }, 400);
     if (!body.symbol || typeof body.symbol !== 'string') {
-        return Response.json({ error: 'Missing symbol' }, { status: 400 });
+        return json({ error: 'Missing symbol' }, 400);
     }
-
-    // Stub: In production, this would call runTechnicalAnalysis etc. via siglens-core + worker.
-    // For now, acknowledge the trigger request.
-    return Response.json({ success: true, message: `Analysis triggered for ${body.symbol}` });
+    const symbol = body.symbol.trim().toUpperCase();
+    if (!SYMBOL.test(symbol)) return json({ error: '종목을 확인하세요.' }, 400);
+    if (running.has(symbol)) return json({ status: 'running' }, 202);
+    if (running.size >= MAX_RUNNING) {
+        return json({ error: '다른 분석이 돌고 있습니다. 잠시 뒤에 다시 누르세요.' }, 429);
+    }
+    // 확인과 등록 사이에 await를 두지 않는다 — 두 탭의 같은 요청이 둘 다 통과해 LLM을 두 번 부른다.
+    running.add(symbol);
+    let started = false;
+    try {
+        const db = getDb();
+        const latest = await getLatestAnalysisResult(db, symbol, 'technical');
+        if (
+            latest?.timeframe === TIMEFRAME &&
+            Date.now() - latest.analyzedAt.getTime() < FRESH_MS
+        ) {
+            return json({ status: 'fresh' });
+        }
+        const config = await getAnalysisConfig(db, 'technical');
+        if (!config.enabled) {
+            return json({ error: '기술적 분석이 꺼져 있습니다. 설정에서 켜세요.' }, 409);
+        }
+        lastError.delete(symbol);
+        void run(symbol, config.modelId, config.useByok)
+            .catch((err) => {
+                const message = (err instanceof Error ? err.message : String(err)).replace(
+                    /^Error: /,
+                    '',
+                );
+                console.warn('[analysis/trigger] 분석 실패', symbol, message);
+                lastError.set(
+                    symbol,
+                    message === 'run_deadline' ? '분석이 시간 안에 끝나지 않았습니다.' : message,
+                );
+            })
+            .finally(() => running.delete(symbol));
+        started = true;
+        return json({ status: 'running' }, 202);
+    } finally {
+        if (!started) running.delete(symbol);
+    }
 }
 
-// Vercel Node runtime: expose Web `Request`/`Response` handlers via named HTTP-method
-// exports. A bare `export default` would be treated as the legacy `(req, res)` handler.
-export const POST = handler;
+/** `?symbol=` — 돌고 있는가, 마지막 시도가 실패했는가. 결과 자체는 `/api/chart`가 준다. */
+async function get(req: Request): Promise<Response> {
+    if (!(await isAuthenticated(req))) return new Response('Forbidden', { status: 403 });
+    const symbol = (new URL(req.url).searchParams.get('symbol') ?? '').trim().toUpperCase();
+    if (!SYMBOL.test(symbol)) return json({ error: '종목을 확인하세요.' }, 400);
+    return json({
+        status: running.has(symbol) ? 'running' : 'idle',
+        error: lastError.get(symbol) ?? null,
+    });
+}
+
+export const POST = post;
+export const GET = get;

@@ -155,6 +155,13 @@
       "when": 1797944365061,
       "tag": "0021_manual_orders",
       "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1797947292262,
+      "tag": "0022_conditional_orders",
+      "breakpoints": true
     }
   ]
 }

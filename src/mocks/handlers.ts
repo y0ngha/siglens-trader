@@ -867,6 +867,7 @@ const mockAccounts = [
         }>,
     },
 ];
+const mockConditions: Array<Record<string, unknown> & { id: number; status: string }> = [];
 const mockManualOrders: Array<Record<string, unknown>> = [];
 
 export const handlers = [
@@ -1034,8 +1035,9 @@ export const handlers = [
             result: JSON.stringify({ trend: 'bullish', riskLevel: 'medium' }),
             createdAt: new Date().toISOString(),
         });
-        return HttpResponse.json({ success: true });
+        return HttpResponse.json({ status: 'fresh' });
     }),
+    http.get('/api/analysis/trigger', () => HttpResponse.json({ status: 'idle', error: null })),
 
     // Pending orders
     http.get('/api/pending', () => {
@@ -1331,6 +1333,37 @@ export const handlers = [
                 },
             ],
         });
+    }),
+    http.get('/api/conditions', () => HttpResponse.json(mockConditions)),
+    http.post('/api/conditions', async ({ request }) => {
+        const body = (await request.json()) as Record<string, unknown>;
+        if (body.action === 'cancel') {
+            const found = mockConditions.find((c) => c.id === body.id && c.status === 'active');
+            if (!found) {
+                return HttpResponse.json(
+                    { error: '이미 발동했거나 끝난 조건입니다.' },
+                    { status: 409 },
+                );
+            }
+            found.status = 'canceled';
+            return HttpResponse.json({ order: found });
+        }
+        const order = {
+            id: genId(),
+            broker: String(body.broker),
+            symbol: String(body.symbol),
+            side: body.side as 'buy' | 'sell',
+            quantity: Number(body.quantity),
+            condition: String(body.condition),
+            triggerPrice: body.triggerPrice == null ? null : String(body.triggerPrice),
+            status: 'active',
+            expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+            firedPrice: null,
+            note: null,
+            createdAt: new Date().toISOString(),
+        };
+        mockConditions.unshift(order);
+        return HttpResponse.json({ order });
     }),
     http.get('/api/orders', () => HttpResponse.json(mockManualOrders)),
     http.post('/api/orders', async ({ request }) => {

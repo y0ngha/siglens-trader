@@ -238,6 +238,25 @@ export interface Account {
     error: string | null;
 }
 
+/** 조건 주문 — 조건이 맞으면 서버가 수동 주문을 낸다. */
+export type OrderCondition = 'price_gte' | 'price_lte' | 'at_close';
+export interface ConditionalOrder {
+    id: number;
+    broker: string;
+    symbol: string;
+    side: 'buy' | 'sell';
+    quantity: number;
+    condition: OrderCondition;
+    triggerPrice: string | null;
+    /** active | triggered | failed | canceled | expired */
+    status: string;
+    expiresAt: string;
+    firedPrice: string | null;
+    manualOrderId: number | null;
+    note: string | null;
+    createdAt: string;
+}
+
 /** 매매 화면에서 직접 낸 주문 — 봇의 거래 내역과 별개다. */
 export interface ManualOrder {
     id: number;
@@ -380,8 +399,36 @@ export const api = {
             method: 'POST',
             body: JSON.stringify(order),
         }),
+    getConditions: (signal?: AbortSignal) =>
+        fetchJson<ConditionalOrder[]>('/conditions', { signal }),
+    createCondition: (order: {
+        broker: string;
+        symbol: string;
+        side: 'buy' | 'sell';
+        quantity: number;
+        condition: OrderCondition;
+        triggerPrice?: number;
+        validDays?: number;
+    }) =>
+        fetchJson<{ order: ConditionalOrder }>('/conditions', {
+            method: 'POST',
+            body: JSON.stringify(order),
+        }),
+    cancelCondition: (id: number) =>
+        fetchJson<{ order: ConditionalOrder }>('/conditions', {
+            method: 'POST',
+            body: JSON.stringify({ action: 'cancel', id }),
+        }),
     triggerAnalysis: (symbol: string) =>
-        fetchJson('/analysis/trigger', { method: 'POST', body: JSON.stringify({ symbol }) }),
+        fetchJson<{ status: 'running' | 'fresh' }>('/analysis/trigger', {
+            method: 'POST',
+            body: JSON.stringify({ symbol }),
+        }),
+    getAnalysisStatus: (symbol: string, signal?: AbortSignal) =>
+        fetchJson<{ status: 'running' | 'idle'; error: string | null }>(
+            `/analysis/trigger?symbol=${encodeURIComponent(symbol)}`,
+            { signal },
+        ),
     dismissAlert: (id: number) =>
         fetchJson<{ success: boolean }>('/trades', {
             method: 'POST',
