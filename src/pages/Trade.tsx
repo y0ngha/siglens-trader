@@ -11,7 +11,8 @@ import {
 } from '@/lib/api';
 import { TickerSearch } from '@/components/TickerSearch';
 import { StopTargetForm } from '@/components/StopTargetForm';
-import { SymbolAnalysis, SymbolChart, SymbolNews } from '@/components/SymbolInsight';
+import { SymbolAnalysis, SymbolChart } from '@/components/SymbolInsight';
+import { SymbolNews } from '@/components/SymbolNews';
 import { OrderPanel } from '@/components/OrderPanel';
 import { MyOrders, type ListTab } from '@/components/MyOrders';
 import { useConditions, useManualOrders } from '@/lib/useMyOrders';
@@ -255,7 +256,7 @@ export function TradePage() {
                             onTimeframe={(tf) => update({ tf })}
                         />
                     )}
-                    {view === 'news' && <SymbolNews symbol={symbol} timeframe={timeframe} />}
+                    {view === 'news' && <SymbolNews symbol={symbol} />}
 
                     {view !== 'order' && (
                         // 차트나 뉴스를 보다가 엄지로 바로 주문 화면을 연다. 모바일에서는 하단 메뉴 바로 위에 붙는다.

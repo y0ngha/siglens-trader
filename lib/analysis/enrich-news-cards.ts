@@ -23,10 +23,10 @@ export async function enrichNewsCards(
     store: NewsCardStore,
     symbol: string,
     news: NewsItem[],
-    options: { deadlineMs?: number } = {},
+    options: { deadlineMs?: number; limit?: number } = {},
 ): Promise<EnrichedNewsItem[]> {
     const deadlineMs = options.deadlineMs ?? Number.POSITIVE_INFINITY;
-    const capped = news.slice(0, NEWS_ENRICH_LIMIT);
+    const capped = news.slice(0, options.limit ?? NEWS_ENRICH_LIMIT);
     const cached = await store.getCards(capped.map((item) => item.id));
     const missing = capped.filter((item) => !cached.has(item.id));
 

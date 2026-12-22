@@ -229,9 +229,14 @@ accepted. Details: [`api/CLAUDE.md`](api/CLAUDE.md) §Authentication, [`lib/auth
   고점 / 저점 흐름과 장세(ADX), 거래량(마지막으로 끝난 봉 ÷ 앞 20봉 평균)과 MFI · CMF, 가까운 지지 / 저항(`computeMarketReference`), siglens-core
   `detectSignals`의 신호(골든 / 데드크로스(50/200)와 단기(20/50), RSI 다이버전스, MACD 교차, 과매수 / 과매도 등). 계산은 siglens-core의 것이다(로컬 재구현 금지). **차트 패턴(이중 바닥, 헤드앤숄더, 컵앤핸들 등)은 AI 분석에서만 나온다** —
   core가 패턴 선별기를 패키지 밖으로 내보내지 않는다. AI 분석은 그 위에 패턴 해석과 가격 레벨을 더한다.
-- **뉴스**(`api/news.ts`): 고른 종목의 최근 7일 머리기사 8건(FMP) 링크. `분석 받기`를 누르면 AI가 그 뉴스를 읽고 지금 주가를 움직이는 것 · 주요 내용 ·
-  예정된 일정을 정리한다(review 크론과 같은 `runNewsAnalysis`). 시장의 영향은 기술적 분석이 싣는 시장 대비 등락(S&P 500, siglens-core
-  `marketBackdrop`)으로 본다. 시장 뉴스를 따로 읽지는 않는다.
+- **지표 창**: 차트 아래에 RSI(14)와 MACD(12, 26, 9)를 봉과 같은 시간축으로 그린다(siglens-core `calculateIndicators`). 하나씩 접고 편다.
+- **뉴스**(`api/news.ts`): 뉴스 탭은 고른 종목과 **시장 전체**를 오간다. 시장은 종목 자리에 `MARKET`을 넣은 것이다(`lib/data/fmp-news.ts`의
+  `MARKET_SYMBOL`) — 조회, AI 요약, 저장이 종목과 같은 길을 탄다. 최근 머리기사 8건의 링크와, `분석 받기`를 누르면 AI가 읽고 정리한 지금 주가를
+  움직이는 것 · 주요 내용 · 예정된 일정. 종목은 review 크론과 같은 `runNewsAnalysis`, 시장은 siglens-core `runMarketNewsDigest`다. AI가 읽은 기사는
+  한국어 제목으로 보여준다. 로펌의 원고 모집 광고는 버린다(`lib/data/law-firm-ads.ts`).
+- **최근 등락과 뉴스**(`api/moves.ts`, 뉴스 탭의 위): "무엇 때문에 움직였나". 마지막 거래일과 2주 안에 크게 움직인 날마다 종목의 등락, S&P 500의
+  등락, 그 장에 나온 뉴스를 한 줄에 놓는다. 시장도 평소보다 크게 같은 방향으로 움직였으면 그렇게 적고 시장 뉴스를 붙인다. AI 없이 siglens-core
+  `alignNewsWithPriceMoves`가 정한다. 뉴스가 원인이라고 말하지는 않는다 — 그날 나온 뉴스를 보여줄 뿐이다.
 - **손절 · 익절 걸기**(`src/components/StopTargetForm.tsx`): 수동 몫이 있는 보유 종목에 "내 평단에서 몇 %" 또는 가격을 정해 건다. 새 주문 종류가
   아니라 **조건 매도 둘**이다(손절가 이하가 되면 / 익절가 이상이 되면, 30일). 둘을 같이 걸면 한 짝(`conditional_orders.group_id`)이 되어, 하나가
   발동해 주문이 나가면 서버가 나머지를 취소한다. 주문이 나가지 않은 것이 확실한 실패(거부 · 거절)는 짝을 지우지 않는다 — 한쪽이 거절됐다고
@@ -246,12 +251,12 @@ accepted. Details: [`api/CLAUDE.md`](api/CLAUDE.md) §Authentication, [`lib/auth
   걸려 있는 동안 가격 · % · 수량을 고칠 수 있다. **나눠 걸기**는 새 주문 종류가 아니라 가격을 나눠 놓은 예약 여러 개다(`src/lib/trade.ts`의
   `splitPlan`, 2 ~ 5회; 서로 묶지 않는다). 유효 기간은 당일(장이 닫혀 있으면 다음에 열리는 장) 또는 30일, 동시에 50개까지. 체결가는 조건
   가격과 다를 수 있다. 알림 메일은 없다(목록에서 본다).
-- **즉석 AI 분석**(`api/analysis/trigger.ts`): 고른 종목의 기술적 분석(보고 있는 시간축) 또는 뉴스 분석을 지금 돌려 저장한다 — 봇의 신호가 없던 종목에도 AI 작도가 생긴다.
+- **즉석 AI 분석**(`api/analysis/trigger.ts`): 고른 종목의 기술적 분석(보고 있는 시간축) 또는 종목 · 시장의 뉴스 분석을 지금 돌려 저장한다 — 봇의 신호가 없던 종목에도 AI 작도가 생긴다.
   review 크론과 같은 러너·같은 등급(`ANALYSIS_TIER`)으로, 요청한 회원(로그인한 운영자)의 id를 실어 낸다. 주문과 무관하다.
   **작도는 회원 등급의 분석에서 나온다**: siglens-core는 비회원(`free`)에게 지지·저항·진입·손절·목표를 잠그고 회원(`member`)부터 연다 —
   분석 등급을 내리면 작도가 패턴 선만 남는다(`api/_lib/__tests__/chart-drawings.test.ts`가 고정한다).
   30분 안에 받은 분석이 있으면 알려 주고, 한 번 더 누르면 재분석한다. 동시에 2건까지만 돈다.
-- 아직 없는 것: 지표 pane, 예약 발동 알림, 시장 뉴스, 정규장 밖의 시장가 주문.
+- 아직 없는 것: 예약 발동 알림, 정규장 밖의 시장가 주문.
 
 ## AI Entry Review (기록 전용)
 

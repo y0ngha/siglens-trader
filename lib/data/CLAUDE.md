@@ -9,7 +9,8 @@ Fetches market data from external providers. Adapted from siglens app's infrastr
 | `fmp-http.ts` | Generic FMP HTTP client (`fmpGet()`). Uses `readFmpConfig()` from siglens-core for API key. |
 | `fmp-types.ts` | Raw FMP response interfaces (all `Raw*` types) |
 | `fmp-fundamental.ts` | `FmpFundamentalClient` — implements siglens-core's `FundamentalDataProvider` port |
-| `fmp-news.ts` | `FmpNewsClient` — news articles + earnings reports. Handles ET timezone normalization. |
+| `fmp-news.ts` | `FmpNewsClient` — news articles (a symbol, or the whole market as `MARKET_SYMBOL`) + earnings reports. Handles ET timezone normalization, drops law-firm ads. |
+| `law-firm-ads.ts` | `isLawFirmSolicitation` — class-action solicitation press releases, dozens a day in the FMP feed. Ported from siglens. |
 | `yahoo-normalize.ts` | Pure normalization functions for Yahoo Finance options data |
 | `yahoo-options.ts` | `fetchOptionsSnapshot()` — fetches + normalizes options chain via yahoo-finance2 |
 

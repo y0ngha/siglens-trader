@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { api } from '@/lib/api';
+import { api, MARKET_SYMBOL } from '@/lib/api';
 import { Badge } from '@/components/Badge';
 import { EmptyState } from '@/components/EmptyState';
 import { ErrorMessage } from '@/components/ErrorMessage';
@@ -91,7 +91,9 @@ export function AnalysisPage() {
                         >
                             <div className="flex items-center justify-between">
                                 <div className="flex items-center gap-2">
-                                    <h2 className="text-sm font-semibold">{symbol}</h2>
+                                    <h2 className="text-sm font-semibold">
+                                        {symbol === MARKET_SYMBOL ? '시장' : symbol}
+                                    </h2>
                                     {stale && (
                                         <span className="rounded bg-yellow-500/10 px-1.5 py-0.5 text-[10px] font-medium text-yellow-400">
                                             오래됨

@@ -18,6 +18,7 @@ import {
     priceStep,
     priceText,
     reasonText,
+    shortDateTime,
     sideLabel,
     sideTone,
     signed,
@@ -287,7 +288,7 @@ function Waiting({
                                 sub={[
                                     brokerLabel(r.broker),
                                     '예약',
-                                    `${shortTime(r.expiresAt)}까지`,
+                                    `${shortDateTime(r.expiresAt)}까지`,
                                     r.groupId ? '손절, 익절 세트' : null,
                                 ]}
                                 note={reasonText(r.note)}
@@ -565,15 +566,6 @@ function HoldingRow({ holding: h, onPick }: { holding: AccountHolding; onPick: (
     );
 }
 
-const shortTime = (iso: string) =>
-    new Date(iso).toLocaleString('ko-KR', {
-        month: 'numeric',
-        day: 'numeric',
-        hour: '2-digit',
-        minute: '2-digit',
-        hour12: false,
-    });
-
 const RESERVATION_RESULT: Record<string, string> = {
     canceled: '취소',
     expired: '기간 만료',
@@ -646,7 +638,7 @@ function History({
                             <span className={sideTone(r.side)}>{sideLabel(r.side)}</span>{' '}
                             <span className="font-medium">{r.symbol}</span> {r.quantity}주
                             <span className="block text-[11px] text-neutral-500">
-                                {shortTime(r.at)}, {brokerLabel(r.broker)}, {r.how}
+                                {shortDateTime(r.at)}, {brokerLabel(r.broker)}, {r.how}
                             </span>
                             {r.note && (
                                 <span className="block text-[11px] text-yellow-500">{r.note}</span>

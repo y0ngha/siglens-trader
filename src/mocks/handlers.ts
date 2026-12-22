@@ -871,6 +871,23 @@ const mockConditions: Array<Record<string, unknown> & { id: number; status: stri
 const mockManualOrders: Array<Record<string, unknown>> = [];
 /** 뉴스 분석을 받은 종목. */
 const mockNewsAnalyzed = new Set<string>();
+const mockNewsAnalysis = () => ({
+    type: 'news',
+    signal: 'bullish',
+    summary: '증권사의 목표가 상향이 주가를 끌어올렸습니다.',
+    analyzedAt: new Date().toISOString(),
+    events: ['증권사 한 곳이 투자의견을 올렸습니다.'],
+    upcoming: ['다음 달 실적 발표'],
+    market: null,
+    details: [],
+});
+const mockHeadline = (id: string, title: string) => ({
+    id,
+    title,
+    source: 'Mock Wire',
+    url: `https://example.com/news/${id}`,
+    publishedAt: new Date(Date.now() - 3_600_000).toISOString(),
+});
 
 export const handlers = [
     // Auth
@@ -1029,11 +1046,12 @@ export const handlers = [
 
     // Trigger analysis
     http.post('/api/analysis/trigger', async ({ request }) => {
-        const body = (await request.json()) as { symbol: string; force?: boolean };
+        const body = (await request.json()) as { symbol: string; type?: string; force?: boolean };
+        if (body.type === 'news') mockNewsAnalyzed.add(body.symbol);
         analysisResults.push({
             id: genId(),
             symbol: body.symbol,
-            analysisType: 'technical',
+            analysisType: body.type ?? 'technical',
             result: JSON.stringify({ trend: 'bullish', riskLevel: 'medium' }),
             createdAt: new Date().toISOString(),
         });
@@ -1357,6 +1375,12 @@ export const handlers = [
                     },
                 ],
             },
+            oscillators: {
+                rsi: closes.map((_, i) => 50 + Math.sin(i / 6) * 25),
+                macd: closes.map((_, i) => Math.sin(i / 6)),
+                signal: closes.map((_, i) => Math.sin((i - 3) / 6)),
+                histogram: closes.map((_, i) => Math.sin(i / 6) - Math.sin((i - 3) / 6)),
+            },
             indicators: {
                 rsi14: 41.3,
                 macdHistogram: -0.42,
@@ -1393,20 +1417,7 @@ export const handlers = [
                         },
                     ],
                 },
-                ...(mockNewsAnalyzed.has(symbol)
-                    ? [
-                          {
-                              type: 'news',
-                              signal: 'bullish',
-                              summary: '증권사의 목표가 상향이 주가를 끌어올렸습니다.',
-                              analyzedAt: new Date().toISOString(),
-                              events: ['증권사 한 곳이 투자의견을 올렸습니다.'],
-                              upcoming: ['다음 달 실적 발표'],
-                              market: null,
-                              details: [],
-                          },
-                      ]
-                    : []),
+                ...(mockNewsAnalyzed.has(symbol) ? [mockNewsAnalysis()] : []),
             ],
         });
     }),
@@ -1414,22 +1425,36 @@ export const handlers = [
         const symbol = (new URL(request.url).searchParams.get('symbol') ?? '').toUpperCase();
         return HttpResponse.json({
             symbol,
-            items: [
+            items: [mockHeadline('1', `${symbol} shares rise after analyst upgrade`)],
+            analysis: mockNewsAnalyzed.has(symbol) ? mockNewsAnalysis() : null,
+        });
+    }),
+    http.get('/api/moves', ({ request }) => {
+        const symbol = (new URL(request.url).searchParams.get('symbol') ?? '').toUpperCase();
+        const market = symbol === 'MARKET';
+        const day = (ago: number) =>
+            new Date(Date.now() - ago * 86_400_000).toISOString().slice(0, 10);
+        return HttpResponse.json({
+            symbol,
+            days: [
                 {
-                    id: 'mock-news-1',
-                    title: `${symbol} shares rise after analyst upgrade`,
-                    source: 'Mock Wire',
-                    url: 'https://example.com/news/1',
-                    publishedAt: new Date(Date.now() - 3_600_000).toISOString(),
+                    date: day(0),
+                    changePct: -2.1,
+                    marketPct: market ? null : -0.3,
+                    withMarket: false,
+                    items: [mockHeadline('m1', `${symbol} falls after downgrade`)],
+                    marketItems: [],
+                },
+                {
+                    date: day(4),
+                    changePct: 5.4,
+                    marketPct: market ? null : 2.2,
+                    withMarket: !market,
+                    items: [mockHeadline('m2', `Why ${symbol} jumped`)],
+                    marketItems: market ? [] : [mockHeadline('m3', 'Stocks rally after CPI')],
                 },
             ],
         });
-    }),
-    http.get('/api/analysis/trigger', () => HttpResponse.json({ status: 'idle', error: null })),
-    http.post('/api/analysis/trigger', async ({ request }) => {
-        const body = (await request.json()) as { symbol: string; type?: string };
-        if (body.type === 'news') mockNewsAnalyzed.add(body.symbol);
-        return HttpResponse.json({ status: 'running' }, { status: 202 });
     }),
     http.get('/api/conditions', () => HttpResponse.json(mockConditions)),
     http.post('/api/conditions', async ({ request }) => {

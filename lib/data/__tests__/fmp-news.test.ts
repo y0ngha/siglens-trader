@@ -98,6 +98,72 @@ describe('FmpNewsClient', () => {
                 limit: '300',
             });
         });
+
+        it('시장 뉴스는 다른 주소로, 하루치가 들어오게 넉넉히 읽는다. 종목이 없는 기사에 시장을 적고, 매체 이름이 있으면 그것을 쓴다', async () => {
+            const { FmpNewsClient, MARKET_SYMBOL } = await import('../fmp-news');
+            mockFmpGet.mockResolvedValueOnce([
+                {
+                    symbol: null,
+                    publishedDate: '2025-06-01 07:00:00',
+                    title: 'Stocks rally after CPI',
+                    publisher: 'Reuters',
+                    site: 'reuters.com',
+                    text: null,
+                    url: 'https://example.com/m',
+                },
+            ]);
+            const [item] = await new FmpNewsClient().fetchNews(MARKET_SYMBOL, '24h');
+            expect(mockFmpGet).toHaveBeenCalledWith('news/general-latest', { limit: '250' });
+            expect(item).toMatchObject({ symbol: 'MARKET', source: 'Reuters' });
+        });
+
+        it('로펌 광고와 날짜를 읽을 수 없는 기사는 버린다', async () => {
+            const { FmpNewsClient } = await import('../fmp-news');
+            vi.spyOn(console, 'warn').mockImplementation(() => {});
+            const raw = (title: string, publishedDate = '2025-06-01 07:00:00') => ({
+                symbol: 'NVDA',
+                publishedDate,
+                title,
+                site: 'x',
+                text: null,
+                url: `https://example.com/${title}`,
+            });
+            mockFmpGet.mockResolvedValueOnce([
+                raw('Pomerantz Law Firm Reminds Investors of Class Action'),
+                raw('Nvidia rises', 'not a date'),
+                raw('Nvidia drops 4%'),
+            ]);
+            const items = await new FmpNewsClient().fetchNews('NVDA', '7d');
+            expect(items.map((n) => n.titleEn)).toEqual(['Nvidia drops 4%']);
+        });
+    });
+
+    describe('fetchNewsBetween', () => {
+        it('그 날짜들의 뉴스를 한 번에 받을 수 있는 만큼 읽는다. 오래된 날이어도 거르지 않는다', async () => {
+            const { FmpNewsClient } = await import('../fmp-news');
+            mockFmpGet.mockResolvedValueOnce([
+                {
+                    symbol: 'ARM',
+                    publishedDate: '2025-04-02 09:00:00',
+                    title: 'Arm soars',
+                    site: 'x',
+                    text: null,
+                    url: 'https://example.com/a',
+                },
+            ]);
+            const items = await new FmpNewsClient().fetchNewsBetween(
+                'ARM',
+                '2025-04-01',
+                '2025-04-02',
+            );
+            expect(mockFmpGet).toHaveBeenCalledWith('news/stock', {
+                symbols: 'ARM',
+                from: '2025-04-01',
+                to: '2025-04-02',
+                limit: '250',
+            });
+            expect(items).toHaveLength(1);
+        });
     });
 
     describe('fetchEarningsReport', () => {

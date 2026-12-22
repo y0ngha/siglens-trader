@@ -27,6 +27,9 @@ vi.mock('@/lib/api', async (orig) => ({
     },
 }));
 // 차트, 분석, 뉴스, 손절 칸은 자기 테스트가 본다 — 여기서는 무엇이 넘어가는지만.
+vi.mock('@/components/SymbolNews', () => ({
+    SymbolNews: (p: { symbol: string }) => <div data-testid="news">{p.symbol}</div>,
+}));
 vi.mock('@/components/SymbolInsight', () => ({
     SymbolChart: (p: {
         symbol: string;
@@ -52,11 +55,6 @@ vi.mock('@/components/SymbolInsight', () => ({
         <button type="button" data-testid="analysis" onClick={() => p.onTimeframe('1Week')}>
             {p.symbol}:{p.timeframe}
         </button>
-    ),
-    SymbolNews: (p: { symbol: string; timeframe: string }) => (
-        <div data-testid="news">
-            {p.symbol}:{p.timeframe}
-        </div>
     ),
 }));
 vi.mock('@/components/StopTargetForm', () => ({
@@ -279,7 +277,7 @@ describe('TradePage: 화면', () => {
         expect(screen.getByTestId('analysis')).toHaveTextContent('NVDA:1Hour');
         await user.click(screen.getByTestId('analysis'));
         await user.click(screen.getByRole('tab', { name: '뉴스' }));
-        expect(screen.getByTestId('news')).toHaveTextContent('NVDA:1Week');
+        expect(screen.getByTestId('news')).toHaveTextContent('NVDA');
         expect(url).toContain('view=news');
     });
 

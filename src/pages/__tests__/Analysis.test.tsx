@@ -5,6 +5,7 @@ import { AnalysisPage } from '../Analysis';
 import { api } from '@/lib/api';
 
 vi.mock('@/lib/api', () => ({
+    MARKET_SYMBOL: 'MARKET',
     api: {
         getAnalysis: vi.fn(),
         triggerAnalysis: vi.fn(),

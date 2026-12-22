@@ -8,7 +8,8 @@ Calls siglens-core's direct `run*` functions (no polling loop) with per-symbol A
 |------|---------------|
 | `types.ts` | `RunAnalysisOptions`, `AnalysisRunResult`, ports (`NewsCardStore`, `PriorAnalysisStore`), `ANALYSIS_TIER` |
 | `run-technical.ts` | Calls `runAnalysis` from siglens-core (single await, `force = true`, default timeframe **1Day**) |
-| `run-news.ts` | Fetches news from FMP → `runNewsAnalysis` |
+| `run-news.ts` | Fetches news from FMP → `runNewsAnalysis`; for `MARKET_SYMBOL`, a day of market news → `runMarketNewsDigest` |
+| `telling-news.ts` | `tellingFirst` — puts headlines that talk about a move (symbol) or the whole market (`MARKET`) first. A title heuristic; used by the market digest, `/api/news` (market only) and `/api/moves` |
 | `run-fundamental.ts` | Injects `FmpFundamentalClient` → `runFundamentalAnalysis` |
 | `daily-bars.ts` | FMP daily bars (400 calendar days) with today's bar set to the live price; `etDateOf` / `etMinutesOfDay` / `etDayStart` (ET clock helpers shared by execute and review) |
 | `entry-review.ts` | **Record-only** AI review of a rule signal: prompt build → `callAnalysisAi` → JSON parse (`fraction`, `dropCause`, `confidence`, `reason`). Never throws. Formerly the AI sizing gate (`trade-gate.ts`); its formatters, sanitizer and `<analysis>` fence (prompt-injection defense) are kept |
@@ -16,7 +17,8 @@ Calls siglens-core's direct `run*` functions (no polling loop) with per-symbol A
 | `prior-analysis.ts` | Maps stored technical rows to core's `priorAnalyses` |
 | `source-time.ts` | `extractSourceAnalyzedAt` / `getAnalysisReferenceTime` — freshness-time helpers |
 
-Only the review cron (`api/cron/review.ts`) runs these now — for symbols that signalled that day. The hourly
+The review cron (`api/cron/review.ts`) runs these for symbols that signalled that day, and the on-demand trigger
+(`api/analysis/trigger.ts`) runs the technical and news ones when the operator asks. The hourly
 analysis crons, options/congress runners, the confluence axis and the cadence windows were removed on 2026-09-24.
 
 ## Dependencies
@@ -46,7 +48,7 @@ Every `run*` function returns `Promise<AnalysisRunResult>`:
 
 ## News Card Enrichment (`enrich-news-cards.ts`)
 
-Enriches the latest `NEWS_ENRICH_LIMIT` (10) articles per symbol through a fixed worker pool
+Enriches the latest `NEWS_ENRICH_LIMIT` (10; the market digest passes `limit: 20`) articles per symbol through a fixed worker pool
 of `NEWS_ENRICH_CONCURRENCY` (3). Workers pull from a shared index, so one article's failure
 doesn't invalidate the others.
 

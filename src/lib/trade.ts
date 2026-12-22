@@ -218,7 +218,21 @@ export function splitPlan(
 export const SYMBOL = /^[A-Z][A-Z0-9.-]{0,9}$/;
 const RECENT_KEY = 'trade:recent';
 const ACCOUNT_KEY = 'trade:account';
+const PANES_KEY = 'trade:panes';
+
+/** 차트 아래에 펼칠 수 있는 지표 창(위에서부터). */
+export const PANE_NAMES = ['RSI', 'MACD'] as const;
+export type PaneName = (typeof PANE_NAMES)[number];
 const MAX_RECENT = 8;
+
+export const shortDateTime = (iso: string) =>
+    new Date(iso).toLocaleString('ko-KR', {
+        month: 'numeric',
+        day: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+    });
 
 /** 최근 본 종목(최신순). 이 기기에만 남는다. 저장소를 못 쓰는 브라우저면 빈 목록이다. */
 export function readRecent(): string[] {
@@ -245,6 +259,17 @@ export function readAccount(): string | null {
     }
 }
 export const rememberAccount = (broker: string) => store(ACCOUNT_KEY, broker);
+
+/** 차트 아래에 펼친 지표 창. 이 기기에만 남는다. 고른 적이 없으면 다 편다. */
+export function readPanes(): PaneName[] {
+    try {
+        const saved: unknown = JSON.parse(localStorage.getItem(PANES_KEY) ?? 'null');
+        return PANE_NAMES.filter((name) => !Array.isArray(saved) || saved.includes(name));
+    } catch {
+        return [...PANE_NAMES];
+    }
+}
+export const rememberPanes = (panes: PaneName[]) => store(PANES_KEY, JSON.stringify(panes));
 
 function store(key: string, value: string): void {
     try {

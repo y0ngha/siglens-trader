@@ -2,6 +2,13 @@ import { createHash } from 'crypto';
 import type { EarningsReport, NewsItem, NewsTimeRange } from '@y0ngha/siglens-core';
 import { fmpGet } from './fmp-http.js';
 import type { RawFmpEarningsReport, RawFmpNews } from './fmp-types.js';
+import { isLawFirmSolicitation } from './law-firm-ads.js';
+
+/**
+ * 시장 전체를 종목 자리에 놓는 이름. 시장 뉴스가 종목 뉴스와 같은 길(조회, AI 분석, 저장)을 탄다. 미국 티커는 이렇게
+ * 길지 않아 겹치지 않는다.
+ */
+export const MARKET_SYMBOL = 'MARKET';
 
 const MS_PER_HOUR = 3_600_000;
 
@@ -132,19 +139,14 @@ function toEarningsDate(value: RawFmpEarningsReport): string | null {
           : null;
 }
 
-/** Maximum article count for a single `fetchNewsForPeriod` request. */
-const LONG_PERIOD_LIMIT = 1000;
+/** FMP가 한 번에 주는 최대 기사 수. */
+const MAX_ARTICLES = 250;
 
-/** Format a Date as YYYY-MM-DD (UTC). Used to build FMP `from` query param. */
-export function toYyyyMmDd(date: Date): string {
-    return date.toISOString().slice(0, 10);
-}
-
-function mapRawToNewsItem(raw: RawFmpNews, publishedAt: string): NewsItem {
+function mapRawToNewsItem(raw: RawFmpNews, symbol: string, publishedAt: string): NewsItem {
     return {
         id: hashUrlToId(raw.url),
-        symbol: raw.symbol,
-        source: raw.site,
+        symbol: raw.symbol ?? symbol,
+        source: raw.publisher ?? raw.site,
         url: raw.url,
         publishedAt,
         titleEn: raw.title,
@@ -156,45 +158,30 @@ function mapRawToNewsItem(raw: RawFmpNews, publishedAt: string): NewsItem {
 export class FmpNewsClient {
     /** Fetch news articles for a symbol within the given time window (most recent first). */
     async fetchNews(symbol: string, range: NewsTimeRange): Promise<NewsItem[]> {
-        const raw = await fmpGet<RawFmpNews[]>('news/stock', {
-            symbols: symbol,
-            limit: String(RANGE_TO_LIMIT[range]),
-        });
         const cutoff = computeCutoff(range);
-        return raw
-            .map((n) => ({
-                raw: n,
-                publishedAt: tryNormalizeFmpPublishedDate(n.publishedDate),
-            }))
-            .filter(
-                (n): n is { raw: RawFmpNews; publishedAt: string } =>
-                    n.publishedAt !== null && new Date(n.publishedAt) >= cutoff,
-            )
-            .map(({ raw, publishedAt }) => mapRawToNewsItem(raw, publishedAt));
+        // 시장 뉴스는 하루에 200건쯤 나온다. 종목의 건수로 자르면 몇 시간치만 남는다.
+        const limit = symbol === MARKET_SYMBOL ? MAX_ARTICLES : RANGE_TO_LIMIT[range];
+        const items = await this.request(symbol, { limit: String(limit) });
+        return items.filter((n) => new Date(n.publishedAt) >= cutoff);
     }
 
-    /**
-     * Fetch news articles for a symbol going back `lookbackMs` milliseconds
-     * from now. Uses FMP's `from` date parameter so periods longer than 30d
-     * (e.g. 6 months) are fully covered in a single request.
-     */
-    async fetchNewsForPeriod(symbol: string, lookbackMs: number): Promise<NewsItem[]> {
-        const cutoff = new Date(Date.now() - lookbackMs);
-        const raw = await fmpGet<RawFmpNews[]>('news/stock', {
-            symbols: symbol,
-            limit: String(LONG_PERIOD_LIMIT),
-            from: toYyyyMmDd(cutoff),
+    /** 그 날짜들(ET, `YYYY-MM-DD`, 양 끝 포함)의 뉴스, 최신순. */
+    fetchNewsBetween(symbol: string, from: string, to: string): Promise<NewsItem[]> {
+        return this.request(symbol, { from, to, limit: String(MAX_ARTICLES) });
+    }
+
+    /** 날짜를 읽을 수 없는 기사와 로펌 광고는 버린다. */
+    private async request(symbol: string, params: Record<string, string>): Promise<NewsItem[]> {
+        const raw =
+            symbol === MARKET_SYMBOL
+                ? await fmpGet<RawFmpNews[]>('news/general-latest', params)
+                : await fmpGet<RawFmpNews[]>('news/stock', { symbols: symbol, ...params });
+        return raw.flatMap((n) => {
+            const publishedAt = tryNormalizeFmpPublishedDate(n.publishedDate);
+            return publishedAt === null || isLawFirmSolicitation(n.title)
+                ? []
+                : [mapRawToNewsItem(n, symbol, publishedAt)];
         });
-        return raw
-            .map((n) => ({
-                raw: n,
-                publishedAt: tryNormalizeFmpPublishedDate(n.publishedDate),
-            }))
-            .filter(
-                (n): n is { raw: RawFmpNews; publishedAt: string } =>
-                    n.publishedAt !== null && new Date(n.publishedAt) >= cutoff,
-            )
-            .map(({ raw, publishedAt }) => mapRawToNewsItem(raw, publishedAt));
     }
 
     /** Fetch the latest earnings report for a symbol; returns `null` when unavailable. */
