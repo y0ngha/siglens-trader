@@ -97,7 +97,7 @@ export function SymbolChart({
                 key={`${symbol}:${timeframe}`}
                 bars={chart.data.bars}
                 ma={chart.data.ma}
-                intraday={timeframe !== '1Day'}
+                intraday={timeframe !== '1Day' && timeframe !== '1Week'}
                 // 실시간 가격은 오늘의 일봉에만 넣는다. 분봉의 마지막 봉은 그 봉의 시간이 지났을 수 있다.
                 livePrice={timeframe === '1Day' ? livePrice : null}
                 drawings={showDrawings ? shown : null}
@@ -107,7 +107,11 @@ export function SymbolChart({
                 {MA_LEGEND.map(({ period, color }) => (
                     <span key={period}>
                         <span style={{ color }}>━</span>{' '}
-                        {timeframe === '1Day' ? `${period}일선` : `MA${period}`}
+                        {timeframe === '1Day'
+                            ? `${period}일선`
+                            : timeframe === '1Week'
+                              ? `${period}주선`
+                              : `MA${period}`}
                     </span>
                 ))}
                 {avgPrice != null && (

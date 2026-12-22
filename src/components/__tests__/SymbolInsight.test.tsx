@@ -106,7 +106,7 @@ describe('SymbolChart', () => {
     it('캔들, 거래량, 이동평균선 다섯을 그린다. 값이 없는(null) 구간은 선에서 뺀다', async () => {
         renderIn(<SymbolChart symbol="NVDA" livePrice={null} />);
         expect(screen.getByText('차트를 불러오는 중…')).toBeInTheDocument();
-        expect(await screen.findByRole('img', { name: '일봉 차트' })).toBeInTheDocument();
+        expect(await screen.findByRole('img', { name: '가격 차트' })).toBeInTheDocument();
         expect(mockedApi.getChart).toHaveBeenCalledWith('NVDA', '1Day', expect.anything());
 
         const [candles, volume, ma5, ma20, ma60, ma120, ma200] = lw.state.added;
@@ -147,7 +147,7 @@ describe('SymbolChart', () => {
     });
 
     describe('시간축', () => {
-        it('여섯 시간축을 고를 수 있고, 누르면 고른 값을 알린다. 지금 것은 선택 표시', async () => {
+        it('일곱 시간축을 고를 수 있고, 누르면 고른 값을 알린다. 지금 것은 선택 표시', async () => {
             const onTimeframe = vi.fn();
             renderIn(
                 <SymbolChart
@@ -159,7 +159,7 @@ describe('SymbolChart', () => {
             );
             const picker = await screen.findByRole('radiogroup', { name: '시간축' });
             expect(Array.from(picker.querySelectorAll('button')).map((b) => b.textContent)).toEqual(
-                ['5분', '15분', '30분', '1시간', '4시간', '일'],
+                ['5분', '15분', '30분', '1시간', '4시간', '일', '주'],
             );
             expect(screen.getByRole('radio', { name: '일' })).toHaveAttribute(
                 'aria-checked',
@@ -189,9 +189,18 @@ describe('SymbolChart', () => {
             expect(screen.queryByText(/20일선/)).not.toBeInTheDocument();
         });
 
+        it('주봉: 날짜 축 그대로, 범례는 "주선", 실시간 가격은 넣지 않는다', async () => {
+            mockedApi.getChart.mockResolvedValue(chartData({ timeframe: '1Week' }));
+            renderIn(<SymbolChart symbol="NVDA" livePrice={999} timeframe="1Week" />);
+            expect(await screen.findAllByText(/20주선/)).not.toHaveLength(0);
+            expect(screen.getByRole('img', { name: '가격 차트' })).toBeInTheDocument();
+            const last = lw.state.added[0]!.api.setData.mock.calls.at(-1)![0].at(-1);
+            expect(last.close).not.toBe(999);
+        });
+
         it('시간축을 바꾸면 차트를 새로 만든다(봉의 간격이 다르다). 못 읽어도 고르는 버튼은 남는다', async () => {
             const view = renderIn(<SymbolChart symbol="NVDA" livePrice={null} timeframe="1Day" />);
-            await screen.findByRole('img', { name: '일봉 차트' });
+            await screen.findByRole('img', { name: '가격 차트' });
             mockedApi.getChart.mockRejectedValue(new ApiError(502, '봉이 없습니다'));
             const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
             view.rerender(
@@ -362,7 +371,7 @@ describe('SymbolChart', () => {
 
         it('edge: 그릴 것이 없으면 켜고 끄는 버튼도 없다', async () => {
             renderIn(<SymbolChart symbol="NVDA" livePrice={null} />);
-            await screen.findByRole('img', { name: '일봉 차트' });
+            await screen.findByRole('img', { name: '가격 차트' });
             expect(screen.queryByRole('button', { name: /작도/ })).not.toBeInTheDocument();
             expect(lw.state.added).toHaveLength(7);
         });
@@ -381,7 +390,7 @@ describe('SymbolChart', () => {
     describe('내 평단', () => {
         it('평단을 점선 가격선으로 긋는다. 작도와 무관하게', async () => {
             renderIn(<SymbolChart symbol="NVDA" livePrice={null} avgPrice={98.5} />);
-            await screen.findByRole('img', { name: '일봉 차트' });
+            await screen.findByRole('img', { name: '가격 차트' });
             const candles = lw.state.added[0]!.api;
             expect(candles.createPriceLine).toHaveBeenCalledTimes(1);
             expect(candles.createPriceLine).toHaveBeenCalledWith(
@@ -398,7 +407,7 @@ describe('SymbolChart', () => {
                 </QueryClientProvider>
             );
             const view = render(ui(98.5));
-            await screen.findByRole('img', { name: '일봉 차트' });
+            await screen.findByRole('img', { name: '가격 차트' });
             const candles = lw.state.added[0]!.api;
 
             view.rerender(ui(120));
@@ -416,14 +425,14 @@ describe('SymbolChart', () => {
 
         it('edge: 보유가 없으면 긋지 않는다', async () => {
             renderIn(<SymbolChart symbol="NVDA" livePrice={null} />);
-            await screen.findByRole('img', { name: '일봉 차트' });
+            await screen.findByRole('img', { name: '가격 차트' });
             expect(lw.state.added[0]!.api.createPriceLine).not.toHaveBeenCalled();
         });
     });
 
     it('실시간 가격이 마지막 봉의 종가가 되고 고가, 저가를 넓힌다', async () => {
         const view = renderIn(<SymbolChart symbol="NVDA" livePrice={120} />);
-        await screen.findByRole('img', { name: '일봉 차트' });
+        await screen.findByRole('img', { name: '가격 차트' });
         const candles = lw.state.added[0].api;
         await waitFor(() =>
             expect(candles.update).toHaveBeenLastCalledWith({
@@ -455,7 +464,7 @@ describe('SymbolChart', () => {
                 <SymbolChart symbol="NVDA" livePrice={null} />
             </QueryClientProvider>,
         );
-        await screen.findByRole('img', { name: '일봉 차트' });
+        await screen.findByRole('img', { name: '가격 차트' });
         const candles = lw.state.added[0]!.api;
         expect(candles.setData).toHaveBeenCalledTimes(1);
 
@@ -474,13 +483,13 @@ describe('SymbolChart', () => {
     it('edge: 마지막 봉이 오늘 것이 아니면 실시간 가격을 넣지 않는다. 어제 봉을 오늘 가격으로 바꾸면 안 된다', async () => {
         mockedApi.getChart.mockResolvedValue(chartData({ bars: [bar(-1), bar(0), bar(1)] }));
         renderIn(<SymbolChart symbol="NVDA" livePrice={120} />);
-        await screen.findByRole('img', { name: '일봉 차트' });
+        await screen.findByRole('img', { name: '가격 차트' });
         expect(lw.state.added[0]!.api.update).not.toHaveBeenCalled();
     });
 
     it('화면에서 사라지면 차트를 지운다', async () => {
         const view = renderIn(<SymbolChart symbol="NVDA" livePrice={null} />);
-        await screen.findByRole('img', { name: '일봉 차트' });
+        await screen.findByRole('img', { name: '가격 차트' });
         view.unmount();
         expect(lw.chart.remove).toHaveBeenCalled();
     });

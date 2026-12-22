@@ -1,13 +1,14 @@
 ---
 name: Indicator Core Reference
-description: 계산되는 모든 지표의 1줄 임계 요약 — 상시 주입되는 압축 코어(개별 풀 가이드는 해당 지표가 notable일 때만 게이팅)
+description: 계산되는 모든 지표의 1줄 임계 요약. 상시 주입되는 압축 코어(개별 풀 가이드는 해당 지표가 notable일 때만 게이팅)
 type: indicator_guide
 indicators: []
 confidence_weight: 1.0
 gating:
   tier: always_on
-token_cost: 843
-digest_hash: "7e67defc"
+token_cost: 851
+digest_hash: "7b90664b"
+digest_text_hash: "9c967d87"
 ---
 
 ## Indicator Core (compressed)
@@ -39,7 +40,7 @@ Interpret only the values present in this prompt's indicator section.
 ### Volatility / Bands
 
 - **Bollinger(20,2):** band-walk = trend continuation; squeeze = pending expansion; %B near 1/0 = band extreme.
-- **Keltner(20,2·ATR):** ATR envelope; close beyond band = breakout/breakdown; tighter than Bollinger.
+- **Keltner(20,2×ATR):** ATR envelope; close beyond band = breakout/breakdown; tighter than Bollinger.
 - **Donchian(20):** highest-high / lowest-low channel; break = Turtle-style breakout, mid = trend reference.
 - **ATR:** absolute volatility (stop/position sizing); rising ATR = expanding range.
 - **Squeeze Momentum:** Bollinger-inside-Keltner = squeeze (compression); momentum histogram sign/slope = release direction.
@@ -48,9 +49,9 @@ Interpret only the values present in this prompt's indicator section.
 
 - **OBV:** cumulative volume flow; OBV trend confirming/diverging from price = conviction signal.
 - **CMF:** -1..+1 money-flow; >0 accumulation / <0 distribution; zero-line flip = flow shift.
-- **VWAP:** session volume-weighted avg (intraday only); price vs VWAP = institutional fair-value bias.
+- **VWAP:** session volume-weighted avg (intraday bars only); price vs VWAP = institutional fair-value bias.
 - **Buy/Sell Volume:** buy/(buy+sell) ratio; ≥0.65 buy pressure / ≤0.35 sell pressure; price-volume divergence = exhaustion.
-- **Volume Profile:** volume-by-price; POC / high-volume nodes = magnet levels, low-volume gaps = fast-move zones.
+- **Volume Profile:** volume-by-price; POC / high-volume nodes = reference levels where price often returns, low-volume gaps = fast-move zones.
 
 ### Regime alignment (cross-indicator)
 
@@ -78,16 +79,16 @@ Trend:
 - **Ichimoku(9,26,52):** price vs cloud (above bullish / below bearish / inside neutral), TK cross, cloud thickness = S/R strength.
 Volatility/Bands:
 - **Bollinger(20,2):** band-walk = trend continuation; squeeze = pending expansion; %B near 1/0 = band extreme.
-- **Keltner(20,2·ATR):** ATR envelope; close beyond band = breakout/breakdown; tighter than Bollinger.
+- **Keltner(20,2×ATR):** ATR envelope; close beyond band = breakout/breakdown; tighter than Bollinger.
 - **Donchian(20):** highest-high / lowest-low channel; break = Turtle breakout, mid = trend reference.
 - **ATR:** absolute volatility (stop/position sizing); rising ATR = expanding range.
 - **Squeeze Momentum:** Bollinger-inside-Keltner = squeeze (compression); momentum histogram sign/slope = release direction.
 Volume:
 - **OBV:** cumulative volume flow; confirming/diverging from price = conviction signal.
 - **CMF:** -1..+1 money-flow; >0 accumulation / <0 distribution; zero-line flip = flow shift.
-- **VWAP:** session volume-weighted avg (intraday only); price vs VWAP = institutional fair-value bias.
+- **VWAP:** session volume-weighted avg (intraday bars only); price vs VWAP = institutional fair-value bias.
 - **Buy/Sell Volume:** buy/(buy+sell) ratio; ≥0.65 buy pressure / ≤0.35 sell pressure; price-volume divergence = exhaustion.
-- **Volume Profile:** volume-by-price; POC / high-volume nodes = magnet levels, low-volume gaps = fast-move zones.
+- **Volume Profile:** volume-by-price; POC / high-volume nodes = reference levels where price often returns, low-volume gaps = fast-move zones.
 Regime alignment (cross-indicator):
 - Determine trend regime FIRST (ADX strength + DMI direction + MA structure). ADX = strength only, never direction — direction from +DI/-DI and price vs MA stack.
 - Strong trend (ADX > 25): oscillator overbought/oversold are NOT standalone reversal signals — RSI/Stochastic can band-walk extreme for many bars; counter-trend divergences in strong trends often false.

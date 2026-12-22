@@ -272,7 +272,7 @@ describe('TradePage', () => {
         const deep = renderPage('/trade?symbol=NVDA&tf=15Min');
         expect(await screen.findByRole('button', { name: '시간축 15Min' })).toBeInTheDocument();
         deep.unmount();
-        renderPage('/trade?symbol=NVDA&tf=1Week');
+        renderPage('/trade?symbol=NVDA&tf=1Month');
         expect(await screen.findByRole('button', { name: '시간축 1Day' })).toBeInTheDocument();
     });
 

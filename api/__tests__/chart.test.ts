@@ -114,7 +114,7 @@ describe('GET /api/chart', () => {
 
         it('안 보내면 일봉, 모르는 값은 400', async () => {
             expect((await (await get()).json()).timeframe).toBe('1Day');
-            for (const bad of ['1Week', 'toString', '']) {
+            for (const bad of ['1Month', 'toString', '']) {
                 m.getBars.mockClear();
                 const res = await tf(bad);
                 expect(res.status).toBe(400);
@@ -244,7 +244,12 @@ describe('GET /api/chart', () => {
                         { patternName: '삼각형', detected: false, summary: '없음' },
                         { detected: true, summary: '이름 없음' },
                     ],
-                    candlePatterns: [{ patternName: '망치형', summary: '반전 조짐' }],
+                    candlePatterns: [
+                        { patternName: '망치형', summary: '반전 조짐' },
+                        // AI가 이름 대신 core의 식별자를 적어 낸 경우.
+                        { patternName: 'three_outside_up', summary: '상승 전환' },
+                        { patternName: 'hammer', summary: '반등' },
+                    ],
                     strategyResults: [
                         {
                             strategyName: '엘리어트 파동',
@@ -286,6 +291,13 @@ describe('GET /api/chart', () => {
                         summary: '넥라인 돌파',
                     },
                     { kind: 'candle', name: '망치형', trend: null, summary: '반전 조짐' },
+                    {
+                        kind: 'candle',
+                        name: '쓰리 아웃사이드 업',
+                        trend: null,
+                        summary: '상승 전환',
+                    },
+                    { kind: 'candle', name: '망치형', trend: null, summary: '반등' },
                     {
                         kind: 'strategy',
                         name: '엘리어트 파동',
@@ -432,7 +444,12 @@ describe('GET /api/chart', () => {
         });
 
         it('캔들 패턴 표식은 저장된 분석이 없어도 붙는다 (보이는 봉, 시간순)', async () => {
-            const withPattern = series(260);
+            // 장악형은 내리던 종목에서만 뜻이 있다(core가 앞선 추세를 본다): 마지막 열두 봉을 내려 둔다.
+            const withPattern = series(260).map((b, i) => {
+                if (i < 248) return b;
+                const close = 165 - (i - 248);
+                return { ...b, open: close + 1, high: close + 1.2, low: close - 0.2, close };
+            });
             const last = withPattern.length - 1;
             withPattern[last - 1] = {
                 ...withPattern[last - 1]!,

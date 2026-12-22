@@ -1,10 +1,11 @@
 ---
 name: Elder-Ray Signal Guide
-description: 엘더-레이(Bull Power/Bear Power) 신호 해석 가이드 — 추세 내 다이버전스, 베어파워 반등 매수 셋업
+description: 엘더-레이(Bull Power/Bear Power) 신호 해석 가이드. 추세 내 다이버전스, 베어파워 반등 매수 셋업
 type: indicator_guide
 indicators: ['elderRay']
 confidence_weight: 0.45
 usage_roles: [signal, confirmation]
+computed_card: elder_ray
 gating:
   tier: gated
   signal_kind: state
@@ -13,6 +14,7 @@ gating:
     predicate: level
 token_cost: 474
 digest_hash: "37634b1f"
+digest_text_hash: "0b037a50"
 ---
 
 ## Overview

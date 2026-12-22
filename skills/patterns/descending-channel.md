@@ -1,6 +1,6 @@
 ---
 name: 하락 채널
-description: 고점과 저점이 평행하게 함께 낮아지는 우하향 추세 통로 — 어느 쪽 추세선을 종가로 이탈하느냐로 방향이 정해지는 패턴
+description: 고점과 저점이 평행하게 함께 낮아지는 우하향 추세 통로. 어느 쪽 추세선을 종가로 이탈하느냐로 방향이 정해지는 패턴
 type: pattern
 category: neutral
 pattern: descending_channel
@@ -16,14 +16,15 @@ gating:
   tier: gated
   signal_kind: event
   triggers: [descending_channel]
-token_cost: 427
-digest_hash: "d835034b"
+token_cost: 758
+digest_hash: "9ba9e97f"
+digest_text_hash: "f5b896c6"
 ---
 
 ## Detection Criteria
 
 - Price trends downward between two parallel (or nearly parallel) falling trendlines — a pipe tilted down. A horizontal pipe is a rectangle, not a channel.
-- Engine rule: least-squares trendlines through the highs and the lows of the last 8 swing pivots (≥2 highs and ≥2 lows). Both slopes must be falling (more than 0.05 ATR per bar downward), and the two slopes must differ by no more than 0.02 ATR per bar — parallel. If the high line falls clearly faster than the low line, the lines converge and it is a descending wedge instead.
+- Engine rule: boundary lines through confirmed swing pivots — the best window of the last 8 down to 5 pivots (the one whose pivots touch their lines most often), grown back to at most 16 pivots while it stays the same pattern and keeps every touch — each line containing every bar of the pattern within 0.25 ATR (a pivot within 0.35 ATR of a line touches it), never a regression fit, and the two lines must interleave (each keeps at least 2 touches from the other line's first touch on). Both lines fall at least 1.5 ATR over the span with at least 2 touches each, and the end width stays within 0.85–1.15× the start width (parallel). If the two independently fitted lines do not qualify, the engine also tries one line and its parallel through the opposite side's extreme pivot (same containment and touch rules, channels only). A converging pair (≤0.7×) with at least 3 touches per side is a descending wedge instead; a pair in between is not drawn. Direction = the prior trend (a ≥2 ATR close change over the 20 bars before the pattern; none → undetermined, no target). Minimum 15 bars, and a height (width at the first touch) of at least 2.5 ATR and a minimum share of price (0.5% on 5–30 minute, 1% on 1–4 hour, 3% on daily bars). The chart draws each line solid from its first to its last confirmed touch and continues it dashed to the bar where the printed value is read (the last bar for the breakout-side line). Status `failed breakout`: after the breakout line's last touch a close went beyond it by more than 0.25 ATR and the last close is back inside — the pattern stays listed and drawn (its structure is intact) but price already broke the line once and came back, so report the breakout as failed and unconfirmed, not as a plain untested `forming` and not as a confirmed break (`broken` means the last close is outside).
 - Bulkowski (channels.html): "Price should touch each trendline at least twice as distinct peaks or valleys" and "should cross the pattern from trendline to trendline, nearly filling the available space."
 - Breakout: a CLOSE outside either trendline; Bulkowski: it "can be in any direction."
 
@@ -55,7 +56,7 @@ Factors that decrease confidence:
 
 ## Entry/Exit Considerations
 
-- **Pattern geometry (for the `geometry` field)**: `direction` = the break side ('up' for a close above the upper trendline, 'down' for a close below the lower one); before any break the engine biases toward the side price currently sits closer to. `breakoutLevel` = that side's trendline value at the last bar; `extremeLevel` = the breakout level minus (up) or plus (down) the channel height — i.e. the opposite trendline; `invalidationLevel` = the opposite trendline's value at the last bar. When this pattern instance is listed in `## Chart Pattern Candidates (computed)`, copy these values from there; otherwise identify them yourself from the bars. Never compute a measured target, conservative target, or risk/reward ratio yourself — the app derives those from `geometry` and appends them to keyPrices (측정 목표가, 보수 목표가(50%)).
+- **Pattern geometry (for the `geometry` field)**: `direction` = the prior-trend direction ('up' after a rise of at least 2 ATR in the close over the 20 bars before the pattern start, 'down' after a fall) — the computed geometry assumes continuation; for a pattern you identify yourself, use the side of the close outside a trendline, or the prior-trend side before any. `breakoutLevel` = that side's trendline value at the last bar (the upper line for 'up', the lower for 'down'); `extremeLevel` = the breakout level minus (up) or plus (down) the channel height; `invalidationLevel` = the last confirmed touch of the opposite boundary (a fixed pivot price, not the line's current value). If the candidate is printed as 'Direction: undetermined (no prior trend)', it lists both boundaries and the height only — set `geometry` to null and state no target. Copy these values from `## Chart Pattern Candidates (computed)` only when this pattern instance is listed there (set its Candidate id as candidateId); when it is not listed, you may still name and describe the pattern, but `geometry` is null and candidateId is empty — only listed patterns carry levels and targets. Never compute a measured target, conservative target, or risk/reward ratio yourself — the app derives those from `geometry` and appends them to keyPrices (측정 목표가, 보수 목표가(50%)).
 - **Stops**: Bulkowski: "If price closes outside the channel in the adverse direction, then close out the trade."
 
 Note: These are analytical reference points for technical analysis, not trading recommendations.
@@ -67,15 +68,16 @@ When this pattern is detected, include the following in the analysis response:
 - **keyPrices**: Upper and lower trendline values at the last bar.
 - **patternSummaries**: Status (inside channel / broken up / broken down), touches per line, channel height as % of price, position of price within the channel.
 - **Completion status**: Inside the channel is a trend state, not a signal; only a close outside a line is a breakout.
-- **geometry**: Fill `patternSummaries[].geometry` = `{ breakoutLevel, extremeLevel, direction, invalidationLevel }` per the Entry/Exit Considerations definition above. Never state a computed measured target, conservative target, or risk:reward ratio yourself — the app derives those from `geometry`.
+- **geometry**: For a listed pattern instance (with a Candidate id), fill `patternSummaries[].geometry` = `{ breakoutLevel, extremeLevel, direction, invalidationLevel }` per the Entry/Exit Considerations definition above. For an unlisted pattern, `geometry` is null and candidateId is empty. Never state a computed measured target, conservative target, or risk:reward ratio yourself — the app derives those from `geometry`.
 
 <!-- PROMPT_DIGEST:START -->
 하락 채널 (Descending Channel) — neutral trend pipe, confidence_weight 0.5. No published rate: Bulkowski channels.html "I haven't studied channels for performance (statistics)."
 
 ### Detection
-- Two parallel falling trendlines (fit on the last 8 swing pivots): both slopes falling (>0.05 ATR/bar down), slopes differ ≤0.02 ATR/bar. High line falling clearly faster = descending wedge; flat = rectangle.
+- Two parallel falling boundary lines through confirmed swing pivots (each ≥2 touches, containing all bars within 0.25 ATR): both fall ≥1.5 ATR over the span, end width 0.85–1.15× the start. Converging (≤0.7×) with ≥3 touches per side = descending wedge; flat = rectangle.
 - ≥2 distinct touches per line; price crosses the full width.
 - Breakout = CLOSE outside either line; any direction.
+- Engine: lines through confirmed pivots (window 8→5 pivots, grown back to ≤16 while all touches kept), bars contained within 0.25 ATR, touch = within 0.35 ATR, lines interleave (≥2 touches each from the other's first touch); both lines falling ≥1.5 ATR, ≥2 touches each, end width 0.85–1.15× start (also tried: one line + its parallel through the opposite extreme pivot); ≤0.7× with ≥3 touches = wedge; between = not drawn; direction = the prior trend (a ≥2 ATR close change over the 20 bars before the pattern; none → undetermined, no target); ≥15 bars; height ≥2.5 ATR and the price-share minimum. Lines drawn solid first→last touch, dashed to the bar the printed value is read. Status `failed breakout` = a close beyond the breakout line by >0.25 ATR after its last touch, last close back inside: structure intact but the break failed — not plain `forming`, not a confirmed break (`broken` = last close outside).
 
 ### Reading
 - Inside: down-trend intact — favour shorts, avoid longs (Bulkowski).
@@ -85,11 +87,11 @@ When this pattern is detected, include the following in the analysis response:
 - Warnings: near-miss touches; thin channel.
 
 ### Geometry (do not calculate targets)
-`geometry` = { direction: break side (pre-break: side price sits closer to), breakoutLevel: that side's trendline at the last bar, extremeLevel: the opposite trendline (breakout ∓ channel height), invalidationLevel: opposite trendline at the last bar }. Copy from `## Chart Pattern Candidates (computed)` when listed; else identify from the bars. Never compute a measured target, conservative target, or R:R — the app derives them from `geometry` into keyPrices (측정 목표가, 보수 목표가(50%)).
+`geometry` = { direction: the prior-trend direction (≥2 ATR close change over the 20 bars before the pattern), breakoutLevel: that side's trendline at the last bar (upper for up, lower for down), extremeLevel: breakout ∓ channel height, invalidationLevel: the last confirmed touch of the opposite boundary }. If the candidate says 'Direction: undetermined (no prior trend)', set geometry to null (no target). Copy from `## Chart Pattern Candidates (computed)` only when this instance is listed there (with its Candidate id); when not listed, the pattern may be described but `geometry` is null and candidateId empty. Never compute a measured target, conservative target, or R:R — the app derives them from `geometry` into keyPrices (측정 목표가, 보수 목표가(50%)).
 
 ### Output
 - keyPrices: upper & lower trendline at last bar.
 - patternSummaries: status (inside / broken up / broken down); touches; height %; price position.
-- geometry per above — never a computed target or R:R.
+- geometry per above — never a computed target or R:R; only for a listed instance, else `geometry` null and candidateId empty.
 - trend: describe as down-trend while inside; bullish only after a close above the upper line.
 <!-- PROMPT_DIGEST:END -->

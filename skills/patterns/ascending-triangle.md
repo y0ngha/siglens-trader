@@ -16,8 +16,9 @@ gating:
   tier: gated
   signal_kind: event
   triggers: [ascending_triangle]
-token_cost: 668
-digest_hash: "b55c3c44"
+token_cost: 963
+digest_hash: "c16765a8"
+digest_text_hash: "d50c86ca"
 ---
 
 ## Detection Criteria
@@ -29,6 +30,7 @@ digest_hash: "b55c3c44"
 - The horizontal resistance must be clearly flat (slope < 1%), distinguishing this from a symmetrical triangle.
 - The ascending trendline must show a clear upward slope with each successive low being meaningfully higher than the previous one.
 - The pattern is confirmed when price closes above the horizontal resistance with increased volume.
+- Engine rule: boundary lines through confirmed swing pivots — the best window of the last 8 down to 5 pivots (the one whose pivots touch their lines most often), grown back to at most 16 pivots while it stays the same pattern and keeps every touch — each line containing every bar of the pattern within 0.25 ATR (a pivot within 0.35 ATR of a line touches it), never a regression fit, and the two lines must interleave (each keeps at least 2 touches from the other line's first touch on). The upper line is flat (moves no more than min(0.75 ATR, 1% of price) over the span) and the lower line rises at least 1.5 ATR (a move in between is not drawn), each with at least 2 touches, and the end width is at most 0.7× the start width. Direction is fixed: up. Minimum 15 bars, and a height (width at the first touch) of at least 2.5 ATR and a minimum share of price (0.5% on 5–30 minute, 1% on 1–4 hour, 3% on daily bars). The chart draws each line solid from its first to its last confirmed touch and continues it dashed to the bar where the printed value is read (the last bar for the breakout-side line). Status `failed breakout`: after the breakout line's last touch a close went beyond it by more than 0.25 ATR and the last close is back inside — the pattern stays listed and drawn (its structure is intact) but price already broke the line once and came back, so report the breakout as failed and unconfirmed, not as a plain untested `forming` and not as a confirmed break (`broken` means the last close is outside).
 
 ## Confidence Weight Rationale
 
@@ -62,13 +64,13 @@ Factors that decrease confidence:
 - **Apex breakout**: Breakouts occurring very close to or past the apex point have significantly reduced reliability and measured move potential.
 - **No volume confirmation**: A breakout above resistance without a volume surge may be a false breakout. Price may quickly reverse back inside the triangle.
 - **Flat market context**: If there is no prior trend and the ascending triangle forms in a choppy market, the directional bias is weakened.
-- **Premature breakout**: An intraday wick above resistance without a closing break is not confirmation.
+- **Premature breakout**: A within-bar wick above resistance without a closing break is not confirmation.
 - **Resistance slope too steep**: If the "resistance" line has a slope > 1%, the pattern may be a rising channel rather than an ascending triangle.
 
 ## Entry/Exit Considerations
 
-- **Pattern geometry (for the `geometry` field)**: `breakoutLevel` = the horizontal resistance level; `extremeLevel` = the ascending support trendline's value at the pattern's start (its widest point); `direction` = 'up'; `invalidationLevel` = the ascending support trendline's current (last-bar) value — the most recent higher low. When this pattern instance is listed in `## Chart Pattern Candidates (computed)`, copy these values from there; otherwise identify them yourself from the bars. Never compute a measured target, conservative target, or risk/reward ratio yourself — the app derives those from `geometry` and appends them to keyPrices (측정 목표가, 보수 목표가(50%)).
-- **Stop-loss reference level**: The most recent higher low on the ascending trendline or the trendline itself serves as the invalidation level. A close below this negates the bullish pattern.
+- **Pattern geometry (for the `geometry` field)**: `breakoutLevel` = the flat resistance trendline's value at the last bar; `extremeLevel` = the breakout level minus the triangle height (the width between the two trendlines at the first touch — their widest point); `direction` = 'up'; `invalidationLevel` = the last confirmed touch of the ascending support line — the most recent higher low, a fixed swing-low price (not the trendline's current value). Copy these values from `## Chart Pattern Candidates (computed)` only when this pattern instance is listed there (set its Candidate id as candidateId); when it is not listed, you may still name and describe the pattern, but `geometry` is null and candidateId is empty — only listed patterns carry levels and targets. Never compute a measured target, conservative target, or risk/reward ratio yourself — the app derives those from `geometry` and appends them to keyPrices (측정 목표가, 보수 목표가(50%)).
+- **Stop-loss reference level**: The most recent confirmed higher low (the last touch of the ascending trendline) serves as the invalidation level — a fixed price. A close below this negates the bullish pattern.
 - **Breakdown scenario**: If price closes below the ascending trendline instead, treat the pattern as having failed/reversed to bearish — this alternate scenario is not in `## Chart Pattern Candidates (computed)`, so do not compute a target for it yourself; describe the reversal qualitatively.
 
 Note: These are analytical reference points for technical analysis, not trading recommendations.
@@ -81,7 +83,7 @@ When this pattern is detected, include the following in the analysis response:
 - **patternSummaries**: Describe the pattern status (forming / approaching apex / resistance broken / trendline broken), the number of touches on resistance and support, the breakout position relative to the apex (early, mid, late), and the prior trend direction.
 - **Volume context**: State whether volume is contracting as expected during formation and whether a volume surge accompanied any breakout or breakdown.
 - **Completion status**: Clearly indicate whether the triangle is still forming or confirmed by a decisive close above the horizontal resistance.
-- **geometry**: Fill `patternSummaries[].geometry` = `{ breakoutLevel, extremeLevel, direction, invalidationLevel }` per the Entry/Exit Considerations definition above. Never state a computed measured target, conservative target, or risk:reward ratio yourself — the app derives those from `geometry`.
+- **geometry**: For a listed pattern instance (with a Candidate id), fill `patternSummaries[].geometry` = `{ breakoutLevel, extremeLevel, direction, invalidationLevel }` per the Entry/Exit Considerations definition above. For an unlisted pattern, `geometry` is null and candidateId is empty. Never state a computed measured target, conservative target, or risk:reward ratio yourself — the app derives those from `geometry`.
 
 <!-- PROMPT_DIGEST:START -->
 ### Ascending Triangle (bullish continuation)
@@ -90,26 +92,27 @@ Geometry:
 - Horizontal resistance line: ≥2 touches at ~same price (within 1%); slope must be < 1% (else it's a rising channel/symmetrical triangle).
 - Ascending support trendline: ≥2 progressively higher lows, clear upward slope.
 - Price converges (range narrows) toward apex. Minimum 15 bars.
+- Engine: lines through confirmed pivots (window 8→5 pivots, grown back to ≤16 while all touches kept), bars contained within 0.25 ATR, touch = within 0.35 ATR, lines interleave (≥2 touches each from the other's first touch); flat upper (≤min(0.75 ATR, 1% price) move) + lower rising ≥1.5 ATR (in between = not drawn), ≥2 touches each, end width ≤0.7× start; direction fixed up; ≥15 bars; height ≥2.5 ATR and the price-share minimum. Lines drawn solid first→last touch, dashed to the bar the printed value is read. Status `failed breakout` = a close beyond the breakout line by >0.25 ATR after its last touch, last close back inside: structure intact but the break failed — not plain `forming`, not a confirmed break (`broken` = last close outside).
 
-Confirmation: close ABOVE horizontal resistance with increased volume (surge 50%+ above average). Intraday wick above resistance without a close = not confirmed. Volume should decline as triangle narrows. Post-breakout: a pullback to the former resistance that holds as support confirms the pattern. Accelerating higher lows on the ascending support trendline = intensifying buying pressure.
+Confirmation: close ABOVE horizontal resistance with increased volume (surge 50%+ above average). Within-bar wick above resistance without a close = not confirmed. Volume should decline as triangle narrows. Post-breakout: a pullback to the former resistance that holds as support confirms the pattern. Accelerating higher lows on the ascending support trendline = intensifying buying pressure.
 
-Confidence (weight 0.7) — Bulkowski at.html: breaks up 63%; up-breakout failure 17% (down 38%); 70% of up breakouts meet target; rank 16/39.
+Confidence (weight 0.7) — Bulkowski's study (literature, US stocks; not measured by SIGLENS, so describe it in words: never quote its percentages, call them a probability or restate them as a ratio such as 50% or 반반): most breakouts were upward and up-breakouts rarely failed, while down-breakouts failed far more often; most up-breakouts met their target; above-average rank.
 - Increase: 3+ touches on resistance, 3+ on support, declining volume, breakout in first 2/3 of triangle (between 50%–75% point most reliable), prior uptrend.
 - Decrease: <2 touches either line, breakout near/past apex, no prior trend, volume rising without breakout, only marginal higher lows.
 
 False positives / invalidation:
-- Over a third break downward (up only 63%); close below ascending trendline invalidates bullish thesis.
+- A sizable minority broke downward in his study; close below ascending trendline invalidates bullish thesis.
 - Apex/near-apex breakout = reduced reliability & target.
 - Breakout without volume surge may be false.
 
 ### Geometry (do not calculate targets)
-`geometry` = { breakoutLevel: the horizontal resistance level, extremeLevel: the ascending support trendline's value at the pattern's start (its widest point), direction: 'up', invalidationLevel: the ascending support trendline's current (last-bar) value — the most recent higher low }. Copy from `## Chart Pattern Candidates (computed)` when this instance is listed there; else identify from the bars. Never compute a measured target, conservative target, or R:R yourself — the app derives them from `geometry` into keyPrices (측정 목표가, 보수 목표가(50%)).
+`geometry` = { breakoutLevel: the flat resistance trendline at the last bar, extremeLevel: breakout minus the triangle height (width at the first touch, the widest point), direction: 'up', invalidationLevel: the last confirmed touch of the ascending support line — the most recent higher low, a fixed price }. Copy from `## Chart Pattern Candidates (computed)` only when this instance is listed there (with its Candidate id); when not listed, the pattern may be described but `geometry` is null and candidateId empty. Never compute a measured target, conservative target, or R:R yourself — the app derives them from `geometry` into keyPrices (측정 목표가, 보수 목표가(50%)).
 
 Output:
 - keyPrices: horizontal resistance, current ascending trendline value, projected apex price.
 - patternSummaries: status (forming / approaching apex / resistance broken / trendline broken), touch counts on resistance & support, breakout position vs apex (early/mid/late), prior trend direction.
 - Volume context: contraction during formation; volume surge on breakout/breakdown.
 - Completion status: forming vs confirmed (decisive close above resistance).
-- geometry: `{ breakoutLevel, extremeLevel, direction, invalidationLevel }` per the definition above — never a computed target or R:R.
+- geometry: `{ breakoutLevel, extremeLevel, direction, invalidationLevel }` per the definition above — never a computed target or R:R; only for a listed instance, else `geometry` null and candidateId empty.
 - Include analytical-reference (not trading-recommendation) framing.
 <!-- PROMPT_DIGEST:END -->

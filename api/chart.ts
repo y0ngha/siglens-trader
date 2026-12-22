@@ -1,4 +1,12 @@
-import { calculateIndicators, type Timeframe } from '@y0ngha/siglens-core';
+import {
+    aggregateBarsToWeekly,
+    calculateIndicators,
+    getCandlePatternLabel,
+    getMultiCandlePatternLabel,
+    type CandlePattern,
+    type MultiCandlePattern,
+    type Timeframe,
+} from '@y0ngha/siglens-core';
 import { getDb } from './_lib/db.js';
 import { isAuthenticated } from './_lib/auth.js';
 import { basicAnalysis, signalMarkers, type BasicAnalysis } from './_lib/basic-analysis.js';
@@ -60,6 +68,12 @@ function basicLevels(basic: BasicAnalysis | null): ChartLevel[] {
     );
 }
 
+/** AI가 캔들 이름 대신 core의 식별자(`three_outside_up`)를 적어 내는 일이 있다. 아는 식별자면 한국어 이름으로. */
+const candleName = (name: string): string =>
+    getCandlePatternLabel(name as CandlePattern) ??
+    getMultiCandlePatternLabel(name as MultiCandlePattern) ??
+    name;
+
 /**
  * AI 기술적 분석이 찾은 패턴, 캔들, 전략의 해석. 차트의 선이 "무엇"인지와 "왜"인지를 화면에 적는다.
  * 찾지 못했다고 한 항목(`detected: false`)과 이름이나 해석이 없는 항목은 뺀다.
@@ -75,7 +89,7 @@ function analysisDetails(obj: Record<string, unknown>) {
             return [
                 {
                     kind,
-                    name,
+                    name: kind === 'candle' ? candleName(name) : name,
                     trend: typeof item.trend === 'string' ? item.trend : null,
                     summary: summary.replace(/\*\*/g, '').slice(0, DETAIL_SUMMARY_CHARS),
                 },
@@ -115,7 +129,11 @@ async function handler(req: Request): Promise<Response> {
         const from = new Date(Date.now() - CHART_TIMEFRAMES[timeframe] * 86_400_000)
             .toISOString()
             .slice(0, 10);
-        bars = await getMarketDataProvider().getBars({ symbol, timeframe, from });
+        const provider = getMarketDataProvider();
+        bars =
+            timeframe === '1Week'
+                ? aggregateBarsToWeekly(await provider.getBars({ symbol, timeframe: '1Day', from }))
+                : await provider.getBars({ symbol, timeframe, from });
     } catch (err) {
         return Response.json(
             { error: `봉 조회 실패: ${err instanceof Error ? err.message : String(err)}` },
