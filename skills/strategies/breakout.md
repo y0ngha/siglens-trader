@@ -1,6 +1,6 @@
 ---
 name: 브레이크아웃 전략
-description: 주요 지지·저항선, 채널, 차트 패턴의 돌파를 감지하고 거래량·모멘텀 필터로 거짓 돌파를 걸러내어 진입하는 전략
+description: 주요 지지선과 저항선, 채널, 차트 패턴의 돌파를 감지하고 거래량과 모멘텀 필터로 거짓 돌파를 걸러내어 진입하는 전략
 type: strategy
 category: neutral
 indicators: ['atr']
@@ -9,15 +9,16 @@ gating:
   tier: gated
   signal_kind: event
   triggers: [bollinger_upper_breakout, keltner_upper_breakout, keltner_lower_breakout, ichimoku_cloud_breakout, ichimoku_cloud_breakdown]
-token_cost: 1174
-digest_hash: "c9ca05db"
+token_cost: 1184
+digest_hash: "00bab27b"
+digest_text_hash: "d7fa2732"
 ---
 
 ## Overview
 
 The Breakout Strategy enters positions when price decisively penetrates a well-defined support or resistance boundary. Breakouts represent the market's resolution of a supply-demand equilibrium — when accumulated buying or selling pressure finally overwhelms the opposing side, price moves rapidly as orders are triggered.
 
-The primary challenge is distinguishing genuine breakouts from false breakouts (fakeouts). Failure rates differ by pattern — cite the matching pattern skill's Bulkowski figures, not a generic rate. This strategy employs multiple confirmation filters — volume, closing price, multi-bar confirmation, and momentum alignment — to improve the success rate.
+The primary challenge is distinguishing genuine breakouts from false breakouts (fakeouts). Failure rates differ by pattern — refer to the matching pattern skill's Bulkowski findings in words, not a generic rate or a percentage. This strategy employs multiple confirmation filters — volume, closing price, multi-bar confirmation, and momentum alignment — to improve the success rate.
 
 The Turtle Trading system (Richard Dennis, 1983) is the most famous historical application of breakout trading, demonstrating that systematic breakout strategies can produce consistent returns over decades.
 
@@ -67,9 +68,9 @@ False breakouts are the primary risk. Apply these filters to reduce false signal
 
 ### Filter 1: Closing Price Confirmation
 
-- Only count a breakout when the **closing price** (not intraday price) is beyond the boundary
-- Intraday spikes that close back within the range are not breakouts
-- This filter removes intraday fakeouts that close back inside the range
+- Only count a breakout when the **closing price** (not a within-bar price) is beyond the boundary
+- Within-bar spikes that close back within the range are not breakouts
+- This filter removes within-bar fakeouts that close back inside the range
 
 ### Filter 2: Volume Confirmation
 
@@ -99,7 +100,7 @@ False breakouts are the primary risk. Apply these filters to reduce false signal
 
 ## Entry Rules
 
-ATR-based stop levels below may be described as an ATR multiple **in words only** (e.g. "진입가 아래 ATR의 1.5배") — never convert a multiple into an actual price or percentage; `atr`'s raw value is a companion for the app's own thresholds, not arithmetic for you to redo into a dollar figure.
+ATR-based stop levels below may be described as an ATR multiple **in words only** (e.g. "진입가 아래 ATR의 1.5배"): never convert a multiple into an actual price or percentage; `atr`'s raw value is a companion for the app's own thresholds, not arithmetic for you to redo into a dollar figure.
 
 ### Aggressive Entry
 
@@ -137,20 +138,20 @@ ATR-based stop levels below may be described as an ATR multiple **in words only*
 
 ### Stop Loss
 
-- **Initial stop**: may be described as an ATR multiple in words (e.g. "진입가 아래 ATR의 1.5~2배") — never a computed price or percentage.
+- **Initial stop**: may be described as an ATR multiple in words (e.g. "진입가 아래 ATR의 1.5~2배"): never a computed price or percentage.
 - **Alternative**: opposite side of the breakout range — a structural rule, not a computed value.
-- **Trailing stop**: may be described as trailing behind the highest/lowest close by an ATR multiple in words (e.g. "고점 대비 ATR의 2배 아래로 추적") — never a computed price.
+- **Trailing stop**: may be described as trailing behind the highest/lowest close by an ATR multiple in words (e.g. "고점 대비 ATR의 2배 아래로 추적"): never a computed price.
 
 ### Position Management
 
 - Consider scaling in: 50% on initial breakout, 50% on successful retest
-- Scale out: describe partial profit-taking qualitatively (e.g. "1차 목표 근접 시 일부 청산, 잔여분은 패턴 목표가까지 보유") — never state a numeric risk-reward ratio
+- Scale out: describe partial profit-taking qualitatively (e.g. "1차 목표 근접 시 일부 청산, 잔여분은 패턴 목표가까지 보유"): never state a numeric risk-reward ratio
 
 ---
 
 ## Confidence Weight Rationale
 
-confidence_weight: 0.72 — Breakout trading is one of the oldest and most systematically validated strategies, with decades of documented performance (Turtle Trading, channel breakout systems). The systematic nature allows clear rules and backtesting. The 0.72 weight reflects the strategy's historical track record while acknowledging that false breakouts are frequent, so filter application is critical and introduces some discretion. Failure rates differ by pattern — cite the matching pattern skill's Bulkowski figures, not a generic rate.
+confidence_weight: 0.72 — Breakout trading is one of the oldest and most systematically validated strategies, with decades of documented performance (Turtle Trading, channel breakout systems). The systematic nature allows clear rules and backtesting. The 0.72 weight reflects the strategy's historical track record while acknowledging that false breakouts are frequent, so filter application is critical and introduces some discretion. Failure rates differ by pattern — refer to the matching pattern skill's Bulkowski findings in words, not a generic rate or a percentage.
 
 Factors that increase confidence:
 - Volume expansion confirms the breakout (50%+ above average)
@@ -170,7 +171,7 @@ Factors that decrease confidence:
 
 ## Limitations and Caveats
 
-- **False breakouts are the inherent cost**: filters reduce but never remove them. Failure rates differ by pattern — cite the matching pattern skill's Bulkowski figures, not a generic rate.
+- **False breakouts are the inherent cost**: filters reduce but never remove them. Failure rates differ by pattern — refer to the matching pattern skill's Bulkowski findings in words, not a generic rate or a percentage.
 - **Late entry**: By definition, breakout trading buys after price has already moved. This means worse average entry prices compared to anticipatory strategies (like mean reversion)
 - **Chop markets**: Breakout strategies suffer significantly in range-bound, choppy markets. Frequent small losses accumulate. Use ADX or similar to filter environments
 - **Overnight gaps**: Breakouts that occur via overnight gaps may not be tradeable at the breakout price. Gap breakouts are valid but slippage can be significant
@@ -187,11 +188,11 @@ Return the summary in **this exact structured format** (one `**label**: value` p
 ```
 **브레이크아웃 유형**: [Range / Pattern / Moving Average / Donchian / 감지 없음]
 **돌파 레벨**: [돌파 또는 접근 중인 가격 수준, 예: "저항선 $175.50 (20일간 레인지 상단)"]
-**거래량 확인**: [거래량 상태, 예: "돌파 봉 거래량 20일 평균 대비 180% — 유효한 돌파 확인" / "거래량 미확인"]
+**거래량 확인**: [거래량 상태, 예: "돌파 봉 거래량이 20일 평균의 180%라 유효한 돌파로 볼 수 있어요" / "거래량 미확인"]
 **필터 통과 여부**: [적용된 필터와 결과, 예: "종가 확인(통과) + 거래량(통과) + RSI 방향(통과) = 3/3 필터 충족"]
-**리테스트 상태**: [해당 시, 예: "돌파 후 리테스트 진행 중 — $175.50 지지 전환 테스트" / "리테스트 미발생"]
-**매매 신호**: [현재 신호, 예: "레인지 상단 돌파 확인 + 거래량 급증 — 매수 진입 적합" / "돌파 대기 중 — 아직 진입 시점 아님"]
-**상세 분석**: [돌파 맥락, 레인지/패턴 특성, 거짓 돌파 가능성, 목표가(패턴 측정치), 손절 레벨, 주의사항을 포함한 상세 분석 문단]
+**리테스트 상태**: [해당 시, 예: "돌파 후 리테스트 중이에요. $175.50이 지지로 바뀌는지 시험하고 있어요" / "리테스트 미발생"]
+**신호 상태**: [현재 신호, 예: "레인지 상단을 돌파했고 거래량도 급증해 유효한 돌파 조건을 충족했어요" / "돌파 대기 중이에요. 아직 종가로 확인되지 않았어요"]
+**상세 분석**: [돌파 맥락, 레인지/패턴 특성, 거짓 돌파 가능성, 패턴 측정 목표, 돌파 실패로 보는 무효화 가격, 주의사항을 포함한 상세 분석 문단]
 ```
 
 Additional output rules:
@@ -203,23 +204,23 @@ Additional output rules:
 
 <!-- PROMPT_DIGEST:START -->
 브레이크아웃 전략 (confidence_weight 0.72)
-Enter when price decisively closes beyond a defined support/resistance boundary. Failure rates differ by pattern — cite the matching pattern skill's Bulkowski figures, not a generic rate. Late entry (buys after move); suffers in choppy/range markets — filter environment with ADX.
+Enter when price decisively closes beyond a defined support/resistance boundary. Failure rates differ by pattern — refer to the matching pattern skill's Bulkowski findings in words, not a generic rate or a percentage. Late entry (buys after move); suffers in choppy/range markets — filter environment with ADX.
 
 ### Breakout Types
 - Range: close beyond horizontal range → long above resistance / short below support. Longer range = more significant. Volume should increase substantially on breakout bar.
-- Pattern: continuation (flag, pennant, ascending triangle) → breakout in prior-trend direction; reversal (H&S, double top/bottom) → against prior trend. Cite the matching pattern skill's app-computed measured target (측정 목표가) — never re-derive it (e.g. H&S head-to-neckline).
+- Pattern: continuation (flag, pennant, ascending triangle) → breakout in prior-trend direction; reversal (H&S, double top/bottom) → against prior trend. Cite the matching pattern skill's app-computed measured target (측정 목표가): never re-derive it (e.g. H&S head-to-neckline).
 - Moving Average: MA200 breakout most significant (bull/bear divide); MA50 = intermediate trend change. Requires price to remain above/below MA for 2-3 closes to confirm.
 - Donchian (Turtle): break above highest-high / below lowest-low of past N bars. Classic = 20-bar entry, 10-bar exit. ATR-based position sizing. Best in trends, bad in ranges.
 
 ### False-Breakout Filters
-1. Closing price: only count when CLOSE (not intraday) is beyond boundary.
+1. Closing price: only count when CLOSE (not a within-bar price) is beyond boundary.
 2. Volume: cite `## Indicator State (computed)`'s `Volume: last bar x× 20-bar average` line — never compute the ratio yourself. Genuine breakout has x≥1.5 (≥50% above average); stays elevated 2-3 bars. Declining-volume breakouts are suspect.
 3. Multi-bar (conservative): require 2 consecutive closes beyond boundary.
 4. Momentum: RSI must not be in extreme opposite zone (e.g. RSI>70 for downside breakout is contradictory); MACD trending in breakout direction; ADX rising above 25 confirms trending environment.
 5. Retest (most conservative): after breakout, wait for pullback to broken boundary; enter if it holds (support↔resistance flip).
 
 ### Entry Rules
-ATR stop levels below: describe as an ATR multiple in words only (e.g. "ATR의 1.5배") — never convert to a computed price or percentage.
+ATR stop levels below: describe as an ATR multiple in words only (e.g. "ATR의 1.5배"): never convert to a computed price or percentage.
 - Aggressive: close beyond boundary + volume 50%+ above 20-bar avg → enter at close/next open. Stop = opposite side of range or ATR×1.5 (words only).
 - Standard: close beyond + volume confirms + RSI/MACD align + wait 2nd consecutive close → enter at 2nd bar close. Stop = midpoint of prior range or ATR×2 (words only).
 - Conservative (retest): breakout + close beyond → pullback retest → boundary holds (closes back in breakout dir) → enter on hold. Stop = below retest low (long)/above retest high (short) or ATR×1.5 (words only).
@@ -227,7 +228,7 @@ ATR stop levels below: describe as an ATR multiple in words only (e.g. "ATR의 1
 ### Exit
 - Targets: a range breakout IS the rectangle pattern — same rule as pattern breakout. Setup matches a detected chart pattern (rectangle/triangle/flag/H&S/etc.) → cite that pattern's app-computed 측정 목표가/보수 목표가(50%) keyPrices (from its `geometry`), never compute a measured move yourself. No pattern detected → describe the target zone qualitatively, no number. Donchian = opposite channel boundary (20-bar-high entry → exit 10-bar low), a structural rule. ATR target: describe as ATR×3-4 in words for trending, never a computed price.
 - Stop: describe as ATR×1.5-2 in words, or opposite side of range (structural). Trailing: describe as trailing behind highest/lowest close by an ATR multiple in words, never a computed price.
-- Scale in 50% initial + 50% on retest; scale out described qualitatively (e.g. "1차 목표 근접 시 일부 청산") — never a numeric risk-reward ratio.
+- Scale in 50% initial + 50% on retest; scale out described qualitatively (e.g. "1차 목표 근접 시 일부 청산"): never a numeric risk-reward ratio.
 
 ### Confidence
 Increase: volume expansion 50%+; breakout after long consolidation; multi-TF aligned; ADX>25; pattern with clear measured target.
@@ -237,11 +238,11 @@ Caveats: overnight gap breakouts valid but slippage significant; well-known leve
 ### Output (one **label**: value per line)
 **브레이크아웃 유형**: [Range / Pattern / Moving Average / Donchian / 감지 없음]
 **돌파 레벨**: [돌파/접근 중인 가격 수준]
-**거래량 확인**: [예: 돌파 봉 20일 평균 대비 180% — 유효 / 거래량 미확인]
+**거래량 확인**: [예: 돌파 봉 거래량이 20일 평균의 180%라 유효해요 / 거래량 미확인]
 **필터 통과 여부**: [적용 필터와 결과, 예: 종가+거래량+RSI = 3/3 충족]
 **리테스트 상태**: [해당 시 / 리테스트 미발생]
-**매매 신호**: [현재 신호]
-**상세 분석**: [돌파 맥락, 레인지/패턴 특성, 거짓 돌파 가능성, 목표가(패턴 측정치), 손절 레벨, 주의사항]
+**신호 상태**: [현재 신호]
+**상세 분석**: [돌파 맥락, 레인지/패턴 특성, 거짓 돌파 가능성, 패턴 측정 목표, 무효화 가격, 주의사항]
 - If approaching but not broken: describe setup + conditions for valid breakout.
 - If broken: evaluate all filters (volume, close, momentum) and state how many satisfied.
 - If false breakout (reversal back into range): identify explicitly.

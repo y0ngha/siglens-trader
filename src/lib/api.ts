@@ -205,6 +205,7 @@ export const CHART_TIMEFRAMES = [
     ['1Hour', '1시간'],
     ['4Hour', '4시간'],
     ['1Day', '일'],
+    ['1Week', '주'],
 ] as const;
 export type ChartTimeframe = (typeof CHART_TIMEFRAMES)[number][0];
 

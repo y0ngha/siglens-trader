@@ -13,31 +13,13 @@ removes irrelevant distraction for floor models and cuts tokens.
 **Every skill must declare `gating`.** A skill with **no `gating` block**, or a
 malformed/unreachable one, is a **load error** under the selection engine
 (siglens-core ≥0.30) — there is no untagged fallback that keeps it always injected.
-This retires the old fail-open behavior (untagged → always included), which existed
-before the engine applied a per-analysis-type category whitelist; once that
-whitelist exists, an untagged skill has no correct default (chart skills and
-fundamental/news skills need opposite treatment), so the loader refuses to guess.
-The CI validator (`yarn validate:skills`, `scripts/validate-skills.ts`) rejects a
-missing/malformed `gating` block before it ships — every skill file, chart or
-fundamental/news, must carry an explicit `tier`.
+An untagged skill has no correct default (chart skills and fundamental/news skills
+need opposite treatment), so the loader refuses to guess.
 
-**Scope of "load error" — CI vs. runtime.** The two enforcement points land on
-different timelines and must not be conflated:
-
-- **CI (this repo, today):** `yarn validate:skills` rejects a missing or
-  malformed `gating` block for every skill file. This is authoring-time
-  enforcement — it stops a new untagged skill from ever being committed.
-- **Runtime (siglens-core ≥0.30, not yet shipped):** the selection engine's
-  fail-closed behavior described above — treating an untagged/unreachable
-  skill as a load error at prompt-build time — arrives with that engine.
-  Until it ships, this repo's app-side parser
-  (`src/entities/skill/api.ts`'s `parseGating`) still **fail-opens** at
-  runtime: it mirrors the pre-≥0.30 core loader and returns `undefined`
-  (treated as untagged) for a malformed/unreachable block rather than
-  throwing. That parser is deliberately left unchanged in this PR: 100% of
-  skill files are CI-tagged today, so the fail-open path is currently
-  unreachable in practice, but the runtime code itself does not yet enforce
-  the policy — only CI does.
+**Scope of "load error".** CI (`yarn validate:skills`) rejects a missing or malformed `gating` block in every skill
+file. At prompt-build time the app-side `parseGating` (`src/entities/skill/lib/parseGating.ts`) returns `undefined`
+for a malformed or unreachable block instead of throwing, and siglens-core's fail-closed `selectSkills` throws on a
+whitelisted skill without `gating`: a bad block that slipped past CI fails the analysis, it is never injected silently.
 
 ## Frontmatter `gating` schema
 
@@ -50,19 +32,22 @@ All keys are **snake_case**; the loader maps them to camelCase `Skill` fields.
 | `gating.triggers` | `event` only | `[signal_name, ...]` | each must be a valid catalog name or a detected candle pattern; non-empty |
 | `gating.state` | `state` only | `{ feature, predicate }` | must be one of the valid pairs below; optional `hi`/`lo` numeric thresholds |
 | `token_cost` | top-level | number | **measured token estimate of the skill's `PROMPT_DIGEST` section** (`Math.ceil(digestText.length / 4)`) — maintained by `yarn skills:digest-update`, checked by `yarn skills:digest-verify`. See [PROMPT_DIGEST markers](#prompt_digest-markers) below. Do not hand-set it. |
+| `computed_card` | top-level | an indicator card kind, or `ma_cycle` \| `macd_cycle` | **`indicator_guide` and the two cycle strategies only** — core builds this skill's card in code from the lines the prompt prints (the model does not write it), and an untagged guide gets no card; `smart-money-concepts.md` and the `_core/` reference docs carry none. A new kind needs its siglens renderer (`widgets/analysis/utils/renderIndicatorReading.ts`) before the tag lands. |
 | `smc_full_guide` | top-level | `true` | **SMC full-guide skill only** — identifies it so a compressed note can replace it |
+| `overlay_kind` | top-level | `divergence` \| `fibonacci` \| `elliott` | **`type: strategy` only** — the one chart overlay kind this strategy's card may draw. core drops any other kind the model cites (the chart menu names a drawing after its card), and a strategy without it draws nothing. Rationale: siglens-core `resolveChartOverlays` (`strategySlotKinds` JSDoc). |
 
 ## confidence_weight
 
 `confidence_weight` (0.0–1.0) is a **display weight** — it maps to a Low / Medium / High
-label shown in the Skills UI. It does **not** exclude a skill from the analysis prompt;
-all skills are injected regardless of value.
+label shown in the Skills UI. It never decides whether a skill is injected; `gating` does.
 
 | Range | Label | Prompt treatment |
 |---|---|---|
 | `< 0.5` | Low | Included, shown with `[낮은 신뢰도]` label |
 | `0.5 – 0.8` | Medium | Included, shown with `[중간 신뢰도]` label |
 | `>= 0.8` | High | Included, shown with `[높은 신뢰도]` label |
+
+For `type: pattern` and `type: candlestick` the weight is neither shown nor prompted (core attaches the measured `baseRate`, with n, instead), but the values stay in the files because changing them moves the catalog fingerprint.
 
 Note: `confidence_weight` represents an *analysis weight*, not a hit-rate or probability.
 
@@ -79,19 +64,10 @@ measurement   # quantitative measurement (momentum level, volatility, etc.)
 risk          # risk assessment or stop-loss guidance
 ```
 
-**Rules enforced by `yarn validate:skills` (CI gate):**
-
-- Non-empty array required on `indicator_guide` with `tier != always_on`.
-- Forbidden on all other skill types (`pattern`, `strategy`, `candlestick`, `support_resistance`).
-- Values must be the exact enum above — no free-form strings.
-- Must follow canonical order: `signal → confirmation → regime → measurement → risk`.
-- No duplicates.
-
-**Exception — `gating.tier: always_on` indicator_guide:** exempt from `usage_roles`.
-The only current example is `skills/_core/indicator-core.md`, which is a compressed
-all-indicator reference injected unconditionally. Because it summarises every indicator
-rather than routing a single one, per-role tagging does not apply. The validator
-enforces this exemption explicitly.
+`yarn validate:skills` (CI gate) enforces: non-empty on `indicator_guide` with `tier != always_on`, forbidden on every
+other type, exact enum values in canonical order (`signal → confirmation → regime → measurement → risk`), no
+duplicates. **Exception:** on an `always_on` indicator_guide the field is optional; when present, the same checks
+apply (the `_core/` references carry none).
 
 **Example:**
 
@@ -111,15 +87,14 @@ different things depending on which analysis type the skill belongs to:
 
 - **Chart skills** — chart-relevant, deliberately ungated (no detector, or used as
   an analysis lens): theory strategies (elliott-wave / fibonacci / multi-timeframe),
-  S/R, SMC. Chart-pattern skills are **not** in this list — each is
-  event-gated on its own chart-pattern pre-screener candidate (see below); the
+  S/R, SMC, and the baseline indicator guides (ATR, EMA, MA, OBV, ADX, volume profile).
+  Chart-pattern skills are **not** in this list — each is
+  event-gated on its own qualified chart-pattern candidate (see below); the
   always-on `_core/pattern-index.md` covers baseline pattern awareness for every
   chart prompt regardless of which individual pattern skills gate in. Ichimoku
   (`indicators/ichimoku-cloud.md`) is also **not** in this list — it is
-  event-gated on cloud breakout/breakdown, not always-on. Fibonacci is a single
-  merged skill (`strategies/fibonacci.md`); the former separate
-  `support-resistance/fibonacci-retracement.md` and `fibonacci-extension.md`
-  files were absorbed into it and removed.
+  event-gated on cloud breakout/breakdown, not always-on. Fibonacci is the single skill
+  `strategies/fibonacci.md`.
 - **Fundamental/news skills** — `always_on` **within their own analysis type**:
   fundamental prompts always include the fundamental skills, news prompts always
   include the news skills. This is *not* "always injected everywhere." The
@@ -128,8 +103,6 @@ different things depending on which analysis type the skill belongs to:
   candlesticks/support-resistance; FUNDAMENTAL/FINANCIALS only from `fundamental`;
   NEWS only from `news`), so a fundamental/news skill's `always_on` can never leak
   into a chart prompt — the whitelist, not the tier, is what keeps prompts scoped.
-
-Every skill file — chart, fundamental, or news — sets an explicit `tier`.
 
 ## event triggers — the valid catalog
 
@@ -140,44 +113,19 @@ a trigger from the wrong category even if the name is valid in another:
 1. A valid `detectSignals` catalog name (below) — for `indicator_guide`,
    `strategy`, and `support_resistance` skills.
 2. A detected candle-pattern name — for `candlestick` skills only.
-3. A chart-pattern pre-screener candidate id — for `pattern` skills only. These
-   are the 22 `ChartPatternId` values the core's `screenChartPatterns()` can flag
-   (`head_and_shoulders`, `inverse_head_and_shoulders`, `double_top`,
-   `double_bottom`, `triple_top`, `triple_bottom`, `ascending_triangle`,
-   `descending_triangle`, `symmetrical_triangle`, `ascending_wedge`,
-   `descending_wedge`, `bull_flag`, `bear_flag`, `pennant`, `rectangle`,
-   `cup_and_handle`, `rounding_bottom`, `rounding_top`, `high_tight_flag`,
-   `ascending_channel`, `descending_channel`, `broadening_formation` — see `PATTERN_TRIGGER_CATALOG` in
-   `scripts/validate-skills.ts`).
+3. A chart-pattern id — for `pattern` skills only. These are the
+   `ChartPatternId` values the core's `screenChartPatterns()` can flag — the list
+   is `PATTERN_TRIGGER_CATALOG` in `scripts/validate-skills.ts`. The skill is
+   injected only when the engine qualifies that pattern and prints it under
+   `## Chart Pattern Candidates`; a loose pre-screener shape hint selects nothing.
 
 The validator cross-checks each skill's triggers against only the category
 valid for its own `type`: a typo'd trigger, or a trigger borrowed from the
 wrong category, **fails CI** — it does not silently disappear.
 
-Full signal catalog (bidirectional set):
-
-```
-rsi_oversold                         rsi_overbought
-rsi_bullish_divergence               rsi_bearish_divergence
-golden_cross                         death_cross
-macd_bullish_cross                   macd_bearish_cross
-macd_histogram_bullish_convergence   macd_histogram_bearish_convergence
-bollinger_lower_bounce               bollinger_upper_breakout
-bollinger_percentb_oversold          bollinger_percentb_overbought
-bollinger_squeeze_bullish            bollinger_squeeze_bearish
-supertrend_bullish_flip              supertrend_bearish_flip
-parabolic_sar_flip                   parabolic_sar_bearish_flip
-ichimoku_cloud_breakout              ichimoku_cloud_breakdown
-cci_bullish_cross                    cci_bearish_cross
-dmi_bullish_cross                    dmi_bearish_cross
-cmf_bullish_flip                     cmf_bearish_flip
-mfi_oversold_bounce                  mfi_overbought_reversal
-keltner_upper_breakout               keltner_lower_breakout
-squeeze_momentum_bullish             squeeze_momentum_bearish
-support_proximity_bullish            resistance_proximity_bearish
-new_52w_high                         new_52w_low
-gap_up                               gap_down
-```
+The full signal catalog is `SIGNAL_CATALOG` in `scripts/validate-skills.ts`
+(a bidirectional set — each bullish name has a bearish counterpart). Read it
+there rather than from a copy here.
 
 For a **candle** skill, the trigger is the candle pattern name (e.g. `hammer`,
 `bullish_engulfing`) — anything the core has a label for.
@@ -185,29 +133,9 @@ For a **candle** skill, the trigger is the candle pattern name (e.g. `hammer`,
 ## state pairs — the only valid feature:predicate combos
 
 `state` gating must use one of these pairs (they are the only ones the core's
-`isStateNotable` evaluates). Any other pairing is **unreachable** and rejected by CI:
-
-| feature | predicate |
-|---|---|
-| `bollinger` | `pctB` |
-| `keltner` | `bandDistAtr` |
-| `williamsR` | `level` |
-| `stochastic` | `level` |
-| `stochRsi` | `level` |
-| `donchian` | `channelProximity` |
-| `vwap` | `bandDistAtr` |
-| `buySellVolume` | `ratio` |
-| `macdV` | `level` |
-| `connorsRsi` | `level` |
-| `forceIndex` | `level` |
-| `elderRay` | `level` |
-| `elderImpulse` | `level` |
-| `chandelier` | `level` |
-| `hurst` | `level` |
-| `varianceRatio` | `level` |
-| `regression` | `level` |
-| `yangZhang` | `level` |
-| `ewma` | `level` |
+`isStateNotable` evaluates). Any other pairing is **unreachable** and rejected by CI.
+The list is `VALID_STATE_PAIRS` in `scripts/validate-skills.ts` (mirrored in
+`src/entities/skill/lib/parseGating.ts` — the two must stay in sync).
 
 ## PROMPT_DIGEST markers
 
@@ -237,74 +165,87 @@ exactly one of, appended once at the very end of the file, after the body:
   **hash-mismatch**: that means **the digest is stale** (it no longer reflects
   the current body) and must be **re-authored by hand** against the new body,
   then refreshed with `yarn skills:digest-update`.
-- `token_cost` is `Math.ceil(digestText.length / 4)` — recomputed the same way,
-  from the digest text alone.
+- `digest_text_hash` is the same hash of the trimmed digest text. `digest-verify`
+  fails when either hash is stale, so a hand-edited digest needs
+  `yarn skills:digest-update` too, and `digest-update` refuses a body change
+  whose digest text did not change since the last update. Pass
+  `--digest-unchanged-ok <file...>` (a path is required) only for a body edit
+  the digest does not reflect, such as a typo.
+- Re-read the body section the digest summarizes and update both in the same
+  change. The digest is the only skill text the prompt sees, so every case it
+  covers (setup / near / below / non-daily) must steer the consumer correctly;
+  after a digest edit that changes a verdict, run an A/B on the real LLM to
+  confirm the output still follows the rule.
 
-**Tooling** (`scripts/skills-digest.ts`):
+**Tooling** (`scripts/skills-digest.ts`): `yarn skills:digest-verify` (read-only; run before pushing a digested
+skill) flags a missing digest, malformed markers, a stale `digest_hash`, `digest_text_hash` or `token_cost`;
+`yarn skills:digest-update` rewrites the three fields for files whose digest section is valid and is idempotent.
 
-- `yarn skills:digest-verify` — read-only. Flags any file with a missing
-  digest, malformed markers, a stale `digest_hash`, or a stale `token_cost`.
-  Run before pushing once a skill has a digest section.
-- `yarn skills:digest-update` — recomputes and rewrites `digest_hash` +
-  `token_cost` in place for every file that already has an `ok` digest
-  section; files with no digest, or a malformed one, are left untouched (that's
-  `verify`'s job to flag, not this command's to fix). Idempotent — running it
-  twice in a row makes zero changes the second time.
+## Keeping a skill consistent
+
+<a id="SK-1"></a>
+
+### SK-1 — Frontmatter, body, digest and examples describe the same behavior
+
+- Frontmatter `indicators` lists every indicator the body references; the body states the capabilities the system
+  really has (e.g. the actual recent-bar count), not an idealized one.
+- Claims about gating ("always available" vs "injected when the signal fires"), category (neutral vs continuation),
+  and numeric evidence match the implementation, the prompt injection and the cited design doc or measurement; a
+  cited measurement states its scope (pooled/daily, n, period) and comes from a source the consumed core release
+  exports. When quoting a sentence core prints, copy its qualifiers verbatim or defer to the block; never paraphrase.
+  A digest gives Bulkowski's results in words only: no `%` on a Bulkowski line, no "Measured (Bulkowski", "about as
+  often as not" or "coin flip" (`validate:skills`).
+  When a rule, category or gating changes, update the body, the digest and the index grouping together.
+  After a body edit, re-author the digest by hand (see PROMPT_DIGEST markers); `skills:digest-update` refuses a body change whose digest text is unchanged.
+- Examples match the condition they illustrate: a "support holds, enter long" example must not use a price below the
+  support; a pattern's description must match what it signals (a UTAD signals completed distribution, not buying).
+- Adding a skill or changing its display name/summary also updates the skill-card catalog keys in every locale; the
+  catalog and hash rules live in `I18N.md#I18-2` and `I18N.md#I18-3`.
+
+<a id="SK-2"></a>
+
+### SK-2 — Reference only what the pinned core emits
+
+A skill may only refer to prompt sections and fields that the consumed `@y0ngha/siglens-core` version renders. Check
+the core prompt builder before writing "if the X line is included" or "interpret only if listed in Y". When a new core
+version adds a field, write a fallback ("use the computed line when present, otherwise the old comparison") so the
+skill still works on the previous version.
+
+- ❌ Instructing the model to compare a "Gap" line the pinned core does not yet emit — the instruction fails silently.
+
+<a id="SK-3"></a>
+
+### SK-3 — When an exclusive rule changes, update every restatement
+
+An exclusive rule (allowed sources, permitted values) is usually restated in the skill body, the digest, the output
+rules and injected directives. Grep the rule name and its synonyms by the claim's meaning, not only the exact phrase,
+across skills, prompt and directive files, and update all restatements in the same change (also after removing a
+claim, in every skill's body and digest). A/B on the real LLM when the rule affects instruction following.
+This includes the always-on index (`skills/_core/pattern-index.md`): grep the rule and its synonyms in both its body
+and its `PROMPT_DIGEST`, and also in intro, "beyond this catalog" and notation passages, since a gated-doc edit that
+leaves the index restating the old rule is the usual miss.
+
+- ❌ Changing "geometry only from a listed Candidate id" in one passage while the intro and digest header still say the old rule.
+- ✅ Grep `geometry` / `Candidate id` across the index body and `PROMPT_DIGEST` and rewrite every passage that restates the rule in the same change.
+(General version: `CONVENTIONS.md#CS-8`.)
 
 ## How to add a new skill / strategy
 
-1. **Pick the tier.** Chart-relevant lens with no detector (theory strategy, S/R,
-   SMC) → `tier: always_on`. A **chart-pattern** skill (`type: pattern`)
-   always has a detector — the pre-screener — so it is `tier: gated` with its own
-   `ChartPatternId` as the `event` trigger (see the event-triggers section above);
-   it is never `always_on`. Fundamental/news with no meaningful trigger → also
-   `tier: always_on` (the category whitelist, not the tier, keeps it out of chart
-   prompts) — never leave `gating` off.
+1. **Pick the tier** per "tier: always_on" above. A `type: pattern` skill is always `tier: gated` on its own
+   `ChartPatternId` event trigger; never leave `gating` off.
 2. **If gated, pick the kind:**
-   - **event** — there is a catalog signal, candle pattern, or chart-pattern
-     pre-screener candidate that should turn it on. Add `signal_kind: event` + a
+   - **event** — there is a catalog signal, candle pattern, or qualified
+     chart-pattern candidate that should turn it on. Add `signal_kind: event` + a
      non-empty `triggers` list drawn from the category that matches this skill's
      `type` (indicator/strategy/S-R → `detectSignals` names, `candlestick` →
      candle names, `pattern` → `ChartPatternId` values).
    - **state** — it's a persistent condition (overbought, band-proximity, etc.).
      Add `signal_kind: state` + a `state: { feature, predicate }` from the valid pairs.
-3. Leave `token_cost` and `digest_hash` to the digest tooling — never hand-set them.
-   If/when the skill gets a `PROMPT_DIGEST` section (see below), run
-   `yarn skills:digest-update` to compute both. Add `smc_full_guide: true` only on
+3. Leave `token_cost`, `digest_hash` and `digest_text_hash` to the digest tooling — never hand-set them.
+   If/when the skill gets a `PROMPT_DIGEST` section (see "PROMPT_DIGEST markers" above), run
+   `yarn skills:digest-update` to compute all three. Add `smc_full_guide: true` only on
    the SMC guide.
-4. **Run `yarn validate:skills`.** It cross-checks every trigger against the
-   category valid for the skill's own `type` (catalog signal, candle pattern, or
-   chart-pattern id) and every state pair against `isStateNotable`, rejecting
-   typos, wrong-category triggers, and unreachable combos. This is a **CI gate**
-   — a bad tag fails the build.
+4. **Run `yarn validate:skills`** (a CI gate; see "event triggers" and "state pairs" above for what it rejects).
 
 > Adding a strategy that fires on an *existing* signal = frontmatter-only change (zero
 > core code). Only a genuinely new signal kind needs a core `detectSignals` change.
-
-## Validation
-
-`yarn validate:skills` is wired into CI. Run it locally before pushing.
-
-**Worked examples**
-
-Event-gated indicator guide (RSI):
-
-```yaml
-gating:
-  tier: gated
-  signal_kind: event
-  triggers: [rsi_oversold, rsi_overbought, rsi_bullish_divergence, rsi_bearish_divergence]
-token_cost: 0
-```
-
-State-gated indicator guide (Bollinger %B):
-
-```yaml
-gating:
-  tier: gated
-  signal_kind: state
-  state:
-    feature: bollinger
-    predicate: pctB
-token_cost: 0
-```

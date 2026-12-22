@@ -62,7 +62,7 @@ const mockConfig = {
             id: 1,
             analysisType: 'technical',
             enabled: true,
-            modelId: 'gemini-3.6-flash',
+            modelId: 'gemini-3.8-flash',
             useByok: false,
             updatedAt: '2026-01-01T00:00:00Z',
         },
@@ -70,7 +70,7 @@ const mockConfig = {
             id: 2,
             analysisType: 'news',
             enabled: true,
-            modelId: 'claude-sonnet-5',
+            modelId: 'claude-sonnet-5-5',
             useByok: false,
             updatedAt: '2026-01-01T00:00:00Z',
         },
@@ -78,7 +78,7 @@ const mockConfig = {
             id: 3,
             analysisType: 'fundamental',
             enabled: true,
-            modelId: 'gemini-3.1-pro-preview',
+            modelId: 'gemini-4-hydrogen',
             useByok: false,
             updatedAt: '2026-01-01T00:00:00Z',
         },
@@ -86,7 +86,7 @@ const mockConfig = {
             id: 4,
             analysisType: 'entry_review',
             enabled: true,
-            modelId: 'gpt-5.6-terra',
+            modelId: 'gpt-6.2-sol',
             useByok: false,
             updatedAt: '2026-01-01T00:00:00Z',
         },
@@ -612,13 +612,13 @@ describe('SettingsPage', () => {
             expect(screen.getByText('분석 설정')).toBeInTheDocument();
         });
 
-        const modelSelects = screen.getAllByDisplayValue('gemini-3.6-flash');
-        await user.selectOptions(modelSelects[0], 'claude-sonnet-5');
+        const modelSelects = screen.getAllByDisplayValue('gemini-3.8-flash');
+        await user.selectOptions(modelSelects[0], 'claude-sonnet-5-5');
 
         expect(mockedApi.updateConfig).toHaveBeenCalledWith({
             type: 'analysis',
             analysisType: 'technical',
-            updates: { modelId: 'claude-sonnet-5' },
+            updates: { modelId: 'claude-sonnet-5-5' },
         });
     });
 
@@ -639,14 +639,14 @@ describe('SettingsPage', () => {
         ).toBeInTheDocument();
 
         const modelSelect = within(entryReviewItem!).getByRole('combobox');
-        expect(modelSelect).toHaveValue('gpt-5.6-terra');
+        expect(modelSelect).toHaveValue('gpt-6.2-sol');
 
-        await user.selectOptions(modelSelect, 'claude-opus-5');
+        await user.selectOptions(modelSelect, 'claude-opus-5-5');
 
         expect(mockedApi.updateConfig).toHaveBeenCalledWith({
             type: 'analysis',
             analysisType: 'entry_review',
-            updates: { modelId: 'claude-opus-5' },
+            updates: { modelId: 'claude-opus-5-5' },
         });
     });
 
@@ -659,7 +659,7 @@ describe('SettingsPage', () => {
         expect(technicalItem).not.toBeNull();
 
         const modelSelect = within(technicalItem!).getByRole('combobox');
-        expect(modelSelect).toHaveValue('gemini-3.6-flash');
+        expect(modelSelect).toHaveValue('gemini-3.8-flash');
         expect(
             within(modelSelect).getByRole('option', { name: 'gemini-3.5-flash-lite' }),
         ).toBeInTheDocument();

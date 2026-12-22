@@ -229,7 +229,7 @@ describe('Analysis config queries', () => {
             const mockRow = {
                 id: 1,
                 analysisType: 'technical',
-                modelId: 'claude-sonnet-5',
+                modelId: 'claude-sonnet-5-5',
             };
             const db = createMockDb([mockRow]);
 
@@ -253,11 +253,11 @@ describe('Analysis config queries', () => {
         });
 
         it('leaves a stored model that still exists untouched', async () => {
-            const db = createMockDb([{ id: 1, analysisType: 'technical', modelId: 'gpt-5.6-sol' }]);
+            const db = createMockDb([{ id: 1, analysisType: 'technical', modelId: 'gpt-6.2-sol' }]);
 
             const result = await getAnalysisConfig(db as unknown as Db, 'technical');
 
-            expect(result.modelId).toBe('gpt-5.6-sol');
+            expect(result.modelId).toBe('gpt-6.2-sol');
         });
 
         it('returns default-enabled config when no rows exist', async () => {
@@ -287,7 +287,7 @@ describe('Analysis config queries', () => {
                 {
                     id: 2,
                     analysisType: 'fundamental',
-                    modelId: 'claude-sonnet-5',
+                    modelId: 'claude-sonnet-5-5',
                 },
             ];
             const db = createMockDb(mockRows);
@@ -300,13 +300,13 @@ describe('Analysis config queries', () => {
 
         it('normalizes every row, not just the first', async () => {
             const db = createMockDb([
-                { id: 1, analysisType: 'technical', modelId: 'gpt-5.6-sol' },
+                { id: 1, analysisType: 'technical', modelId: 'gpt-6.2-sol' },
                 { id: 2, analysisType: 'news', modelId: 'gemini-2.5-pro' },
             ]);
 
             const result = await getAllAnalysisConfigs(db as unknown as Db);
 
-            expect(result.map((r) => r.modelId)).toEqual(['gpt-5.6-sol', 'deepseek-v4.1-flash']);
+            expect(result.map((r) => r.modelId)).toEqual(['gpt-6.2-sol', 'deepseek-v4.1-flash']);
         });
     });
 

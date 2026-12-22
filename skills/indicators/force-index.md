@@ -1,10 +1,11 @@
 ---
 name: Force Index Signal Guide
-description: 엘더 Force Index 신호 해석 가이드 — 0선 교차, 거래량 확인, 다이버전스 경고 (단독 사용 금지)
+description: 엘더 Force Index 신호 해석 가이드. 0선 교차, 거래량 확인, 다이버전스 경고 (단독 사용 금지)
 type: indicator_guide
 indicators: ['forceIndex']
 confidence_weight: 0.4
 usage_roles: [signal, confirmation]
+computed_card: force_index
 gating:
   tier: gated
   signal_kind: state
@@ -13,6 +14,7 @@ gating:
     predicate: level
 token_cost: 375
 digest_hash: "dc706c0e"
+digest_text_hash: "df97f07f"
 ---
 
 ## Overview

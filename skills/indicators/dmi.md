@@ -1,16 +1,18 @@
 ---
 name: DMI Signal Guide
-description: DMI 신호 해석 가이드 — +DI/-DI 방향성 압력, 크로스오버 신호, 추세 우위 판단
+description: DMI 신호 해석 가이드. +DI/-DI 방향성 압력, 크로스오버 신호, 추세 우위 판단
 type: indicator_guide
 indicators: ['dmi']
 confidence_weight: 0.85
 usage_roles: [signal, confirmation, regime]
+computed_card: dmi
 gating:
   tier: gated
   signal_kind: event
   triggers: [dmi_bullish_cross, dmi_bearish_cross]
 token_cost: 355
 digest_hash: "e0ea8271"
+digest_text_hash: "3ea5bfa9"
 ---
 
 ## Overview

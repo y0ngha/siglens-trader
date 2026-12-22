@@ -5,23 +5,25 @@ type: strategy
 category: neutral
 indicators: ['ma']
 confidence_weight: 0.55
+computed_card: ma_cycle
 gating:
   tier: gated
   signal_kind: event
-  triggers: [golden_cross, death_cross]
-token_cost: 1582
-digest_hash: "c0b55cef"
+  triggers: [short_ma_bullish_cross, short_ma_bearish_cross, golden_cross, death_cross]
+token_cost: 1643
+digest_hash: "46990249"
+digest_text_hash: "3b244ebb"
 ---
 
 ## Overview
 
-The MA Cycle Analysis framework classifies the current market into one of six stages based on the ordering of the short-term (MA5), medium-term (MA20), and long-term (MA60) moving averages, and provides a response strategy appropriate for each stage. Granville's Law identifies eight buy/sell signals by analyzing the crossover and positional relationship between the short-term line and a reference line (medium or long-term). Analysis proceeds through three dimensions — ordering, spacing, and slope — to assess the current situation and evaluate the probability of transitioning to the next stage.
+The MA Cycle Analysis framework classifies the current market into one of six stages based on the ordering of the short-term (MA5), medium-term (MA20), and long-term (MA60) moving averages, and provides a response strategy appropriate for each stage. Granville's Law identifies eight buy/sell signals by analyzing the crossover and positional relationship between the short-term line and a reference line (medium or long-term). Analysis proceeds through three dimensions — ordering, spacing, and slope — to assess the current situation and evaluate how close the transition to the next stage is.
 
 ---
 
 ## MA Cycle Stage Definitions
 
-Stages transition at crossover (cross) events and generally follow a forward sequence (1→2→3→4→5→6→1). Reverse transitions are possible but have lower probability and always return to the forward sequence.
+Stages transition at crossover (cross) events and generally follow a forward sequence (1→2→3→4→5→6→1). Reverse transitions are possible but are less common and always return to the forward sequence.
 
 | Stage | Name | Ordering (top → bottom) | Entry Cross | Duration |
 |---|---|---|---|---|
@@ -38,7 +40,7 @@ Stages transition at crossover (cross) events and generally follow a forward seq
 
 ## Stage-by-Stage Response Strategy (3-Dimensional Analysis)
 
-**3-Dimensional Analysis Principle**: Use *ordering* to identify the current situation, *spacing* to assess the probability of transitioning to the next stage, and *slope* to identify false signals.
+**3-Dimensional Analysis Principle**: Use *ordering* to identify the current situation, *spacing* to assess how close the next-stage transition is, and *slope* to identify false signals.
 
 ### Stage 1: Stable Uptrend
 
@@ -147,7 +149,7 @@ A temporary bounce is a transient recovery within a downtrend — the exact oppo
 ## MA Spacing Pattern Analysis
 
 ### Stable Trend
-All three lines nearly parallel → high probability the current trend will continue for some time.
+All three lines nearly parallel → the current trend is more likely to persist for now.
 
 ### Accelerating Trend
 The gap between the three lines is widening → the trend has building momentum.
@@ -155,7 +157,7 @@ The gap between the three lines is widening → the trend has building momentum.
 - **Late expansion**: risk of a sharp reversal after reaching a top (uptrend) or bottom (downtrend)
 
 ### Decelerating Trend
-The gap between the three lines is narrowing → the trend is losing momentum. Increased probability of transitioning to the next stage.
+The gap between the three lines is narrowing → the trend is losing momentum. The next-stage transition is nearer.
 
 ### Identifying Range-Bound Breakouts
 - During a range-bound market, the three lines move sideways and converge (convergence of the medium and long-term lines is the key point)
@@ -173,7 +175,7 @@ confidence_weight: 0.55 — Simple MA-crossover edges vanished out of sample aft
 
 ## AI Analysis Instructions
 
-**Data Source Rule (mandatory)**: Read values exclusively from the `- MA:` line in the indicator section. These are SMA (Simple Moving Average) values.
+**Data Source Rule (mandatory)**: When ## Indicator State has a `- MA cycle (MA5/MA20/MA60):` line, copy its order and stage — it is computed from the same values, so do not order the MAs yourself. Otherwise read values exclusively from the `- MA:` line in the indicator section. These are SMA (Simple Moving Average) values.
 
 - Short-term (단기): **MA(5)**
 - Medium-term (중기): **MA(20)**
@@ -183,7 +185,7 @@ Do NOT use EMA values. The `- EMA:` line is reserved for MACD 대순환 분석. 
 
 When analyzing the current MA Cycle results, include the following:
 
-- **Current Stage Determination**: Specify which of Stages 1–6 applies based on the positional relationship of MA(5) (short), MA(20) (medium), and MA(60) (long) read from the `- MA:` indicator line. If the ordering is unclear or converging, state "Stage Transition Zone" or "Possible Range-Bound Market."
+- **Current Stage Determination**: Specify which of Stages 1–6 applies — the stage on the `- MA cycle (MA5/MA20/MA60):` line when present, otherwise from the positional relationship of MA(5) (short), MA(20) (medium), and MA(60) (long) read from the `- MA:` indicator line. If the ordering is unclear or converging, state "Stage Transition Zone" or "Possible Range-Bound Market."
 
 - **Forward/Reverse Progression Pattern**: Explain the path of transition from the previous stage to the current stage, including whether it was a forward progression. If a reverse transition is detected, clearly describe its meaning (pullback vs. trend reversal).
 
@@ -200,11 +202,11 @@ When analyzing the current MA Cycle results, include the following:
 
 <!-- PROMPT_DIGEST:START -->
 이동평균선 대순환 분석 (confidence_weight 0.55)
-Classify market into 6 stages by ordering of short MA5 / medium MA20 / long MA60. Granville's Law gives 8 buy/sell signals. Analyze via 3 dimensions: ordering (identify situation), spacing (probability of next-stage transition), slope (spot false signals).
+Classify market into 6 stages by ordering of short MA5 / medium MA20 / long MA60. Granville's Law gives 8 buy/sell signals. Analyze via 3 dimensions: ordering (identify situation), spacing (how close the next-stage transition is), slope (spot false signals).
 Simple MA-crossover edges vanished out of sample after 1986 (Sullivan, Timmermann & White 1999) — use as a regime description, not a timing edge.
 
 ### DATA SOURCE RULE (mandatory)
-Read ONLY from the `- MA:` indicator line (SMA values). Short=MA(5), Medium=MA(20), Long=MA(60). Do NOT use EMA (`- EMA:` is for MACD 대순환). Using EMA makes both strategies identical and meaningless.
+When ## Indicator State has a `- MA cycle (MA5/MA20/MA60):` line, copy its order and stage — do not order the MAs yourself; otherwise order them from the `- MA:` line. Short=MA(5), Medium=MA(20), Long=MA(60) from the `- MA:` line (SMA values) for any value you cite. Do NOT use EMA (`- EMA:` is for MACD 대순환). Using EMA makes both strategies identical and meaningless.
 
 ### Stage definitions (Stage | ordering top→bottom | entry cross | duration)
 1 Stable Uptrend | Short>Medium>Long | Medium golden-crosses Long | Long
@@ -213,7 +215,7 @@ Read ONLY from the `- MA:` indicator line (SMA values). Short=MA(5), Medium=MA(2
 4 Stable Downtrend | Long>Medium>Short | Medium dead-crosses Long | Long
 5 Upside Shift 1 (End of Bear) | Long>Short>Medium | Short golden-crosses Medium | Short
 6 Upside Shift 2 (Entrance to Bull) | Short>Long>Medium | Short golden-crosses Long | Short
-Forward sequence 1→2→3→4→5→6→1; reverse possible but lower probability, always returns to forward. Range-bound: Stages 1&4 brief + 2,3,5,6 prolonged.
+Forward sequence 1→2→3→4→5→6→1; reverse possible but less common, always returns to forward. Range-bound: Stages 1&4 brief + 2,3,5,6 prolonged.
 
 ### Stage response strategy
 S1: all 3 MAs rising, buy edge; widening gaps → aggressive buy; strong while med/long rising; →S2 when short dead-crosses medium.
@@ -241,11 +243,11 @@ Occurs: (1) S1→S2/S3 then reverse to S1 continuing up; (2) during S1, only pri
 Occurs: (1) S4→S5/S6 then reverse to S4 continuing down; (2) during S4, only price rises above med/long then returns. Key: even if short/price rose, if med+long keep falling = temp bounce. Sell timing: short that rose above medium falls again and widens gap in long>medium>short.
 
 ### MA Spacing patterns
-Stable: 3 lines near-parallel → trend continues. Accelerating: gaps widening → building momentum; early expansion = strong continuation, late expansion = risk of sharp reversal after top/bottom. Decelerating: gaps narrowing → losing momentum, higher next-stage transition probability.
+Stable: 3 lines near-parallel → trend more likely to persist for now. Accelerating: gaps widening → building momentum; early expansion = strong continuation, late expansion = risk of sharp reversal after top/bottom. Decelerating: gaps narrowing → losing momentum, next-stage transition nearer.
 Range breakout: lines sideways & converge (med/long convergence is key). Upside breakout: lines rise with widening gaps + short stays above medium without re-crossing. Downside: lines fall with widening gaps + short stays below medium. False: apparent breakout but short re-crosses medium → range continues; don't enter prematurely.
 
 ### AI instructions (narrative summary, include)
-- Current Stage: which of 1-6 from MA5/MA20/MA60 positions (from `- MA:` line). If unclear/converging → "Stage Transition Zone" or "Possible Range-Bound Market".
+- Current Stage: the stage on the `- MA cycle (MA5/MA20/MA60):` line with its order (if absent: which of 1-6 from MA5/MA20/MA60 on the `- MA:` line). If unclear/converging → "Stage Transition Zone" or "Possible Range-Bound Market".
 - Forward/Reverse progression: path from previous to current stage; if reverse, clarify meaning (pullback vs reversal).
 - 3-Dim: Ordering (stage+meaning); Spacing (widening/narrowing/parallel + implication); Slope (each MA's slope + false-signal possibility).
 - Granville signals: if detectable, give signal number + conditions; else "No clear Granville signal at this time."

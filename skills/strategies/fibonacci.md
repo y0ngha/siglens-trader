@@ -1,25 +1,27 @@
 ---
 name: 피보나치 전략
-description: 피보나치 되돌림/확장 비율을 활용하여 지지·저항 레벨과 목표가를 산출하고, 패턴·지표와 결합하여 매매 시점을 판별하는 전략
+description: 피보나치 되돌림/확장 비율을 활용하여 지지와 저항 레벨, 목표가를 산출하고, 패턴과 지표를 결합하여 매매 시점을 판별하는 전략
 type: strategy
 category: neutral
 indicators: []
 confidence_weight: 0.5
+overlay_kind: fibonacci
 gating:
   tier: always_on
-token_cost: 627
-digest_hash: "a28a5c73"
+token_cost: 706
+digest_hash: "72f43ae3"
+digest_text_hash: "807342bf"
 ---
 
 ## Overview
 
-Fibonacci levels are reference levels the market watches, not predictions (Batchelor & Ramyar, "Magic numbers in the Dow", 2006: no clustering of trend ratios at Fibonacci values beyond chance). Weight them only where they coincide with other structure (prior swing, MA, volume node). Whatever reaction they get comes from many participants watching the same levels, not from the ratios themselves.
+Fibonacci levels are reference levels the market watches, not predictions (Batchelor & Ramyar, "Magic numbers in the Dow", 2006: no clustering of trend ratios at Fibonacci values beyond chance). Whatever reaction they get comes from many participants watching the same levels, not from the ratios themselves. Cite a level as a reference price, and note which other structures (prior swing, MA, volume node) sit within a small distance of it as a plain observation.
 
 This skill covers both retracement (where a pullback may stop) and extension (where the next leg may reach). All level prices are computed by the app and listed in `## Market Reference` — the model cites them, never computes them.
 
 ## Confidence Weight Rationale
 
-confidence_weight: 0.5 — widely watched, but no standalone predictive power. Confidence rises when a listed level coincides with a prior swing, horizontal S/R, a key MA (MA20/50/200), a volume node, or a level from another horizon (cluster), and when a reversal candle confirms at the level. It falls when the level stands alone, the swing structure is unclear, the market is choppy, or several listed levels sit within about 1% of each other (ambiguous zone).
+confidence_weight: 0.5 — widely watched, but no standalone predictive power. Describe whether a listed level coincides with a prior swing, horizontal S/R, a key MA (MA20/50/200), a volume node, or a level from another horizon (overlap); the overlap is an observation about the chart and carries no strength or edge claim. Note when the swing structure is unclear, the market is choppy, or several listed levels sit within about 1% of each other (ambiguous zone).
 
 ## Levels
 
@@ -51,11 +53,11 @@ confidence_weight: 0.5 — widely watched, but no standalone predictive power. C
 
 ## Cluster
 
-A zone where listed levels from different horizons converge, or where a listed level meets horizontal S/R, a key MA or a volume node, is stronger than any single level. More independent structures in the zone = stronger zone.
+A zone where listed levels from different horizons converge, or where a listed level meets horizontal S/R, a key MA or a volume node, can be described as an overlap zone: state which levels sit within what distance of each other, as a plain observation with no strength claim.
 
 ## Trade Use
 
-- **Pullback entry**: in a confirmed trend, price reaches a listed 38.2/50/61.8% level and at least one confirmation appears — reversal candle at the level, RSI divergence, volume drying up on the pullback then expanding on the turn, or coincidence with S/R or an MA. Enter on the confirmation close (mirror for downtrends).
+- **Pullback entry**: in a confirmed trend, price reaches a listed 38.2/50/61.8% level and at least one confirmation appears — reversal candle at the level, RSI divergence, or volume drying up on the pullback then expanding on the turn. Note separately whether the level also sits near S/R or an MA, as a plain observation. Enter on the confirmation close (mirror for downtrends).
 - **Stop**: beyond the next deeper listed level.
 - **Targets**: retest of the swing extreme, then listed extension levels.
 - **Invalidation**: a close beyond the listed 78.6% level → trend likely broken.
@@ -63,7 +65,7 @@ A zone where listed levels from different horizons converge, or where a listed l
 
 ## Caveats
 
-- Not a standalone tool; a level without confluence is weak.
+- Not a standalone tool. An overlap with other structure is an observation, not a strength claim, and a level without overlap is not a weaker one.
 - Swing selection is subjective — use the anchor the app lists, not your own swing.
 - Don't draw levels on minor swings.
 
@@ -76,7 +78,7 @@ A zone where listed levels from different horizons converge, or where a listed l
 - A `Fib anchor: swing low X → swing high Y (up leg)` (or down-leg) line — cite THAT for the swing; do not describe your own.
 - Only when a Point C exists for that horizon: `Fib ABC ext 100%`…`Fib ABC ext 261.8%` rows, a complete `Fib ABC table:` line, and a `Fib ABC anchor: A x → B y → C z (up|down)` line. Prefer these over the plain `Fib ext` / `Fib table` rows for a target. If they are absent, state that no A-B-C extension is available yet — do not pick your own A/B/C.
 
-Every standard ratio is available in the nearest-list rows or the table line — **never calculate a level yourself.** Pick the horizon(s) relevant to the setup and identify which listed level price is at or near. Put the relevant listed retracement levels in `keyLevels` and listed extension levels in `priceTargets`, citing ratio and horizon as the reason.
+Every standard ratio is available in the nearest-list rows or the table line — **never calculate a level yourself.** Pick the horizon(s) relevant to the setup and identify which listed level price is at or near. Put the relevant listed retracement levels in `keyLevels`. Put listed extension levels in `priceTargets` using the response schema's shape — each side is an object, never a bare list: `priceTargets.bullish.targets` / `priceTargets.bearish.targets` hold `{ price, basis }` items (basis cites ratio and horizon), and that side's `condition` states what must happen first.
 
 Return the summary in **this exact structured format** (one `**label**: value` pair per line):
 
@@ -86,26 +88,26 @@ Return the summary in **this exact structured format** (one `**label**: value` p
 **현재 가격 위치**: [가격이 어느 레벨 근처에 있는지, 예: "Fib 50%($156.50) 근처에서 지지 테스트 중"]
 **클러스터 존**: [감지된 피보나치 클러스터, 예: "$155-157 구간에 2개 호라이즌의 Fib 38.2%와 Fib 61.8%가 수렴" / "클러스터 미감지"]
 **확장 목표가**: [Point C가 있으면 ## Market Reference의 Fib ABC ext N% 행(및 Fib ABC anchor) 우선 인용, 없으면 Fib ext N% 행 인용, 예: "Fib ABC ext 127.2%=$185.10, Fib ABC ext 161.8%=$197.83" / "Fib ext 161.8%=$197.83"]
-**매매 신호**: [현재 신호, 예: "Fib 61.8%에서 망치형 캔들 확인 — 반등 매수 적합" / "명확한 피보나치 신호 없음"]
-**상세 분석**: [스윙 구조, 되돌림 깊이 해석, 지지·저항 수렴 여부, 엘리어트 파동과의 관계(해당 시), 주의사항을 포함한 상세 분석 문단]
+**신호 상태**: [현재 신호, 예: "Fib 61.8%에서 망치형 캔들이 나와 되돌림 지지 신호예요" / "명확한 피보나치 신호가 없어요"]
+**상세 분석**: [스윙 구조, 되돌림 깊이 해석, 지지와 저항 수렴 여부, 엘리어트 파동과의 관계(해당 시), 주의사항을 포함한 상세 분석 문단]
 ```
 
 Additional output rules:
 - If price is within about 1% of a listed level, describe the reaction there.
-- Highlight a cluster as the stronger zone; call a level with no confluence weak.
+- Describe a cluster as an overlap of listed levels; make no strength claim about it, and do not call a lone level weak.
 - If price has closed beyond a listed 78.6% retracement, note that the trend is likely invalidated.
 - Set the `trend` field: `bullish` if price is bouncing from a retracement level in an uptrend, `bearish` if rejecting from a retracement level in a downtrend, `neutral` if between levels or no clear trend.
 
 <!-- PROMPT_DIGEST:START -->
 피보나치 전략 (confidence_weight 0.5)
-Fibonacci levels are reference levels the market watches, not predictions (Batchelor & Ramyar 2006: no clustering beyond chance). Weight them only where they coincide with other structure (prior swing, MA, volume node).
+Fibonacci levels are reference levels the market watches, not predictions (Batchelor & Ramyar 2006: no clustering beyond chance). Cite a level as a reference price, and note which other structures (prior swing, MA, volume node) sit within a small distance of it as a plain observation.
 
 Retracement 23.6/38.2/50/61.8/78.6% of a completed swing (50% = midpoint, not Fibonacci). Uptrend: levels = support on pullbacks; downtrend: resistance on bounces. Price reacts in a zone, not at the exact price. Depth: <38.2% strong trend; 38.2–50% ordinary pullback; 50–61.8% deep, momentum weakening; 61.8–78.6% trend questionable; close beyond 78.6% = trend likely broken.
 Extension 100/127.2/161.8/200/261.8% = profit-target zones, not entries. Two-point `Fib ext` projects the anchor swing; three-point A-B-C (A swing start, B swing end, C retracement end) is valid only once C exists. 100% conservative, 161.8% primary, 200/261.8% only in strong trends (near 261.8% warn of exhaustion).
-Cluster: listed levels from different horizons, or a level meeting S/R / MA / volume node = stronger zone; a lone level is weak.
-Entry use: pullback to a listed 38.2/50/61.8% + ≥1 confirmation (reversal candle, RSI divergence, volume dry-up then expansion, S/R or MA coincidence); stop beyond the next deeper listed level; targets = swing extreme, then listed extensions.
+Cluster: listed levels from different horizons, or a level meeting S/R / MA / volume node = an overlap zone, described as a plain observation with no strength claim; do not call a lone level weak.
+Entry use: pullback to a listed 38.2/50/61.8% + ≥1 confirmation (reversal candle, RSI divergence, or volume dry-up then expansion; note S/R or MA proximity separately as a plain observation); stop beyond the next deeper listed level; targets = swing extreme, then listed extensions.
 
-Market Reference (per horizon Short/Medium/Long, under Resistance-above / Support-below): nearest-list rows `Fib N%` and `Fib ext N%`; a complete `Fib table:` line (every standard ratio — use it for a ratio further than the rows cover); a `Fib anchor: swing low X → swing high Y (leg)` line — cite it for the swing, never pick your own. Only when Point C exists: `Fib ABC ext 100%`…`261.8%` rows + `Fib ABC table:` + `Fib ABC anchor: A x → B y → C z (up|down)` — prefer these for targets; absent → say no A-B-C extension yet. Never calculate a level yourself. Listed retracements → keyLevels, listed extensions → priceTargets (cite ratio + horizon).
+Market Reference (per horizon Short/Medium/Long, under Resistance-above / Support-below): nearest-list rows `Fib N%` and `Fib ext N%`; a complete `Fib table:` line (every standard ratio — use it for a ratio further than the rows cover); a `Fib anchor: swing low X → swing high Y (leg)` line — cite it for the swing, never pick your own. Only when Point C exists: `Fib ABC ext 100%`…`261.8%` rows + `Fib ABC table:` + `Fib ABC anchor: A x → B y → C z (up|down)` — prefer these for targets; absent → say no A-B-C extension yet. Never calculate a level yourself. Listed retracements → keyLevels. Listed extensions → priceTargets.bullish.targets / priceTargets.bearish.targets as {price, basis} items (basis = ratio + horizon) plus that side's condition — each side is an object, never a bare list.
 
 Output (one **label**: value per line):
 **스윙 구간**: [Fib anchor 인용, 예: 저점 $138 → 고점 $175 (상승 스윙)]
@@ -113,7 +115,7 @@ Output (one **label**: value per line):
 **현재 가격 위치**: [어느 레벨 근처]
 **클러스터 존**: [수렴 구간 / 클러스터 미감지]
 **확장 목표가**: [Point C 있으면 Fib ABC ext N% 우선, 없으면 Fib ext N%]
-**매매 신호**: [현재 신호 / 명확한 신호 없음]
+**신호 상태**: [현재 신호 / 명확한 신호 없음]
 **상세 분석**: [스윙 구조, 되돌림 깊이, S/R 수렴, 엘리어트 관계(해당 시), 주의사항]
 Within ~1% of a listed level → describe the reaction. trend: bullish if bouncing from a retracement in an uptrend, bearish if rejecting in a downtrend, else neutral.
 <!-- PROMPT_DIGEST:END -->

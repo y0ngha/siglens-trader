@@ -1,10 +1,11 @@
 ---
 name: Regression R-Squared Signal Guide
-description: 롤링 선형회귀 R² 신호 해석 가이드 — 추세 청결도 컨디셔너, 방향 무관, 윈도우 스케일 유의성
+description: 롤링 선형회귀 R² 신호 해석 가이드. 추세 청결도 컨디셔너, 방향 무관, 윈도우 스케일 유의성
 type: indicator_guide
 indicators: ['regression']
 confidence_weight: 0.45
 usage_roles: [regime]
+computed_card: regression
 gating:
   tier: gated
   signal_kind: state
@@ -13,6 +14,7 @@ gating:
     predicate: level
 token_cost: 346
 digest_hash: "68ded38b"
+digest_text_hash: "739f0af9"
 ---
 
 ## Overview

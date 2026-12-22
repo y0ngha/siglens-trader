@@ -1,10 +1,11 @@
 ---
 name: Hurst Exponent Signal Guide
-description: 허스트 지수(R/S) 신호 해석 가이드 — 추세 vs 평균회귀 레짐 컨디셔너, R/S 소표본 편향 주의
+description: 허스트 지수(R/S) 신호 해석 가이드. 추세 vs 평균회귀 레짐 컨디셔너, R/S 소표본 편향 주의
 type: indicator_guide
 indicators: ['hurst']
 confidence_weight: 0.4
 usage_roles: [regime]
+computed_card: hurst
 gating:
   tier: gated
   signal_kind: state
@@ -13,6 +14,7 @@ gating:
     predicate: level
 token_cost: 388
 digest_hash: "68b865cf"
+digest_text_hash: "9e802aa6"
 ---
 
 ## Overview

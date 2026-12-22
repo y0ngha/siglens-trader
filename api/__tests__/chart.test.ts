@@ -114,7 +114,7 @@ describe('GET /api/chart', () => {
 
         it('안 보내면 일봉, 모르는 값은 400', async () => {
             expect((await (await get()).json()).timeframe).toBe('1Day');
-            for (const bad of ['1Week', 'toString', '']) {
+            for (const bad of ['1Month', 'toString', '']) {
                 m.getBars.mockClear();
                 const res = await tf(bad);
                 expect(res.status).toBe(400);
@@ -432,7 +432,12 @@ describe('GET /api/chart', () => {
         });
 
         it('캔들 패턴 표식은 저장된 분석이 없어도 붙는다 (보이는 봉, 시간순)', async () => {
-            const withPattern = series(260);
+            // 장악형은 내리던 종목에서만 뜻이 있다(core가 앞선 추세를 본다): 마지막 열두 봉을 내려 둔다.
+            const withPattern = series(260).map((b, i) => {
+                if (i < 248) return b;
+                const close = 165 - (i - 248);
+                return { ...b, open: close + 1, high: close + 1.2, low: close - 0.2, close };
+            });
             const last = withPattern.length - 1;
             withPattern[last - 1] = {
                 ...withPattern[last - 1]!,

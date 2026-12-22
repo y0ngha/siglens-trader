@@ -3,7 +3,7 @@ import type {
     MarketDataProvider,
     Bar,
     MarketQuote,
-    Timeframe,
+    ProviderTimeframe,
 } from '@y0ngha/siglens-core';
 import { fmpGet } from './fmp-http.js';
 import { isFinitePositive } from '../validation.js';
@@ -52,7 +52,7 @@ function fmpIntradayDateToUtcSeconds(dateStr: string): number {
     const utcMs = Date.UTC(year, month - 1, day, hour - etOffsetHours, minute, second);
     return Math.floor(utcMs / MS_PER_SECOND);
 }
-const FMP_INTRADAY_TIMEFRAME_MAP: Record<Exclude<Timeframe, '1Day'>, string> = {
+const FMP_INTRADAY_TIMEFRAME_MAP: Record<Exclude<ProviderTimeframe, '1Day'>, string> = {
     '5Min': '5min',
     '15Min': '15min',
     '30Min': '30min',
@@ -125,7 +125,7 @@ export class FmpMarketProvider implements MarketDataProvider {
         const fromDate = from?.substring(0, ISO_DATE_PREFIX_LENGTH);
         const endDate = before?.substring(0, ISO_DATE_PREFIX_LENGTH);
         if (timeframe === '1Day') return this.getDailyBars(symbol, fromDate, endDate);
-        const fmpTimeframe = FMP_INTRADAY_TIMEFRAME_MAP[timeframe as Exclude<Timeframe, '1Day'>];
+        const fmpTimeframe = FMP_INTRADAY_TIMEFRAME_MAP[timeframe];
         const raw = await fmpGet<FmpOhlcvBar[]>(
             `historical-chart/${fmpTimeframe}`,
             buildBarsQuery(symbol, fromDate, endDate),

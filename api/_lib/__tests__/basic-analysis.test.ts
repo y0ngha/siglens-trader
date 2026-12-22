@@ -1,6 +1,12 @@
 import { calculateIndicators, type Bar } from '@y0ngha/siglens-core';
 import { describe, expect, it } from 'vitest';
-import { basicAnalysis, signalMarkers, SIGNAL_LABELS, type BasicSignal } from '../basic-analysis';
+import {
+    basicAnalysis,
+    levelName,
+    signalMarkers,
+    SIGNAL_LABELS,
+    type BasicSignal,
+} from '../basic-analysis';
 
 const DAY = 86_400;
 const bars = (closes: number[]): Bar[] =>
@@ -112,9 +118,11 @@ describe('basicAnalysis (계산은 전부 siglens-core)', () => {
         it('일봉, 장중이어도 마지막 봉이 어제 것이면 그 봉으로 본다', () => {
             expect(ratio(series(DEC_22 - DAY, volumes), '1Day', OPEN)).toBeCloseTo(200 / 1100, 6);
         });
-        it('분봉은 장중이면 마지막 봉이 늘 차는 중이다', () => {
-            expect(ratio(series(DEC_22, volumes), '5Min', OPEN)).toBeCloseTo(3, 6);
-            expect(ratio(series(DEC_22, volumes), '5Min', CLOSED)).toBeCloseTo(200 / 1100, 6);
+        it('분봉은 제 길이가 지나면 끝난 봉이다. 시간축을 core에 그대로 넘긴다', () => {
+            const opened = OPEN.getTime() / 1000;
+            const later = (seconds: number) => new Date((opened + seconds) * 1000);
+            expect(ratio(series(opened, volumes), '5Min', later(299))).toBeCloseTo(3, 6);
+            expect(ratio(series(opened, volumes), '5Min', later(300))).toBeCloseTo(200 / 1100, 6);
         });
         it('edge: 봉이 21개 미만이거나 평균이 0이면 null', () => {
             expect(ratio(series(DEC_22, volumes.slice(0, 20)), '1Day', CLOSED)).toBeNull();
@@ -174,6 +182,50 @@ describe('basicAnalysis (계산은 전부 siglens-core)', () => {
 
     it('이름표는 줄표와 가운뎃점 없이 쓴다', () => {
         for (const label of Object.values(SIGNAL_LABELS)) expect(label).not.toMatch(/[—·]/);
+    });
+});
+
+describe('levelName: core의 영어 이름을 화면 말로', () => {
+    it.each([
+        ['POC', '최대 매물대'],
+        ['VAH', '매물대 상단'],
+        ['VAL', '매물대 하단'],
+        ['Swing high', '전고점'],
+        ['Swing low', '전저점'],
+        ['Fib 61.8%', '피보나치 61.8%'],
+        ['Fib ext 127.2%', '피보나치 확장 127.2%'],
+        ['Fib ABC ext 100%', '피보나치 파동 확장 100%'],
+        ['Round 125', '라운드 피겨'],
+        ['Pivot PP', '피벗 중심'],
+        ['Pivot R1', '피벗 R1'],
+        ['Camarilla S3', '카마릴라 S3'],
+        ['BB upper', '볼린저 상단'],
+        ['BB lower', '볼린저 하단'],
+        ['Keltner upper', '켈트너 상단'],
+        ['Keltner lower', '켈트너 하단'],
+        ['Donchian high', '돈치안 상단'],
+        ['Donchian low', '돈치안 하단'],
+        ['Kumo A', '일목 선행스팬 1'],
+        ['Kumo B', '일목 선행스팬 2'],
+        ['Supertrend', '슈퍼트렌드'],
+        ['AVWAP (swing high)', '고점 기준 VWAP'],
+        ['AVWAP (swing low)', '저점 기준 VWAP'],
+        // 한국에서도 그대로 쓰는 이름과 모르는 이름은 그대로 둔다.
+        ['MA200', 'MA200'],
+        ['EMA20', 'EMA20'],
+        ['VWAP', 'VWAP'],
+        ['Something new', 'Something new'],
+    ])('%s → %s', (from, to) => expect(levelName(from)).toBe(to));
+
+    it('실제 종목의 가격대에는 영어 이름이 남지 않는다', () => {
+        const names = [wave(260, 0.5), wave(260, -0.3, 200), wave(260, 0, 120)].flatMap(
+            (closes) => {
+                const { support, resistance } = read(closes).result.levels;
+                return [...support, ...resistance].map((l) => l.label);
+            },
+        );
+        expect(names.length).toBeGreaterThan(6);
+        for (const name of names) expect(name).toMatch(/^(E?MA\d+|VWAP)$|[가-힣]/);
     });
 });
 

@@ -1,4 +1,4 @@
-import { calculateIndicators, type Timeframe } from '@y0ngha/siglens-core';
+import { aggregateBarsToWeekly, calculateIndicators, type Timeframe } from '@y0ngha/siglens-core';
 import { getDb } from './_lib/db.js';
 import { isAuthenticated } from './_lib/auth.js';
 import { basicAnalysis, signalMarkers, type BasicAnalysis } from './_lib/basic-analysis.js';
@@ -115,7 +115,11 @@ async function handler(req: Request): Promise<Response> {
         const from = new Date(Date.now() - CHART_TIMEFRAMES[timeframe] * 86_400_000)
             .toISOString()
             .slice(0, 10);
-        bars = await getMarketDataProvider().getBars({ symbol, timeframe, from });
+        const provider = getMarketDataProvider();
+        bars =
+            timeframe === '1Week'
+                ? aggregateBarsToWeekly(await provider.getBars({ symbol, timeframe: '1Day', from }))
+                : await provider.getBars({ symbol, timeframe, from });
     } catch (err) {
         return Response.json(
             { error: `봉 조회 실패: ${err instanceof Error ? err.message : String(err)}` },

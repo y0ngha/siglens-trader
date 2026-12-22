@@ -1,16 +1,18 @@
 ---
 name: CCI Signal Guide
-description: CCI(20) 신호 해석 가이드 — +100/-100 기준선, 제로라인, 추세 지속 신호
+description: CCI(20) 신호 해석 가이드. +100/-100 기준선, 제로라인, 추세 지속 신호
 type: indicator_guide
 indicators: ['cci']
 confidence_weight: 0.75
 usage_roles: [signal, confirmation]
+computed_card: cci
 gating:
   tier: gated
   signal_kind: event
   triggers: [cci_bullish_cross, cci_bearish_cross]
 token_cost: 452
 digest_hash: "ff167cee"
+digest_text_hash: "f06b647a"
 ---
 
 ## Overview

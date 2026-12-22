@@ -1,10 +1,13 @@
 import {
+    classifyMaStack,
     classifyTrend,
     computeMarketReference,
+    computeRelativeVolume,
     detectSignals,
-    isEtRegularSessionOpen,
+    US_EQUITY_SESSION,
     type Bar,
     type IndicatorResult,
+    type MaStackDirection,
     type ReferenceLevel,
     type SignalDirection,
     type SignalPhase,
@@ -13,21 +16,23 @@ import {
     type TrendState,
     type TrendStructure,
 } from '@y0ngha/siglens-core';
-import { etDateOf } from '../../lib/analysis/daily-bars.js';
 import type { ChartMarker } from './chart-drawings.js';
 
 /**
- * AI 없이 봉만으로 읽는 기본 분석: 추세, 이동평균 배열, 거래량, 신호(크로스, 다이버전스, 과매수/과매도 등).
- * 계산은 전부 siglens-core다(`classifyTrend`, `detectSignals`, `calculateIndicators`). 여기서는 화면이 쓸
- * 모양으로 고르고 이름만 붙인다. AI 분석은 이 위에 패턴 해석과 가격 레벨을 더한다.
+ * AI 없이 봉만으로 읽는 기본 분석. **계산은 전부 siglens-core다**: 추세 `classifyTrend`, 이동평균 배열
+ * `classifyMaStack`, 거래량 `computeRelativeVolume`, 구조와 가격대 `computeMarketReference`, 신호 `detectSignals`.
+ * 여기서는 화면이 쓸 모양으로 고르고 이름만 붙인다. 새 판독이 필요하면 core에 더한다. AI 분석은 이 위에 패턴
+ * 해석과 가격 레벨을 더한다.
  */
 
 /** 화면에 적는 신호 이름. `Record<SignalType, …>`이라 core가 신호를 늘리면 컴파일이 여기를 가리킨다. */
 export const SIGNAL_LABELS: Record<SignalType, string> = {
     rsi_oversold: 'RSI 과매도',
     rsi_overbought: 'RSI 과매수',
-    golden_cross: '골든크로스(20/50)',
-    death_cross: '데드크로스(20/50)',
+    golden_cross: '골든크로스(50/200)',
+    death_cross: '데드크로스(50/200)',
+    short_ma_bullish_cross: '단기 골든크로스(20/50)',
+    short_ma_bearish_cross: '단기 데드크로스(20/50)',
     macd_bullish_cross: 'MACD 상향 교차',
     macd_bearish_cross: 'MACD 하향 교차',
     bollinger_lower_bounce: '볼린저 하단 반등',
@@ -70,6 +75,8 @@ export const SIGNAL_LABELS: Record<SignalType, string> = {
 const MARKER_LABELS: Partial<Record<SignalType, string>> = {
     golden_cross: '골든',
     death_cross: '데드',
+    short_ma_bullish_cross: '단기 골든',
+    short_ma_bearish_cross: '단기 데드',
     rsi_bullish_divergence: '상승 다이버전스',
     rsi_bearish_divergence: '하락 다이버전스',
 };
@@ -90,21 +97,49 @@ export interface BasicSignal {
 /** 가까운 가격대 한 줄(siglens-core의 참고 레벨: 이동평균, 피벗, 매물대, 피보나치 등). */
 export interface BasicLevel {
     price: number;
-    /** core가 붙인 출처 이름(`MA200`, `POC`, `Fib 61.8%` 등). */
+    /** 무엇의 가격인가(`MA200`, `최대 매물대`, `피보나치 61.8%` 등). */
     label: string;
 }
 
-/**
- * AI 없이 봉만으로 읽는 기본 분석. **계산은 siglens-core다**: 추세 `classifyTrend`, 구조와 가격대
- * `computeMarketReference`, 지표 `calculateIndicators`, 신호 `detectSignals`. 예외는 둘뿐이고 둘 다 core와 같은
- * 정의의 임시 사본이다(`maStack`, `volumeRatio` — 각 함수의 shortcut 주석). 새 판독이 필요하면 core에 더한다.
- */
+/** core가 영어로 붙인 가격대 이름 → 화면 말. 여기 없는 이름(`MA200`, `EMA20`, `VWAP`)은 그대로 쓴다. */
+const LEVEL_NAMES: ReadonlyArray<readonly [RegExp, string]> = [
+    [/^Fib ABC ext /, '피보나치 파동 확장 '],
+    [/^Fib ext /, '피보나치 확장 '],
+    [/^Fib /, '피보나치 '],
+    [/^POC$/, '최대 매물대'],
+    [/^VAH$/, '매물대 상단'],
+    [/^VAL$/, '매물대 하단'],
+    [/^Swing high$/, '전고점'],
+    [/^Swing low$/, '전저점'],
+    [/^Round .*/, '라운드 피겨'],
+    [/^Pivot PP$/, '피벗 중심'],
+    [/^Pivot /, '피벗 '],
+    [/^Camarilla /, '카마릴라 '],
+    [/^Kumo A$/, '일목 선행스팬 1'],
+    [/^Kumo B$/, '일목 선행스팬 2'],
+    [/^(BB|Keltner) upper$/, '$1 상단'],
+    [/^(BB|Keltner) lower$/, '$1 하단'],
+    [/^Donchian high$/, '돈치안 상단'],
+    [/^Donchian low$/, '돈치안 하단'],
+    [/^Supertrend$/, '슈퍼트렌드'],
+    [/^AVWAP \(swing high\)$/, '고점 기준 VWAP'],
+    [/^AVWAP \(swing low\)$/, '저점 기준 VWAP'],
+];
+export function levelName(label: string): string {
+    const hit = LEVEL_NAMES.find(([pattern]) => pattern.test(label));
+    if (!hit) return label;
+    return label
+        .replace(hit[0], hit[1])
+        .replace(/^BB /, '볼린저 ')
+        .replace(/^Keltner /, '켈트너 ');
+}
+
 export interface BasicAnalysis {
     trend: TrendState;
     /** 기간별 마지막 값. 봉이 모자라면 null. */
     ma: Record<string, number | null>;
     /** 5 > 20 > 60 > 120이면 정배열(`bullish`), 반대면 역배열, 그 밖은 혼조. 값이 둘 미만이면 null. */
-    maStack: 'bullish' | 'bearish' | 'mixed' | null;
+    maStack: MaStackDirection | null;
     /** core의 추세 구조(중기 구간): 고점 / 저점 흐름, 추세장인지 횡보장인지, ADX(봉이 모자라면 null). */
     structure: Pick<TrendStructure, 'swingStructure' | 'regime' | 'adx'>;
     /**
@@ -118,40 +153,6 @@ export interface BasicAnalysis {
 }
 
 const MAX_BASIC_LEVELS = 3;
-const VOLUME_AVG_BARS = 20;
-
-/**
- * shortcut: siglens-core 3.x의 `classifyMaStack`과 같은 정의다(마지막 값이 기간순으로 엄격히 줄면 정배열).
- * 이 앱이 쓰는 core 2.0.1에는 없다. core를 3.x로 올리면 이 함수를 지우고 core 것을 쓴다.
- */
-function maStack(values: (number | null)[]): BasicAnalysis['maStack'] {
-    const v = values.filter((x): x is number => typeof x === 'number' && Number.isFinite(x));
-    if (v.length < 2) return null;
-    if (v.every((x, i) => i === 0 || x < v[i - 1])) return 'bullish';
-    if (v.every((x, i) => i === 0 || x > v[i - 1])) return 'bearish';
-    return 'mixed';
-}
-
-/**
- * shortcut: 비율 자체는 core가 AI 프롬프트에 쓰는 것과 같다(마지막 봉 ÷ 앞 20봉 평균, `indicatorState`의
- * Volume 줄). core는 그 값을 글자로만 내고 숫자로 내보내지 않는다. 여기서 더한 것은 하나다: 장중에 아직 차고 있는
- * 봉을 건너뛴다(덜 찬 봉은 늘 평균보다 작게 읽힌다). core에 숫자 export가 생기면 이 함수를 지운다.
- */
-function volumeRatio(bars: Bar[], daily: boolean, now: Date): number | null {
-    let last = bars.length - 1;
-    if (
-        last >= 0 &&
-        isEtRegularSessionOpen(now) &&
-        // 일봉의 시각은 그 거래일의 UTC 자정이다. ET로 바꾸면 전날이 되므로 UTC 날짜를 그대로 견준다.
-        (!daily || new Date(bars[last].time * 1000).toISOString().slice(0, 10) === etDateOf(now))
-    ) {
-        last -= 1;
-    }
-    if (last < VOLUME_AVG_BARS) return null;
-    const window = bars.slice(last - VOLUME_AVG_BARS, last);
-    const avg = window.reduce((sum, b) => sum + b.volume, 0) / VOLUME_AVG_BARS;
-    return avg > 0 && finite(bars[last].volume) ? bars[last].volume / avg : null;
-}
 const finite = (n: number | null | undefined): n is number =>
     typeof n === 'number' && Number.isFinite(n);
 const lastOf = (series: (number | null)[] | undefined) => {
@@ -172,23 +173,24 @@ export function basicAnalysis(
             return [String(p), finite(value) ? value : null];
         }),
     );
-    const reference = computeMarketReference(bars, indicators, timeframe).medium;
+    const clock = { session: US_EQUITY_SESSION, now };
+    const reference = computeMarketReference(bars, indicators, timeframe, { clock }).medium;
     const near = (levels: ReferenceLevel[] | undefined): BasicLevel[] =>
         (levels ?? [])
             .filter((l) => !l.atPrice && finite(l.price))
             .slice(0, MAX_BASIC_LEVELS)
-            .map((l) => ({ price: l.price, label: l.label }));
+            .map((l) => ({ price: l.price, label: levelName(l.label) }));
     return {
         trend: classifyTrend(bars, indicators),
         ma,
-        maStack: maStack(BASIC_MA_PERIODS.map((p) => ma[String(p)])),
+        maStack: classifyMaStack(indicators, BASIC_MA_PERIODS),
         structure: {
             swingStructure: reference.structure.swingStructure,
             regime: reference.structure.regime,
             adx: finite(reference.structure.adx) ? reference.structure.adx : null,
         },
         volume: {
-            ratio: volumeRatio(bars, timeframe === '1Day', now),
+            ratio: computeRelativeVolume(bars, timeframe, clock),
             mfi: lastOf(indicators.mfi),
             cmf: lastOf(indicators.cmf),
         },

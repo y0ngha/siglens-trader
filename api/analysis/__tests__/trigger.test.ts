@@ -206,7 +206,7 @@ describe('/api/analysis/trigger', () => {
             expect(m.save.mock.calls[0][1]).toMatchObject({ timeframe: '15Min' });
         });
 
-        it.each([['1Week'], [5], [''], [null]])('모르는 시간축 %j은 400', async (timeframe) => {
+        it.each([['1Month'], [5], [''], [null]])('모르는 시간축 %j은 400', async (timeframe) => {
             const res = await post({ symbol: 'AAPL', timeframe });
             // null은 "안 보냄"과 같다: 일봉으로 돈다.
             if (timeframe === null) {

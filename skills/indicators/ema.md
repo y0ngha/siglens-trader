@@ -1,14 +1,16 @@
 ---
 name: EMA Signal Guide
-description: EMA 신호 해석 가이드 — 지지/저항, 기울기, 크로스오버, 다중 기간 정렬
+description: EMA 신호 해석 가이드. 지지/저항, 기울기, 크로스오버, 다중 기간 정렬
 type: indicator_guide
 indicators: ['ema']
 confidence_weight: 0.8
 usage_roles: [signal, confirmation, regime]
+computed_card: ema
 gating:
   tier: always_on
 token_cost: 382
 digest_hash: "4c91359a"
+digest_text_hash: "9e1d2b16"
 ---
 
 ## Overview

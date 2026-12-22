@@ -22,21 +22,20 @@ import { HoldingsSync } from '@/components/HoldingsSync';
  */
 const MODELS: readonly ModelId[] = [
     'deepseek-v4.1-flash',
-    'gpt-5.6-luna',
+    'gpt-6-luna',
     'gemini-3.5-flash-lite',
-    'gemini-3.6-flash',
-    'claude-haiku-4-5',
-    'deepseek-v4.1-pro',
-    'gemini-3.7-flash',
+    'claude-haiku-5-5',
     'gemini-3.8-flash',
-    'gemini-3.1-pro-preview',
-    'claude-sonnet-5',
-    'gpt-5.6-terra',
-    'gpt-5.6-sol',
-    'claude-opus-4-8',
-    'claude-opus-5',
-    'claude-fable-5-1',
-    'gpt-6-astra',
+    'deepseek-v4.1-pro',
+    'claude-sonnet-5-5',
+    'gpt-6.2-sol',
+    'gemini-4-hydrogen',
+    'claude-opus-5-5',
+    'claude-fable-5-2',
+    'gpt-6.2-astra',
+    'gemini-4-argon',
+    'gemini-4-carbon',
+    'gemini-4-neon',
 ];
 
 const ANALYSIS_TYPES = ['technical', 'news', 'fundamental', 'entry_review'] as const;

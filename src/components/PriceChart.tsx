@@ -297,11 +297,6 @@ export function PriceChart({
     }, [bars, livePrice]);
 
     return (
-        <div
-            ref={containerRef}
-            role="img"
-            aria-label={intraday ? '가격 차트' : '일봉 차트'}
-            className="h-64 w-full sm:h-80"
-        />
+        <div ref={containerRef} role="img" aria-label="가격 차트" className="h-64 w-full sm:h-80" />
     );
 }
