@@ -530,6 +530,25 @@ describe('장부 쿼리 (실제 DB)', () => {
             ]);
         });
 
+        it('worst: 정정이 가는 중에 원주문이 끝난 것으로 읽혀도 새 행을 닫지 않는다. 닫으면 새 주문 번호를 잃어 살아 있는 주문이 보이지 않는다', async () => {
+            const original = await add({ status: 'pending', filledQuantity: 0 });
+            const inFlight = await add({
+                clientOrderId: replacementKey(original.id),
+                status: 'submitted',
+                filledQuantity: 0,
+            });
+            await updateManualOrder(db, original.id, {
+                status: 'canceled',
+                resolvedAt: new Date(),
+            });
+            await updateManualOrder(db, inFlight.id, { status: 'pending', brokerOrderId: 't-2' });
+            expect(await row(inFlight.id)).toMatchObject({
+                status: 'pending',
+                brokerOrderId: 't-2',
+                resolvedAt: null,
+            });
+        });
+
         it('다시 정정해서 번호를 받았으면 됐는지 모르던 앞의 정정은 닫는다', async () => {
             const original = await add({ status: 'pending', filledQuantity: 0 });
             const amend = (over: object) =>

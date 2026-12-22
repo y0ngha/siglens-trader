@@ -39,6 +39,8 @@ import { activeBroker, configuredBrokers, runWithBroker } from '../../lib/broker
 const EXECUTE_LOCK_KEY = 'cron:execute:lock';
 const RECONCILE_LOCK_KEY = 'cron:reconcile:lock';
 const LOCK_TTL_SEC = 120;
+/** 수동 주문을 다시 묻는 데 쓰는 시간. 잡고 있는 크론 락보다 짧아야 한다. */
+const REFRESH_BUDGET_MS = 60_000;
 /** 이보다 오래된 `needs_review`는 사람이 이미 봤다고 본다. */
 const NEEDS_REVIEW_LOOKBACK_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -68,7 +70,7 @@ async function readState(db: Db): Promise<SyncState> {
 
 async function computeItems(db: Db): Promise<HoldingsSyncItem[]> {
     // 체결됐는데 `pending`으로 남은 수동 주문은 수동 몫에서 빠져 봇 포지션으로 흡수된다 — reconcile처럼 먼저 다시 묻는다.
-    const unknown = await refreshManualOrders(db);
+    const unknown = await refreshManualOrders(db, { budgetMs: REFRESH_BUDGET_MS });
     const [holdings, openPositions, managedSymbols, manualNet] = await Promise.all([
         getHoldings(),
         getOpenPositions(db),

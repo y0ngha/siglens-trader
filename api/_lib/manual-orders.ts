@@ -11,8 +11,6 @@ import { cancelOrder } from '../../lib/trading/account.js';
 import { getOrder } from '../../lib/trading/orders.js';
 import type { OrderDetail } from '../../lib/trading/types.js';
 
-/** 다시 묻는 데 한 계좌에 쓰는 시간. 보유 동기화가 잡는 크론 락(120초)보다 짧아야 한다. */
-const REFRESH_BUDGET_MS = 60_000;
 /** 주문은 모두 당일 유효다. 이만큼 지났는데도 브로커가 끝났다고 말하지 않으면 끝난 것으로 닫는다. */
 const DAY_ORDER_MS = 24 * 60 * 60 * 1000;
 /** 접수 기록만 있고 주문 번호가 없는 채 이만큼 지났으면 결과를 적기 전에 서버가 멈춘 것이다. */
@@ -161,11 +159,11 @@ let turn = 0;
  * 포지션으로 흡수한다. 한 건의 실패는 넘긴다 — 다음 호출이 다시 묻는다.
  *
  * 한 계좌의 주문은 차례로 묻는다. 지정가 여러 건을 한꺼번에 물으면 초당 호출 한도에 걸린다(메리츠는 주문 하나에
- * 당일 목록 전체를 읽는다).
+ * 당일 목록 전체를 읽는다). `budgetMs`와 `max`는 한 계좌에 쓰는 시간과 건수다. 없으면 다 묻는다.
  */
 export async function refreshManualOrders(
     db: Db,
-    { budgetMs = REFRESH_BUDGET_MS, max = Infinity } = {},
+    { budgetMs = Infinity, max = Infinity } = {},
 ): Promise<Set<string>> {
     const byBroker = new Map<string, ManualOrder[]>();
     for (const order of await getUnresolvedManualOrders(db)) {

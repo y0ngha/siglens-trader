@@ -135,6 +135,8 @@ describe('GET /api/positions/sync', () => {
         expect((await res.json()).error).toContain('AAPL 수동 주문의 체결 여부');
         expect((await POST(req('POST', { hash }))).status).toBe(502);
         expect(mockApply).not.toHaveBeenCalled();
+        // 크론 락(120초)을 잡고 있는 동안 도는 일이라 시간을 정해 둔다.
+        expect(mockRefresh.mock.lastCall?.[1].budgetMs).toBeLessThan(120_000);
         // 차이가 없는 종목이면 막지 않는다.
         mockRefresh.mockResolvedValue(new Set(['TSLA']));
         expect((await GET(req('GET'))).status).toBe(200);

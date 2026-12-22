@@ -118,13 +118,21 @@ export async function updateManualOrder(
 /** 끝난 주문과 그 주문의 정정으로 적은 행들을 맞춘다. */
 async function settleReplacement(tx: DbOrTx, order: ManualOrder): Promise<void> {
     const amends = like(manualOrders.clientOrderId, `${replacementPrefix(order.id)}%`);
-    /** 결과를 모르던 정정은 되지 않은 것이다. "확인 필요"로 남겨 두지 않는다. */
+    /**
+     * 결과를 모르던 정정은 되지 않은 것이다. "확인 필요"로 남겨 두지 않는다. 지금 가는 중인 정정(`submitted`)은 건드리지
+     * 않는다 — 닫으면 곧 받을 새 주문 번호를 적을 곳이 없다.
+     */
     const closeUnknown = () =>
         tx
             .update(manualOrders)
             .set({ status: 'rejected', rejectReason: 'not-amended', resolvedAt: new Date() })
             .where(
-                and(amends, isNull(manualOrders.brokerOrderId), isNull(manualOrders.resolvedAt)),
+                and(
+                    amends,
+                    eq(manualOrders.status, 'error'),
+                    isNull(manualOrders.brokerOrderId),
+                    isNull(manualOrders.resolvedAt),
+                ),
             );
     // 정정되지 않은 채로 끝났다(체결, 취소).
     if (order.status !== 'replaced') {

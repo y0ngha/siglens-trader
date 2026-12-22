@@ -422,7 +422,7 @@ async function modifyPrice(
                     ? { status: 'pending', brokerOrderId: next.orderId }
                     : { status: 'error', rejectReason: 'no-order-id' },
             )) ?? row;
-        // 번호가 없으면 물을 수 없다: 못 받았거나, 그사이 원주문이 체결돼 이 행이 이미 닫혔다.
+        // 번호를 못 받았으면 물을 수 없다.
         const latest = replacement.brokerOrderId
             ? await syncManualOrder(db, replacement).catch(() => replacement)
             : replacement;

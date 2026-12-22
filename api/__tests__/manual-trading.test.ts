@@ -670,13 +670,13 @@ describe('GET /api/orders', () => {
             vi.useRealTimers();
         });
 
-        it('worst: 1분이 넘으면 멈춘다. 동기화가 잡은 크론 락이 풀린 뒤까지 붙잡으면 안 된다. 못 물은 종목은 모르는 것이다', async () => {
+        it('시간을 정하면 넘을 때 멈춘다. 못 물은 종목은 모르는 것이다', async () => {
             vi.useFakeTimers();
             m.unresolved.mockResolvedValue(
                 Array.from({ length: 20 }, (_, i) => open({ id: i, symbol: `S${i}` })),
             );
             slow();
-            const all = refreshManualOrders(db);
+            const all = refreshManualOrders(db, { budgetMs: 60_000 });
             await vi.advanceTimersByTimeAsync(80_000);
             expect((await all).size).toBe(20);
             expect(m.getOrder).toHaveBeenCalledTimes(7);
@@ -860,20 +860,6 @@ describe('지정가 주문의 취소와 정정 (브로커가 던지는 경우)',
             brokerOrderId: 't-2',
         });
         expect((await res.json()).order.id).toBe(8);
-    });
-
-    it('worst: 정정하는 사이 목록 조회가 원주문의 체결을 보고 새 행을 닫았으면, 없는 번호로 묻지 않고 체결됐다고 말한다', async () => {
-        m.modify.mockResolvedValue({ orderId: 't-2' });
-        m.update.mockImplementation(async (_db, id, u) =>
-            id === 8
-                ? live({ id, brokerOrderId: null, status: 'rejected', resolvedAt: new Date() })
-                : { ...live({ id }), ...u },
-        );
-        m.getOrder.mockResolvedValueOnce(detail('PENDING')).mockResolvedValue(detail('FILLED', 10));
-        const res = await order({ action: 'amend', id: 7, limitPrice: 96 });
-        expect(res.status).toBe(409);
-        expect((await res.json()).error).toBe('이미 체결된 주문입니다.');
-        expect(m.getOrder.mock.calls.every(([id]) => id === 't-1')).toBe(true);
     });
 
     it('worst: 새 행을 적지 못하면 정정을 보내지 않는다', async () => {
