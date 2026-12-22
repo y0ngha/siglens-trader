@@ -25,6 +25,7 @@ const order = (over: Partial<ConditionalOrder> = {}): ConditionalOrder => ({
     firedPrice: null,
     manualOrderId: null,
     note: null,
+    groupId: null,
     createdAt: '2026-12-22T15:00:00Z',
     ...over,
 });
@@ -86,6 +87,25 @@ describe('ConditionalOrders', () => {
         expect(rows[3]).toHaveTextContent('1주까지 팔 수 있습니다');
         expect(rows[4]).toHaveTextContent('만료');
         expect(rows[5]).toHaveTextContent('weird');
+    });
+
+    it('짝 조건(손절 + 익절)은 걸려 있는 동안 짝임을 알리고, 짝이 나가 취소된 쪽은 사유를 보여준다', async () => {
+        mockedApi.getConditions.mockResolvedValue([
+            order({ groupId: 'group-0001' }),
+            order({ id: 2 }),
+            order({
+                id: 3,
+                status: 'canceled',
+                groupId: 'group-0002',
+                note: '짝 조건이 발동해 취소했습니다.',
+            }),
+        ]);
+        renderList();
+        const rows = await screen.findAllByRole('listitem');
+        expect(rows[0]).toHaveTextContent('짝 조건(하나가 나가면 나머지 취소)');
+        expect(rows[1]).not.toHaveTextContent('짝 조건');
+        expect(rows[2]).toHaveTextContent('짝 조건이 발동해 취소했습니다.');
+        expect(rows[2]).not.toHaveTextContent('하나가 나가면');
     });
 
     it('취소를 누르면 그 조건을 취소하고 목록을 다시 읽는다', async () => {

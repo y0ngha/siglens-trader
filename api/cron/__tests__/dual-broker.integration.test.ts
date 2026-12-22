@@ -834,5 +834,60 @@ describe('두 계좌 동시 운용 (paper + meritz, 실제 Postgres)', () => {
                 ].sort(),
             );
         }, 60_000);
+
+        it('짝 조건(손절 + 익절): 하나가 나가면 나머지는 취소된다. 나가지 못한 쪽은 짝을 지우지 않는다', async () => {
+            const pair = async (groupId: string, quantity: number) => {
+                const ids: number[] = [];
+                for (const [condition, triggerPrice] of [
+                    ['price_lte', 100],
+                    ['price_gte', 120],
+                ] as const) {
+                    const res = await conditions({
+                        broker: 'paper',
+                        symbol: 'FLAT',
+                        side: 'sell',
+                        quantity,
+                        condition,
+                        triggerPrice,
+                        validDays: 30,
+                        groupId,
+                    });
+                    expect(res.status).toBe(200);
+                    ids.push((await res.json()).order.id);
+                }
+                return ids;
+            };
+            // 가진 것보다 많이 파는 짝: 익절이 닿아도 주문이 거부된다(failed). 손절은 걸린 채 남는다.
+            const [bigStop, bigTarget] = await pair('group-too-big', 999);
+            ctx.prices.FLAT = 121;
+            await watch();
+            expect((await condition(bigTarget)).status).toBe('failed');
+            expect((await condition(bigStop)).status).toBe('active');
+            await conditions({ action: 'cancel', id: bigStop });
+
+            // 팔 수 있는 짝: 익절이 나가면 손절은 취소된다. 다른 묶음과 묶음 없는 조건은 그대로다.
+            ctx.prices.FLAT = 111;
+            const [stop, target] = await pair('group-ok-0001', 1);
+            const [otherStop] = await pair('group-other-01', 1);
+            const before = await manualCount();
+            ctx.prices.FLAT = 121;
+            // 다른 묶음의 익절도 같이 닿는다(둘 다 120 이상) — 각자 제 짝만 취소한다.
+            await watch();
+            expect(await condition(target)).toMatchObject({
+                status: 'triggered',
+                groupId: 'group-ok-0001',
+            });
+            expect(await condition(stop)).toMatchObject({
+                status: 'canceled',
+                note: '짝 조건이 발동해 취소했습니다.',
+            });
+            expect((await condition(otherStop)).status).toBe('canceled');
+            expect(await manualCount()).toBe(before + 2);
+            // 가격이 손절가까지 내려가도 취소된 손절은 나가지 않는다.
+            ctx.prices.FLAT = 90;
+            expect(await watch()).toMatchObject({ fired: 0 });
+            expect(await manualCount()).toBe(before + 2);
+            ctx.prices.FLAT = 111;
+        }, 60_000);
     });
 });

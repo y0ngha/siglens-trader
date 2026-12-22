@@ -469,6 +469,11 @@ export const conditionalOrders = pgTable(
         firedPrice: numeric('fired_price'),
         manualOrderId: integer('manual_order_id'),
         note: text('note'),
+        /**
+         * 짝 조건(손절 + 익절)의 묶음. 같은 묶음의 하나가 발동해 주문이 나가면 나머지는 취소한다:
+         * 남겨 두면 이미 판 주식을 다시 팔려 하거나, 나중에 다시 산 주식에 걸린다.
+         */
+        groupId: text('group_id'),
         createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
         resolvedAt: timestamp('resolved_at', { withTimezone: true }),
         userId: ownerUserId(),

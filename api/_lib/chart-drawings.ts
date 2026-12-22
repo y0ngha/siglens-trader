@@ -21,6 +21,8 @@ export interface ChartMarker {
     position: 'above' | 'below';
     /** 화면이 모양·색을 고른다: bullish ▲ 초록, bearish ▼ 빨강, neutral ● 회색. */
     tone: 'bullish' | 'bearish' | 'neutral';
+    /** 화면에서 따로 켜고 끄는 묶음의 이름(패턴 이름, 피보나치, 캔들 패턴, 지지 / 저항 등). */
+    layer?: string;
 }
 export interface ChartLine {
     from: { time: number; value: number };
@@ -28,12 +30,14 @@ export interface ChartLine {
     dashed: boolean;
     /** 같은 작도(패턴 하나)의 선은 같은 번호 — 화면이 번호로 색을 고른다. */
     group: number;
+    layer?: string;
 }
 export type ChartLevelKind = 'support' | 'resistance' | 'entry' | 'stop' | 'target' | 'pattern';
 export interface ChartLevel {
     price: number;
     label: string;
     kind: ChartLevelKind;
+    layer?: string;
 }
 export interface AnalysisDrawings {
     markers: ChartMarker[];
@@ -42,6 +46,15 @@ export interface AnalysisDrawings {
     /** 차트에 그려진 작도의 이름(헤드앤숄더, 엘리어트 파동, 피보나치 등). 선만 보고는 무슨 패턴인지 알 수 없다. */
     patterns: string[];
 }
+
+/** 켜고 끄는 묶음의 이름. 작도(패턴, 피보나치 등)는 제 이름이 묶음이다. */
+export const LAYER_CANDLE = '캔들 패턴';
+export const LAYER_SIGNAL = '신호';
+export const LAYER_KEY_LEVELS = '지지 / 저항';
+/** AI 분석이 없을 때 긋는 siglens-core의 참고 가격대. */
+export const LAYER_BASIC_LEVELS = '기본 지지 / 저항';
+export const LAYER_TRADE_PLAN = '진입 / 손절 / 목표';
+const LAYER_OTHER = '기타 작도';
 
 /** 패턴이 아닌 작도의 이름. 패턴은 AI가 낸 이름(`patternSummaries`)을 쓴다. */
 const OVERLAY_NAMES: Record<string, string> = {
@@ -117,6 +130,8 @@ export function analysisDrawings(
         ]),
     );
     const patternLevels: ChartLevel[] = [];
+    // 패턴의 돌파선(넥라인)은 피보나치 비율선에 밀려 잘리면 안 된다. 상한과 따로 센다.
+    const breakoutLevels: ChartLevel[] = [];
     const point = (v: unknown) => {
         const p = record(v);
         return typeof p.time === 'number' && barTimes.has(p.time) && isFinitePositive(p.price)
@@ -126,19 +141,32 @@ export function analysisDrawings(
 
     list(root.chartOverlays).forEach((overlay, group) => {
         const o = record(overlay);
-        const drawnBefore = out.lines.length + out.markers.length + patternLevels.length;
+        const drawn = () =>
+            out.lines.length + out.markers.length + patternLevels.length + breakoutLevels.length;
+        const drawnBefore = drawn();
+        const name = patternNames.get(text(o.id)) || OVERLAY_NAMES[text(o.kind)];
+        // 이름을 모르는 작도도 켜고 끌 수는 있어야 한다.
+        const layer = name || LAYER_OTHER;
         for (const segment of list(o.segments)) {
             const s = record(segment);
             const from = point(s.from);
             const to = point(s.to);
             // 가격 pane의 선만 — 다이버전스의 RSI 쪽 선은 그릴 pane이 없다.
             if (s.pane !== 'price' || !from || !to || to.time <= from.time) continue;
-            out.lines.push({ from, to, dashed: s.style === 'dashed', group });
+            out.lines.push({ from, to, dashed: s.style === 'dashed', group, layer });
         }
         for (const level of list(o.levels)) {
             const l = record(level);
-            if (isFinitePositive(l.price)) {
-                patternLevels.push({ price: l.price, label: text(l.label), kind: 'pattern' });
+            if (!isFinitePositive(l.price)) continue;
+            if (text(l.label) === 'breakout') {
+                breakoutLevels.push({ price: l.price, label: '돌파선', kind: 'pattern', layer });
+            } else {
+                patternLevels.push({
+                    price: l.price,
+                    label: text(l.label),
+                    kind: 'pattern',
+                    layer,
+                });
             }
         }
         for (const label of list(o.labels)) {
@@ -150,18 +178,17 @@ export function analysisDrawings(
                     label: text(l.text),
                     position: l.position === 'below' ? 'below' : 'above',
                     tone: 'neutral',
+                    layer,
                 });
             }
         }
-        if (out.lines.length + out.markers.length + patternLevels.length > drawnBefore) {
-            const name = patternNames.get(text(o.id)) || OVERLAY_NAMES[text(o.kind)];
-            if (name) out.patterns.push(name);
-        }
+        if (drawn() > drawnBefore && name) out.patterns.push(name);
     });
 
     out.patterns = [...new Set(out.patterns)];
     const distance = (l: ChartLevel) => (lastPrice ? Math.abs(l.price - lastPrice) : 0);
     out.levels.push(
+        ...breakoutLevels,
         ...patternLevels.sort((a, b) => distance(a) - distance(b)).slice(0, MAX_PATTERN_LEVELS),
     );
 
@@ -170,7 +197,12 @@ export function analysisDrawings(
         for (const level of list(keyLevels[kind]).slice(0, MAX_KEY_LEVELS)) {
             const price = record(level).price;
             if (isFinitePositive(price)) {
-                out.levels.push({ price, label: kind === 'support' ? '지지' : '저항', kind });
+                out.levels.push({
+                    price,
+                    label: kind === 'support' ? '지지' : '저항',
+                    kind,
+                    layer: LAYER_KEY_LEVELS,
+                });
             }
         }
     }
@@ -181,13 +213,17 @@ export function analysisDrawings(
     const stopLoss = reconciled.stopLoss ?? action.stopLoss;
     const takeProfitPrices = reconciled.takeProfitPrices ?? action.takeProfitPrices;
     for (const price of list(action.entryPrices)) {
-        if (isFinitePositive(price)) out.levels.push({ price, label: '진입', kind: 'entry' });
+        if (isFinitePositive(price)) {
+            out.levels.push({ price, label: '진입', kind: 'entry', layer: LAYER_TRADE_PLAN });
+        }
     }
     if (isFinitePositive(stopLoss)) {
-        out.levels.push({ price: stopLoss, label: '손절', kind: 'stop' });
+        out.levels.push({ price: stopLoss, label: '손절', kind: 'stop', layer: LAYER_TRADE_PLAN });
     }
     for (const price of list(takeProfitPrices)) {
-        if (isFinitePositive(price)) out.levels.push({ price, label: '목표', kind: 'target' });
+        if (isFinitePositive(price)) {
+            out.levels.push({ price, label: '목표', kind: 'target', layer: LAYER_TRADE_PLAN });
+        }
     }
     return out;
 }

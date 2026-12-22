@@ -14,12 +14,20 @@ import {
 import type { ChartBar, ChartDrawings } from '@/lib/api';
 
 /** 이동평균선 색 — 범례(`MA_LEGEND`)와 같은 값. */
-const MA_COLORS: Record<string, string> = { '5': '#facc15', '20': '#60a5fa', '200': '#c084fc' };
+const MA_COLORS: Record<string, string> = {
+    '5': '#facc15',
+    '20': '#60a5fa',
+    '60': '#34d399',
+    '120': '#fb923c',
+    '200': '#c084fc',
+};
 export const MA_LEGEND = Object.entries(MA_COLORS).map(([period, color]) => ({ period, color }));
 
 interface PriceChartProps {
     bars: ChartBar[];
     ma: Record<string, (number | null)[]>;
+    /** 분봉인가. 시간축에 시각을 보여 준다(한국 시간). */
+    intraday?: boolean;
     /** 실시간 가격 — 마지막 봉의 종가 자리에 넣는다. */
     livePrice: number | null;
     /** 작도. null이면 그리지 않는다(끄기). */
@@ -57,6 +65,15 @@ const TONE = {
 
 /** ET 거래일 `YYYY-MM-DD` — 일봉 시각(그 날짜의 UTC 자정)과 견준다. */
 const ET_DATE = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' });
+const KST_TICK = new Intl.DateTimeFormat('ko-KR', {
+    timeZone: 'Asia/Seoul',
+    month: 'numeric',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+});
+const KST_FULL = KST_TICK;
 const UP = '#22c55e';
 const DOWN = '#ef4444';
 const usd = new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -68,7 +85,14 @@ const usd = new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFr
  * 가격은 천 단위 구분자, 작도는 캔들 패턴 표식 + 패턴·추세선의 선분 + 가격선. siglens의 지표 pane·타임프레임 전환·
  * 작도별 켜고 끄기·강조는 가져오지 않았다(next-intl·테마·저장소에 묶여 있다).
  */
-export function PriceChart({ bars, ma, livePrice, drawings, avgPrice }: PriceChartProps) {
+export function PriceChart({
+    bars,
+    ma,
+    intraday = false,
+    livePrice,
+    drawings,
+    avgPrice,
+}: PriceChartProps) {
     const containerRef = useRef<HTMLDivElement>(null);
     const chartRef = useRef<IChartApi | null>(null);
     const candlesRef = useRef<ISeriesApi<'Candlestick'> | null>(null);
@@ -89,12 +113,24 @@ export function PriceChart({ bars, ma, livePrice, drawings, avgPrice }: PriceCha
             },
             grid: { vertLines: { color: '#1f1f1f' }, horzLines: { color: '#1f1f1f' } },
             rightPriceScale: { borderColor: '#262626', scaleMargins: { top: 0.08, bottom: 0.24 } },
-            timeScale: { borderColor: '#262626' },
+            timeScale: {
+                borderColor: '#262626',
+                // 분봉은 날짜만으로는 봉을 구분할 수 없다. 축과 십자선의 시각은 한국 시간으로 적는다.
+                ...(intraday && {
+                    timeVisible: true,
+                    tickMarkFormatter: (time: number) => KST_TICK.format(time * 1000),
+                }),
+            },
             // 차트 위를 세로로 쓸면 페이지가 내려가야 한다 — 차트가 그 손짓을 먹으면 모바일에서 주문칸까지 못 내려간다.
             // 가로 끌기(이동)와 핀치(확대)는 그대로다.
             handleScroll: { vertTouchDrag: false },
             // 축 날짜를 브라우저 언어가 아니라 화면 언어로 그린다.
-            localization: { locale: 'ko-KR' },
+            localization: {
+                locale: 'ko-KR',
+                ...(intraday && {
+                    timeFormatter: (time: number) => KST_FULL.format(time * 1000),
+                }),
+            },
         });
         const candles = chart.addSeries(CandlestickSeries, {
             upColor: UP,
@@ -136,6 +172,8 @@ export function PriceChart({ bars, ma, livePrice, drawings, avgPrice }: PriceCha
             chart.applyOptions({ autoSize: false });
             chart.remove();
         };
+        // 차트는 한 번만 만든다. 시간축이 바뀌면 부모가 key로 새로 만든다(intraday는 그 차트의 수명 동안 같다).
+        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 
     useEffect(() => {
@@ -259,6 +297,11 @@ export function PriceChart({ bars, ma, livePrice, drawings, avgPrice }: PriceCha
     }, [bars, livePrice]);
 
     return (
-        <div ref={containerRef} role="img" aria-label="일봉 차트" className="h-64 w-full sm:h-80" />
+        <div
+            ref={containerRef}
+            role="img"
+            aria-label={intraday ? '가격 차트' : '일봉 차트'}
+            className="h-64 w-full sm:h-80"
+        />
     );
 }

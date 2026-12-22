@@ -28,6 +28,8 @@ export const MAX_ACTIVE_CONDITIONS = 20;
 export const AT_CLOSE_MINUTES = 5;
 const DAY_MS = 86_400_000;
 const VALID_DAYS = [1, 30];
+/** 화면이 만든 묶음 번호(UUID). 손절과 익절을 한 짝으로 묶는다. */
+const GROUP_ID = /^[a-z0-9-]{8,40}$/;
 
 const json = (body: unknown, status = 200) => Response.json(body, { status });
 
@@ -61,6 +63,14 @@ async function create(body: Record<string, unknown>): Promise<Response> {
     ) {
         return json({ error: '조건 가격을 확인하세요.' }, 400);
     }
+    const groupId = body.groupId ?? null;
+    if (groupId !== null && (typeof groupId !== 'string' || !GROUP_ID.test(groupId))) {
+        return json({ error: '묶음 번호를 확인하세요.' }, 400);
+    }
+    // 짝 조건은 매도 가격 조건(손절, 익절)만 묶는다.
+    if (groupId !== null && (side !== 'sell' || atClose)) {
+        return json({ error: '짝 조건은 매도 가격 조건만 묶을 수 있습니다.' }, 400);
+    }
     const validDays = body.validDays ?? 1;
     if (!atClose && !VALID_DAYS.includes(validDays as number)) {
         return json({ error: '유효 기간은 오늘 또는 30일입니다.' }, 400);
@@ -93,6 +103,7 @@ async function create(body: Record<string, unknown>): Promise<Response> {
             quantity,
             condition: condition as Condition,
             triggerPrice: atClose ? null : (triggerPrice as number),
+            groupId: groupId as string | null,
             // 오늘만: 오늘(ET) 자정까지. 30일: 지금부터 30일.
             expiresAt: today
                 ? new Date(etDayStart(now).getTime() + DAY_MS)

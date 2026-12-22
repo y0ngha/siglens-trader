@@ -1268,6 +1268,7 @@ export const handlers = [
             i + 1 < n ? null : closes.slice(i + 1 - n, i + 1).reduce((a, b) => a + b, 0) / n;
         const t = (i: number) => today - (129 - i) * 86_400;
         return HttpResponse.json({
+            timeframe: new URL(request.url).searchParams.get('timeframe') ?? '1Day',
             drawings: {
                 patterns: ['상승 채널', '피보나치'],
                 markers: [
@@ -1309,7 +1310,36 @@ export const handlers = [
             ma: {
                 5: closes.map((_, i) => avg(i, 5)),
                 20: closes.map((_, i) => avg(i, 20)),
+                60: closes.map((_, i) => avg(i, 60)),
+                120: closes.map((_, i) => avg(i, 120)),
                 200: closes.map(() => base * 0.85),
+            },
+            basic: {
+                trend: 'uptrend',
+                ma: { 5: base * 0.99, 20: base * 0.97, 60: base * 0.93, 120: base * 0.9 },
+                maStack: 'bullish',
+                structure: { swingStructure: 'HH_HL', regime: 'trending', adx: 28 },
+                volume: { ratio: 1.4, mfi: 61, cmf: 0.08 },
+                levels: {
+                    support: [{ price: base * 0.97, label: 'MA20' }],
+                    resistance: [{ price: base * 1.04, label: 'Pivot R1' }],
+                },
+                signals: [
+                    {
+                        type: 'golden_cross',
+                        label: '골든크로스(20/50일선)',
+                        direction: 'bullish',
+                        phase: 'confirmed',
+                        time: t(127),
+                    },
+                    {
+                        type: 'rsi_bearish_divergence',
+                        label: 'RSI 하락 다이버전스',
+                        direction: 'bearish',
+                        phase: 'expected',
+                        time: t(126),
+                    },
+                ],
             },
             indicators: {
                 rsi14: 41.3,
@@ -1331,6 +1361,29 @@ export const handlers = [
                     signal: 'bullish',
                     summary: '200일선 위에서 단기 눌림. 거래량은 평균 수준입니다.',
                     analyzedAt: new Date().toISOString(),
+                    details: [
+                        {
+                            kind: 'pattern',
+                            name: '상승 채널',
+                            trend: 'bullish',
+                            summary: '채널 하단에서 반등 중입니다. 상단은 저항으로 작용합니다.',
+                        },
+                    ],
+                },
+            ],
+        });
+    }),
+    http.get('/api/news', ({ request }) => {
+        const symbol = (new URL(request.url).searchParams.get('symbol') ?? '').toUpperCase();
+        return HttpResponse.json({
+            symbol,
+            items: [
+                {
+                    id: 'mock-news-1',
+                    title: `${symbol} shares rise after analyst upgrade`,
+                    source: 'Mock Wire',
+                    url: 'https://example.com/news/1',
+                    publishedAt: new Date(Date.now() - 3_600_000).toISOString(),
                 },
             ],
         });
@@ -1361,6 +1414,7 @@ export const handlers = [
             expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
             firedPrice: null,
             note: null,
+            groupId: typeof body.groupId === 'string' ? body.groupId : null,
             createdAt: new Date().toISOString(),
         };
         mockConditions.unshift(order);
