@@ -893,6 +893,41 @@ export async function getNeedsReviewSymbols(db: Db, since: Date): Promise<string
 }
 
 /**
+ * 아직 포지션이 되지 않았지만 **봇의 것일 수 있는** 매수 수량(종목별) — 결말이 안 난 매수 주문과 `since` 이후의
+ * `needs_review` 매수 주문의 주문 수량 합.
+ *
+ * 수동 매도가 본다: 봇 매수가 체결됐는데 아직 장부에 안 올랐으면(`pending`), 또는 일부 체결로 `needs_review`에 가
+ * 자동으로는 오르지 않으면, 그 주식은 포지션 수량에 없다 — 그것만 빼면 봇이 방금 산 주식이 "수동으로 팔 수 있는 주식"이 된다.
+ * 체결 수량이 아니라 주문 수량을 쓴다(보수적으로 — 덜 파는 쪽).
+ */
+export async function getBotClaimedBuyQuantities(
+    db: Db,
+    since: Date,
+): Promise<Map<string, number>> {
+    const rows = await db
+        .select({
+            symbol: orderTracking.symbol,
+            quantity: sql<string>`sum(${orderTracking.quantity})`,
+        })
+        .from(orderTracking)
+        .where(
+            and(
+                eq(orderTracking.side, 'buy'),
+                or(
+                    inArray(orderTracking.status, [...INFLIGHT_ORDER_STATUSES]),
+                    and(
+                        eq(orderTracking.status, 'needs_review'),
+                        gte(orderTracking.submittedAt, since),
+                    ),
+                ),
+                brokerScope(orderTracking.broker),
+            ),
+        )
+        .groupBy(orderTracking.symbol);
+    return new Map(rows.map((r) => [r.symbol, Number(r.quantity)]));
+}
+
+/**
  * 봇이 다룰 수 있는 종목 — 관심종목 전체(비활성 포함)와 봇이 주문을 낸 적이 있는 종목.
  *
  * reconcile의 "브로커에만 있는 보유" 대조 범위다. 같은 계좌에 운영자가 직접 산 종목이 있으면

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useSearchParams } from 'react-router';
 import {
     api,
     ApiError,
@@ -10,6 +11,9 @@ import {
 } from '@/lib/api';
 import { TickerSearch } from '@/components/TickerSearch';
 import { SymbolAnalysis, SymbolChart } from '@/components/SymbolInsight';
+
+/** 주소의 종목은 운영자가 고친 글자일 수 있다 — 서버와 같은 모양만 받는다. */
+const SYMBOL = /^[A-Z][A-Z0-9.-]{0,9}$/;
 
 /**
  * 매매 — 운영자가 직접 내는 주문. 계좌를 고르고, 종목을 고르고, 수량을 누르고, 두 번 눌러 낸다.
@@ -40,8 +44,22 @@ const STATUS_LABEL: Record<string, string> = {
 
 export function TradePage() {
     const queryClient = useQueryClient();
-    const [broker, setBroker] = useState<string | null>(null);
-    const [symbol, setSymbol] = useState<string | null>(null);
+    // 고른 계좌와 종목은 주소에 둔다 — 새로고침하거나 홈 화면 앱이 다시 떠도 보던 종목이 그대로다.
+    const [params, setParams] = useSearchParams();
+    const broker = params.get('account');
+    const rawSymbol = params.get('symbol')?.toUpperCase() ?? '';
+    const symbol = SYMBOL.test(rawSymbol) ? rawSymbol : null;
+    const setParam = (key: string, value: string) =>
+        setParams(
+            (prev) => {
+                const next = new URLSearchParams(prev);
+                next.set(key, value);
+                return next;
+            },
+            { replace: true },
+        );
+    const setBroker = (value: string) => setParam('account', value);
+    const setSymbol = (value: string) => setParam('symbol', value);
     const [side, setSide] = useState<Side>('buy');
     // 입력칸은 글자 그대로 둔다 — 지우는 순간 1로 되돌리면 "25"를 치려다 "125"가 된다.
     const [quantityText, setQuantityText] = useState('1');

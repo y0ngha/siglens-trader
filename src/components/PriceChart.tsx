@@ -55,6 +55,8 @@ const TONE = {
     neutral: { shape: 'circle', color: '#94a3b8' },
 } as const;
 
+/** ET 거래일 `YYYY-MM-DD` — 일봉 시각(그 날짜의 UTC 자정)과 견준다. */
+const ET_DATE = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' });
 const UP = '#22c55e';
 const DOWN = '#ef4444';
 const usd = new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -70,7 +72,12 @@ export function PriceChart({ bars, ma, livePrice, drawings, avgPrice }: PriceCha
     const containerRef = useRef<HTMLDivElement>(null);
     const chartRef = useRef<IChartApi | null>(null);
     const candlesRef = useRef<ISeriesApi<'Candlestick'> | null>(null);
+    const volumeRef = useRef<ISeriesApi<'Histogram'> | null>(null);
+    const maRef = useRef<Array<{ period: string; series: ISeriesApi<'Line'> }>>([]);
+    const rangeSetRef = useRef(false);
 
+    // 차트는 한 번만 만든다(종목이 바뀌면 부모가 `key`로 새로 만든다). 봉이 갱신될 때마다 다시 만들면 —
+    // 장중에는 오늘 봉이 1분마다 바뀐다 — 보던 확대·위치가 그때마다 풀린다.
     useEffect(() => {
         if (!containerRef.current) return;
         const chart = createChart(containerRef.current, {
@@ -83,6 +90,9 @@ export function PriceChart({ bars, ma, livePrice, drawings, avgPrice }: PriceCha
             grid: { vertLines: { color: '#1f1f1f' }, horzLines: { color: '#1f1f1f' } },
             rightPriceScale: { borderColor: '#262626', scaleMargins: { top: 0.08, bottom: 0.24 } },
             timeScale: { borderColor: '#262626' },
+            // 차트 위를 세로로 쓸면 페이지가 내려가야 한다 — 차트가 그 손짓을 먹으면 모바일에서 주문칸까지 못 내려간다.
+            // 가로 끌기(이동)와 핀치(확대)는 그대로다.
+            handleScroll: { vertTouchDrag: false },
             // 축 날짜를 브라우저 언어가 아니라 화면 언어로 그린다.
             localization: { locale: 'ko-KR' },
         });
@@ -95,15 +105,6 @@ export function PriceChart({ bars, ma, livePrice, drawings, avgPrice }: PriceCha
             // 기본 형식은 천 단위 구분자를 넣지 않는다(1234.50 → 1,234.50).
             priceFormat: { type: 'custom', minMove: 0.01, formatter: (p: number) => usd.format(p) },
         });
-        candles.setData(
-            bars.map(({ time, open, high, low, close }) => ({
-                time: time as UTCTimestamp,
-                open,
-                high,
-                low,
-                close,
-            })),
-        );
         // 거래량은 같은 차트의 아래 5분의 1에 반투명 막대로 깐다.
         const volume = chart.addSeries(HistogramSeries, {
             priceScaleId: '',
@@ -112,22 +113,52 @@ export function PriceChart({ bars, ma, livePrice, drawings, avgPrice }: PriceCha
             lastValueVisible: false,
         });
         volume.priceScale().applyOptions({ scaleMargins: { top: 0.8, bottom: 0 } });
-        volume.setData(
+        maRef.current = MA_LEGEND.map(({ period, color }) => ({
+            period,
+            series: chart.addSeries(LineSeries, {
+                color,
+                lineWidth: 1,
+                priceLineVisible: false,
+                lastValueVisible: false,
+                crosshairMarkerVisible: false,
+            }),
+        }));
+        candlesRef.current = candles;
+        volumeRef.current = volume;
+        chartRef.current = chart;
+        return () => {
+            candlesRef.current = null;
+            volumeRef.current = null;
+            maRef.current = [];
+            chartRef.current = null;
+            rangeSetRef.current = false;
+            // autoSize의 ResizeObserver를 먼저 끊는다 — 지워진 차트에 크기 변경이 들어가지 않게(siglens와 같은 순서).
+            chart.applyOptions({ autoSize: false });
+            chart.remove();
+        };
+    }, []);
+
+    useEffect(() => {
+        const chart = chartRef.current;
+        if (!chart || !candlesRef.current || !volumeRef.current) return;
+        candlesRef.current.setData(
+            bars.map(({ time, open, high, low, close }) => ({
+                time: time as UTCTimestamp,
+                open,
+                high,
+                low,
+                close,
+            })),
+        );
+        volumeRef.current.setData(
             bars.map((b) => ({
                 time: b.time as UTCTimestamp,
                 value: b.volume,
                 color: `${b.close >= b.open ? UP : DOWN}80`,
             })),
         );
-        for (const { period, color } of MA_LEGEND) {
-            const line = chart.addSeries(LineSeries, {
-                color,
-                lineWidth: 1,
-                priceLineVisible: false,
-                lastValueVisible: false,
-                crosshairMarkerVisible: false,
-            });
-            line.setData(
+        for (const { period, series } of maRef.current) {
+            series.setData(
                 (ma[period] ?? []).flatMap((value, i) =>
                     value == null || !bars[i]
                         ? []
@@ -135,17 +166,14 @@ export function PriceChart({ bars, ma, livePrice, drawings, avgPrice }: PriceCha
                 ),
             );
         }
-        // 최근 석 달을 먼저 보여준다 — 전체를 한 화면에 넣으면 모바일에서 봉이 실처럼 가늘다.
-        chart.timeScale().setVisibleLogicalRange({ from: bars.length - 60, to: bars.length + 2 });
-        candlesRef.current = candles;
-        chartRef.current = chart;
-        return () => {
-            candlesRef.current = null;
-            chartRef.current = null;
-            // autoSize의 ResizeObserver를 먼저 끊는다 — 지워진 차트에 크기 변경이 들어가지 않게(siglens와 같은 순서).
-            chart.applyOptions({ autoSize: false });
-            chart.remove();
-        };
+        if (!rangeSetRef.current) {
+            // 최근 석 달을 먼저 보여준다 — 전체를 한 화면에 넣으면 모바일에서 봉이 실처럼 가늘다.
+            // 오른쪽 여백은 마지막 봉의 패턴 이름이 가격 꼬리표에 가리지 않게. 처음 한 번만 — 그 뒤는 보던 자리를 둔다.
+            chart
+                .timeScale()
+                .setVisibleLogicalRange({ from: bars.length - 60, to: bars.length + 6 });
+            rangeSetRef.current = true;
+        }
     }, [bars, ma]);
 
     // 작도는 차트와 따로 얹는다 — 켜고 끌 때 차트를 다시 만들면 보던 확대·위치가 풀린다.
@@ -194,7 +222,7 @@ export function PriceChart({ bars, ma, livePrice, drawings, avgPrice }: PriceCha
             for (const level of levels) candles.removePriceLine(level);
             for (const series of lines) chart.removeSeries(series);
         };
-    }, [bars, ma, drawings]);
+    }, [drawings]);
 
     // 평단선은 작도와 따로 둔다 — 작도를 꺼도 내 평단은 남는다.
     useEffect(() => {
@@ -212,11 +240,15 @@ export function PriceChart({ bars, ma, livePrice, drawings, avgPrice }: PriceCha
         return () => {
             if (chartRef.current === chart) candles.removePriceLine(line);
         };
-    }, [bars, ma, avgPrice]);
+    }, [avgPrice]);
 
     useEffect(() => {
         const last = bars[bars.length - 1];
         if (!candlesRef.current || !last || livePrice == null) return;
+        // 마지막 봉이 오늘(ET) 것일 때만 — 오늘 봉이 아직 없는데 넣으면 어제 봉이 오늘 가격으로 바뀐다.
+        if (new Date(last.time * 1000).toISOString().slice(0, 10) !== ET_DATE.format(new Date())) {
+            return;
+        }
         candlesRef.current.update({
             time: last.time as UTCTimestamp,
             open: last.open,

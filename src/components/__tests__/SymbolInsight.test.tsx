@@ -50,8 +50,13 @@ vi.mock('@/lib/api', async (orig) => {
 });
 const mockedApi = vi.mocked(api);
 
+/** 오늘(ET)의 일봉 시각 — 마지막 봉(bar(2))이 오늘 봉이다. */
+const TODAY =
+    Date.parse(
+        `${new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' }).format(new Date())}T00:00:00Z`,
+    ) / 1000;
 const bar = (i: number) => ({
-    time: 1_700_000_000 + i * 86_400,
+    time: TODAY + (i - 2) * 86_400,
     open: 100 + i,
     high: 102 + i,
     low: 99 + i,
@@ -286,6 +291,36 @@ describe('SymbolChart', () => {
                 expect.objectContaining({ high: 104, low: 95, close: 95 }),
             ),
         );
+    });
+
+    it('봉이 갱신돼도(장중 1분마다) 차트를 다시 만들지 않는다 — 데이터만 바꾸고 보던 위치를 둔다', async () => {
+        const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+        render(
+            <QueryClientProvider client={client}>
+                <SymbolChart symbol="NVDA" livePrice={null} />
+            </QueryClientProvider>,
+        );
+        await screen.findByRole('img', { name: '일봉 차트' });
+        const candles = lw.state.added[0]!.api;
+        expect(candles.setData).toHaveBeenCalledTimes(1);
+
+        const next = { ...bar(2), close: 150, high: 151 };
+        mockedApi.getChart.mockResolvedValue(chartData({ bars: [bar(0), bar(1), next] }));
+        await client.invalidateQueries();
+        await waitFor(() => expect(candles.setData).toHaveBeenCalledTimes(2));
+        expect(candles.setData).toHaveBeenLastCalledWith(
+            expect.arrayContaining([expect.objectContaining({ close: 150 })]),
+        );
+        expect(lw.createChart).toHaveBeenCalledTimes(1);
+        expect(lw.chart.setRange).toHaveBeenCalledTimes(1);
+        expect(lw.state.added).toHaveLength(5);
+    });
+
+    it('edge: 마지막 봉이 오늘 것이 아니면 실시간 가격을 넣지 않는다 — 어제 봉을 오늘 가격으로 바꾸면 안 된다', async () => {
+        mockedApi.getChart.mockResolvedValue(chartData({ bars: [bar(-1), bar(0), bar(1)] }));
+        renderIn(<SymbolChart symbol="NVDA" livePrice={120} />);
+        await screen.findByRole('img', { name: '일봉 차트' });
+        expect(lw.state.added[0]!.api.update).not.toHaveBeenCalled();
     });
 
     it('화면에서 사라지면 차트를 지운다', async () => {

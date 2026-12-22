@@ -1,3 +1,4 @@
+import { MemoryRouter } from 'react-router';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -61,11 +62,13 @@ const filled = (over: Partial<ManualOrder> = {}): ManualOrder => ({
     ...over,
 });
 
-function renderPage() {
+function renderPage(path = '/trade') {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     return render(
         <QueryClientProvider client={client}>
-            <TradePage />
+            <MemoryRouter initialEntries={[path]}>
+                <TradePage />
+            </MemoryRouter>
         </QueryClientProvider>,
     );
 }
@@ -202,6 +205,25 @@ describe('TradePage', () => {
         expect(screen.getByRole('button', { name: '수량을 입력하세요' })).toBeDisabled();
         await user.type(input, '02a5');
         expect(input).toHaveValue('25');
+    });
+
+    it('새로고침: 주소에 남은 계좌·종목으로 바로 열린다 — 이상한 종목 글자는 무시한다', async () => {
+        mockedApi.getQuote.mockResolvedValue({
+            symbol: 'AAPL',
+            price: 110,
+            previousClose: 100,
+            change: 10,
+            changePct: 10,
+        });
+        const view = renderPage('/trade?account=paper&symbol=aapl');
+        await waitFor(() => expect(screen.getByTestId('quote-price')).toHaveTextContent('$110.00'));
+        expect(screen.getByRole('radio', { name: /가상계좌/ })).toBeChecked();
+        expect(mockedApi.getQuote).toHaveBeenCalledWith('AAPL', expect.anything());
+        view.unmount();
+
+        renderPage('/trade?symbol=%3Cscript%3E');
+        await screen.findByRole('combobox', { name: '종목 검색' });
+        expect(screen.queryByTestId('quote-price')).not.toBeInTheDocument();
     });
 
     it('보유 종목을 누르면 매도로 열리고, 봇이 운용 중인 주식은 팔 수 없다', async () => {

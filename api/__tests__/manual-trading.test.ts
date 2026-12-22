@@ -8,6 +8,7 @@ const m = vi.hoisted(() => ({
     config: vi.fn(),
     openPositions: vi.fn(),
     positionBySymbol: vi.fn(),
+    claimed: vi.fn(),
     cash: vi.fn(),
     holdings: vi.fn(),
     sellable: vi.fn(),
@@ -33,6 +34,7 @@ vi.mock('../../lib/db/queries', () => ({
     getConfigValue: (...a: unknown[]) => m.config(...a),
     getOpenPositions: (...a: unknown[]) => m.openPositions(...a),
     getOpenPositionBySymbol: (...a: unknown[]) => m.positionBySymbol(...a),
+    getBotClaimedBuyQuantities: (...a: unknown[]) => m.claimed(...a),
 }));
 vi.mock('../../lib/db/manual-orders', () => ({
     insertManualOrder: (...a: unknown[]) => m.insert(...a),
@@ -83,6 +85,7 @@ beforeEach(() => {
     m.config.mockResolvedValue('auto');
     m.openPositions.mockResolvedValue([]);
     m.positionBySymbol.mockResolvedValue(undefined);
+    m.claimed.mockResolvedValue(new Map());
     m.cash.mockResolvedValue(1000);
     m.holdings.mockResolvedValue([]);
     m.sellable.mockResolvedValue(10);
@@ -156,8 +159,12 @@ describe('GET /api/accounts', () => {
                 ? [us('AAPL', 13), us('005930', 5, { marketCountry: 'KR', currency: 'KRW' })]
                 : [us('NVDA', 2.5)],
         );
+        // 봇 몫 = 열린 포지션 8주 + 아직 포지션이 되지 않은 봇 매수 2주.
         m.openPositions.mockImplementation(async () =>
-            currentBroker() === 'toss' ? [{ symbol: 'AAPL', quantity: 10 }] : [],
+            currentBroker() === 'toss' ? [{ symbol: 'AAPL', quantity: 8 }] : [],
+        );
+        m.claimed.mockImplementation(async () =>
+            currentBroker() === 'toss' ? new Map([['AAPL', 2]]) : new Map(),
         );
         const body = await (await accountsGET(get('/api/accounts'))).json();
         expect(body).toEqual([
@@ -289,6 +296,41 @@ describe('POST /api/orders', () => {
         expect(update.filledQuantity).toBeUndefined();
     });
 
+    it('worst: 결말이 안 났는데 주문 번호도 없으면 "처리 중"으로 두지 않는다 — 다시 물을 길이 없다', async () => {
+        m.buy.mockResolvedValue({ status: 'pending', orderId: '', avgFilledPrice: null });
+        const res = await order(buy);
+        expect(res.status).toBe(502);
+        expect((await res.json()).error).toContain('증권사 앱');
+        expect(m.update.mock.calls[0][2]).toMatchObject({
+            status: 'error',
+            rejectReason: 'no-order-id',
+        });
+    });
+
+    it('edge: "체결"인데 체결 수량이 0이면 닫지 않는다 — 0주 체결로 적으면 수동 몫에서 영영 빠진다', async () => {
+        m.buy.mockResolvedValue({
+            status: 'filled',
+            orderId: 'b-9',
+            avgFilledPrice: null,
+            filledQuantity: 0,
+        });
+        expect((await order(buy)).status).toBe(200);
+        const update = m.update.mock.calls[0][2];
+        expect(update).toMatchObject({ status: 'pending', brokerOrderId: 'b-9' });
+        expect(update.resolvedAt).toBeUndefined();
+    });
+
+    it('worst: 주문이 나간 뒤 기록에 실패하면 "주문은 나갔다"고 알린다 — 다시 누르면 두 번째 주문이다', async () => {
+        m.update.mockRejectedValue(new Error('db down'));
+        vi.spyOn(console, 'error').mockImplementation(() => {});
+        const res = await order(buy);
+        expect(res.status).toBe(502);
+        const body = await res.json();
+        expect(body.error).toContain('주문은 나갔습니다(filled)');
+        expect(body.error).toContain('다시 누르지 말고');
+        expect(m.buy).toHaveBeenCalledTimes(1);
+    });
+
     it('일부 체결은 체결된 수량만 적는다', async () => {
         m.buy.mockResolvedValue({
             status: 'partial',
@@ -352,6 +394,35 @@ describe('POST /api/orders', () => {
             expect(m.sell).toHaveBeenCalledTimes(1);
         });
 
+        it('아직 포지션이 되지 않은 봇 매수(미체결·확인 필요)도 봇 몫이다', async () => {
+            m.sellable.mockResolvedValue(13);
+            m.positionBySymbol.mockResolvedValue({ quantity: 6 });
+            m.claimed.mockResolvedValue(new Map([['AAPL', 4]]));
+            const res = await order({ ...sell, quantity: 4 });
+            expect(res.status).toBe(409);
+            const body = await res.json();
+            expect(body.manualSellable).toBe(3);
+            expect(body.error).toContain('봇이 운용 중인 10주 제외');
+            expect(m.sell).not.toHaveBeenCalled();
+        });
+
+        it('worst: 같은 종목의 매도 둘이 동시에 와도 한 줄로 선다 — 둘 다 같은 수량을 보고 나가지 않는다', async () => {
+            // 계좌에 수동 5주. 첫 매도가 체결되면 매도 가능 수량이 0이 된다.
+            let held = 5;
+            m.sellable.mockImplementation(async () => held);
+            m.sell.mockImplementation(async (_s: string, qty: number) => {
+                await new Promise((r) => setTimeout(r, 20));
+                held -= qty;
+                return { status: 'filled', orderId: 's-1', avgFilledPrice: 51 };
+            });
+            const [a, b] = await Promise.all([
+                order({ ...sell, quantity: 5 }),
+                order({ ...sell, quantity: 5 }),
+            ]);
+            expect([a.status, b.status].sort()).toEqual([200, 409]);
+            expect(m.sell).toHaveBeenCalledTimes(1);
+        });
+
         it('봇 포지션이 없으면 매도 가능 수량 전부(소수 주는 내린다)', async () => {
             m.sellable.mockResolvedValue(3.7);
             expect((await order(sell)).status).toBe(200);
@@ -372,6 +443,7 @@ describe('POST /api/orders', () => {
             ['매도 가능 수량 조회 실패', () => m.sellable.mockRejectedValue(new Error('toss 503'))],
             ['매도 가능 수량을 못 읽음(null)', () => m.sellable.mockResolvedValue(null)],
             ['봇 포지션 조회 실패', () => m.positionBySymbol.mockRejectedValue('db down')],
+            ['봇 미체결 매수 조회 실패', () => m.claimed.mockRejectedValue('db down')],
         ])('worst: %s → 502, 주문을 내지 않는다', async (_name, arrange) => {
             arrange();
             const res = await order(sell);
@@ -423,6 +495,8 @@ describe('manualStatusFromDetail', () => {
 
     it.each([
         ['FILLED', 2, 'filled', true],
+        // 체결 수량을 못 읽은 "체결"은 닫지 않는다.
+        ['FILLED', 0, 'pending', false],
         ['REJECTED', 0, 'rejected', true],
         ['CANCELED', 0, 'canceled', true],
         // 일부 체결 뒤 취소: 체결분이 있으므로 취소로 닫지 않는다.

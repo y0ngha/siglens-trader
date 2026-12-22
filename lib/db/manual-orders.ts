@@ -68,24 +68,29 @@ export async function getUnresolvedManualOrders(db: Db): Promise<ManualOrder[]> 
 }
 
 /**
- * 종목별 "앱에서 수동으로 산 주식 수" = 체결 수량의 순합(매수 − 매도). 음수·0은 싣지 않는다 —
- * 앱 밖에서 산 주식을 앱에서 판 경우이고, 그 주식은 애초에 이 장부에 없었다.
+ * 종목별 "앱에서 수동으로 산 주식 수" — 체결을 **시간순으로** 더하되 0 아래로 내려가지 않는다.
+ *
+ * 앱 밖에서 산 주식을 앱에서 팔면 그 매도는 이 장부에 없던 주식의 것이다. 단순 합(매수 − 매도)으로 두면 그 음수가
+ * 남아 나중에 앱에서 산 주식을 지워 버리고(−10 뒤 +10 = 0), 그 주식이 봇 보유 대조에 "장부에 없는 보유"로 잡혀
+ * 동기화가 봇 포지션으로 흡수한다.
  */
 export async function getManualNetBySymbol(db: Db): Promise<Map<string, number>> {
     const rows = await db
         .select({
             symbol: manualOrders.symbol,
-            net: sql<string>`sum(case when ${manualOrders.side} = 'buy' then ${manualOrders.filledQuantity} else -${manualOrders.filledQuantity} end)`,
+            side: manualOrders.side,
+            filledQuantity: manualOrders.filledQuantity,
         })
         .from(manualOrders)
         .where(and(gt(manualOrders.filledQuantity, 0), brokerScope(manualOrders.broker)))
-        .groupBy(manualOrders.symbol);
-    const out = new Map<string, number>();
+        .orderBy(manualOrders.id);
+    const net = new Map<string, number>();
     for (const row of rows) {
-        const net = Number(row.net);
-        if (Number.isFinite(net) && net > 0) out.set(row.symbol, net);
+        const signed = row.side === 'buy' ? row.filledQuantity : -row.filledQuantity;
+        net.set(row.symbol, Math.max(0, (net.get(row.symbol) ?? 0) + signed));
     }
-    return out;
+    for (const [symbol, quantity] of net) if (quantity <= 0) net.delete(symbol);
+    return net;
 }
 
 /** 이 브로커 주문 id 중 수동 주문의 것 — reconcile이 id 없는 봇 주문에 수동 주문을 잘못 붙이지 않게 한다. */

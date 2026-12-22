@@ -26,6 +26,7 @@ import { checkConsistency, autoRecoverFilledOrders } from '../../lib/db/recovery
 import {
     diffHoldings,
     excludeManualHoldings,
+    manualShortfallMessages,
     quantityMismatchMessages,
 } from '../../lib/db/holdings-sync.js';
 import { getManualBrokerOrderIds, getManualNetBySymbol } from '../../lib/db/manual-orders.js';
@@ -594,6 +595,8 @@ async function handler(req: Request): Promise<Response> {
                         managedSymbols,
                     ),
                 );
+                // 수동 몫이 가릴 수 있는 봇 장부 오류 — 덜어낸 비교에는 안 잡히므로 따로 알린다.
+                mismatches.push(...manualShortfallMessages(holdings, openPositions, manualNet));
 
                 holdingsMismatchCount = mismatches.length;
                 // 같은 불일치는 하루 한 번만 메일로 보낸다. 사람이 고칠 때까지 10분마다 같은 경보가

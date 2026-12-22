@@ -138,13 +138,17 @@ export function analysisDrawings(result: unknown, barTimes: ReadonlySet<number>)
     }
 
     const action = record(root.actionRecommendation);
+    // siglens-core는 AI의 손절·목표가 검증에 걸렸을 때만 `reconciledLevels`를 붙인다 — 있으면 그쪽이 맞는 값이다.
+    const reconciled = record(action.reconciledLevels);
+    const stopLoss = reconciled.stopLoss ?? action.stopLoss;
+    const takeProfitPrices = reconciled.takeProfitPrices ?? action.takeProfitPrices;
     for (const price of list(action.entryPrices)) {
         if (isFinitePositive(price)) out.levels.push({ price, label: '진입', kind: 'entry' });
     }
-    if (isFinitePositive(action.stopLoss)) {
-        out.levels.push({ price: action.stopLoss, label: '손절', kind: 'stop' });
+    if (isFinitePositive(stopLoss)) {
+        out.levels.push({ price: stopLoss, label: '손절', kind: 'stop' });
     }
-    for (const price of list(action.takeProfitPrices)) {
+    for (const price of list(takeProfitPrices)) {
         if (isFinitePositive(price)) out.levels.push({ price, label: '목표', kind: 'target' });
     }
     return out;

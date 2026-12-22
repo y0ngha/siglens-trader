@@ -1091,6 +1091,21 @@ describe('reconcile cron handler', () => {
             expect(body.holdings).toEqual({ mismatchCount: 1 });
         });
 
+        it('worst: 수동 몫이 가리는 차이도 알린다 — 브로커 11주 < 봇 10주 + 수동 5주(봇 매도 미기장일 수 있다)', async () => {
+            mockGetOpenPositions.mockResolvedValue([{ symbol: 'AAPL', quantity: '10' }]);
+            mockGetHoldings.mockResolvedValue([usHolding('AAPL', 11)]);
+            mockManualNet.mockResolvedValueOnce(new Map([['AAPL', 5]]));
+
+            const body = await (await handler(makeRequest(true))).json();
+
+            expect(body.holdings).toEqual({ mismatchCount: 1 });
+            expect(mockSendErrorEmail).toHaveBeenCalledWith(
+                expect.anything(),
+                expect.stringContaining('브로커 11주 < 봇 10주 + 앱에서 산 5주'),
+                expect.anything(),
+            );
+        });
+
         it('alerts when DB position quantity differs from broker quantity', async () => {
             mockGetOpenPositions.mockResolvedValue([{ symbol: 'AAPL', quantity: '10' }]);
             mockGetHoldings.mockResolvedValue([

@@ -40,6 +40,7 @@ export function SymbolChart({
     return (
         <div className="mt-3">
             <PriceChart
+                key={symbol}
                 bars={chart.data.bars}
                 ma={chart.data.ma}
                 livePrice={livePrice}

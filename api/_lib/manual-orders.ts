@@ -11,7 +11,10 @@ export function manualStatusFromDetail(detail: OrderDetail) {
     const filledQuantity = detail.filledQuantity;
     const status =
         detail.status === 'FILLED'
-            ? 'filled'
+            ? // 체결 수량을 못 읽은 "체결"은 닫지 않는다 — 다음 조회가 다시 묻는다.
+              filledQuantity > 0
+                ? 'filled'
+                : 'pending'
             : detail.status === 'REJECTED'
               ? 'rejected'
               : detail.status === 'CANCELED'

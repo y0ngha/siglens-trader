@@ -91,6 +91,29 @@ export function excludeManualHoldings<H extends BrokerHoldingLike>(
 }
 
 /**
+ * 수동 몫이 **가리는** 불일치 — 봇 포지션이 있는 종목에서 `브로커 보유 < 봇 포지션 + 앱에서 산 주식`인 경우.
+ *
+ * `excludeManualHoldings`는 그 차이를 "수동 주식을 앱 밖에서 팔았다"로 읽고 봇 수량을 그대로 둔다. 그런데 같은 숫자는
+ * **장부에 오르지 않은 봇 매도**로도 나온다(봇 10주 · 수동 5주인데 브로커 11주: 봇 매도 4주가 빠졌을 수 있다) — 그대로 두면
+ * 봇의 다음 청산이 운영자의 주식을 판다. 어느 쪽인지 장부만으로는 알 수 없으므로 알린다. 봇 포지션이 닫히면 사라진다.
+ */
+export function manualShortfallMessages(
+    holdings: readonly BrokerHoldingLike[],
+    openPositions: readonly OpenPositionLike[],
+    manualNet: ReadonlyMap<string, number>,
+): string[] {
+    const botQty = new Map(openPositions.map((p) => [p.symbol, Number(p.quantity)]));
+    return holdings.flatMap((h) => {
+        const bot = botQty.get(h.symbol) ?? 0;
+        const manual = manualNet.get(h.symbol) ?? 0;
+        if (bot <= 0 || manual <= 0 || h.quantity + 1e-9 >= bot + manual) return [];
+        return [
+            `${h.symbol}: 브로커 ${h.quantity}주 < 봇 ${bot}주 + 앱에서 산 ${manual}주 — 수동 주식을 앱 밖에서 팔았거나 봇 매도가 장부에 오르지 않았습니다`,
+        ];
+    });
+}
+
+/**
  * DB 열린 포지션과 브로커 보유의 차이. 순수 함수.
  *
  * - 열린 포지션은 **모두** 본다(봇 장부에 있으면 봇 소관).

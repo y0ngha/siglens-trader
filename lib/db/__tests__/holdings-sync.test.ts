@@ -9,6 +9,7 @@ import {
     quantityMismatchMessages,
     type BrokerHoldingLike,
     type HoldingsSyncItem,
+    manualShortfallMessages,
 } from '../holdings-sync';
 import { openPosition } from '../queries';
 import type { Db } from '../index';
@@ -251,6 +252,48 @@ describe('applyHoldingsSync', () => {
     it('rethrows other open errors', async () => {
         mockOpenPosition.mockRejectedValueOnce(new Error('boom'));
         await expect(applyHoldingsSync(db, [open])).rejects.toThrow('boom');
+    });
+});
+
+describe('manualShortfallMessages — 수동 몫이 가리는 불일치', () => {
+    const h = (symbol: string, quantity: number) => ({
+        symbol,
+        quantity,
+        avgPrice: 100,
+        currency: 'USD',
+        marketCountry: 'US',
+    });
+    const pos = (symbol: string, quantity: number) => ({
+        id: 1,
+        symbol,
+        quantity,
+        avgPrice: '100',
+    });
+
+    it('브로커 보유 < 봇 포지션 + 수동 몫이면 알린다 — 봇 매도가 장부에 안 올랐을 수 있다', () => {
+        // 봇 10 · 수동 5인데 브로커 11주: excludeManualHoldings는 10주로 맞춰 불일치 0건을 낸다.
+        const out = manualShortfallMessages(
+            [h('NVDA', 11)],
+            [pos('NVDA', 10)],
+            new Map([['NVDA', 5]]),
+        );
+        expect(out).toHaveLength(1);
+        expect(out[0]).toContain('NVDA: 브로커 11주 < 봇 10주 + 앱에서 산 5주');
+    });
+
+    it.each([
+        ['딱 맞음', 15, 10, 5],
+        ['브로커가 더 많음(앱 밖에서 산 주식)', 20, 10, 5],
+        ['봇 포지션 없음 — 가릴 봇 수량이 없다', 2, 0, 5],
+        ['수동 몫 없음 — 일반 대조가 잡는다', 6, 10, 0],
+    ])('edge: %s → 알리지 않는다', (_name, held, bot, manual) => {
+        expect(
+            manualShortfallMessages(
+                [h('NVDA', held)],
+                bot > 0 ? [pos('NVDA', bot)] : [],
+                new Map(manual > 0 ? [['NVDA', manual]] : []),
+            ),
+        ).toEqual([]);
     });
 });
 

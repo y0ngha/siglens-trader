@@ -138,6 +138,26 @@ describe('analysisDrawings (저장된 AI 기술적 분석 → 선·가격선)', 
         expect(d.lines).toEqual([]);
     });
 
+    it('core가 손절·목표를 고쳤으면(reconciledLevels) 고친 값을 긋는다 — AI의 틀린 값을 주문 화면에 긋지 않는다', () => {
+        const d = analysisDrawings(
+            {
+                actionRecommendation: {
+                    entryPrices: [100],
+                    stopLoss: 130, // 진입가보다 높은 손절 — core가 검증에서 걸렀다
+                    takeProfitPrices: [90, 115],
+                    reconciledLevels: { stopLoss: 94, takeProfitPrices: [108, 115] },
+                },
+            },
+            times,
+        );
+        expect(d.levels).toEqual([
+            { price: 100, label: '진입', kind: 'entry' },
+            { price: 94, label: '손절', kind: 'stop' },
+            { price: 108, label: '목표', kind: 'target' },
+            { price: 115, label: '목표', kind: 'target' },
+        ]);
+    });
+
     it('JSON 문자열로 저장된 결과도 읽는다', () => {
         const d = analysisDrawings(
             JSON.stringify({ actionRecommendation: { stopLoss: 93 } }),

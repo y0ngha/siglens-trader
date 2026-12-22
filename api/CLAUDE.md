@@ -344,8 +344,14 @@ in-flight 가드, 손실 한도 기록이 모두 그 계좌의 것이다.
 
 `POST /api/orders`:
 
-- 검증(400) → 정규장 확인(409) → 매도면 `getSellableQuantity − 봇 포지션`까지만(409, `manualSellable`; 못 읽으면 502로 거부 —
+- 검증(400) → 정규장 확인(409) → 매도면 `getSellableQuantity − 봇 몫`까지만(409, `manualSellable`; 못 읽으면 502로 거부 —
   봇의 주식과 경계를 모르는 채로 팔지 않는다) → `manual_orders`에 `submitted`로 먼저 적고 → 주문 → 결과 기록.
+  봇 몫 = 열린 포지션 + `getBotClaimedBuyQuantities`(미체결 봇 매수와 최근 7일 `needs_review` 매수의 주문 수량 — 체결됐지만 아직
+  포지션이 아닌 주식을 수동으로 팔면 reconcile이 없는 주식의 포지션을 연다). `/api/accounts`의 `botQuantity`도 같은 기준이다.
+- 확인부터 주문까지를 계좌·종목별로 한 줄로 세운다(프로세스 안 — 두 탭의 동시 매도가 같은 수량을 보고 둘 다 나가지 않게).
+- 결말이 안 났는데 브로커 주문 id가 없으면(`pending` + 빈 id — 메리츠가 접수 응답을 못 읽은 경우) `error`(`no-order-id`)로 남기고 502.
+  "체결"인데 체결 수량이 0이면 닫지 않고 `pending`으로 둔다. 주문이 나간 뒤 기록에 실패하면 502로 "주문은 나갔다"고 알린다 —
+  평범한 오류로 돌려주면 다시 눌러 두 번째 주문이 나간다.
 - 주문 호출이 **던지면 거절이 아니라 `error`(결말 미확정)**로 남기고 502를 준다. 브로커 id가 없으면 다시 물을 수 없으므로 화면이
   증권사 앱 확인을 안내한다. 그런 주문이 실제로 체결됐다면 수동 몫에서 빠져 reconcile이 불일치로 알린다 — 의도된 경보다.
 - `trades`·`positions`·`order_tracking`에 쓰지 않는다. `trading_mode`·킬 스위치·일일 한도를 보지 않는다.
@@ -355,7 +361,7 @@ in-flight 가드, 손실 한도 기록이 모두 그 계좌의 것이다.
 ## Toss 보유 동기화 (dashboard 경로)
 
 `GET /api/positions/sync`가 미리보기, `POST { hash }`가 적용이다. 한 계좌의 일이다 — `?broker=<name>`으로 고르고(없으면 첫 번째 계좌,
-설정에 없는 이름은 400), 그 계좌의 크론 락 둘을 잡는다. 그 뒤는 계좌 하나일 때와 같다(설정 페이지 "Toss 보유 동기화" 카드,
+설정에 없는 이름은 400), 그 계좌의 크론 락 둘을 잡는다. 그 뒤는 계좌 하나일 때와 같다(설정 페이지의 계좌별 "보유 동기화" 카드 — 토스·메리츠·가상 계좌 모두 같은 경로다,
 [`docs/specs/2026-11-06-holdings-sync-design.md`](../docs/specs/2026-11-06-holdings-sync-design.md)).
 비교는 reconcile과 **같은 함수**(`lib/db/holdings-sync.ts`의 `diffHoldings`)이고, 범위도 같다(US 보유 중
 봇 관리 심볼 + DB 열린 포지션, 앱에서 수동으로 산 주식은 `excludeManualHoldings`로 덜어낸 뒤). 수량·평단을 브로커 값으로 고치고(`update`), 브로커에 없는 포지션은 닫고

@@ -1,6 +1,6 @@
 import { getDb } from './_lib/db.js';
 import { isAuthenticated } from './_lib/auth.js';
-import { getConfigValue, getOpenPositions } from '../lib/db/queries.js';
+import { getBotClaimedBuyQuantities, getConfigValue, getOpenPositions } from '../lib/db/queries.js';
 import { isUsHolding } from '../lib/db/holdings-sync.js';
 import { configuredBrokers, runWithBroker } from '../lib/broker-context.js';
 import { getBuyingPower, getHoldings } from '../lib/trading/account.js';
@@ -13,6 +13,17 @@ import { getBuyingPower, getHoldings } from '../lib/trading/account.js';
  *
  * 한 계좌의 조회 실패는 그 계좌의 `error`로만 남는다 — 현금·보유를 0이나 빈 목록으로 채우지 않는다.
  */
+/** 봇 몫 = 열린 포지션 + 아직 포지션이 되지 않은 봇 매수 — 수동 매도 가드(`orders.ts`)와 같은 기준. */
+async function botQuantities(db: ReturnType<typeof getDb>): Promise<Map<string, number>> {
+    const [positions, claimed] = await Promise.all([
+        getOpenPositions(db),
+        getBotClaimedBuyQuantities(db, new Date(Date.now() - 7 * 24 * 60 * 60 * 1000)),
+    ]);
+    const out = new Map(claimed);
+    for (const p of positions) out.set(p.symbol, (out.get(p.symbol) ?? 0) + p.quantity);
+    return out;
+}
+
 async function handler(req: Request): Promise<Response> {
     if (!(await isAuthenticated(req))) return new Response('Forbidden', { status: 403 });
     if (req.method !== 'GET') return new Response(null, { status: 405 });
@@ -27,14 +38,11 @@ async function handler(req: Request): Promise<Response> {
                 const [cash, holdings, positions] = await Promise.allSettled([
                     getBuyingPower('USD'),
                     getHoldings(),
-                    botIsLive ? getOpenPositions(db) : Promise.resolve([]),
+                    botIsLive ? botQuantities(db) : Promise.resolve(new Map<string, number>()),
                 ]);
                 const failed = [cash, holdings, positions].find((r) => r.status === 'rejected');
-                const botQty = new Map(
-                    positions.status === 'fulfilled'
-                        ? positions.value.map((p) => [p.symbol, p.quantity])
-                        : [],
-                );
+                const botQty =
+                    positions.status === 'fulfilled' ? positions.value : new Map<string, number>();
                 return {
                     broker,
                     cash: cash.status === 'fulfilled' ? cash.value : null,

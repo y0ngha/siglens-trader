@@ -21,6 +21,7 @@ import {
     type HoldingsSyncItem,
 } from '../../lib/db/holdings-sync.js';
 import { getManualNetBySymbol } from '../../lib/db/manual-orders.js';
+import { refreshManualOrders } from '../_lib/manual-orders.js';
 import { getHoldings } from '../../lib/trading/account.js';
 import { acquireLockDetailed, releaseLock } from '../../lib/lock.js';
 import { brokerKey } from '../_lib/brokers.js';
@@ -66,6 +67,8 @@ async function readState(db: Db): Promise<SyncState> {
 }
 
 async function computeItems(db: Db): Promise<HoldingsSyncItem[]> {
+    // 체결됐는데 `pending`으로 남은 수동 주문은 수동 몫에서 빠져 봇 포지션으로 흡수된다 — reconcile처럼 먼저 다시 묻는다.
+    await refreshManualOrders(db).catch(() => undefined);
     const [holdings, openPositions, managedSymbols, manualNet] = await Promise.all([
         getHoldings(),
         getOpenPositions(db),
