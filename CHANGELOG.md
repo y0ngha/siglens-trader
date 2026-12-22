@@ -1,5 +1,14 @@
 # Changelog
 
+# [0.47.0](https://github.com/y0ngha/siglens-trader/compare/v0.46.0...v0.47.0) (2026-12-22)
+
+
+### Features
+
+* 매매 화면에 시간축, 기본 분석, 뉴스, 평단 기준 손절·익절 ([#115](https://github.com/y0ngha/siglens-trader/issues/115)) ([b57b314](https://github.com/y0ngha/siglens-trader/commit/b57b314370f6a6270079c74c5a78c8cdebd00a6a))
+* 지정가와 호가창, 정정과 취소, 시가 기준 예약, 주문 관리 화면, 뉴스 요약 ([#117](https://github.com/y0ngha/siglens-trader/issues/117)) ([f8dfbcc](https://github.com/y0ngha/siglens-trader/commit/f8dfbcc4b9371970956433e2315fad693a3bf94c))
+* 차트에 그려진 작도의 이름 표시, 화면·메일 문구의 줄표와 가운뎃점 제거 ([#114](https://github.com/y0ngha/siglens-trader/issues/114)) ([8e36aea](https://github.com/y0ngha/siglens-trader/commit/8e36aea091cdaff9f555e8ec494346dc0f34faf0))
+
 # [0.46.0](https://github.com/y0ngha/siglens-trader/compare/v0.45.0...v0.46.0) (2026-12-22)
 
 
