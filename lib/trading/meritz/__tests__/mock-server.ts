@@ -1,0 +1,351 @@
+/**
+ * 메리츠증권 Open API의 인메모리 가짜 서버(MSW). 스펙(2026-12-22)의 응답 모양을 따른다:
+ * 오류는 HTTP 500 + `rsp_cd`, 목록은 30건 단위 연속조회(`tr_cont` / `tr_cont_key`), 당일 목록과
+ * 기간 내역은 수량·체결 필드 이름이 다르다.
+ */
+import { http, HttpResponse } from 'msw';
+
+export const BASE = 'https://meritz.test';
+const PAGE = 30;
+const VENDOR = { OQ: '0537', NY: '0321', AX: '0066' } as const;
+type Exchange = keyof typeof VENDOR;
+
+export interface FakeOrder {
+    date: string;
+    no: number;
+    symbol: string;
+    exch: Exchange;
+    side: '1' | '2'; // 1 매도 · 2 매수
+    qty: number;
+    fills: Array<{ qty: number; price: number }>;
+    stat: '0' | '1' | '2' | '3' | '4';
+    cancelQty: number;
+    cancelNo?: number;
+    time: string;
+    reason?: string;
+}
+
+export interface FakeHolding {
+    symbol: string;
+    exch: Exchange;
+    qty: string;
+    sellable?: string;
+    kind?: '1' | '2' | '3';
+    market?: string;
+}
+
+export const state = {
+    token: '',
+    tokensIssued: 0,
+    today: '20261222',
+    nextNo: 100,
+    listings: {} as Record<string, Exchange>,
+    orders: [] as FakeOrder[],
+    holdings: [] as FakeHolding[],
+    cash: [] as Array<Record<string, string>>,
+    marketCode: '004',
+    marketHours: ['2330', '0600'] as [string, string],
+    /** 죽은 토큰에 대한 응답. 스펙에 없어 두 형태를 다 둔다: HTTP 401, 또는 500 + 게이트웨이 코드. */
+    tokenErrorStatus: 401,
+    /** 주문 접수 직후의 체결 동작. 기본은 100.5에 전량 체결. */
+    onOrder: (o: FakeOrder) => {
+        o.fills.push({ qty: o.qty, price: 100.5 });
+    },
+    /** 경로별 호출 기록 — 재시도 횟수·요청 본문 검증용. */
+    calls: [] as Array<{
+        method: string;
+        path: string;
+        query: string;
+        body?: unknown;
+        mac: string;
+    }>,
+};
+
+export function resetState(): void {
+    Object.assign(state, {
+        token: '',
+        tokensIssued: 0,
+        today: '20261222',
+        nextNo: 100,
+        listings: { AAPL: 'OQ', IBM: 'NY', SPY: 'AX' },
+        orders: [],
+        holdings: [],
+        cash: [
+            { crcd: 'USD', oder_crnc_oder_able_camt: '13233.1900', stnd_deps_camt: '13233.1900' },
+        ],
+        marketCode: '004',
+        marketHours: ['2330', '0600'],
+        tokenErrorStatus: 401,
+        onOrder: (o: FakeOrder) => {
+            o.fills.push({ qty: o.qty, price: 100.5 });
+        },
+        calls: [],
+    });
+}
+
+export const callsTo = (path: string) => state.calls.filter((c) => c.path === path);
+
+const err = (rsp_cd: string, rsp_msg: string, status = 500) =>
+    HttpResponse.json({ rsp_cd, rsp_msg }, { status });
+
+const filled = (o: FakeOrder) => o.fills.reduce((s, f) => s + f.qty, 0);
+const amount = (o: FakeOrder) => o.fills.reduce((s, f) => s + f.qty * f.price, 0);
+const lastPrice = (o: FakeOrder) => o.fills.at(-1)?.price ?? 0;
+
+function todayRows(): unknown[] {
+    return state.orders
+        .filter((o) => o.date === state.today)
+        .flatMap((o) => {
+            const base = {
+                oder_date: o.date,
+                oder_no: o.no,
+                orgl_oder_no: 0,
+                iscd: `${o.symbol}.${o.exch}`,
+                ovrs_stck_symb_iscd: o.symbol,
+                ovrs_exch_vndr_idno: VENDOR[o.exch],
+                seln_byov_clcd: o.side,
+                aspr_type_code: '1',
+                odqt: o.qty,
+                cncl_cnfr_qty: o.cancelQty,
+                cntg_qty: filled(o),
+                cntg_crnc_prc: lastPrice(o).toFixed(8),
+                cntg_camt: amount(o).toFixed(4),
+                ncnt_qty: o.qty - filled(o) - o.cancelQty,
+                oder_rctf_cncl_cls_code: '0',
+                oder_exec_ymdh: o.time,
+                ovrs_stck_oder_stat_cls_code: o.stat,
+                ovrs_stck_rfus_reas: o.reason ?? '',
+            };
+            return o.cancelNo
+                ? [
+                      base,
+                      {
+                          ...base,
+                          oder_no: o.cancelNo,
+                          orgl_oder_no: o.no,
+                          cntg_qty: 0,
+                          oder_rctf_cncl_cls_code: '2',
+                          ovrs_stck_oder_stat_cls_code: '0',
+                      },
+                  ]
+                : [base];
+        });
+}
+
+function historyRows(from: string, to: string): unknown[] {
+    return state.orders
+        .filter((o) => o.date >= from && o.date <= to)
+        .flatMap((o) => {
+            const base = {
+                oder_date: o.date,
+                oder_no: o.no,
+                orgl_oder_no: 0,
+                iscd: `${o.symbol}.${o.exch}`,
+                seln_byov_clcd: o.side,
+                oder_dqty: o.qty.toFixed(10),
+                cntg_dqty: filled(o).toFixed(10),
+                cntg_crnc_prc: lastPrice(o).toFixed(8),
+                cntg_camt: amount(o).toFixed(4),
+                ncnt_odqt: 0,
+                oder_rctf_cncl_cls_code: '0',
+                rctf_cncl_cls_name: '',
+                oder_exec_ymdh: o.time,
+                ovrs_stck_oder_stat_cls_code: o.stat,
+                ovrs_stck_rfus_reas: o.reason ?? '',
+            };
+            return o.cancelNo
+                ? [
+                      base,
+                      {
+                          ...base,
+                          oder_no: o.cancelNo,
+                          orgl_oder_no: o.no,
+                          cntg_dqty: '0.0000000000',
+                          oder_rctf_cncl_cls_code: '2',
+                          rctf_cncl_cls_name: '취소',
+                          ovrs_stck_oder_stat_cls_code: '0',
+                      },
+                  ]
+                : [base];
+        });
+}
+
+/** 30건씩 자른다. 연속조회 키는 실제처럼 오른쪽에 공백이 붙는다. */
+function page(rows: unknown[], url: URL) {
+    const key = url.searchParams.get('tr_cont_key');
+    const start = url.searchParams.get('tr_cont') === '1' && key ? Number(key.trim()) : 0;
+    const slice = rows.slice(start, start + PAGE);
+    const more = start + PAGE < rows.length;
+    if (rows.length === 0) return HttpResponse.json({ data: [], rsp_cd: '5820', rsp_msg: '없음' });
+    return HttpResponse.json({
+        data: slice,
+        rsp_cd: more ? '5762' : '5766',
+        rsp_msg: '조회가 완료되었습니다.',
+        tr_cont: more ? '1' : '0',
+        ...(more ? { tr_cont_key: `${start + PAGE}      ` } : {}),
+    });
+}
+
+type Resolver = (ctx: { url: URL; body: Record<string, unknown> }) => Response | Promise<Response>;
+
+/** 인증·MAC 검사와 호출 기록을 모든 업무 API 앞에 둔다. */
+function api(method: 'get' | 'post', path: string, resolve: Resolver) {
+    return http[method](`${BASE}${path}`, async ({ request }) => {
+        const url = new URL(request.url);
+        const body = method === 'post' ? ((await request.json()) as Record<string, unknown>) : {};
+        const mac = request.headers.get('mac_address') ?? '';
+        state.calls.push({
+            method: method.toUpperCase(),
+            path,
+            query: url.search,
+            body: method === 'post' ? body : undefined,
+            mac,
+        });
+        if (request.headers.get('authorization') !== `Bearer ${state.token}`) {
+            return HttpResponse.json(
+                { rsp_cd: 'EGW00121', rsp_msg: 'invalid token' },
+                { status: state.tokenErrorStatus },
+            );
+        }
+        if (mac.length !== 12) return err('EGW00999', 'mac_address required');
+        return resolve({ url, body });
+    });
+}
+
+function placeOrder(side: '1' | '2'): Resolver {
+    return ({ body }) => {
+        const symbol = String(body.ovrs_stck_symb_iscd);
+        const exch = state.listings[symbol];
+        if (!exch || VENDOR[exch] !== body.ovrs_exch_vndr_idno) return err('3001', '종목 오류');
+        if (body.oder_cls_code !== '05' || body.ovrs_stck_oder_prc !== '0') {
+            return err('IGW50002', '주문 구분·가격 오류');
+        }
+        if (!Number.isInteger(body.odqt) || (body.odqt as number) <= 0) {
+            return err('IGW50002', '수량 오류');
+        }
+        const order: FakeOrder = {
+            date: state.today,
+            no: state.nextNo++,
+            symbol,
+            exch,
+            side,
+            qty: body.odqt as number,
+            fills: [],
+            stat: '0',
+            cancelQty: 0,
+            time: '2026-12-22 15:00:10',
+        };
+        state.onOrder(order);
+        state.orders.push(order);
+        return HttpResponse.json({
+            data: { oder_no: order.no, warn_cls_code: '0', warn_msg: '' },
+            rsp_cd: '0001',
+            rsp_msg: '주문이 완료되었습니다.',
+            tr_cont: '0',
+        });
+    };
+}
+
+export const handlers = [
+    http.post(`${BASE}/oauth2/token`, async ({ request }) => {
+        const form = new URLSearchParams(await request.text());
+        if (
+            form.get('grant_type') !== 'client_credentials' ||
+            form.get('client_id') !== 'app-key' ||
+            form.get('client_secret') !== 'secret-key' ||
+            form.get('scope') !== 'login'
+        ) {
+            return HttpResponse.json({ error: 'invalid_client' }, { status: 401 });
+        }
+        state.token = `tok-${++state.tokensIssued}`;
+        // 스펙의 expires_in 타입은 String이다
+        return HttpResponse.json({
+            access_token: state.token,
+            token_type: 'Bearer',
+            scope: 'login',
+            expires_in: '604800',
+        });
+    }),
+
+    api('get', '/market/v1/overseas/prices', ({ url }) => {
+        const iscd = url.searchParams.get('iscd') ?? '';
+        const hit =
+            url.searchParams.get('mrkt_div_code') === 'OV' &&
+            state.listings[iscd] === url.searchParams.get('mrkt_cls_code');
+        // 틀린 거래소는 오류 없이 빈 종목코드·가격 0이 내려온다
+        return HttpResponse.json({
+            data: hit ? { iscd, prpr: '326.5700' } : { iscd: '', prpr: '0.0000' },
+            rsp_cd: '0000',
+            rsp_msg: '정상 처리',
+        });
+    }),
+
+    api('post', '/trading/v1/overseas/orders/buy', placeOrder('2')),
+    api('post', '/trading/v1/overseas/orders/sell', placeOrder('1')),
+
+    api('post', '/trading/v1/overseas/orders/cancel', ({ body }) => {
+        const o = state.orders.find((x) => x.date === body.oder_date && x.no === body.orgl_oder_no);
+        if (!o) return err('3174', '원주문 없음');
+        const remaining = o.qty - filled(o) - o.cancelQty;
+        if (remaining <= 0 || body.odqt !== remaining) return err('3175', '취소 가능 수량 없음');
+        o.cancelQty = remaining;
+        o.cancelNo = state.nextNo++;
+        return HttpResponse.json({
+            data: { oder_no: o.cancelNo, warn_cls_code: '0', warn_msg: '' },
+            rsp_cd: '0001',
+            rsp_msg: '주문이 완료되었습니다.',
+        });
+    }),
+
+    api('get', '/trading/v1/overseas/orders/today', ({ url }) => page(todayRows(), url)),
+
+    api('get', '/trading/v1/overseas/orders/history', ({ url }) => {
+        const from = url.searchParams.get('oder_sta_date') ?? '';
+        const to = url.searchParams.get('oder_fin_date') ?? '';
+        if (!url.searchParams.get('cntg_cls_code')) return err('IGW50002', 'cntg_cls_code 필수');
+        if (from > to) return err('3174', '조회 기간 오류');
+        return page(historyRows(from, to), url);
+    }),
+
+    api('get', '/accounts/v1/me/overseas/holdings', ({ url }) =>
+        page(
+            state.holdings.map((h) => ({
+                rmnd_clcd: h.kind ?? '1',
+                ovrs_stck_mrkt_tr_cls_code: h.market ?? '01',
+                crcd: 'USD',
+                iscd: `${h.symbol}.${h.exch}`,
+                rmnd_dqty: h.qty,
+                ...(h.sellable === undefined ? {} : { seln_able_dqty: h.sellable }),
+                avrg_unpr: '247.108400',
+                vltn_prls_camt: '674.6500',
+                psnt_prc: '309.600000',
+                ovrs_stck_symb_iscd: h.symbol,
+                ovrs_exch_vndr_idno: VENDOR[h.exch],
+            })),
+            url,
+        ),
+    ),
+
+    api('get', '/trading/v1/overseas/orders/estimate', () =>
+        HttpResponse.json({
+            data: state.cash,
+            rsp_cd: state.cash.length ? '5766' : '5820',
+            rsp_msg: '조회가 완료되었습니다.',
+            tr_cont: '0',
+        }),
+    ),
+
+    api('get', '/reference/v1/overseas/market-hours', ({ url }) =>
+        HttpResponse.json({
+            data: {
+                ovrs_stck_mrkt_tr_cls_code: url.searchParams.get('ovrs_stck_mrkt_tr_cls_code'),
+                ovrs_mkop_cls_code: state.marketCode,
+                mrkt_begn_time: state.marketHours[0],
+                mrkt_fin_time: state.marketHours[1],
+            },
+            rsp_cd: '5766',
+            rsp_msg: '조회가 완료되었습니다.',
+            tr_cont: '0',
+        }),
+    ),
+];

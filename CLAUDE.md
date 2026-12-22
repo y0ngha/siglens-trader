@@ -22,7 +22,7 @@ src/ → API calls only (NEVER import lib/ directly)
 lib/strategy/ → No external deps (pure functions only). Exceptions: safe-extract.ts and trade-plan.ts
                 import lib/validation.
 lib/analysis/ → @y0ngha/siglens-core, lib/data, lib/strategy (types + pure helpers only — the arrow never points back)
-lib/trading/ → External HTTP (Toss API)
+lib/trading/ → External HTTP (Toss API 또는 Meritz API — `BROKER` env가 구현체를 고른다)
 lib/data/ → External HTTP (FMP, Yahoo), @y0ngha/siglens-core (types only). live-price.ts → FMP quote API.
 lib/notification/ → External HTTP (Resend)
 lib/auth/ → lib/db (Db type + schema) only. cookie.ts and throttle.ts are pure.

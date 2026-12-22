@@ -175,7 +175,7 @@ curl -H "Authorization: Bearer $CRON_SECRET" http://localhost:3000/api/cron/exec
 | `DISABLE_AUTH` | 로컬에서 `true`로 두면 로그인 생략(프로덕션에서는 무시) |
 | `SIGLENS_GITHUB_TOKEN` | `yarn install`에 필요 |
 
-`TOSS_APP_KEY`, `TOSS_SECRET_KEY`는 `semi_auto`와 `auto`에서만, `RESEND_API_KEY`와 `NOTIFICATION_EMAIL_FROM`은 이메일 발송에만 필요합니다.
+`TOSS_APP_KEY`, `TOSS_SECRET_KEY`는 `semi_auto`와 `auto`에서만(`BROKER=meritz`면 대신 `.env.example`의 `MERITZ_*`), `RESEND_API_KEY`와 `NOTIFICATION_EMAIL_FROM`은 이메일 발송에만 필요합니다.
 
 | 스크립트 | 용도 |
 |---|---|
