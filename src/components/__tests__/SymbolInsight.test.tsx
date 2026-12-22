@@ -46,7 +46,10 @@ vi.mock('lightweight-charts', () => ({
 }));
 vi.mock('@/lib/api', async (orig) => {
     const real = await orig<typeof import('@/lib/api')>();
-    return { ...real, api: { getChart: vi.fn() } };
+    return {
+        ...real,
+        api: { getChart: vi.fn(), triggerAnalysis: vi.fn(), getAnalysisStatus: vi.fn() },
+    };
 });
 const mockedApi = vi.mocked(api);
 
@@ -411,5 +414,85 @@ describe('SymbolAnalysis', () => {
         const { container } = renderIn(<SymbolAnalysis symbol="NVDA" />);
         await waitFor(() => expect(mockedApi.getChart).toHaveBeenCalled());
         expect(container).toBeEmptyDOMElement();
+    });
+
+    describe('AI 분석 받기', () => {
+        const button = () => screen.findByRole('button', { name: 'AI 분석 받기' });
+
+        it('분석을 시작하고, 끝나면 차트를 다시 읽는다(작도가 얹힌다)', async () => {
+            const user = userEvent.setup();
+            mockedApi.triggerAnalysis.mockResolvedValue({ status: 'running' });
+            mockedApi.getAnalysisStatus.mockResolvedValue({ status: 'idle', error: null });
+            renderIn(<SymbolAnalysis symbol="NVDA" />);
+            await user.click(await button());
+            expect(mockedApi.triggerAnalysis).toHaveBeenCalledWith('NVDA');
+            await waitFor(() => expect(mockedApi.getChart).toHaveBeenCalledTimes(2));
+            expect(mockedApi.getAnalysisStatus).toHaveBeenCalledWith('NVDA', expect.anything());
+            expect(await button()).toBeEnabled();
+            expect(screen.queryByRole('status')).not.toBeInTheDocument();
+        });
+
+        it('도는 동안은 버튼이 잠기고 "분석 중…"이다', async () => {
+            const user = userEvent.setup();
+            mockedApi.triggerAnalysis.mockResolvedValue({ status: 'running' });
+            mockedApi.getAnalysisStatus.mockResolvedValue({ status: 'running', error: null });
+            renderIn(<SymbolAnalysis symbol="NVDA" />);
+            await user.click(await button());
+            expect(await screen.findByRole('button', { name: '분석 중…' })).toBeDisabled();
+            await waitFor(() => expect(mockedApi.getAnalysisStatus).toHaveBeenCalled());
+            expect(mockedApi.getChart).toHaveBeenCalledTimes(1);
+        });
+
+        it('분석이 실패하면 사유를 보여준다', async () => {
+            const user = userEvent.setup();
+            mockedApi.triggerAnalysis.mockResolvedValue({ status: 'running' });
+            mockedApi.getAnalysisStatus.mockResolvedValue({ status: 'idle', error: 'usage limit' });
+            renderIn(<SymbolAnalysis symbol="NVDA" />);
+            await user.click(await button());
+            expect(await screen.findByRole('status')).toHaveTextContent('분석 실패: usage limit');
+        });
+
+        it('실패 뒤 다시 누르면 앞선 실패를 새 실행의 결과로 읽지 않는다', async () => {
+            const user = userEvent.setup();
+            mockedApi.triggerAnalysis.mockResolvedValue({ status: 'running' });
+            mockedApi.getAnalysisStatus.mockResolvedValueOnce({ status: 'idle', error: 'boom' });
+            renderIn(<SymbolAnalysis symbol="NVDA" />);
+            await user.click(await button());
+            expect(await screen.findByRole('status')).toHaveTextContent('분석 실패: boom');
+
+            mockedApi.getAnalysisStatus.mockResolvedValue({ status: 'running', error: null });
+            await user.click(await button());
+            expect(await screen.findByRole('button', { name: '분석 중…' })).toBeDisabled();
+            await waitFor(() => expect(mockedApi.getAnalysisStatus).toHaveBeenCalledTimes(2));
+            expect(screen.queryByRole('status')).not.toBeInTheDocument();
+            expect(screen.getByRole('button', { name: '분석 중…' })).toBeDisabled();
+        });
+
+        it('방금 받은 분석이 있으면 돌리지 않고 차트만 다시 읽는다', async () => {
+            const user = userEvent.setup();
+            mockedApi.triggerAnalysis.mockResolvedValue({ status: 'fresh' });
+            renderIn(<SymbolAnalysis symbol="NVDA" />);
+            await user.click(await button());
+            expect(await screen.findByRole('status')).toHaveTextContent(
+                '방금 받은 분석이 있습니다.',
+            );
+            expect(mockedApi.getAnalysisStatus).not.toHaveBeenCalled();
+            await waitFor(() => expect(mockedApi.getChart).toHaveBeenCalledTimes(2));
+        });
+
+        it('시작이 거부되면 서버의 사유를, 그 밖의 실패는 그대로 보여준다', async () => {
+            const user = userEvent.setup();
+            mockedApi.triggerAnalysis.mockRejectedValueOnce(
+                new ApiError(429, JSON.stringify({ error: '다른 분석이 돌고 있습니다.' })),
+            );
+            renderIn(<SymbolAnalysis symbol="NVDA" />);
+            await user.click(await button());
+            expect(await screen.findByRole('status')).toHaveTextContent(
+                '다른 분석이 돌고 있습니다.',
+            );
+            mockedApi.triggerAnalysis.mockRejectedValueOnce(new Error('network'));
+            await user.click(await button());
+            expect(await screen.findByRole('status')).toHaveTextContent('network');
+        });
     });
 });

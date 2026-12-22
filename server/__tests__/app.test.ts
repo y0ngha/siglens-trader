@@ -4,7 +4,7 @@ import { existsSync, readdirSync } from 'node:fs';
 import { app, CRON_JOBS, startCron } from '../app.js';
 
 describe('CRON_JOBS', () => {
-    it('keeps the 4 cron schedules (UTC) — no hourly analysis crons', () => {
+    it('keeps the 5 cron schedules (UTC) — no hourly analysis crons', () => {
         expect(CRON_JOBS.map((j) => [j.name, j.schedule])).toEqual([
             // 5분마다 호출하고 실제 실행 여부는 핸들러의 `execute_interval_min` 게이트가 정한다.
             ['execute', '2-59/5 13-21 * * 1-5'],
@@ -14,6 +14,8 @@ describe('CRON_JOBS', () => {
             ['digest', '0 * * * *'],
             // 판단 창(ET 15:40, 반일장 12:40) 이후를 덮는다.
             ['review', '*/10 16-21 * * 1-5'],
+            // 조건 주문 감시 — 정규장 중 1분마다.
+            ['conditions', '* 13-21 * * 1-5'],
         ]);
     });
 

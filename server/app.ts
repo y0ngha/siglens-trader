@@ -8,7 +8,7 @@ import cron, { type ScheduledTask } from 'node-cron';
 // handlers (`approve/[id]`, `positions/[id]/close`) parse the id from their own request
 // URL, so routing only needs to forward the raw Request — no param plumbing.
 import { GET as analysisGET } from '../api/analysis.js';
-import { POST as analysisTriggerPOST } from '../api/analysis/trigger.js';
+import { GET as analysisTriggerGET, POST as analysisTriggerPOST } from '../api/analysis/trigger.js';
 import { POST as approvePOST } from '../api/approve/[id].js';
 import { POST as authLoginPOST } from '../api/auth/login.js';
 import { POST as authLogoutPOST } from '../api/auth/logout.js';
@@ -26,6 +26,8 @@ import { GET as quoteGET } from '../api/quote.js';
 import { GET as chartGET } from '../api/chart.js';
 import { GET as accountsGET } from '../api/accounts.js';
 import { GET as ordersGET, POST as ordersPOST } from '../api/orders.js';
+import { GET as conditionsGET, POST as conditionsPOST } from '../api/conditions.js';
+import { GET as cronConditions } from '../api/cron/conditions.js';
 import { GET as statusGET } from '../api/status.js';
 import { GET as tradesGET, POST as tradesPOST } from '../api/trades.js';
 import { GET as cronExecute } from '../api/cron/execute.js';
@@ -70,6 +72,9 @@ export const CRON_JOBS: ReadonlyArray<{
     // AI 진입 리뷰(기록 전용). 판단은 ET 15:40~16:00(반일장 12:40~13:00)이라 16:00 UTC부터 덮는다.
     // 처리할 신호가 없는 틱은 감사 행 없이 끝난다.
     { name: 'review', schedule: '*/10 16-21 * * 1-5', handler: cronReview },
+    // 조건 주문 감시 — 정규장 중 1분마다. 걸린 조건이 없으면 DB 조회 둘로 끝난다(감사 행 없음).
+    // 계좌별 틱이 아니다: 조건마다 제 계좌가 적혀 있고, 한 틱이 순서대로 본다.
+    { name: 'conditions', schedule: '* 13-21 * * 1-5', handler: cronConditions },
 ];
 
 export const app = new Hono();
@@ -85,6 +90,7 @@ app.post('/api/auth/login', fwd(authLoginPOST));
 app.post('/api/auth/logout', fwd(authLogoutPOST));
 app.get('/api/auth/me', fwd(authMeGET));
 app.get('/api/analysis', fwd(analysisGET));
+app.get('/api/analysis/trigger', fwd(analysisTriggerGET));
 app.post('/api/analysis/trigger', fwd(analysisTriggerPOST));
 app.post('/api/approve/:id', fwd(approvePOST));
 app.get('/api/config', fwd(configGET));
@@ -101,6 +107,8 @@ app.get('/api/chart', fwd(chartGET));
 app.get('/api/accounts', fwd(accountsGET));
 app.get('/api/orders', fwd(ordersGET));
 app.post('/api/orders', fwd(ordersPOST));
+app.get('/api/conditions', fwd(conditionsGET));
+app.post('/api/conditions', fwd(conditionsPOST));
 app.get('/api/status', fwd(statusGET));
 app.get('/api/trades', fwd(tradesGET));
 app.post('/api/trades', fwd(tradesPOST));

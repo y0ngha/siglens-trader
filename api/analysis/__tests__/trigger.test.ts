@@ -1,75 +1,205 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-// ---------------------------------------------------------------------------
-// Mocks
-// ---------------------------------------------------------------------------
-
-vi.mock('../../_lib/auth', () => ({
-    isAuthenticated: () => Promise.resolve(true),
+const m = vi.hoisted(() => ({
+    auth: vi.fn(),
+    config: vi.fn(),
+    watchlist: vi.fn(),
+    latest: vi.fn(),
+    save: vi.fn(),
+    run: vi.fn(),
 }));
 
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
+vi.mock('../../_lib/auth', () => ({ isAuthenticated: () => m.auth() }));
+vi.mock('../../_lib/db', () => ({ getDb: () => ({ fake: 'db' }) }));
+vi.mock('../../../lib/db/queries', () => ({
+    getAnalysisConfig: (...a: unknown[]) => m.config(...a),
+    getEnabledWatchlist: (...a: unknown[]) => m.watchlist(...a),
+    getLatestAnalysisResult: (...a: unknown[]) => m.latest(...a),
+    saveAnalysisResult: (...a: unknown[]) => m.save(...a),
+    getRecentAnalysisResults: vi.fn(async () => []),
+    getNewsCards: vi.fn(),
+    upsertNewsCards: vi.fn(),
+}));
+vi.mock('../../../lib/analysis/run-technical', () => ({
+    runTechnicalAnalysis: (...a: unknown[]) => m.run(...a),
+}));
 
-describe('POST /api/analysis/trigger', () => {
-    let handler: (req: Request) => Promise<Response>;
+import { GET, POST } from '../trigger';
 
-    beforeEach(async () => {
-        vi.resetAllMocks();
-        handler = (await import('../trigger')).POST;
-    });
-
-    it('rejects non-POST methods', async () => {
-        const req = new Request('https://example.com/api/analysis/trigger', { method: 'GET' });
-        const res = await handler(req);
-        expect(res.status).toBe(405);
-    });
-
-    it('returns 400 for invalid JSON', async () => {
-        const req = new Request('https://example.com/api/analysis/trigger', {
+const post = (body: unknown) =>
+    POST(
+        new Request('https://example.com/api/analysis/trigger', {
             method: 'POST',
-            body: 'not json',
-        });
-        const res = await handler(req);
-        expect(res.status).toBe(400);
-        const data = await res.json();
-        expect(data.error).toBe('Invalid JSON');
+            body: typeof body === 'string' ? body : JSON.stringify(body),
+        }),
+    );
+const status = async (symbol: string) =>
+    (await GET(new Request(`https://example.com/api/analysis/trigger?symbol=${symbol}`))).json();
+/** 백그라운드 분석이 끝날 때까지 기다린다. */
+const settled = async (symbol: string) => {
+    for (let i = 0; i < 50; i++) {
+        const s = await status(symbol);
+        if (s.status === 'idle') return s;
+        await new Promise((r) => setTimeout(r, 5));
+    }
+    throw new Error('분석이 끝나지 않았다');
+};
+
+beforeEach(() => {
+    vi.resetAllMocks();
+    m.auth.mockResolvedValue(true);
+    m.config.mockResolvedValue({ enabled: true, modelId: 'claude-x', useByok: false });
+    m.watchlist.mockResolvedValue([{ symbol: 'AAPL', companyName: 'Apple Inc' }]);
+    m.latest.mockResolvedValue(undefined);
+    m.run.mockResolvedValue({ status: 'done', result: { summary: 'ok' } });
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+});
+
+describe('/api/analysis/trigger', () => {
+    it('403 / 405 / 400', async () => {
+        m.auth.mockResolvedValueOnce(false);
+        expect((await post({ symbol: 'AAPL' })).status).toBe(403);
+        m.auth.mockResolvedValueOnce(false);
+        expect(
+            (await GET(new Request('https://example.com/api/analysis/trigger?symbol=AAPL'))).status,
+        ).toBe(403);
+        expect(
+            (await POST(new Request('https://example.com/api/analysis/trigger', { method: 'PUT' })))
+                .status,
+        ).toBe(405);
+        const bad = await post('not json');
+        expect(bad.status).toBe(400);
+        expect((await bad.json()).error).toBe('Invalid JSON');
+        for (const body of [{}, { symbol: 123 }]) {
+            const res = await post(body);
+            expect(res.status).toBe(400);
+            expect((await res.json()).error).toBe('Missing symbol');
+        }
+        expect((await post({ symbol: 'a b;' })).status).toBe(400);
+        expect(
+            (await GET(new Request('https://example.com/api/analysis/trigger?symbol=%20'))).status,
+        ).toBe(400);
+        expect((await GET(new Request('https://example.com/api/analysis/trigger'))).status).toBe(
+            400,
+        );
+        expect(m.run).not.toHaveBeenCalled();
     });
 
-    it('returns 400 when symbol is missing', async () => {
-        const req = new Request('https://example.com/api/analysis/trigger', {
-            method: 'POST',
-            body: JSON.stringify({}),
-            headers: { 'Content-Type': 'application/json' },
+    it('일봉 분석을 회사명과 함께 돌려 저장한다 — 요청은 기다리지 않는다(202)', async () => {
+        const res = await post({ symbol: ' aapl ' });
+        expect(res.status).toBe(202);
+        expect(await res.json()).toEqual({ status: 'running' });
+        expect(await settled('AAPL')).toEqual({ status: 'idle', error: null });
+        expect(m.run.mock.calls[0][0]).toMatchObject({
+            symbol: 'AAPL',
+            companyName: 'Apple Inc',
+            modelId: 'claude-x',
+            userApiKey: undefined,
+            timeframe: '1Day',
         });
-        const res = await handler(req);
-        expect(res.status).toBe(400);
-        const data = await res.json();
-        expect(data.error).toBe('Missing symbol');
+        expect(m.save.mock.calls[0][1]).toMatchObject({
+            symbol: 'AAPL',
+            analysisType: 'technical',
+            result: { summary: 'ok' },
+            modelId: 'claude-x',
+            timeframe: '1Day',
+        });
     });
 
-    it('returns 400 when symbol is not a string', async () => {
-        const req = new Request('https://example.com/api/analysis/trigger', {
-            method: 'POST',
-            body: JSON.stringify({ symbol: 123 }),
-            headers: { 'Content-Type': 'application/json' },
-        });
-        const res = await handler(req);
-        expect(res.status).toBe(400);
-        const data = await res.json();
-        expect(data.error).toBe('Missing symbol');
+    it('감시 종목이 아니면 종목 코드를 이름으로 쓰고, BYOK면 키를 넘긴다', async () => {
+        process.env.ANTHROPIC_API_KEY = 'k-test';
+        m.config.mockResolvedValue({ enabled: true, modelId: 'claude-x', useByok: true });
+        await post({ symbol: 'NVDA' });
+        await settled('NVDA');
+        expect(m.run.mock.calls[0][0]).toMatchObject({ companyName: 'NVDA', userApiKey: 'k-test' });
+        delete process.env.ANTHROPIC_API_KEY;
     });
 
-    it('returns success for valid symbol', async () => {
-        const req = new Request('https://example.com/api/analysis/trigger', {
-            method: 'POST',
-            body: JSON.stringify({ symbol: 'AAPL' }),
-            headers: { 'Content-Type': 'application/json' },
+    it('돌고 있는 종목을 또 누르면 새로 돌리지 않는다', async () => {
+        let finish!: (v: unknown) => void;
+        m.run.mockReturnValue(new Promise((r) => (finish = r)));
+        expect((await post({ symbol: 'TSLA' })).status).toBe(202);
+        expect((await post({ symbol: 'TSLA' })).status).toBe(202);
+        expect(await status('TSLA')).toEqual({ status: 'running', error: null });
+        // run()은 감시 종목 조회 뒤에 러너를 부른다
+        await vi.waitFor(() => expect(m.run).toHaveBeenCalledTimes(1));
+        finish({ status: 'cached', result: {} });
+        await settled('TSLA');
+        expect(m.save).toHaveBeenCalledTimes(1);
+    });
+
+    it('같은 종목의 요청 둘이 동시에 와도 한 번만 돌린다 — 거절된 요청은 자리를 남기지 않는다', async () => {
+        const [a, b] = await Promise.all([post({ symbol: 'QQQ' }), post({ symbol: 'QQQ' })]);
+        expect([a.status, b.status]).toEqual([202, 202]);
+        await settled('QQQ');
+        expect(m.run).toHaveBeenCalledTimes(1);
+
+        // 꺼져 있어 거절된 요청이 "돌고 있음"으로 남으면 그 종목은 영영 막힌다.
+        m.config.mockResolvedValueOnce({ enabled: false, modelId: 'claude-x', useByok: false });
+        expect((await post({ symbol: 'IWM' })).status).toBe(409);
+        expect(await status('IWM')).toEqual({ status: 'idle', error: null });
+        m.latest.mockRejectedValueOnce(new Error('db down'));
+        await expect(post({ symbol: 'IWM' })).rejects.toThrow('db down');
+        expect(await status('IWM')).toEqual({ status: 'idle', error: null });
+    });
+
+    it('동시에 둘까지만 돈다', async () => {
+        const finish: Array<(v: unknown) => void> = [];
+        m.run.mockImplementation(() => new Promise((r) => finish.push(r)));
+        await post({ symbol: 'AA' });
+        await post({ symbol: 'BB' });
+        const third = await post({ symbol: 'CC' });
+        expect(third.status).toBe(429);
+        await vi.waitFor(() => expect(finish).toHaveLength(2));
+        finish.forEach((f) => f({ status: 'done', result: {} }));
+        await settled('AA');
+        await settled('BB');
+    });
+
+    it('30분 안에 받은 일봉 분석이 있으면 다시 돌리지 않는다 — 다른 시간축·오래된 분석은 돌린다', async () => {
+        m.latest.mockResolvedValue({ timeframe: '1Day', analyzedAt: new Date() });
+        const fresh = await post({ symbol: 'AAPL' });
+        expect(fresh.status).toBe(200);
+        expect(await fresh.json()).toEqual({ status: 'fresh' });
+        expect(m.run).not.toHaveBeenCalled();
+
+        m.latest.mockResolvedValue({ timeframe: '1Hour', analyzedAt: new Date() });
+        expect((await post({ symbol: 'AAPL' })).status).toBe(202);
+        await settled('AAPL');
+        m.latest.mockResolvedValue({
+            timeframe: '1Day',
+            analyzedAt: new Date(Date.now() - 31 * 60_000),
         });
-        const res = await handler(req);
-        expect(res.status).toBe(200);
-        const data = await res.json();
-        expect(data).toEqual({ success: true, message: 'Analysis triggered for AAPL' });
+        expect((await post({ symbol: 'AAPL' })).status).toBe(202);
+        await settled('AAPL');
+        expect(m.run).toHaveBeenCalledTimes(2);
+    });
+
+    it('기술적 분석이 꺼져 있으면 409', async () => {
+        m.config.mockResolvedValue({ enabled: false, modelId: 'claude-x', useByok: false });
+        expect((await post({ symbol: 'AAPL' })).status).toBe(409);
+        expect(m.run).not.toHaveBeenCalled();
+    });
+
+    it('분석이 실패하면 저장하지 않고 사유를 상태로 준다 — 다시 누르면 사유가 지워진다', async () => {
+        m.run.mockResolvedValueOnce({ status: 'error', error: 'usage limit' });
+        await post({ symbol: 'AMD' });
+        expect(await settled('AMD')).toEqual({ status: 'idle', error: 'usage limit' });
+        expect(m.save).not.toHaveBeenCalled();
+
+        m.run.mockResolvedValueOnce({ status: 'skipped' });
+        await post({ symbol: 'AMD' });
+        expect((await settled('AMD')).error).toBe('분석 결과가 없습니다');
+
+        m.run.mockRejectedValueOnce('boom');
+        await post({ symbol: 'AMD' });
+        expect((await settled('AMD')).error).toBe('boom');
+
+        m.run.mockRejectedValueOnce(new Error('run_deadline'));
+        await post({ symbol: 'AMD' });
+        expect((await settled('AMD')).error).toBe('분석이 시간 안에 끝나지 않았습니다.');
+
+        await post({ symbol: 'AMD' });
+        expect(await settled('AMD')).toEqual({ status: 'idle', error: null });
     });
 });

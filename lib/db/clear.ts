@@ -14,6 +14,7 @@ import {
     config,
     orderTracking,
     manualOrders,
+    conditionalOrders,
     cronRuns,
     cronDecisions,
 } from './schema.js';
@@ -65,6 +66,7 @@ async function deleteAll(db: NodePgDatabase) {
         { table: pendingOrders, name: 'pending_orders' },
         { table: orderTracking, name: 'order_tracking' },
         { table: manualOrders, name: 'manual_orders' },
+        { table: conditionalOrders, name: 'conditional_orders' },
         { table: positions, name: 'positions' },
         { table: watchlist, name: 'watchlist' },
         { table: analysisModelConfig, name: 'analysis_model_config' },

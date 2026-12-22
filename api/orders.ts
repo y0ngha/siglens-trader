@@ -71,15 +71,29 @@ async function place(db: Db, req: Request): Promise<Response> {
     ) {
         return json({ error: '수량은 1 이상의 정수여야 합니다.' }, 400);
     }
+    return submitManualOrder(db, { broker, symbol, side, quantity });
+}
+
+/**
+ * 검증이 끝난 수동 주문 한 건을 낸다 — 매매 화면의 주문과 조건 주문 감시 크론(`cron/conditions.ts`)이 같이 쓴다.
+ * 정규장 확인, 계좌·종목별 직렬화, 매도 가드, 장부 기록이 모두 여기 있어 두 경로가 같은 규칙을 탄다.
+ */
+export function submitManualOrder(
+    db: Db,
+    order: { broker: string; symbol: string; side: 'buy' | 'sell'; quantity: number },
+): Promise<Response> {
     if (!isEtRegularSessionOpen(new Date())) {
-        return json(
-            { error: '지금은 미국 정규장이 아닙니다. 시장가 주문은 정규장에서만 낼 수 있습니다.' },
-            409,
+        return Promise.resolve(
+            json(
+                {
+                    error: '지금은 미국 정규장이 아닙니다. 시장가 주문은 정규장에서만 낼 수 있습니다.',
+                },
+                409,
+            ),
         );
     }
-
-    return serialized(`${broker}:${symbol}`, () =>
-        runWithBroker(broker, () => send(db, symbol, side, quantity)),
+    return serialized(`${order.broker}:${order.symbol}`, () =>
+        runWithBroker(order.broker, () => send(db, order.symbol, order.side, order.quantity)),
     );
 }
 

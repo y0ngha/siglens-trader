@@ -445,3 +445,33 @@ export const manualOrders = pgTable(
     },
     (table) => [index('idx_manual_orders_broker_created').on(table.broker, table.createdAt)],
 );
+
+/**
+ * 조건 주문 — 운영자가 건 조건이 맞으면 서버가 **수동 주문**(`manual_orders`)을 낸다. 봇의 장부와 무관하다.
+ *
+ * `condition`: `price_gte`(가격 ≥ `trigger_price`) · `price_lte`(가격 ≤) · `at_close`(장 마감 직전).
+ * `status`: active → triggered(주문을 냈다, `manual_order_id`) | failed(조건은 맞았는데 주문이 거부·실패) |
+ * canceled | expired. active에서 벗어나는 전이는 `WHERE status = 'active'`로 원자적이다 — 한 조건이 두 번 나가지 않는다.
+ */
+export const conditionalOrders = pgTable(
+    'conditional_orders',
+    {
+        id: serial('id').primaryKey(),
+        broker: brokerColumn(),
+        symbol: text('symbol').notNull(),
+        side: text('side').notNull(), // buy | sell
+        quantity: integer('quantity').notNull(),
+        condition: text('condition').notNull(),
+        triggerPrice: numeric('trigger_price'),
+        status: text('status').default('active').notNull(),
+        expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+        /** 조건이 맞았을 때 본 가격(가격 조건만). */
+        firedPrice: numeric('fired_price'),
+        manualOrderId: integer('manual_order_id'),
+        note: text('note'),
+        createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+        resolvedAt: timestamp('resolved_at', { withTimezone: true }),
+        userId: ownerUserId(),
+    },
+    (table) => [index('idx_conditional_orders_status').on(table.status, table.expiresAt)],
+);

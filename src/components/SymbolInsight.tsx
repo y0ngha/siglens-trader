@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useEffect, useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, ApiError, type ChartData } from '@/lib/api';
 import { Badge } from '@/components/Badge';
 import { AVG_PRICE_COLOR, LEVEL_LEGEND, MA_LEGEND, PriceChart } from '@/components/PriceChart';
@@ -109,10 +109,14 @@ export function SymbolAnalysis({ symbol }: { symbol: string }) {
             <h3 className="mt-4 text-xs font-medium text-neutral-400">봇 규칙으로 보면</h3>
             <RuleReading rule={rule} />
 
-            <h3 className="mt-4 text-xs font-medium text-neutral-400">AI 분석</h3>
+            <div className="mt-4 flex items-start justify-between gap-2">
+                <h3 className="shrink-0 pt-3 text-xs font-medium text-neutral-400">AI 분석</h3>
+                <AnalyzeButton symbol={symbol} />
+            </div>
             {analysis.length === 0 ? (
                 <p className="mt-1 text-xs text-neutral-500">
-                    저장된 AI 분석이 없습니다 — 봇의 진입 신호가 난 날에만 만들어집니다.
+                    저장된 AI 분석이 없습니다 — 받으면 차트에 패턴·지지·저항·진입·손절·목표가
+                    그려집니다.
                 </p>
             ) : (
                 <ul className="mt-1 space-y-2">
@@ -138,6 +142,70 @@ export function SymbolAnalysis({ symbol }: { symbol: string }) {
                 </ul>
             )}
         </section>
+    );
+}
+
+const ANALYSIS_POLL_MS = 3000;
+
+/**
+ * 즉석 AI 기술적 분석 — 서버가 siglens-core 분석(회원 등급)을 돌려 저장하고, 끝나면 차트를 다시 읽어 작도를 얹는다.
+ * 분석은 수십 초가 걸려 시작만 하고 끝났는지 묻는다.
+ */
+function AnalyzeButton({ symbol }: { symbol: string }) {
+    const queryClient = useQueryClient();
+    const [waiting, setWaiting] = useState(false);
+    const [message, setMessage] = useState<string | null>(null);
+    useEffect(() => {
+        setWaiting(false);
+        setMessage(null);
+    }, [symbol]);
+
+    const start = useMutation({
+        mutationFn: () => api.triggerAnalysis(symbol),
+        onMutate: () => setMessage(null),
+        onSuccess: ({ status }) => {
+            if (status === 'running') {
+                // 앞선 실행의 마지막 상태(idle)가 캐시에 남아 있으면 새 실행을 곧바로 끝난 것으로 읽는다.
+                queryClient.removeQueries({ queryKey: ['analysis-status', symbol] });
+                return setWaiting(true);
+            }
+            setMessage('방금 받은 분석이 있습니다.');
+            void queryClient.invalidateQueries({ queryKey: ['chart', symbol] });
+        },
+        onError: (err) => setMessage(err instanceof ApiError ? err.displayMessage : String(err)),
+    });
+    const status = useQuery({
+        queryKey: ['analysis-status', symbol] as const,
+        queryFn: ({ queryKey: [, qSymbol], signal }) => api.getAnalysisStatus(qSymbol, signal),
+        enabled: waiting,
+        refetchInterval: ANALYSIS_POLL_MS,
+        staleTime: 0,
+        gcTime: 0,
+    });
+    useEffect(() => {
+        if (!waiting || status.data?.status !== 'idle') return;
+        setWaiting(false);
+        setMessage(status.data.error ? `분석 실패: ${status.data.error}` : null);
+        void queryClient.invalidateQueries({ queryKey: ['chart', symbol] });
+    }, [waiting, status.data, queryClient, symbol]);
+
+    const busy = waiting || start.isPending;
+    return (
+        <span className="flex min-w-0 flex-col items-end gap-1">
+            <button
+                type="button"
+                disabled={busy}
+                onClick={() => start.mutate()}
+                className="min-h-11 rounded bg-[#1f1f1f] px-3 text-xs text-neutral-200 disabled:opacity-50"
+            >
+                {busy ? '분석 중…' : 'AI 분석 받기'}
+            </button>
+            {message && (
+                <span role="status" className="text-right text-[11px] text-yellow-500">
+                    {message}
+                </span>
+            )}
+        </span>
     );
 }
 
