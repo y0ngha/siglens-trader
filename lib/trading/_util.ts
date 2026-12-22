@@ -27,6 +27,15 @@ export function validateOrderInputs(symbol: string, quantity: number): void {
     }
 }
 
+/**
+ * 미국 주식 호가 단위에 맞춘 지정가: $1 이상은 소수 둘째 자리, 그 아래는 넷째 자리.
+ * 브로커에 맡기면 토스는 남는 자리를 버리고(매수가가 말없이 낮아진다) 메리츠는 주문을 거절한다.
+ */
+export function limitPriceText(price: number): string {
+    if (!Number.isFinite(price) || price <= 0) throw new Error('Limit price must be positive');
+    return price.toFixed(price >= 1 ? 2 : 4);
+}
+
 /** 유한한 양수로 파싱되는 값만 통과시킨다. 그 외(없음/빈 문자열/0/음수)는 `null`. */
 export function positiveOrNull(value: unknown): number | null {
     if (value == null) return null;
@@ -55,7 +64,7 @@ export function mapStatus(
             // reconcile이 같은 주문을 다시 조회해 CANCELED + 체결분 → needs_review + 메일로 넘긴다.
             return filledQuantity > 0 ? 'partial' : 'canceled';
         case 'REPLACED':
-            return null; // 정정으로 원주문 대체됨 — 본 시스템은 주문 정정을 안 하므로 미발생; 발생 시 reconcile가 확정
+            return null; // 정정으로 원주문 대체됨. 봇은 정정하지 않는다(수동 주문은 manualStatusFromDetail이 읽는다)
         default:
             return null; // PENDING/PENDING_* → 미확정
     }

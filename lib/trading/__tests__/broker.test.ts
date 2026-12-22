@@ -5,6 +5,8 @@ const { toss, meritz } = vi.hoisted(() => {
     const impl = (name: string) => ({
         executeBuyOrder: vi.fn(async () => `${name}:buy`),
         executeSellOrder: vi.fn(async () => `${name}:sell`),
+        modifyOrder: vi.fn(async () => `${name}:modify`),
+        getOrderbook: vi.fn(async () => `${name}:book`),
         getOrder: vi.fn(async () => `${name}:order`),
         listBrokerOrders: vi.fn(async () => `${name}:list`),
         cancelOrder: vi.fn(async () => `${name}:cancel`),
@@ -26,11 +28,13 @@ import { getBroker } from '../broker';
 import { paperBroker } from '../paper';
 import { runWithBroker } from '../../broker-context';
 
-/** 호출부가 보는 9개 함수 전부를 한 번씩 부른다. */
+/** 호출부가 보는 11개 함수 전부를 한 번씩 부른다. */
 const callAll = () =>
     Promise.all([
         orders.executeBuyOrder('AAPL', 1, 'c1'),
         orders.executeSellOrder('AAPL', 2, 'c2'),
+        orders.modifyOrder('o1', 10),
+        orders.getOrderbook('AAPL'),
         orders.getOrder('o1'),
         orders.listBrokerOrders('AAPL', '2026-12-22', '2026-12-23'),
         account.cancelOrder('o1'),
@@ -54,6 +58,8 @@ describe('broker dispatch', () => {
         expect(await callAll()).toEqual([
             'toss:buy',
             'toss:sell',
+            'toss:modify',
+            'toss:book',
             'toss:order',
             'toss:list',
             'toss:cancel',
@@ -70,6 +76,8 @@ describe('broker dispatch', () => {
         expect(await callAll()).toEqual([
             'meritz:buy',
             'meritz:sell',
+            'meritz:modify',
+            'meritz:book',
             'meritz:order',
             'meritz:list',
             'meritz:cancel',

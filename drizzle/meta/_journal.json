@@ -169,6 +169,13 @@
       "when": 1797953547853,
       "tag": "0023_condition_group",
       "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1797956353923,
+      "tag": "0024_limit_orders_pct_triggers",
+      "breakpoints": true
     }
   ]
 }

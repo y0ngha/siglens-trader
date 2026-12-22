@@ -1,4 +1,4 @@
-import { and, desc, eq, gt, inArray, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, inArray, isNull, sql } from 'drizzle-orm';
 import type { Db } from './index.js';
 import { manualOrders } from './schema.js';
 import { brokerScope } from './broker-scope.js';
@@ -9,14 +9,42 @@ export const MANUAL_OPEN_STATUSES = ['submitted', 'pending', 'partial', 'error']
 
 export type ManualOrder = typeof manualOrders.$inferSelect;
 
+/**
+ * 브로커에 살아 있는 주문인가 — 취소·정정할 수 있는 주문. `error`(결말 미확정)는 뺀다: 주문 번호를 몰라 손댈 수 없다.
+ * 일부 체결(`partial`)은 잔량이 취소된 뒤에도 그 상태로 남으므로 `resolvedAt`까지 본다.
+ */
+export const isLiveManualOrder = (o: Pick<ManualOrder, 'status' | 'resolvedAt'>): boolean =>
+    o.resolvedAt == null && ['submitted', 'pending', 'partial'].includes(o.status);
+
 export async function insertManualOrder(
     db: Db,
-    params: { symbol: string; side: 'buy' | 'sell'; quantity: number; clientOrderId: string },
+    params: {
+        symbol: string;
+        side: 'buy' | 'sell';
+        quantity: number;
+        clientOrderId: string;
+        /** 지정가. 없으면 시장가. */
+        limitPrice?: number;
+        /** 정정으로 생긴 주문처럼 브로커가 이미 접수한 주문을 적을 때만. */
+        status?: string;
+        brokerOrderId?: string;
+        rejectReason?: string;
+    },
 ): Promise<ManualOrder> {
     const rows = await db
         .insert(manualOrders)
-        .values({ ...params, status: 'submitted', broker: activeBroker() })
+        .values({
+            ...params,
+            limitPrice: params.limitPrice == null ? null : String(params.limitPrice),
+            status: params.status ?? 'submitted',
+            broker: activeBroker(),
+        })
         .returning();
+    return rows[0];
+}
+
+export async function getManualOrder(db: Db, id: number): Promise<ManualOrder | undefined> {
+    const rows = await db.select().from(manualOrders).where(eq(manualOrders.id, id)).limit(1);
     return rows[0];
 }
 
@@ -43,17 +71,23 @@ export async function updateManualOrder(
     return rows[0];
 }
 
-/** 최근 수동 주문(계좌 컨텍스트 안이면 그 계좌만). */
+/** 최근 수동 주문(계좌 컨텍스트 안이면 그 계좌만) — 살아 있는 주문이 먼저. */
 export async function getRecentManualOrders(db: Db, limit = 30): Promise<ManualOrder[]> {
     return db
         .select()
         .from(manualOrders)
         .where(brokerScope(manualOrders.broker))
-        .orderBy(desc(manualOrders.createdAt))
+        .orderBy(
+            sql`(${manualOrders.resolvedAt} is null and ${manualOrders.status} in ('submitted', 'pending', 'partial')) desc`,
+            desc(manualOrders.id),
+        )
         .limit(limit);
 }
 
-/** 브로커 id가 있고 결말이 안 난 최근 하루의 주문 — 조회 때 브로커에 다시 물을 대상. */
+/**
+ * 결말이 안 난 최근 이틀의 주문 — 조회 때 브로커에 다시 물을 대상. 주문은 모두 당일 유효라 하루면 끝나지만, 하루를
+ * 넘긴 것을 닫으려면(`refreshManualOrders`) 그 뒤에도 한 번은 봐야 한다.
+ */
 export async function getUnresolvedManualOrders(db: Db): Promise<ManualOrder[]> {
     return db
         .select()
@@ -61,7 +95,8 @@ export async function getUnresolvedManualOrders(db: Db): Promise<ManualOrder[]> 
         .where(
             and(
                 inArray(manualOrders.status, [...MANUAL_OPEN_STATUSES]),
-                gt(manualOrders.createdAt, sql`now() - interval '24 hours'`),
+                isNull(manualOrders.resolvedAt),
+                gt(manualOrders.createdAt, sql`now() - interval '48 hours'`),
                 brokerScope(manualOrders.broker),
             ),
         );

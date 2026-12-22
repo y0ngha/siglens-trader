@@ -4,8 +4,11 @@ import { conditionalOrders } from './schema.js';
 import { brokerScope } from './broker-scope.js';
 import { activeBroker } from '../broker-context.js';
 
-export const CONDITIONS = ['price_gte', 'price_lte', 'at_close'] as const;
+export const CONDITIONS = ['price_gte', 'price_lte', 'at_open', 'at_close'] as const;
 export type Condition = (typeof CONDITIONS)[number];
+/** % 조건의 기준. 날마다 그날 값으로 다시 계산한다. */
+export const TRIGGER_BASES = ['open', 'prev_close'] as const;
+export type TriggerBasis = (typeof TRIGGER_BASES)[number];
 export type ConditionalOrder = typeof conditionalOrders.$inferSelect;
 
 export async function insertConditionalOrder(
@@ -16,6 +19,8 @@ export async function insertConditionalOrder(
         quantity: number;
         condition: Condition;
         triggerPrice: number | null;
+        triggerBasis?: TriggerBasis | null;
+        triggerPct?: number | null;
         expiresAt: Date;
         groupId?: string | null;
     },
@@ -25,6 +30,7 @@ export async function insertConditionalOrder(
         .values({
             ...params,
             triggerPrice: params.triggerPrice == null ? null : String(params.triggerPrice),
+            triggerPct: params.triggerPct == null ? null : String(params.triggerPct),
             broker: activeBroker(),
         })
         .returning();
@@ -32,7 +38,7 @@ export async function insertConditionalOrder(
 }
 
 /** 최근 조건 주문(계좌 컨텍스트 안이면 그 계좌만) — 걸려 있는 것이 먼저. */
-export async function getRecentConditionalOrders(db: Db, limit = 50): Promise<ConditionalOrder[]> {
+export async function getRecentConditionalOrders(db: Db, limit = 100): Promise<ConditionalOrder[]> {
     return db
         .select()
         .from(conditionalOrders)
@@ -66,6 +72,47 @@ export async function resolveConditionalOrder(
             status,
             resolvedAt: new Date(),
             firedPrice: firedPrice == null ? undefined : String(firedPrice),
+        })
+        .where(and(eq(conditionalOrders.id, id), eq(conditionalOrders.status, 'active')))
+        .returning();
+    return rows[0];
+}
+
+export async function getConditionalOrder(
+    db: Db,
+    id: number,
+): Promise<ConditionalOrder | undefined> {
+    const rows = await db
+        .select()
+        .from(conditionalOrders)
+        .where(eq(conditionalOrders.id, id))
+        .limit(1);
+    return rows[0];
+}
+
+/**
+ * 걸려 있는 조건을 고친다. 발동 · 취소와 같은 관문(`status = 'active'`)이라, 고치는 사이 발동했으면 undefined다 —
+ * 이미 나간 주문을 고쳤다고 답하지 않는다.
+ */
+export async function amendConditionalOrder(
+    db: Db,
+    id: number,
+    changes: {
+        quantity?: number;
+        triggerPrice?: number;
+        triggerPct?: number;
+        condition?: Condition;
+    },
+): Promise<ConditionalOrder | undefined> {
+    const rows = await db
+        .update(conditionalOrders)
+        .set({
+            quantity: changes.quantity,
+            condition: changes.condition,
+            triggerPrice: changes.triggerPrice == null ? undefined : String(changes.triggerPrice),
+            triggerPct: changes.triggerPct == null ? undefined : String(changes.triggerPct),
+            // 앞선 시도의 사유("다시 시도합니다")는 고친 조건의 것이 아니다.
+            note: null,
         })
         .where(and(eq(conditionalOrders.id, id), eq(conditionalOrders.status, 'active')))
         .returning();

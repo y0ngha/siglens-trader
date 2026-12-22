@@ -1,8 +1,10 @@
 import { tossFetch, TossApiError } from './client.js';
 import { parseDecimal } from '../../validation.js';
-import { delay, mapStatus, positiveOrNull, validateOrderInputs } from '../_util.js';
+import { delay, limitPriceText, mapStatus, positiveOrNull, validateOrderInputs } from '../_util.js';
 import type {
     IssueOrderRequest,
+    Orderbook,
+    OrderbookLevel,
     OrderOutcome,
     OrderDetail,
     OrderSide,
@@ -22,6 +24,7 @@ export async function issueOrder(req: IssueOrderRequest): Promise<{ orderId: str
             side: req.side,
             orderType: req.orderType,
             quantity: String(req.quantity),
+            ...(req.price != null ? { price: limitPriceText(req.price) } : {}),
         },
     });
     return { orderId: res.orderId };
@@ -53,6 +56,7 @@ async function executeOrder(
     symbol: string,
     quantity: number,
     clientOrderId?: string,
+    limitPrice?: number,
 ): Promise<OrderOutcome> {
     validateOrderInputs(symbol, quantity);
     const coid = clientOrderId ?? crypto.randomUUID();
@@ -65,8 +69,9 @@ async function executeOrder(
         ({ orderId } = await issueOrder({
             symbol,
             side,
-            orderType: 'MARKET',
+            orderType: limitPrice == null ? 'MARKET' : 'LIMIT',
             quantity,
+            price: limitPrice,
             clientOrderId: coid,
         }));
     } catch (err) {
@@ -93,7 +98,9 @@ async function executeOrder(
     }
 
     let last: OrderDetail | null = null;
-    for (let i = 0; i < POLL_ATTEMPTS; i++) {
+    // 지정가는 대기하는 것이 보통이다. 바로 체결됐는지, 거절됐는지만 한 번 보고 돌려준다.
+    const attempts = limitPrice == null ? POLL_ATTEMPTS : 1;
+    for (let i = 0; i < attempts; i++) {
         try {
             last = await getOrder(orderId);
         } catch {
@@ -109,7 +116,7 @@ async function executeOrder(
                 avgFilledPrice: last.avgFilledPrice ?? undefined,
             };
         }
-        if (i < POLL_ATTEMPTS - 1) await delay(POLL_INTERVAL_MS);
+        if (i < attempts - 1) await delay(POLL_INTERVAL_MS);
     }
 
     // 미확정 (PENDING 지속 또는 폴링 실패) — orderId 보존, reconcile이 추후 확정
@@ -122,12 +129,53 @@ async function executeOrder(
     };
 }
 
-export function executeBuyOrder(symbol: string, quantity: number, clientOrderId?: string) {
-    return executeOrder('BUY', symbol, quantity, clientOrderId);
+export function executeBuyOrder(
+    symbol: string,
+    quantity: number,
+    clientOrderId?: string,
+    limitPrice?: number,
+) {
+    return executeOrder('BUY', symbol, quantity, clientOrderId, limitPrice);
 }
 
-export function executeSellOrder(symbol: string, quantity: number, clientOrderId?: string) {
-    return executeOrder('SELL', symbol, quantity, clientOrderId);
+export function executeSellOrder(
+    symbol: string,
+    quantity: number,
+    clientOrderId?: string,
+    limitPrice?: number,
+) {
+    return executeOrder('SELL', symbol, quantity, clientOrderId, limitPrice);
+}
+
+/** 미국 주식은 가격만 정정할 수 있다(수량을 보내면 400). 응답의 id는 새로 발급된 주문의 것이다. */
+export async function modifyOrder(
+    orderId: string,
+    limitPrice: number,
+): Promise<{ orderId: string }> {
+    const res = await tossFetch<{ orderId?: string }>('POST', `/api/v1/orders/${orderId}/modify`, {
+        account: true,
+        body: { orderType: 'LIMIT', price: limitPriceText(limitPrice) },
+    });
+    return { orderId: res.orderId ?? '' };
+}
+
+interface OrderbookRaw {
+    asks?: Array<{ price?: string; volume?: string }>;
+    bids?: Array<{ price?: string; volume?: string }>;
+}
+
+export async function getOrderbook(symbol: string): Promise<Orderbook> {
+    const raw = await tossFetch<OrderbookRaw>('GET', '/api/v1/orderbook', { query: { symbol } });
+    const levels = (rows: OrderbookRaw['asks']): OrderbookLevel[] =>
+        (rows ?? []).flatMap((r) => {
+            const price = positiveOrNull(r.price);
+            return price == null ? [] : [{ price, quantity: parseDecimal(r.volume, 0) }];
+        });
+    // 스펙은 매도 "낮은 가격순", 매수 "높은 가격순"이라 하는데 예시는 매도가 높은 순이다. 직접 정렬한다.
+    return {
+        asks: levels(raw.asks).sort((a, b) => a.price - b.price),
+        bids: levels(raw.bids).sort((a, b) => b.price - a.price),
+    };
 }
 
 interface OrderListRaw {

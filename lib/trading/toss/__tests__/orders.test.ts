@@ -273,6 +273,114 @@ describe('orders', () => {
         await expect(executeBuyOrder('AAPL', 1, 'x'.repeat(37))).rejects.toThrow(/clientOrderId/);
     });
 
+    describe('지정가', () => {
+        const pending = {
+            orderId: 'o1',
+            status: 'PENDING',
+            execution: { filledQuantity: '0', averageFilledPrice: null },
+        };
+
+        it('orderType LIMIT과 센트 단위 가격을 보낸다. 대기하면 한 번만 보고 pending', async () => {
+            mockTossFetch.mockResolvedValueOnce({ orderId: 'o1' }).mockResolvedValueOnce(pending);
+            const { executeBuyOrder } = await import('../orders');
+            const out = await executeBuyOrder('AAPL', 10, 'c1', 185.555);
+            expect(mockTossFetch.mock.calls[0]![2].body).toEqual({
+                clientOrderId: 'c1',
+                symbol: 'AAPL',
+                side: 'BUY',
+                orderType: 'LIMIT',
+                quantity: '10',
+                price: '185.56',
+            });
+            expect(out).toMatchObject({ orderId: 'o1', status: 'pending', filledQuantity: 0 });
+            expect(mockTossFetch).toHaveBeenCalledTimes(2);
+        });
+
+        it('시장가에는 가격을 넣지 않는다 (토스는 400을 준다)', async () => {
+            mockTossFetch.mockResolvedValueOnce({ orderId: 'o1' }).mockResolvedValueOnce({
+                ...pending,
+                status: 'FILLED',
+                execution: { filledQuantity: '1', averageFilledPrice: '10' },
+            });
+            const { executeSellOrder } = await import('../orders');
+            await executeSellOrder('AAPL', 1, 'c1');
+            expect(mockTossFetch.mock.calls[0]![2].body).not.toHaveProperty('price');
+        });
+
+        it('worst: 가격이 0이거나 숫자가 아니면 주문을 내기 전에 throw', async () => {
+            const { executeBuyOrder } = await import('../orders');
+            for (const price of [0, -1, Number.NaN]) {
+                await expect(executeBuyOrder('AAPL', 1, 'c1', price)).rejects.toThrow('positive');
+            }
+            expect(mockTossFetch).not.toHaveBeenCalled();
+        });
+    });
+
+    describe('modifyOrder', () => {
+        it('가격만 보낸다 (미국 주식은 수량을 보내면 400). 새 주문의 id를 준다', async () => {
+            mockTossFetch.mockResolvedValueOnce({ orderId: 'o2' });
+            const { modifyOrder } = await import('../orders');
+            expect(await modifyOrder('o1', 0.51239)).toEqual({ orderId: 'o2' });
+            expect(mockTossFetch).toHaveBeenCalledWith('POST', '/api/v1/orders/o1/modify', {
+                account: true,
+                body: { orderType: 'LIMIT', price: '0.5124' },
+            });
+        });
+
+        it('worst: 응답에 id가 없으면 빈 문자열, 거절은 throw', async () => {
+            const { modifyOrder } = await import('../orders');
+            mockTossFetch.mockResolvedValueOnce({});
+            expect(await modifyOrder('o1', 10)).toEqual({ orderId: '' });
+            mockTossFetch.mockRejectedValueOnce(
+                new FakeTossApiError('already-filled', '이미 체결된 주문입니다.', 409),
+            );
+            await expect(modifyOrder('o1', 10)).rejects.toThrow('이미 체결된 주문입니다.');
+        });
+    });
+
+    describe('getOrderbook', () => {
+        it('가까운 가격부터 정렬한다: 매도는 싼 순, 매수는 비싼 순', async () => {
+            // 스펙 예시의 매도 호가는 비싼 순으로 온다.
+            mockTossFetch.mockResolvedValueOnce({
+                asks: [
+                    { price: '185.75', volume: '250' },
+                    { price: '185.70', volume: '410' },
+                ],
+                bids: [
+                    { price: '185.60', volume: '320' },
+                    { price: '185.65', volume: '180' },
+                ],
+            });
+            const { getOrderbook } = await import('../orders');
+            expect(await getOrderbook('AAPL')).toEqual({
+                asks: [
+                    { price: 185.7, quantity: 410 },
+                    { price: 185.75, quantity: 250 },
+                ],
+                bids: [
+                    { price: 185.65, quantity: 180 },
+                    { price: 185.6, quantity: 320 },
+                ],
+            });
+            expect(mockTossFetch).toHaveBeenCalledWith('GET', '/api/v1/orderbook', {
+                query: { symbol: 'AAPL' },
+            });
+        });
+
+        it('worst: 목록이 없거나 가격을 못 읽는 줄은 뺀다', async () => {
+            const { getOrderbook } = await import('../orders');
+            mockTossFetch.mockResolvedValueOnce({});
+            expect(await getOrderbook('AAPL')).toEqual({ asks: [], bids: [] });
+            mockTossFetch.mockResolvedValueOnce({
+                asks: [{ price: 'x', volume: '1' }, { price: '0', volume: '1' }, { price: '5' }],
+            });
+            expect(await getOrderbook('AAPL')).toEqual({
+                asks: [{ price: 5, quantity: 0 }],
+                bids: [],
+            });
+        });
+    });
+
     describe('listBrokerOrders', () => {
         const raw = (o: Record<string, unknown> = {}) => ({
             orderId: 'b1',

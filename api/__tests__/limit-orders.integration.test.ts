@@ -1,0 +1,422 @@
+// @vitest-environment node
+/**
+ * 지정가 주문의 접수 · 취소 · 정정을 **실제 Postgres**(PGlite)와 실제 브로커 구현체로 끝까지 돌린다.
+ * 계좌는 가상 계좌(`paper`)와 메리츠(실제 클라이언트 → MSW 가짜 서버). 가짜인 것은 시세와 장 시간뿐이다.
+ */
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { PGlite } from '@electric-sql/pglite';
+import { PGLiteSocketServer } from '@electric-sql/pglite-socket';
+import { Pool } from 'pg';
+import { drizzle } from 'drizzle-orm/node-postgres';
+import { migrate } from 'drizzle-orm/node-postgres/migrator';
+import { eq, sql } from 'drizzle-orm';
+import { setupServer } from 'msw/node';
+import * as schema from '../../lib/db/schema';
+import type { Db } from '../../lib/db';
+import type { ManualOrder } from '../../lib/db/manual-orders';
+import { runWithBroker } from '../../lib/broker-context';
+import { getBuyingPower } from '../../lib/trading/account';
+import { resetPaperAccount } from '../../lib/trading/paper';
+import {
+    BASE,
+    callsTo,
+    handlers,
+    resetState,
+    state as meritz,
+} from '../../lib/trading/meritz/__tests__/mock-server';
+
+const { ctx } = vi.hoisted(() => ({
+    ctx: { db: null as unknown, open: true, prices: {} as Record<string, number> },
+}));
+vi.mock('../_lib/db', () => ({ getDb: () => ctx.db }));
+vi.mock('@y0ngha/siglens-core', async (importOriginal) => ({
+    ...(await importOriginal<object>()),
+    isEtRegularSessionOpen: () => ctx.open,
+}));
+vi.mock('../../lib/data/live-price', () => ({
+    fetchLivePrice: async (symbol: string) => ctx.prices[symbol] ?? null,
+}));
+vi.mock('../../lib/sleep', () => ({ sleep: async () => {} }));
+vi.mock('../../lib/trading/_util', async (importOriginal) => ({
+    ...(await importOriginal<object>()),
+    delay: async () => {},
+}));
+
+import { GET, POST } from '../orders';
+import { GET as conditionsGET, POST as conditionsPOST } from '../conditions';
+
+const msw = setupServer(...handlers);
+let pg: PGlite;
+let socket: PGLiteSocketServer;
+let pool: Pool;
+let db: Db;
+
+beforeAll(async () => {
+    pg = await PGlite.create();
+    socket = new PGLiteSocketServer({ db: pg, host: '127.0.0.1', port: 0 });
+    await socket.start();
+    pool = new Pool({
+        connectionString: `postgres://postgres@${socket.getServerConn()}/postgres`,
+        max: 1,
+    });
+    db = drizzle(pool, { schema });
+    ctx.db = db;
+    await migrate(db, { migrationsFolder: 'drizzle' });
+    Object.assign(process.env, {
+        BROKER: 'paper,meritz',
+        DISABLE_AUTH: 'true',
+        MERITZ_BASE_URL: BASE,
+        MERITZ_APP_KEY: 'app-key',
+        MERITZ_SECRET_KEY: 'secret-key',
+        MERITZ_MAC_ADDRESS: 'AABBCCDDEEFF',
+    });
+    delete process.env.PAPER_CASH_USD;
+    delete process.env.UPSTASH_REDIS_REST_URL;
+    delete process.env.UPSTASH_REDIS_REST_TOKEN;
+    msw.listen({ onUnhandledRequest: 'error' });
+}, 60_000);
+
+afterAll(async () => {
+    msw.close();
+    await pool?.end();
+    await socket?.stop();
+    await pg?.close();
+});
+
+beforeEach(async () => {
+    await db.delete(schema.manualOrders);
+    resetPaperAccount();
+    resetState();
+    meritz.onOrder = () => {}; // 지정가는 대기한다
+    ctx.open = true;
+    ctx.prices = { AAPL: 100 };
+});
+
+const post = async (body: Record<string, unknown>) => {
+    const res = await POST(
+        new Request('http://localhost/api/orders', { method: 'POST', body: JSON.stringify(body) }),
+    );
+    return {
+        status: res.status,
+        body: (await res.json()) as { error?: string; order: ManualOrder },
+    };
+};
+const list = async (query = '') =>
+    (await (await GET(new Request(`http://localhost/api/orders${query}`))).json()) as ManualOrder[];
+const limitOrder = (broker: string, over: Record<string, unknown> = {}) =>
+    post({ broker, symbol: 'AAPL', side: 'buy', quantity: 10, limitPrice: 95, ...over });
+const row = async (id: number) =>
+    (await db.select().from(schema.manualOrders).where(eq(schema.manualOrders.id, id)))[0]!;
+const cash = (broker: string) => runWithBroker(broker, () => getBuyingPower('USD'));
+
+describe('지정가 주문 (가상 계좌)', () => {
+    it('대기하다가 가격이 닿으면 체결로 바뀐다. 목록을 읽을 때마다 브로커에 다시 묻는다', async () => {
+        const { status, body } = await limitOrder('paper');
+        expect(status).toBe(200);
+        expect(body.order).toMatchObject({
+            status: 'pending',
+            filledQuantity: 0,
+            resolvedAt: null,
+        });
+        expect(Number(body.order.limitPrice)).toBe(95);
+        expect(await cash('paper')).toBe(10_000 - 950);
+        expect((await list())[0]).toMatchObject({ id: body.order.id, status: 'pending' });
+
+        ctx.prices.AAPL = 94;
+        expect((await list())[0]).toMatchObject({ status: 'filled', filledQuantity: 10 });
+        expect(Number((await row(body.order.id)).filledPrice)).toBe(95);
+    });
+
+    it('시장가 주문에는 지정가가 없다', async () => {
+        const { body } = await limitOrder('paper', { limitPrice: undefined, quantity: 1 });
+        expect(body.order).toMatchObject({ status: 'filled', limitPrice: null });
+    });
+
+    it('장이 닫혀 있으면 시장가는 409, 지정가는 접수된다', async () => {
+        ctx.open = false;
+        expect((await limitOrder('paper', { limitPrice: undefined })).status).toBe(409);
+        const { status, body } = await limitOrder('paper');
+        expect(status).toBe(200);
+        expect(body.order.status).toBe('pending');
+    });
+
+    it.each([0, -1, '95', 1_000_001])('400: 지정가 %j. 주문을 내지 않는다', async (limitPrice) => {
+        expect((await limitOrder('paper', { limitPrice })).status).toBe(400);
+        expect(await list()).toEqual([]);
+    });
+
+    it('취소: 한 번에 끝나고 묶인 현금이 풀린다. 두 번째 취소는 409', async () => {
+        const { body } = await limitOrder('paper');
+        const canceled = await post({ action: 'cancel', id: body.order.id });
+        expect(canceled.status).toBe(200);
+        expect(canceled.body.order).toMatchObject({ status: 'canceled' });
+        expect(canceled.body.order.resolvedAt).not.toBeNull();
+        expect(await cash('paper')).toBe(10_000);
+        const again = await post({ action: 'cancel', id: body.order.id });
+        expect(again.status).toBe(409);
+        expect(again.body.error).toBe('이미 취소된 주문입니다.');
+    });
+
+    it('취소가 늦었으면 "이미 체결"이라고 답하고 장부도 체결로 맞춘다', async () => {
+        const { body } = await limitOrder('paper');
+        ctx.prices.AAPL = 90;
+        const late = await post({ action: 'cancel', id: body.order.id });
+        expect(late.status).toBe(409);
+        expect(late.body.error).toBe('이미 체결된 주문입니다.');
+        expect(await row(body.order.id)).toMatchObject({ status: 'filled', filledQuantity: 10 });
+    });
+
+    it('가격 정정: 원주문은 replaced로 닫히고 새 주문이 새 가격으로 대기한다', async () => {
+        const { body } = await limitOrder('paper');
+        const amended = await post({ action: 'amend', id: body.order.id, limitPrice: 97.5 });
+        expect(amended.status).toBe(200);
+        expect(amended.body.order.id).not.toBe(body.order.id);
+        expect(amended.body.order).toMatchObject({ status: 'pending', quantity: 10 });
+        expect(Number(amended.body.order.limitPrice)).toBe(97.5);
+        expect((await row(body.order.id)).status).toBe('replaced');
+        // 살아 있는 주문이 목록의 맨 앞이다.
+        expect((await list()).map((o) => o.status)).toEqual(['pending', 'replaced']);
+        // 정정된 원주문에는 더 손댈 수 없다.
+        const stale = await post({ action: 'amend', id: body.order.id, limitPrice: 98 });
+        expect(stale.status).toBe(409);
+        expect(stale.body.error).toBe('이미 정정된 주문입니다.');
+        ctx.prices.AAPL = 97;
+        expect((await list())[0]).toMatchObject({ status: 'filled', filledQuantity: 10 });
+    });
+
+    it('수량 정정: 취소하고 새로 낸다. 같은 수량이면 가격만 정정한다', async () => {
+        const { body } = await limitOrder('paper');
+        const amended = await post({
+            action: 'amend',
+            id: body.order.id,
+            limitPrice: 96,
+            quantity: 4,
+        });
+        expect(amended.status).toBe(200);
+        expect(amended.body.order).toMatchObject({ status: 'pending', quantity: 4 });
+        expect((await row(body.order.id)).status).toBe('canceled');
+        expect(await cash('paper')).toBe(10_000 - 4 * 96);
+        const same = await post({
+            action: 'amend',
+            id: amended.body.order.id,
+            limitPrice: 95,
+            quantity: 4,
+        });
+        expect((await row(amended.body.order.id)).status).toBe('replaced');
+        expect(same.body.order.quantity).toBe(4);
+    });
+
+    it('매도 수량을 팔 수 있는 만큼보다 늘리면 원주문을 취소하지 않고 409', async () => {
+        await limitOrder('paper', { limitPrice: undefined, quantity: 10 });
+        const { body } = await limitOrder('paper', { side: 'sell', quantity: 6, limitPrice: 110 });
+        const over = await post({
+            action: 'amend',
+            id: body.order.id,
+            limitPrice: 111,
+            quantity: 11,
+        });
+        expect(over.status).toBe(409);
+        expect(over.body).toMatchObject({ manualSellable: 10 });
+        expect((await row(body.order.id)).status).toBe('pending');
+        // 딱 팔 수 있는 만큼은 된다: 이 주문이 묶은 6주는 취소하면 풀린다.
+        const all = await post({
+            action: 'amend',
+            id: body.order.id,
+            limitPrice: 111,
+            quantity: 10,
+        });
+        expect(all.status).toBe(200);
+        expect(all.body.order).toMatchObject({ status: 'pending', quantity: 10 });
+    });
+
+    it('worst: 새 주문이 거절되면 기존 주문은 취소됐다고 말한다', async () => {
+        const { body } = await limitOrder('paper');
+        const res = await post({
+            action: 'amend',
+            id: body.order.id,
+            limitPrice: 99,
+            quantity: 5000,
+        });
+        // 가상 계좌는 현금 부족을 거절(200 + rejected)로 답한다.
+        expect(res.status).toBe(200);
+        expect(res.body.order).toMatchObject({
+            status: 'rejected',
+            rejectReason: 'insufficient-cash',
+        });
+        expect((await row(body.order.id)).status).toBe('canceled');
+    });
+
+    it('시장가 주문은 정정할 수 없다. 없는 주문은 404, 잘못된 id와 값은 400', async () => {
+        const [market] = await db
+            .insert(schema.manualOrders)
+            .values({
+                broker: 'paper',
+                symbol: 'AAPL',
+                side: 'buy',
+                quantity: 1,
+                status: 'pending',
+                brokerOrderId: 'paper-x',
+                clientOrderId: 'mk-1',
+            })
+            .returning();
+        const res = await post({ action: 'amend', id: market!.id, limitPrice: 10 });
+        expect(res.status).toBe(409);
+        expect(res.body.error).toBe('지정가 주문만 정정할 수 있습니다.');
+        expect((await post({ action: 'cancel', id: 999_999 })).status).toBe(404);
+        expect((await post({ action: 'cancel' })).status).toBe(400);
+        expect((await post({ action: 'cancel', id: '1' })).status).toBe(400);
+        expect((await post({ action: 'amend', id: market!.id })).status).toBe(400);
+        expect(
+            (await post({ action: 'amend', id: market!.id, limitPrice: 1, quantity: 0 })).status,
+        ).toBe(400);
+    });
+
+    it('하루가 지난 미체결은 만료로 닫는다. 일부 체결된 것은 체결분을 남기고 닫는다', async () => {
+        const { body } = await limitOrder('meritz');
+        await db
+            .update(schema.manualOrders)
+            .set({ createdAt: sql`now() - interval '25 hours'` })
+            .where(eq(schema.manualOrders.id, body.order.id));
+        await list();
+        expect(await row(body.order.id)).toMatchObject({ status: 'expired' });
+        expect((await row(body.order.id)).resolvedAt).not.toBeNull();
+
+        const partial = await limitOrder('meritz');
+        meritz.orders.at(-1)!.fills.push({ qty: 3, price: 95 });
+        await db
+            .update(schema.manualOrders)
+            .set({ createdAt: sql`now() - interval '25 hours'` })
+            .where(eq(schema.manualOrders.id, partial.body.order.id));
+        await list();
+        expect(await row(partial.body.order.id)).toMatchObject({
+            status: 'partial',
+            filledQuantity: 3,
+        });
+        expect((await row(partial.body.order.id)).resolvedAt).not.toBeNull();
+    });
+
+    it('목록 길이: limit로 늘리고, 이상한 값은 기본값, 상한은 200', async () => {
+        await db.insert(schema.manualOrders).values(
+            Array.from({ length: 210 }, (_, i) => ({
+                broker: 'paper',
+                symbol: 'AAPL',
+                side: 'buy',
+                quantity: 1,
+                status: 'filled',
+                resolvedAt: new Date(),
+                clientOrderId: `n-${i}`,
+            })),
+        );
+        expect(await list()).toHaveLength(30);
+        expect(await list('?limit=60')).toHaveLength(60);
+        expect(await list('?limit=9999')).toHaveLength(200);
+        expect(await list('?limit=abc')).toHaveLength(30);
+        expect(await list('?limit=-1')).toHaveLength(30);
+    });
+});
+
+describe('예약의 수정 (실제 DB)', () => {
+    const conditions = async (body: Record<string, unknown>) => {
+        const res = await conditionsPOST(
+            new Request('http://localhost/api/conditions', {
+                method: 'POST',
+                body: JSON.stringify(body),
+            }),
+        );
+        return {
+            status: res.status,
+            order: ((await res.json()) as { order: { id: number } }).order,
+        };
+    };
+    const first = async () =>
+        (
+            (await (
+                await conditionsGET(new Request('http://localhost/api/conditions'))
+            ).json()) as Array<Record<string, unknown>>
+        )[0]!;
+    const base = { broker: 'paper', symbol: 'AAPL', side: 'buy', quantity: 2, validDays: 30 };
+
+    beforeEach(() => db.delete(schema.conditionalOrders));
+
+    it('% 조건이 기준과 함께 저장되고, 고치면 %와 방향이 바뀐다', async () => {
+        const { order } = await conditions({
+            ...base,
+            condition: 'price_lte',
+            triggerBasis: 'open',
+            triggerPct: -3.5,
+        });
+        expect(await first()).toMatchObject({
+            triggerBasis: 'open',
+            triggerPct: '-3.5',
+            triggerPrice: null,
+        });
+        expect((await conditions({ action: 'amend', id: order.id, triggerPct: 2 })).status).toBe(
+            200,
+        );
+        expect(await first()).toMatchObject({
+            triggerPct: '2',
+            condition: 'price_gte',
+            quantity: 2,
+        });
+    });
+
+    it('고칠 때 앞선 시도의 사유를 지운다. 취소된 예약은 고칠 수 없다', async () => {
+        const { order } = await conditions({ ...base, condition: 'price_lte', triggerPrice: 90 });
+        await db.update(schema.conditionalOrders).set({ note: '다시 시도합니다' });
+        await conditions({ action: 'amend', id: order.id, triggerPrice: 91.25, quantity: 3 });
+        expect(await first()).toMatchObject({ triggerPrice: '91.25', quantity: 3, note: null });
+        await conditions({ action: 'cancel', id: order.id });
+        expect((await conditions({ action: 'amend', id: order.id, quantity: 1 })).status).toBe(409);
+        expect(await first()).toMatchObject({ status: 'canceled', quantity: 3 });
+    });
+});
+
+describe('지정가 주문 (메리츠 실제 클라이언트)', () => {
+    it('접수, 정정, 취소가 이어진다. 정정마다 주문 번호가 바뀌고 장부가 따라간다', async () => {
+        const { body } = await limitOrder('meritz');
+        expect(body.order).toMatchObject({ status: 'pending', brokerOrderId: '20261222-100' });
+        const amended = await post({ action: 'amend', id: body.order.id, limitPrice: 96 });
+        expect(amended.body.order).toMatchObject({
+            status: 'pending',
+            brokerOrderId: '20261222-101',
+        });
+        expect((await row(body.order.id)).status).toBe('replaced');
+        const canceled = await post({ action: 'cancel', id: amended.body.order.id });
+        expect(canceled.status).toBe(200);
+        expect(canceled.body.order.status).toBe('canceled');
+        expect(callsTo('/trading/v1/overseas/orders/cancel')[0]!.body).toMatchObject({
+            orgl_oder_no: 101,
+            oder_cls_code: '01',
+        });
+    });
+
+    it('일부 체결된 주문의 가격 정정: 체결분은 원주문에, 남은 수량은 새 주문에 적힌다', async () => {
+        const { body } = await limitOrder('meritz');
+        meritz.orders[0]!.fills.push({ qty: 4, price: 95 });
+        const amended = await post({ action: 'amend', id: body.order.id, limitPrice: 96 });
+        expect(amended.body.order).toMatchObject({ status: 'pending', quantity: 6 });
+        expect(await row(body.order.id)).toMatchObject({ status: 'replaced', filledQuantity: 4 });
+        meritz.orders[1]!.fills.push({ qty: 6, price: 96 });
+        await list();
+        const { getManualNetBySymbol } = await import('../../lib/db/manual-orders');
+        expect((await getManualNetBySymbol(db)).get('AAPL')).toBe(10);
+    });
+
+    it('worst: 정정을 거절당했는데 살아 있으면 502, 주문은 그대로 남는다', async () => {
+        const { body } = await limitOrder('meritz');
+        const { http, HttpResponse } = await import('msw');
+        msw.use(
+            http.post(`${BASE}/trading/v1/overseas/orders/modify`, () =>
+                HttpResponse.json(
+                    { rsp_cd: '3177', rsp_msg: '정정할 수 없습니다' },
+                    { status: 500 },
+                ),
+            ),
+        );
+        const res = await post({ action: 'amend', id: body.order.id, limitPrice: 96 });
+        msw.resetHandlers();
+        expect(res.status).toBe(502);
+        expect(res.body.error).toBe('정정하지 못했습니다: 정정할 수 없습니다');
+        expect((await row(body.order.id)).status).toBe('pending');
+    });
+});

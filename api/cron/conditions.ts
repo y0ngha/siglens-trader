@@ -10,14 +10,17 @@ import {
     resolveConditionalOrder,
     type ConditionalOrder,
 } from '../../lib/db/conditional-orders.js';
-import { fetchLivePriceDetail } from '../../lib/data/live-price.js';
-import { etMinutesOfDay } from '../../lib/analysis/daily-bars.js';
+import { fetchLivePriceDetail, type LivePriceDetail } from '../../lib/data/live-price.js';
+import { etDayStart, etMinutesOfDay } from '../../lib/analysis/daily-bars.js';
+import { OPEN_MINUTE, sessionOpen } from '../_lib/session.js';
 import { AT_CLOSE_MINUTES } from '../conditions.js';
 import { submitManualOrder } from '../orders.js';
 
 /**
- * 조건 주문 감시 — 정규장 중 1분마다 걸려 있는 조건을 보고, 맞으면 수동 주문을 낸다.
+ * 예약 주문 감시 — 정규장 중 1분마다 걸려 있는 조건을 보고, 맞으면 수동 주문을 낸다.
  *
+ * - % 조건은 틱마다 그날의 시가 · 전일 종가로 기준 가격을 다시 계산한다. 시가가 확실하지 않은 동안(개장 직후 몇 분)은
+ *   판단하지 않는다.
  * - 가격 조건은 **두 번 읽어 둘 다 맞을 때만** 낸다. 깨진 시세 한 틱이 손절 조건을 건드려 실제 주문이 나가면 안 된다
  *   (execute의 재난 손절 재확인과 같은 이유). 시세를 못 읽으면 그 틱은 넘긴다 — 0이나 직전 값으로 판단하지 않는다.
  * - 발동은 `active → triggered`의 원자적 전이를 먼저 잡고 주문을 낸다. 못 잡았으면(다른 틱·취소가 이겼다) 내지 않는다.
@@ -27,14 +30,30 @@ import { submitManualOrder } from '../orders.js';
  * - 감사 행(`cron_runs`)은 쓰지 않는다. 조건 주문 행 자체가 기록이다(발동 가격·시각·낸 주문·사유).
  * - 알림은 보내지 않는다.
  */
-const price = async (symbol: string): Promise<number | null> =>
-    (await fetchLivePriceDetail(symbol, { log: false }).catch(() => null))?.price ?? null;
+const quoteOf = (symbol: string): Promise<LivePriceDetail | null> =>
+    fetchLivePriceDetail(symbol, { log: false }).catch(() => null);
 
-const met = (order: ConditionalOrder, value: number | null): boolean => {
-    const trigger = Number(order.triggerPrice);
-    if (value == null || !Number.isFinite(trigger)) return false;
-    return order.condition === 'price_gte' ? value >= trigger : value <= trigger;
-};
+/** 이 조건이 지금 보는 가격. 기준(시가 · 전일 종가)을 모르면 null. */
+function triggerPriceOf(
+    order: ConditionalOrder,
+    quote: LivePriceDetail | null,
+    now: Date,
+): number | null {
+    if (order.triggerBasis == null) return Number(order.triggerPrice);
+    const basis =
+        order.triggerBasis === 'open' ? sessionOpen(quote, now) : (quote?.previousClose ?? null);
+    return basis == null ? null : basis * (1 + Number(order.triggerPct) / 100);
+}
+
+function met(order: ConditionalOrder, quote: LivePriceDetail | null, now: Date): boolean {
+    const price = quote?.price;
+    const trigger = triggerPriceOf(order, quote, now);
+    if (price == null || trigger == null || !Number.isFinite(trigger)) return false;
+    return order.condition === 'price_gte' ? price >= trigger : price <= trigger;
+}
+
+const isTimed = (order: ConditionalOrder) =>
+    order.condition === 'at_close' || order.condition === 'at_open';
 
 async function handler(req: Request): Promise<Response> {
     if (!verifyCronSecret(req)) return new Response('Unauthorized', { status: 401 });
@@ -48,11 +67,10 @@ async function handler(req: Request): Promise<Response> {
     if (active.length === 0) return Response.json({ active: 0, expired, fired: 0 });
 
     const minutesLeft = minutesUntilUsMarketClose(now, etMinutesOfDay(now));
-    const symbols = [
-        ...new Set(active.filter((o) => o.condition !== 'at_close').map((o) => o.symbol)),
-    ];
+    const openedAt = new Date(etDayStart(now).getTime() + OPEN_MINUTE * 60_000);
+    const symbols = [...new Set(active.filter((o) => !isTimed(o)).map((o) => o.symbol))];
     const quotes = new Map(
-        await Promise.all(symbols.map(async (s) => [s, await price(s)] as const)),
+        await Promise.all(symbols.map(async (s) => [s, await quoteOf(s)] as const)),
     );
 
     let fired = 0;
@@ -62,10 +80,14 @@ async function handler(req: Request): Promise<Response> {
             let firedPrice: number | null = null;
             if (order.condition === 'at_close') {
                 if (minutesLeft > AT_CLOSE_MINUTES) continue;
+            } else if (order.condition === 'at_open') {
+                // 장중에 건 "장 시작" 예약은 다음 장의 것이다.
+                if (order.createdAt >= openedAt) continue;
             } else {
-                if (!met(order, quotes.get(order.symbol) ?? null)) continue;
-                firedPrice = await price(order.symbol);
-                if (!met(order, firedPrice)) continue;
+                if (!met(order, quotes.get(order.symbol) ?? null, now)) continue;
+                const again = await quoteOf(order.symbol);
+                if (!met(order, again, now)) continue;
+                firedPrice = again!.price;
             }
             if (!(await resolveConditionalOrder(db, order.id, 'triggered', firedPrice))) continue;
         } catch (err) {

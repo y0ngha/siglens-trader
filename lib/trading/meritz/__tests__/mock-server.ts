@@ -21,6 +21,12 @@ export interface FakeOrder {
     stat: '0' | '1' | '2' | '3' | '4';
     cancelQty: number;
     cancelNo?: number;
+    /** 지정가. 없으면 시장가. */
+    limit?: number;
+    /** 정정으로 생긴 주문이면 바로 앞 주문의 번호. */
+    amendOf?: number;
+    /** 정정이 확정된 수량(이 주문이 다른 주문으로 대체됐다). */
+    amendedQty?: number;
     time: string;
     reason?: string;
 }
@@ -45,12 +51,16 @@ export const state = {
     cash: [] as Array<Record<string, string>>,
     marketCode: '004',
     marketHours: ['2330', '0600'] as [string, string],
+    /** 호가 조회 응답의 data. 없는 칸은 실제처럼 0. */
+    book: {} as Record<string, string | number>,
     /** 죽은 토큰에 대한 응답. 스펙에 없어 두 형태를 다 둔다: HTTP 401, 또는 500 + 게이트웨이 코드. */
     tokenErrorStatus: 401,
     /** 주문 접수 직후의 체결 동작. 기본은 100.5에 전량 체결. */
     onOrder: (o: FakeOrder) => {
         o.fills.push({ qty: o.qty, price: 100.5 });
     },
+    /** 정정으로 새 주문이 생긴 직후. 기본은 대기. */
+    onAmend: (_o: FakeOrder) => {},
     /** 경로별 호출 기록 — 재시도 횟수·요청 본문 검증용. */
     calls: [] as Array<{
         method: string;
@@ -75,10 +85,12 @@ export function resetState(): void {
         ],
         marketCode: '004',
         marketHours: ['2330', '0600'],
+        book: {},
         tokenErrorStatus: 401,
         onOrder: (o: FakeOrder) => {
             o.fills.push({ qty: o.qty, price: 100.5 });
         },
+        onAmend: () => {},
         calls: [],
     });
 }
@@ -99,19 +111,21 @@ function todayRows(): unknown[] {
             const base = {
                 oder_date: o.date,
                 oder_no: o.no,
-                orgl_oder_no: 0,
+                orgl_oder_no: o.amendOf ?? 0,
                 iscd: `${o.symbol}.${o.exch}`,
                 ovrs_stck_symb_iscd: o.symbol,
                 ovrs_exch_vndr_idno: VENDOR[o.exch],
                 seln_byov_clcd: o.side,
-                aspr_type_code: '1',
+                aspr_type_code: o.limit == null ? '1' : '2',
                 odqt: o.qty,
                 cncl_cnfr_qty: o.cancelQty,
+                // 어느 행에 채워지는지 스펙이 말하지 않는다. 두 행 모두에 채워 구현이 이 값에 기대지 않는지 본다.
+                rctf_cnfr_qty: o.amendOf ? o.qty : (o.amendedQty ?? 0),
                 cntg_qty: filled(o),
                 cntg_crnc_prc: lastPrice(o).toFixed(8),
                 cntg_camt: amount(o).toFixed(4),
                 ncnt_qty: o.qty - filled(o) - o.cancelQty,
-                oder_rctf_cncl_cls_code: '0',
+                oder_rctf_cncl_cls_code: o.amendOf ? '1' : '0',
                 oder_exec_ymdh: o.time,
                 ovrs_stck_oder_stat_cls_code: o.stat,
                 ovrs_stck_rfus_reas: o.reason ?? '',
@@ -139,16 +153,17 @@ function historyRows(from: string, to: string): unknown[] {
             const base = {
                 oder_date: o.date,
                 oder_no: o.no,
-                orgl_oder_no: 0,
+                orgl_oder_no: o.amendOf ?? 0,
                 iscd: `${o.symbol}.${o.exch}`,
+                aspr_type_code: o.limit == null ? '1' : '2',
                 seln_byov_clcd: o.side,
                 oder_dqty: o.qty.toFixed(10),
                 cntg_dqty: filled(o).toFixed(10),
                 cntg_crnc_prc: lastPrice(o).toFixed(8),
                 cntg_camt: amount(o).toFixed(4),
                 ncnt_odqt: 0,
-                oder_rctf_cncl_cls_code: '0',
-                rctf_cncl_cls_name: '',
+                oder_rctf_cncl_cls_code: o.amendOf ? '1' : '0',
+                rctf_cncl_cls_name: o.amendOf ? '정정' : '',
                 oder_exec_ymdh: o.time,
                 ovrs_stck_oder_stat_cls_code: o.stat,
                 ovrs_stck_rfus_reas: o.reason ?? '',
@@ -212,12 +227,25 @@ function api(method: 'get' | 'post', path: string, resolve: Resolver) {
     });
 }
 
+/** 지정가: 소수 넷째 자리까지의 양수 문자열. 아니면 null(IGW50002). */
+function limitPrice(body: Record<string, unknown>): number | null {
+    const text = String(body.ovrs_stck_oder_prc);
+    return /^\d+(\.\d{1,4})?$/.test(text) && Number(text) > 0 ? Number(text) : null;
+}
+
+const remainingOf = (o: FakeOrder) => o.qty - filled(o) - o.cancelQty - (o.amendedQty ?? 0);
+
 function placeOrder(side: '1' | '2'): Resolver {
     return ({ body }) => {
         const symbol = String(body.ovrs_stck_symb_iscd);
         const exch = state.listings[symbol];
         if (!exch || VENDOR[exch] !== body.ovrs_exch_vndr_idno) return err('3001', '종목 오류');
-        if (body.oder_cls_code !== '05' || body.ovrs_stck_oder_prc !== '0') {
+        const limit = body.oder_cls_code === '01' ? limitPrice(body) : undefined;
+        if (
+            limit === null ||
+            (limit === undefined &&
+                (body.oder_cls_code !== '05' || body.ovrs_stck_oder_prc !== '0'))
+        ) {
             return err('IGW50002', '주문 구분, 가격 오류');
         }
         if (!Number.isInteger(body.odqt) || (body.odqt as number) <= 0) {
@@ -234,6 +262,7 @@ function placeOrder(side: '1' | '2'): Resolver {
             stat: '0',
             cancelQty: 0,
             time: '2026-12-22 15:00:10',
+            limit,
         };
         state.onOrder(order);
         state.orders.push(order);
@@ -286,14 +315,65 @@ export const handlers = [
     api('post', '/trading/v1/overseas/orders/cancel', ({ body }) => {
         const o = state.orders.find((x) => x.date === body.oder_date && x.no === body.orgl_oder_no);
         if (!o) return err('3174', '원주문 없음');
-        const remaining = o.qty - filled(o) - o.cancelQty;
+        const remaining = remainingOf(o);
         if (remaining <= 0 || body.odqt !== remaining) return err('3175', '취소 가능 수량 없음');
+        // "원주문의 주문 구분 코드를 그대로 넣습니다"
+        if (body.oder_cls_code !== (o.limit == null ? '05' : '01')) return err('3176', '구분 오류');
         o.cancelQty = remaining;
         o.cancelNo = state.nextNo++;
         return HttpResponse.json({
             data: { oder_no: o.cancelNo, warn_cls_code: '0', warn_msg: '' },
             rsp_cd: '0001',
             rsp_msg: '주문이 완료되었습니다.',
+        });
+    }),
+
+    api('post', '/trading/v1/overseas/orders/modify', ({ body }) => {
+        const o = state.orders.find((x) => x.date === body.oder_date && x.no === body.orgl_oder_no);
+        if (!o) return err('3174', '원주문 없음');
+        const limit = body.oder_cls_code === '01' ? limitPrice(body) : null;
+        if (limit === null) return err('IGW50002', '주문 구분, 가격 오류');
+        const remaining = remainingOf(o);
+        if (remaining <= 0 || body.odqt !== remaining) return err('3177', '정정 가능 수량 없음');
+        o.amendedQty = remaining;
+        const next: FakeOrder = {
+            ...o,
+            date: state.today,
+            no: state.nextNo++,
+            qty: remaining,
+            fills: [],
+            amendedQty: 0,
+            amendOf: o.no,
+            limit,
+        };
+        state.onAmend(next);
+        state.orders.push(next);
+        return HttpResponse.json({
+            data: { oder_no: next.no, warn_cls_code: '0', warn_msg: '' },
+            rsp_cd: '0001',
+            rsp_msg: '주문이 완료되었습니다.',
+        });
+    }),
+
+    api('get', '/market/v1/overseas/orderbook', ({ url }) => {
+        const iscd = url.searchParams.get('iscd') ?? '';
+        const hit =
+            url.searchParams.get('mrkt_div_code') === 'OV' &&
+            url.searchParams.get('dely_rltm_cls_code') === '0' &&
+            state.listings[iscd] === url.searchParams.get('mrkt_cls_code');
+        if (!hit) return err('IGW50002', '종목 오류');
+        const zero = Object.fromEntries(
+            ['askp', 'bidp'].flatMap((side) =>
+                Array.from({ length: 10 }, (_, i) => i + 1).flatMap((n) => [
+                    [`${side}${n}`, '0.0000'],
+                    [`${side}_rsqn${n}`, 0],
+                ]),
+            ),
+        );
+        return HttpResponse.json({
+            data: { ...zero, ...state.book },
+            rsp_cd: '0000',
+            rsp_msg: '정상 처리 되었습니다.',
         });
     }),
 

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { currentBroker } from '../../lib/broker-context';
 
 const m = vi.hoisted(() => ({
@@ -16,6 +16,8 @@ const m = vi.hoisted(() => ({
     cancelGroup: vi.fn(),
     expire: vi.fn(),
     submit: vi.fn(),
+    getOne: vi.fn(),
+    amend: vi.fn(),
 }));
 
 vi.mock('../_lib/db', () => ({ getDb: () => ({ fake: 'db' }) }));
@@ -30,7 +32,10 @@ vi.mock('../../lib/data/live-price', () => ({
     fetchLivePriceDetail: (...a: unknown[]) => m.quote(...a),
 }));
 vi.mock('../../lib/db/conditional-orders', () => ({
-    CONDITIONS: ['price_gte', 'price_lte', 'at_close'],
+    CONDITIONS: ['price_gte', 'price_lte', 'at_open', 'at_close'],
+    TRIGGER_BASES: ['open', 'prev_close'],
+    getConditionalOrder: (...a: unknown[]) => m.getOne(...a),
+    amendConditionalOrder: (...a: unknown[]) => m.amend(...a),
     getActiveConditionalOrders: (...a: unknown[]) => m.active(...a),
     getRecentConditionalOrders: (...a: unknown[]) => m.recent(...a),
     insertConditionalOrder: (...a: unknown[]) => m.insert(...a),
@@ -68,13 +73,23 @@ const row = (over: Record<string, unknown> = {}) => ({
     quantity: 2,
     condition: 'price_lte',
     triggerPrice: '150',
+    triggerBasis: null,
+    triggerPct: null,
     status: 'active',
+    createdAt: new Date('2026-12-21T15:00:00Z'),
     ...over,
 });
+/** 12-22(화) 11:00 ET, 정규장 중. */
+const NOW = new Date('2026-12-22T16:00:00Z');
 const tick = () => cron(new Request('http://localhost/api/cron/conditions'));
 
+afterEach(() => {
+    vi.useRealTimers();
+});
 beforeEach(() => {
     vi.resetAllMocks();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(NOW);
     process.env.BROKER = 'toss,meritz';
     m.auth.mockResolvedValue(true);
     m.cronAuth.mockReturnValue(true);
@@ -105,7 +120,7 @@ describe('/api/conditions', () => {
     it('GET은 최근 조건 주문을 준다', async () => {
         m.recent.mockResolvedValue([row()]);
         const res = await GET(new Request('http://localhost/api/conditions'));
-        expect(await res.json()).toEqual([row()]);
+        expect(await res.json()).toEqual(JSON.parse(JSON.stringify([row()])));
     });
 
     it.each([
@@ -125,19 +140,31 @@ describe('/api/conditions', () => {
         ['가격 음수', { triggerPrice: -1 }],
         ['가격 NaN', { triggerPrice: 'abc' }],
         ['가격 과대', { triggerPrice: 1_000_001 }],
+        ['모르는 기준', { triggerBasis: 'vwap', triggerPct: -3 }],
+        ['% 없음', { triggerBasis: 'open' }],
+        ['0%', { triggerBasis: 'open', triggerPct: 0 }],
+        ['반올림하면 0%', { triggerBasis: 'open', triggerPct: 0.004 }],
+        ['% 과소', { triggerBasis: 'open', triggerPct: -91 }],
+        ['% 과대', { triggerBasis: 'open', triggerPct: 101, condition: 'price_gte' }],
+        ['% 문자열', { triggerBasis: 'open', triggerPct: '-3' }],
+        ['내리는 %인데 "이상"', { triggerBasis: 'open', triggerPct: -3, condition: 'price_gte' }],
+        ['오르는 %인데 "이하"', { triggerBasis: 'open', triggerPct: 3 }],
         ['유효 기간', { validDays: 7 }],
         ['묶음 번호 모양', { groupId: 'a b' }],
         ['묶음 번호 숫자', { groupId: 7 }],
         ['묶음 번호가 너무 짧다', { groupId: 'abc' }],
         ['매수는 묶지 않는다', { groupId: 'group-0001', side: 'buy' }],
         ['장마감 주문은 묶지 않는다', { groupId: 'group-0001', condition: 'at_close' }],
+        ['장시작 주문은 묶지 않는다', { groupId: 'group-0001', condition: 'at_open' }],
     ])('400: %s', async (_name, over) => {
         const res = await post({ ...valid, ...over });
         expect(res.status).toBe(400);
         expect(m.insert).not.toHaveBeenCalled();
     });
 
-    it('가격 조건을 고른 계좌로 건다. 종목은 대문자로, 오늘만이면 오늘(ET) 자정까지', async () => {
+    const inserted = () => m.insert.mock.calls.at(-1)![1];
+
+    it('가격 조건을 고른 계좌로 건다. 종목은 대문자로, 이번 장이면 오늘 마감까지', async () => {
         let broker: string | undefined;
         m.insert.mockImplementation(async (_db, p) => {
             broker = currentBroker();
@@ -146,45 +173,74 @@ describe('/api/conditions', () => {
         const res = await post(valid);
         expect(res.status).toBe(200);
         expect(broker).toBe('meritz');
-        const params = m.insert.mock.calls[0][1];
-        expect(params).toMatchObject({
+        expect(inserted()).toMatchObject({
             symbol: 'AAPL',
             side: 'sell',
             quantity: 2,
             condition: 'price_lte',
             triggerPrice: 150,
+            triggerBasis: null,
+            triggerPct: null,
+            expiresAt: new Date('2026-12-22T21:00:00Z'),
         });
-        const ms = params.expiresAt.getTime() - Date.now();
-        expect(ms).toBeGreaterThan(0);
-        expect(ms).toBeLessThanOrEqual(86_400_000);
     });
 
-    it('30일 조건은 장이 닫혀 있어도 걸 수 있다', async () => {
-        m.sessionOpen.mockReturnValue(false);
-        const res = await post({ ...valid, validDays: 30 });
-        expect(res.status).toBe(200);
-        const ms = m.insert.mock.calls[0][1].expiresAt.getTime() - Date.now();
-        expect(ms).toBeGreaterThan(29 * 86_400_000);
+    it('30일 조건', async () => {
+        expect((await post({ ...valid, validDays: 30 })).status).toBe(200);
+        expect(inserted().expiresAt).toEqual(new Date(NOW.getTime() + 30 * 86_400_000));
     });
 
-    it('오늘만 유효한 조건과 장마감 주문은 장이 닫혀 있으면 409: 한 번도 보지 못하고 만료된다', async () => {
-        m.sessionOpen.mockReturnValue(false);
-        expect((await post(valid)).status).toBe(409);
-        const res = await post({ ...valid, condition: 'at_close' });
-        expect(res.status).toBe(409);
-        expect((await res.json()).error).toContain('장마감 주문');
-        expect(m.insert).not.toHaveBeenCalled();
+    it('장이 닫혀 있으면 "이번 장"은 다음에 열리는 장이다: 한국 낮에 오늘 밤 장을 예약한다', async () => {
+        // 12-23(수) 14:00 KST = 00:00 ET, 개장 전.
+        vi.setSystemTime(new Date('2026-12-23T05:00:00Z'));
+        expect((await post(valid)).status).toBe(200);
+        expect(inserted().expiresAt).toEqual(new Date('2026-12-23T21:00:00Z'));
+        // 12-24(목)는 13:00 ET에 조기 마감한다. 그 뒤에 걸면 크리스마스와 주말을 건너 12-28(월) 마감까지.
+        vi.setSystemTime(new Date('2026-12-24T17:00:00Z'));
+        await post({ ...valid, condition: 'at_close' });
+        expect(inserted().expiresAt).toEqual(new Date('2026-12-24T18:00:00Z'));
+        vi.setSystemTime(new Date('2026-12-24T18:30:00Z'));
+        await post(valid);
+        expect(inserted().expiresAt).toEqual(new Date('2026-12-28T21:00:00Z'));
     });
 
-    it('장마감 주문은 가격 없이 걸고, 창 안(마감 5분 이하)이면 409', async () => {
+    it('장마감 주문은 가격 없이 걸고, 마감 5분 이하면 409', async () => {
         const ok = await post({ ...valid, condition: 'at_close', triggerPrice: undefined });
         expect(ok.status).toBe(200);
-        expect(m.insert.mock.calls[0][1]).toMatchObject({
-            condition: 'at_close',
+        expect(inserted()).toMatchObject({ condition: 'at_close', triggerPrice: null });
+        vi.setSystemTime(new Date('2026-12-22T20:55:00Z'));
+        const late = await post({ ...valid, condition: 'at_close' });
+        expect(late.status).toBe(409);
+        expect((await late.json()).error).toContain('시장가로 주문');
+        vi.setSystemTime(new Date('2026-12-22T20:54:59Z'));
+        expect((await post({ ...valid, condition: 'at_close' })).status).toBe(200);
+    });
+
+    it('장시작 주문은 다음 개장의 것이다. 개장 15분 뒤까지만 유효하다', async () => {
+        await post({ ...valid, condition: 'at_open', triggerPrice: 5, validDays: 30 });
+        expect(inserted()).toMatchObject({
+            condition: 'at_open',
             triggerPrice: null,
+            expiresAt: new Date('2026-12-23T14:45:00Z'),
         });
-        m.minutesLeft.mockReturnValue(5);
-        expect((await post({ ...valid, condition: 'at_close' })).status).toBe(409);
+    });
+
+    it('% 조건: 기준과 %를 적고 가격은 비운다. 소수 둘째 자리까지', async () => {
+        await post({ ...valid, triggerPrice: undefined, triggerBasis: 'open', triggerPct: -3.456 });
+        expect(inserted()).toMatchObject({
+            condition: 'price_lte',
+            triggerPrice: null,
+            triggerBasis: 'open',
+            triggerPct: -3.46,
+        });
+        await post({
+            ...valid,
+            condition: 'price_gte',
+            triggerBasis: 'prev_close',
+            triggerPct: 5,
+            validDays: 30,
+        });
+        expect(inserted()).toMatchObject({ triggerBasis: 'prev_close', triggerPct: 5 });
     });
 
     it('걸어 둘 수 있는 수를 넘으면 409', async () => {
@@ -201,6 +257,58 @@ describe('/api/conditions', () => {
         expect(m.resolve).toHaveBeenCalledWith({ fake: 'db' }, 3, 'canceled');
         m.resolve.mockResolvedValueOnce(undefined);
         expect((await post({ action: 'cancel', id: 3 })).status).toBe(409);
+    });
+
+    describe('수정', () => {
+        const amend = (body: Record<string, unknown>) => post({ action: 'amend', id: 1, ...body });
+        beforeEach(() => {
+            m.getOne.mockResolvedValue(row());
+            m.amend.mockImplementation(async (_db, id, c) => ({ ...row({ id }), ...c }));
+        });
+
+        it('가격과 수량을 바꾼다', async () => {
+            const res = await amend({ triggerPrice: 148.5, quantity: 3 });
+            expect(res.status).toBe(200);
+            expect(m.amend).toHaveBeenCalledWith({ fake: 'db' }, 1, {
+                quantity: 3,
+                triggerPrice: 148.5,
+            });
+        });
+
+        it('% 조건은 %를 바꾼다. 부호가 바뀌면 방향도 바뀐다', async () => {
+            m.getOne.mockResolvedValue(row({ triggerPrice: null, triggerBasis: 'open' }));
+            await amend({ triggerPct: 2.005 });
+            expect(m.amend.mock.calls[0][2]).toMatchObject({
+                triggerPct: 2.01,
+                condition: 'price_gte',
+            });
+        });
+
+        it.each([
+            ['바꿀 것이 없음', {}, 400],
+            ['수량 0', { quantity: 0 }, 400],
+            ['가격 0', { triggerPrice: 0 }, 400],
+            ['가격 조건에 %', { triggerPct: 3 }, 400],
+            ['id 없음', { id: undefined, quantity: 1 }, 400],
+        ])('%s → %i', async (_name, body, status) => {
+            expect((await amend(body)).status).toBe(status);
+            expect(m.amend).not.toHaveBeenCalled();
+        });
+
+        it('시각 조건에 가격을 줄 수 없다. 수량은 바꿀 수 있다', async () => {
+            m.getOne.mockResolvedValue(row({ condition: 'at_close', triggerPrice: null }));
+            expect((await amend({ triggerPrice: 10 })).status).toBe(400);
+            expect((await amend({ quantity: 1 })).status).toBe(200);
+        });
+
+        it('없는 예약은 404, 고치는 사이 나갔으면 409', async () => {
+            m.getOne.mockResolvedValueOnce(undefined);
+            expect((await amend({ quantity: 1 })).status).toBe(404);
+            m.amend.mockResolvedValueOnce(undefined);
+            const res = await amend({ quantity: 1 });
+            expect(res.status).toBe(409);
+            expect((await res.json()).error).toContain('이미 주문이 나갔거나');
+        });
     });
 });
 
@@ -266,6 +374,80 @@ describe('조건 주문 감시 크론', () => {
         });
         expect(await (await tick()).json()).toMatchObject({ active: 2, fired: 0 });
         expect(m.submit).not.toHaveBeenCalled();
+    });
+
+    describe('% 조건', () => {
+        /** 시가 100, 전일 종가 110인 오늘 장의 시세. */
+        const quote = (price: number, over: Record<string, unknown> = {}) => ({
+            price,
+            previousClose: 110,
+            open: 100,
+            dayHigh: 112,
+            dayLow: 90,
+            at: Date.now(),
+            ...over,
+        });
+        const pctRow = (basis: string, pct: number) =>
+            row({
+                condition: pct > 0 ? 'price_gte' : 'price_lte',
+                triggerPrice: null,
+                triggerBasis: basis,
+                triggerPct: String(pct),
+            });
+        const firedAt = async (basis: string, pct: number, q: object) => {
+            m.active.mockResolvedValue([pctRow(basis, pct)]);
+            m.quote.mockResolvedValue(q);
+            return (await (await tick()).json()).fired;
+        };
+
+        it('시가 기준: 100에서 3% 내린 97 이하에서 나간다', async () => {
+            expect(await firedAt('open', -3, quote(97.01))).toBe(0);
+            expect(await firedAt('open', -3, quote(97))).toBe(1);
+            expect(m.resolve).toHaveBeenCalledWith({ fake: 'db' }, 1, 'triggered', 97);
+            expect(await firedAt('open', 5, quote(104.9))).toBe(0);
+            expect(await firedAt('open', 5, quote(105))).toBe(1);
+        });
+
+        it('전일 종가 기준: 110에서 10% 내린 99', async () => {
+            expect(await firedAt('prev_close', -10, quote(99.5))).toBe(0);
+            expect(await firedAt('prev_close', -10, quote(99))).toBe(1);
+        });
+
+        it.each([
+            ['시가가 없다', { open: undefined }],
+            ['시세가 어제 것이다', { at: Date.parse('2026-12-21T20:00:00Z') }],
+            ['개장 전의 시세다', { at: Date.parse('2026-12-22T14:00:00Z') }],
+            ['시세의 시각을 모른다', { at: undefined }],
+            ['시가가 오늘 고가보다 높다(어제 시가)', { dayHigh: 99 }],
+            ['시가가 오늘 저가보다 낮다(어제 시가)', { dayLow: 101 }],
+            ['오늘 고가를 모른다', { dayHigh: undefined }],
+        ])('worst: 시가가 확실하지 않으면 판단하지 않는다: %s', async (_name, over) => {
+            expect(await firedAt('open', -3, quote(50, over))).toBe(0);
+        });
+
+        it('worst: 개장 뒤 5분 동안은 시가를 믿지 않는다', async () => {
+            vi.setSystemTime(new Date('2026-12-22T14:34:59Z'));
+            expect(await firedAt('open', -3, quote(50))).toBe(0);
+            vi.setSystemTime(new Date('2026-12-22T14:35:00Z'));
+            expect(await firedAt('open', -3, quote(50))).toBe(1);
+        });
+
+        it('worst: 전일 종가를 모르면 판단하지 않는다', async () => {
+            expect(await firedAt('prev_close', -3, quote(50, { previousClose: null }))).toBe(0);
+        });
+    });
+
+    it('장시작 주문: 개장 전에 건 것만, 시세를 읽지 않고 낸다. 장중에 건 것은 다음 장의 것이다', async () => {
+        const opened = Date.parse('2026-12-22T14:30:00Z');
+        vi.setSystemTime(new Date(opened + 30_000));
+        m.active.mockResolvedValue([
+            row({ id: 1, condition: 'at_open', createdAt: new Date(opened - 1) }),
+            row({ id: 2, condition: 'at_open', createdAt: new Date(opened) }),
+        ]);
+        expect(await (await tick()).json()).toMatchObject({ active: 2, fired: 1 });
+        expect(m.resolve).toHaveBeenCalledTimes(1);
+        expect(m.resolve).toHaveBeenCalledWith({ fake: 'db' }, 1, 'triggered', null);
+        expect(m.quote).not.toHaveBeenCalled();
     });
 
     it('조건 가격이 깨진 행은 내지 않는다', async () => {

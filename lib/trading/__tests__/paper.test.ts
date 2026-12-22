@@ -177,8 +177,15 @@ describe('가상 계좌: 주문 조회', () => {
         expect(first.orderedAt).toEqual(new Date('2026-12-22T14:50:00Z'));
     });
 
-    it('cancelOrder는 throw: 조용히 성공하면 reconcile이 취소된 것으로 읽는다', async () => {
-        await expect(paper.cancelOrder('paper-1')).rejects.toThrow('nothing to cancel');
+    it('worst: 없는 주문이나 이미 체결된 주문의 취소, 정정은 throw (조용히 성공하면 취소된 것으로 읽는다)', async () => {
+        await expect(paper.cancelOrder('paper-1')).rejects.toThrow('order not found');
+        const { orderId } = await paper.executeBuyOrder('AAPL', 1);
+        await expect(paper.cancelOrder(orderId)).rejects.toThrow('not open (FILLED)');
+        await expect(paper.modifyOrder(orderId, 90)).rejects.toThrow('not open (FILLED)');
+    });
+
+    it('호가창은 없다: 잔량을 지어내지 않는다', async () => {
+        expect(await paper.getOrderbook('AAPL')).toBeNull();
     });
 
     it('isUsMarketOpen은 항상 true (달력은 execute의 세션 게이트가 본다)', async () => {
@@ -191,6 +198,124 @@ describe('가상 계좌: 주문 조회', () => {
         for (let i = 0; i < 500; i++) await paper.executeBuyOrder('AAPL', 1);
         await expect(paper.getOrder(first.orderId)).rejects.toThrow('order not found');
         expect(await paper.listBrokerOrders('AAPL', '0000-00-00', '9999-99-99')).toHaveLength(500);
+    });
+});
+
+describe('가상 계좌: 지정가', () => {
+    /** 12-22(화) 정규장 중(10:00 ET)과 마감 뒤(17:00 ET). */
+    const OPEN = new Date('2026-12-22T15:00:00Z');
+    const CLOSED = new Date('2026-12-22T22:00:00Z');
+    beforeEach(() => {
+        vi.useFakeTimers({ toFake: ['Date'] });
+        vi.setSystemTime(OPEN);
+    });
+
+    it('매수: 지금보다 싼 가격이면 대기하고 그만큼 현금을 묶는다. 가격이 닿으면 건 가격에 체결된다', async () => {
+        const out = await paper.executeBuyOrder('AAPL', 10, 'l1', 95);
+        expect(out).toMatchObject({ status: 'pending', filledQuantity: 0, clientOrderId: 'l1' });
+        expect(out.avgFilledPrice).toBeUndefined();
+        expect(await paper.getBuyingPower('USD')).toBe(10_000 - 950);
+        expect(await paper.getHoldings()).toEqual([]);
+        expect((await paper.getOrder(out.orderId)).status).toBe('PENDING');
+
+        price.fetch.mockResolvedValue(94.2);
+        expect(await paper.getOrder(out.orderId)).toMatchObject({
+            status: 'FILLED',
+            filledQuantity: 10,
+            avgFilledPrice: 95,
+        });
+        expect(await paper.getBuyingPower('USD')).toBe(10_000 - 950);
+        expect(await paper.getSellableQuantity('AAPL')).toBe(10);
+    });
+
+    it('매도: 대기 중인 주식은 더 팔 수 없다. 취소하면 풀린다', async () => {
+        await paper.executeBuyOrder('AAPL', 10);
+        const { orderId } = await paper.executeSellOrder('AAPL', 6, 's1', 110);
+        expect(await paper.getSellableQuantity('AAPL')).toBe(4);
+        expect(await paper.executeSellOrder('AAPL', 5)).toMatchObject({
+            status: 'rejected',
+            rejectReason: 'insufficient-holdings',
+        });
+        await paper.cancelOrder(orderId);
+        expect((await paper.getOrder(orderId)).status).toBe('CANCELED');
+        expect(await paper.getSellableQuantity('AAPL')).toBe(10);
+        // 취소된 주문은 가격이 닿아도 체결되지 않는다.
+        price.fetch.mockResolvedValue(120);
+        expect((await paper.getOrder(orderId)).filledQuantity).toBe(0);
+    });
+
+    it('바로 체결될 가격이면 시장 가격에 체결된다: 매수는 더 싸게, 매도는 더 비싸게', async () => {
+        expect(await paper.executeBuyOrder('AAPL', 2, 'm1', 105)).toMatchObject({
+            status: 'filled',
+            avgFilledPrice: 100,
+        });
+        expect(await paper.executeSellOrder('AAPL', 2, 'm2', 98)).toMatchObject({
+            status: 'filled',
+            avgFilledPrice: 100,
+        });
+    });
+
+    it('정정: 원주문은 REPLACED, 새 주문은 새 가격으로 대기한다. 묶인 현금도 새 가격으로', async () => {
+        const { orderId } = await paper.executeBuyOrder('AAPL', 10, 'l1', 90);
+        const next = await paper.modifyOrder(orderId, 92.5);
+        expect(next.orderId).not.toBe(orderId);
+        expect((await paper.getOrder(orderId)).status).toBe('REPLACED');
+        expect((await paper.getOrder(next.orderId)).status).toBe('PENDING');
+        expect(await paper.getBuyingPower('USD')).toBe(10_000 - 925);
+        // 이미 정정된 주문은 다시 정정하거나 취소할 수 없다.
+        await expect(paper.modifyOrder(orderId, 93)).rejects.toThrow('not open (REPLACED)');
+        // 현금이 모자라는 가격으로는 바꿀 수 없다. 주문은 그대로 남는다.
+        await expect(paper.modifyOrder(next.orderId, 1000.01)).rejects.toThrow('insufficient-cash');
+        expect((await paper.getOrder(next.orderId)).status).toBe('PENDING');
+        price.fetch.mockResolvedValue(92.5);
+        expect(await paper.getOrder(next.orderId)).toMatchObject({ avgFilledPrice: 92.5 });
+    });
+
+    it('worst: 묶인 현금은 다시 쓸 수 없다', async () => {
+        await paper.executeBuyOrder('AAPL', 90, 'l1', 99);
+        expect(await paper.executeBuyOrder('MSFT', 12)).toMatchObject({
+            rejectReason: 'insufficient-cash',
+        });
+        expect(await paper.executeBuyOrder('MSFT', 11, 'l2', 99)).toMatchObject({
+            status: 'pending',
+        });
+    });
+
+    it('edge: 장이 닫혀 있으면 가격이 맞아도 대기한다. 장이 열리면 체결된다', async () => {
+        vi.setSystemTime(CLOSED);
+        const { orderId, status } = await paper.executeBuyOrder('AAPL', 1, 'l1', 105);
+        expect(status).toBe('pending');
+        expect((await paper.getOrder(orderId)).status).toBe('PENDING');
+        vi.setSystemTime(new Date('2026-12-23T15:00:00Z'));
+        expect((await paper.getOrder(orderId)).status).toBe('FILLED');
+    });
+
+    it('edge: 하루가 지나면 취소된다(당일 주문). 묶인 현금이 풀린다', async () => {
+        const { orderId } = await paper.executeBuyOrder('AAPL', 1, 'l1', 50);
+        vi.setSystemTime(new Date(OPEN.getTime() + 86_400_000));
+        expect((await paper.getOrder(orderId)).status).toBe('CANCELED');
+        expect(await paper.getBuyingPower('USD')).toBe(10_000);
+    });
+
+    it('worst: 대기 중에 시세를 못 읽으면 그대로 대기한다. 접수도 시세 없이 된다', async () => {
+        price.fetch.mockResolvedValue(null);
+        const { orderId, status } = await paper.executeBuyOrder('AAPL', 1, 'l1', 150);
+        expect(status).toBe('pending');
+        price.fetch.mockRejectedValue(new Error('429'));
+        expect((await paper.getOrder(orderId)).status).toBe('PENDING');
+        const [row] = await paper.listBrokerOrders('AAPL', '2026-12-22', '2026-12-23');
+        expect(row).toMatchObject({ orderId, status: 'PENDING' });
+    });
+
+    it('가격은 호가 단위로 맞춘다: $1 이상은 센트, 그 아래는 넷째 자리', async () => {
+        await paper.executeBuyOrder('AAPL', 1, 'l1', 95.129);
+        expect(await paper.getBuyingPower('USD')).toBeCloseTo(10_000 - 95.13, 9);
+        await paper.executeBuyOrder('PENNY', 100, 'l2', 0.12345);
+        expect(await paper.getBuyingPower('USD')).toBeCloseTo(10_000 - 95.13 - 12.35, 6);
+        await expect(paper.executeBuyOrder('AAPL', 1, 'l3', 0)).rejects.toThrow('positive');
+        await expect(paper.executeBuyOrder('AAPL', 1, 'l4', Number.NaN)).rejects.toThrow(
+            'positive',
+        );
     });
 });
 
@@ -212,6 +337,14 @@ describe('가상 계좌: Redis 장부', () => {
         // 프로세스 메모리를 비워도(재시작) 장부는 Redis에서 온다.
         resetPaperAccount();
         expect(await paper.getBuyingPower('USD')).toBe(9000);
+        // 지정가가 생기기 전에 저장된 주문에는 상태가 없다. 체결된 주문으로 읽는다.
+        const saved = data.get('paper:account') as { orders: Array<Record<string, unknown>> };
+        const old = saved.orders[0]!;
+        delete old.status;
+        expect(await paper.getOrder(String(old.orderId))).toMatchObject({
+            status: 'FILLED',
+            filledQuantity: 10,
+        });
         // 거절된 주문은 쓰지 않는다.
         const writes = (redis.client.set as ReturnType<typeof vi.fn>).mock.calls.length;
         await paper.executeSellOrder('MSFT', 1);
