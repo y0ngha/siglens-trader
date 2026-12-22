@@ -127,7 +127,7 @@ async function post(req: Request): Promise<Response> {
     const key = keyOf(symbol, type, timeframe);
     if (running.has(key)) return json({ status: 'running' }, 202);
     if (running.size >= MAX_RUNNING) {
-        return json({ error: '다른 분석이 돌고 있습니다. 잠시 뒤에 다시 누르세요.' }, 429);
+        return json({ error: '다른 분석이 진행 중입니다. 잠시 뒤에 다시 시도하세요.' }, 429);
     }
     // 확인과 등록 사이에 await를 두지 않는다 — 두 탭의 같은 요청이 둘 다 통과해 LLM을 두 번 부른다.
     running.add(key);

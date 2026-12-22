@@ -435,15 +435,28 @@ describe('조건 주문 감시 크론', () => {
         it('worst: 전일 종가를 모르면 판단하지 않는다', async () => {
             expect(await firedAt('prev_close', -3, quote(50, { previousClose: null }))).toBe(0);
         });
+
+        it('worst: 개장 직후의 묵은 시세(어제 가격과 그저께 종가)로 전일 종가 조건이 나가지 않는다', async () => {
+            // 어제 110에서 114.4로 4% 올랐다. 오늘의 전일 종가는 114.4다.
+            const stale = quote(114.4, { at: Date.parse('2026-12-21T21:00:00Z') });
+            vi.setSystemTime(new Date('2026-12-22T14:30:30Z'));
+            expect(await firedAt('prev_close', 3, stale)).toBe(0);
+            // 5분이 지나도 시세가 어제 것이면 보지 않는다.
+            vi.setSystemTime(new Date('2026-12-22T15:00:00Z'));
+            expect(await firedAt('prev_close', 3, stale)).toBe(0);
+        });
     });
 
-    it('장시작 주문: 개장 전에 건 것만, 시세를 읽지 않고 낸다. 장중에 건 것은 다음 장의 것이다', async () => {
+    it('장시작 주문: 개장 전에 건 것만, 개장 1분 뒤에, 시세를 읽지 않고 낸다. 장중에 건 것은 다음 장의 것이다', async () => {
         const opened = Date.parse('2026-12-22T14:30:00Z');
-        vi.setSystemTime(new Date(opened + 30_000));
+        vi.setSystemTime(new Date(opened + 59_000));
         m.active.mockResolvedValue([
             row({ id: 1, condition: 'at_open', createdAt: new Date(opened - 1) }),
             row({ id: 2, condition: 'at_open', createdAt: new Date(opened) }),
         ]);
+        // 여는 순간에는 증권사가 아직 닫힌 것으로 보고 거절할 수 있다.
+        expect(await (await tick()).json()).toMatchObject({ active: 2, fired: 0 });
+        vi.setSystemTime(new Date(opened + 60_000));
         expect(await (await tick()).json()).toMatchObject({ active: 2, fired: 1 });
         expect(m.resolve).toHaveBeenCalledTimes(1);
         expect(m.resolve).toHaveBeenCalledWith({ fake: 'db' }, 1, 'triggered', null);

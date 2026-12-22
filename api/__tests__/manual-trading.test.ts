@@ -368,7 +368,7 @@ describe('POST /api/orders', () => {
         const res = await order(buy);
         expect(res.status).toBe(502);
         const body = await res.json();
-        expect(body.error).toContain('주문은 나갔습니다(filled)');
+        expect(body.error).toContain('주문은 나갔지만');
         expect(body.error).toContain('다시 누르지 말고');
         expect(m.buy).toHaveBeenCalledTimes(1);
     });
@@ -432,7 +432,7 @@ describe('POST /api/orders', () => {
             expect(res.status).toBe(409);
             const body = await res.json();
             expect(body.manualSellable).toBe(3);
-            expect(body.error).toContain('봇이 운용 중인 10주 제외');
+            expect(body.error).toContain('봇 10주 제외');
             expect(m.sell).toHaveBeenCalledTimes(1);
         });
 
@@ -444,7 +444,7 @@ describe('POST /api/orders', () => {
             expect(res.status).toBe(409);
             const body = await res.json();
             expect(body.manualSellable).toBe(3);
-            expect(body.error).toContain('봇이 운용 중인 10주 제외');
+            expect(body.error).toContain('봇 10주 제외');
             expect(m.sell).not.toHaveBeenCalled();
         });
 
@@ -691,7 +691,7 @@ describe('지정가 주문의 취소와 정정 (브로커가 던지는 경우)',
         m.insert.mockRejectedValue(new Error('db down'));
         const res = await order({ action: 'amend', id: 7, limitPrice: 96 });
         expect(res.status).toBe(502);
-        expect((await res.json()).error).toContain('정정은 나갔습니다');
+        expect((await res.json()).error).toContain('정정은 됐지만');
     });
 
     it('수량 정정: 취소하는 사이 체결된 만큼 새 주문에서 뺀다', async () => {
@@ -729,7 +729,7 @@ describe('지정가 주문의 취소와 정정 (브로커가 던지는 경우)',
         const res = await order({ action: 'amend', id: 7, limitPrice: 96, quantity: 5 });
         expect(res.status).toBe(502);
         const { error } = await res.json();
-        expect(error).toContain('기존 주문은 취소했습니다. 새 주문 실패:');
+        expect(error).toContain('기존 주문은 취소됐고 새 주문은 실패했습니다:');
         expect(error).toContain('timeout');
     });
 

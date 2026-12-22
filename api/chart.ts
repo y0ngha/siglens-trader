@@ -88,7 +88,8 @@ function basicLevels(basic: BasicAnalysis | null): ChartLevel[] {
     return (['support', 'resistance'] as const).flatMap((kind) =>
         basic.levels[kind].slice(0, BASIC_LEVELS_DRAWN).map((l) => ({
             price: Math.round(l.price * 100) / 100,
-            label: `${kind === 'support' ? '지지' : '저항'} ${l.label}`,
+            // 출처(전고점, 피벗 등)까지 적으면 폰에서 최근 봉을 다 가린다. 출처는 분석 탭의 목록에 있다.
+            label: kind === 'support' ? '지지' : '저항',
             kind,
             layer: LAYER_BASIC_LEVELS,
         })),

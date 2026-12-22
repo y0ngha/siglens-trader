@@ -1,0 +1,436 @@
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { useState } from 'react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { MyOrders, type ListTab } from '../MyOrders';
+import { api, ApiError, type Account, type ConditionalOrder, type ManualOrder } from '@/lib/api';
+
+vi.mock('@/lib/api', async (orig) => ({
+    ...(await orig<typeof import('@/lib/api')>()),
+    api: {
+        getManualOrders: vi.fn(),
+        getConditions: vi.fn(),
+        cancelOrder: vi.fn(),
+        cancelCondition: vi.fn(),
+        amendOrder: vi.fn(),
+        amendCondition: vi.fn(),
+    },
+}));
+const mocked = vi.mocked(api);
+
+const order = (over: Partial<ManualOrder> = {}): ManualOrder => ({
+    id: 1,
+    broker: 'toss',
+    symbol: 'NVDA',
+    side: 'buy',
+    quantity: 5,
+    limitPrice: '190',
+    status: 'pending',
+    filledQuantity: 0,
+    filledPrice: null,
+    rejectReason: null,
+    createdAt: '2026-12-22T15:00:00Z',
+    resolvedAt: null,
+    ...over,
+});
+const reservation = (over: Partial<ConditionalOrder> = {}): ConditionalOrder => ({
+    id: 1,
+    broker: 'meritz',
+    symbol: 'AAPL',
+    side: 'sell',
+    quantity: 3,
+    condition: 'price_lte',
+    triggerPrice: '150',
+    triggerBasis: null,
+    triggerPct: null,
+    status: 'active',
+    expiresAt: '2026-12-22T21:00:00Z',
+    firedPrice: null,
+    manualOrderId: null,
+    note: null,
+    groupId: null,
+    createdAt: '2026-12-22T14:00:00Z',
+    resolvedAt: null,
+    ...over,
+});
+const account: Account = {
+    broker: 'toss',
+    cash: 1000,
+    error: null,
+    holdings: [
+        {
+            symbol: 'AAPL',
+            quantity: 10,
+            avgPrice: 100,
+            currentPrice: 110,
+            botQuantity: 4,
+            manualQuantity: 6,
+        },
+        {
+            symbol: 'TSLA',
+            quantity: 1,
+            avgPrice: 300,
+            currentPrice: 280,
+            botQuantity: 0,
+            manualQuantity: 1,
+        },
+    ],
+};
+
+const onPick = vi.fn();
+function Harness({ account: a, tab }: { account: Account; tab: ListTab | null }) {
+    const [chosen, setChosen] = useState<ListTab | null>(tab);
+    return <MyOrders account={a} chosenTab={chosen} onTab={setChosen} onPick={onPick} />;
+}
+function renderList(over: { account?: Account; tab?: ListTab } = {}) {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+        <QueryClientProvider client={client}>
+            <Harness account={over.account ?? account} tab={over.tab ?? null} />
+        </QueryClientProvider>,
+    );
+    return userEvent.setup();
+}
+const items = () => screen.getAllByRole('listitem').map((li) => li.textContent);
+
+beforeEach(() => {
+    vi.resetAllMocks();
+    mocked.getManualOrders.mockResolvedValue([]);
+    mocked.getConditions.mockResolvedValue([]);
+    mocked.cancelOrder.mockImplementation(async (id) => ({
+        order: order({ id, status: 'canceled', resolvedAt: '2026-12-22T15:01:00Z' }),
+    }));
+    mocked.cancelCondition.mockResolvedValue({ order: reservation({ status: 'canceled' }) });
+    mocked.amendOrder.mockResolvedValue({ order: order() });
+    mocked.amendCondition.mockResolvedValue({ order: reservation() });
+});
+
+describe('MyOrders', () => {
+    it('고르기 전에는 대기 주문이 있으면 대기, 없으면 보유를 보여준다', async () => {
+        renderList();
+        expect(await screen.findByRole('tab', { name: '보유', selected: true })).toBeVisible();
+        expect(screen.getByRole('tab', { name: '대기' })).toBeInTheDocument();
+    });
+
+    it('대기: 지정가 주문과 예약을 함께, 계좌와 조건을 붙여 보여준다', async () => {
+        mocked.getManualOrders.mockResolvedValue([
+            order({ status: 'partial', filledQuantity: 2 }),
+            order({ id: 2, limitPrice: null, status: 'submitted' }),
+            order({ id: 3, status: 'filled', resolvedAt: '2026-12-22T15:00:00Z' }),
+        ]);
+        mocked.getConditions.mockResolvedValue([
+            reservation({ groupId: 'g1', note: '주문 거절: insufficient-cash' }),
+            reservation({ id: 2, condition: 'at_open', triggerPrice: null }),
+            reservation({ id: 3, status: 'expired' }),
+        ]);
+        renderList();
+        expect(await screen.findByRole('tab', { name: '대기 4', selected: true })).toBeVisible();
+        const rows = items();
+        expect(rows).toHaveLength(4);
+        expect(rows[0]).toContain('매수 NVDA 5주$190.00토스, 지정가, 5주 중 2주 체결');
+        expect(rows[1]).toContain('시장가토스, 접수 중');
+        // 시장가는 정정할 가격이 없다.
+        expect(rows[1]).not.toContain('정정');
+        expect(rows[2]).toContain('$150.00 이하가 되면메리츠, 예약, ');
+        expect(rows[2]).toContain('손절, 익절 세트');
+        // 사유에 섞인 코드는 말로 바꾼다.
+        expect(rows[2]).toContain('주문 거절: 주문 가능 금액이 부족합니다');
+        expect(rows[3]).toContain('장이 열리면메리츠, 예약');
+        expect(rows[3]).not.toContain('까지');
+    });
+
+    it('취소는 한 번 누르면 나간다', async () => {
+        mocked.getManualOrders.mockResolvedValue([order()]);
+        mocked.getConditions.mockResolvedValue([reservation()]);
+        const user = renderList();
+        await user.click(await screen.findByRole('button', { name: 'NVDA 매수 5주 취소' }));
+        expect(mocked.cancelOrder).toHaveBeenCalledWith(1);
+        expect(await screen.findByRole('status')).toHaveTextContent(
+            'NVDA 5주 매수 주문을 취소했습니다.',
+        );
+        await user.click(screen.getByRole('button', { name: 'AAPL 매도 3주 취소' }));
+        expect(mocked.cancelCondition).toHaveBeenCalledWith(1);
+        await waitFor(() =>
+            expect(screen.getByRole('status')).toHaveTextContent(
+                'AAPL 3주 매도 예약을 취소했습니다.',
+            ),
+        );
+    });
+
+    it('취소가 아직 확정되지 않았으면 요청했다고 말한다', async () => {
+        mocked.getManualOrders.mockResolvedValue([order()]);
+        mocked.cancelOrder.mockResolvedValue({ order: order() });
+        const user = renderList();
+        await user.click(await screen.findByRole('button', { name: 'NVDA 매수 5주 취소' }));
+        expect(await screen.findByRole('status')).toHaveTextContent('취소를 요청했습니다.');
+    });
+
+    it('worst: 그사이 체결됐으면 서버의 사유를 보여준다', async () => {
+        mocked.getManualOrders.mockResolvedValue([order()]);
+        mocked.cancelOrder.mockRejectedValue(
+            new ApiError(409, JSON.stringify({ error: '이미 체결된 주문입니다.' })),
+        );
+        const user = renderList();
+        await user.click(await screen.findByRole('button', { name: 'NVDA 매수 5주 취소' }));
+        expect(await screen.findByRole('alert')).toHaveTextContent('이미 체결된 주문입니다.');
+    });
+
+    describe('정정', () => {
+        const field = (label: string, value: string) =>
+            fireEvent.change(screen.getByLabelText(label), { target: { value } });
+
+        it('그 자리에서 가격만 고치면 가격만 보낸다. 수량은 남은 수량에서 시작한다', async () => {
+            mocked.getManualOrders.mockResolvedValue([order({ filledQuantity: 2 })]);
+            const user = renderList();
+            await user.click(await screen.findByRole('button', { name: 'NVDA 매수 5주 정정' }));
+            expect(screen.getByLabelText('바꿀 수량')).toHaveValue('3');
+            expect(screen.getByRole('button', { name: '정정하기' })).toBeDisabled();
+            await user.click(screen.getByRole('button', { name: '가격 늘리기' }));
+            expect(screen.getByLabelText('가격')).toHaveValue('190.10');
+            await user.click(screen.getByRole('button', { name: '정정하기' }));
+            expect(mocked.amendOrder).toHaveBeenCalledWith(1, { limitPrice: 190.1 });
+            expect(await screen.findByRole('status')).toHaveTextContent('정정했습니다.');
+            expect(screen.queryByLabelText('가격')).not.toBeInTheDocument();
+        });
+
+        it('수량을 바꾸면 같이 보낸다. 닫으면 고치던 것을 버린다', async () => {
+            mocked.getManualOrders.mockResolvedValue([order()]);
+            const user = renderList();
+            await user.click(await screen.findByRole('button', { name: 'NVDA 매수 5주 정정' }));
+            field('가격', '188');
+            await user.click(screen.getByRole('button', { name: '바꿀 수량 줄이기' }));
+            await user.click(screen.getByRole('button', { name: '정정하기' }));
+            expect(mocked.amendOrder).toHaveBeenCalledWith(1, { limitPrice: 188, quantity: 4 });
+            await screen.findByRole('status');
+            await user.click(screen.getByRole('button', { name: 'NVDA 매수 5주 정정' }));
+            await user.click(screen.getByRole('button', { name: 'NVDA 매수 5주 닫기' }));
+            expect(screen.queryByLabelText('가격')).not.toBeInTheDocument();
+        });
+
+        it('worst: 정정이 실패하면 고치던 칸을 그대로 두고 사유를 보여준다', async () => {
+            mocked.getManualOrders.mockResolvedValue([order()]);
+            mocked.amendOrder.mockRejectedValue(
+                new ApiError(502, JSON.stringify({ error: '정정하지 못했습니다: 거절' })),
+            );
+            const user = renderList();
+            await user.click(await screen.findByRole('button', { name: 'NVDA 매수 5주 정정' }));
+            field('가격', '0');
+            expect(screen.getByRole('button', { name: '정정하기' })).toBeDisabled();
+            field('가격', '191');
+            await user.click(screen.getByRole('button', { name: '정정하기' }));
+            expect(await screen.findByRole('alert')).toHaveTextContent('정정하지 못했습니다');
+            expect(screen.getByLabelText('가격')).toHaveValue('191');
+        });
+
+        it('가격 예약: 조건 가격과 수량을 고친다', async () => {
+            mocked.getConditions.mockResolvedValue([reservation()]);
+            const user = renderList();
+            await user.click(await screen.findByRole('button', { name: 'AAPL 매도 3주 수정' }));
+            field('조건 가격', '148');
+            await user.click(screen.getByRole('button', { name: '수정하기' }));
+            expect(mocked.amendCondition).toHaveBeenCalledWith(1, {
+                triggerPrice: 148,
+                quantity: 3,
+            });
+        });
+
+        it('% 예약: 크기만 고친다. 방향(내리면)은 그대로다', async () => {
+            mocked.getConditions.mockResolvedValue([
+                reservation({ triggerPrice: null, triggerBasis: 'open', triggerPct: '-3' }),
+            ]);
+            const user = renderList();
+            expect(await screen.findByText('시가보다 3% 내리면')).toBeInTheDocument();
+            await user.click(screen.getByRole('button', { name: 'AAPL 매도 3주 수정' }));
+            expect(screen.getByLabelText('내리면 %')).toHaveValue('3');
+            await user.click(screen.getByRole('button', { name: '내리면 % 늘리기' }));
+            await user.click(screen.getByRole('button', { name: '수정하기' }));
+            expect(mocked.amendCondition).toHaveBeenCalledWith(1, {
+                triggerPct: -3.5,
+                quantity: 3,
+            });
+        });
+
+        it('장 마감 예약은 수량만 고친다', async () => {
+            mocked.getConditions.mockResolvedValue([
+                reservation({ condition: 'at_close', triggerPrice: null }),
+            ]);
+            const user = renderList();
+            await user.click(await screen.findByRole('button', { name: 'AAPL 매도 3주 수정' }));
+            expect(screen.queryByLabelText('조건 가격')).not.toBeInTheDocument();
+            field('바꿀 수량', '1');
+            await user.click(screen.getByRole('button', { name: '수정하기' }));
+            expect(mocked.amendCondition).toHaveBeenCalledWith(1, { quantity: 1 });
+        });
+    });
+
+    describe('전체 취소', () => {
+        const all = () => screen.getByRole('button', { name: /전체 취소|모두 취소/ });
+        beforeEach(() => {
+            mocked.getManualOrders.mockResolvedValue([order(), order({ id: 2 })]);
+            mocked.getConditions.mockResolvedValue([reservation()]);
+        });
+
+        it('두 번 눌러 대기 주문과 예약을 모두 취소한다', async () => {
+            const user = renderList();
+            await screen.findByRole('tab', { name: '대기 3' });
+            await user.click(all());
+            expect(all()).toHaveTextContent('한 번 더 누르면 3건 모두 취소');
+            expect(mocked.cancelOrder).not.toHaveBeenCalled();
+            await user.click(all());
+            expect(await screen.findByRole('status')).toHaveTextContent('모두 취소했습니다.');
+            expect(mocked.cancelOrder.mock.calls).toEqual([[1], [2]]);
+            expect(mocked.cancelCondition).toHaveBeenCalledWith(1);
+        });
+
+        it('worst: 하나가 실패해도 나머지는 취소하고, 몇 건이 남았는지 말한다', async () => {
+            mocked.cancelOrder.mockRejectedValueOnce(new Error('이미 체결'));
+            const user = renderList();
+            await screen.findByRole('tab', { name: '대기 3' });
+            await user.click(all());
+            await user.click(all());
+            expect(await screen.findByRole('alert')).toHaveTextContent('1건을 취소하지 못했습니다');
+            expect(mocked.cancelOrder).toHaveBeenCalledTimes(2);
+            expect(mocked.cancelCondition).toHaveBeenCalledTimes(1);
+        });
+
+        it('한 건뿐이면 전체 취소가 없다', async () => {
+            mocked.getManualOrders.mockResolvedValue([order()]);
+            mocked.getConditions.mockResolvedValue([]);
+            renderList();
+            await screen.findByRole('tab', { name: '대기 1' });
+            expect(screen.queryByRole('button', { name: '전체 취소' })).not.toBeInTheDocument();
+        });
+    });
+
+    describe('보유', () => {
+        it('평가금액과 손익 합계, 종목마다 손익. 누르면 매도로 연다', async () => {
+            const user = renderList();
+            // 평가 1,100 + 280, 원가 1,000 + 300.
+            expect(await screen.findByText('$1,380.00')).toBeInTheDocument();
+            expect(screen.getByTestId('total-pnl')).toHaveTextContent('+$80.00 (+6.15%)');
+            expect(items()[0]).toBe('AAPL10주, 평단 $100.00, 봇 4주$110.00+$100.00 (+10.00%)');
+            expect(items()[1]).toContain('-$20.00 (-6.67%)');
+            await user.click(screen.getByRole('button', { name: 'AAPL 선택' }));
+            expect(onPick).toHaveBeenCalledWith('AAPL', 'sell');
+        });
+
+        it('edge: 평단을 모르는 종목은 손익을 내지 않는다', async () => {
+            renderList({
+                account: {
+                    ...account,
+                    holdings: [{ ...account.holdings![0]!, avgPrice: 0 }],
+                },
+            });
+            await screen.findByText('$1,100.00');
+            expect(screen.queryByTestId('total-pnl')).not.toBeInTheDocument();
+            expect(items()[0]).toBe('AAPL10주, 봇 4주$110.00');
+        });
+
+        it('worst: 보유가 없는 것과 못 읽은 것을 구분한다', async () => {
+            renderList({ account: { ...account, holdings: [] } });
+            expect(await screen.findByText('토스에 보유 종목이 없습니다.')).toBeInTheDocument();
+        });
+        it('worst: 못 읽었으면 못 읽었다고 말한다', async () => {
+            renderList({ account: { ...account, holdings: null } });
+            expect(
+                await screen.findByText('토스 보유 종목을 불러오지 못했습니다.'),
+            ).toBeInTheDocument();
+        });
+    });
+
+    describe('내역', () => {
+        it('끝난 주문과, 주문으로 이어지지 않은 예약을 최신순으로 보여준다', async () => {
+            mocked.getManualOrders.mockResolvedValue([
+                order({
+                    status: 'filled',
+                    filledQuantity: 5,
+                    filledPrice: '189.5',
+                    resolvedAt: '2026-12-22T15:00:00Z',
+                }),
+                order({
+                    id: 2,
+                    limitPrice: null,
+                    status: 'rejected',
+                    rejectReason: 'order-hours-closed',
+                    createdAt: '2026-12-22T17:00:00Z',
+                    resolvedAt: '2026-12-22T17:00:00Z',
+                }),
+                order({
+                    id: 3,
+                    status: 'partial',
+                    filledQuantity: 2,
+                    filledPrice: '190',
+                    createdAt: '2026-12-22T13:00:00Z',
+                    resolvedAt: '2026-12-22T14:00:00Z',
+                }),
+                order({ id: 4 }),
+            ]);
+            mocked.getConditions.mockResolvedValue([
+                reservation({ status: 'active' }),
+                // 주문이 나간 예약은 그 주문이 목록에 있다.
+                reservation({ id: 2, status: 'triggered', manualOrderId: 1 }),
+                reservation({
+                    id: 3,
+                    status: 'failed',
+                    note: '3주까지 팔 수 있습니다',
+                    resolvedAt: '2026-12-22T16:00:00Z',
+                }),
+                reservation({
+                    id: 4,
+                    status: 'triggered',
+                    resolvedAt: '2026-12-22T12:00:00Z',
+                }),
+            ]);
+            const user = renderList();
+            await screen.findByRole('tab', { name: '대기 2' });
+            await user.click(screen.getByRole('tab', { name: '내역' }));
+            const rows = items();
+            expect(rows).toHaveLength(5);
+            expect(rows[0]).toMatch(/매수 NVDA 5주.*토스, 시장가지금은 주문을 받지 않는.*거절/);
+            expect(rows[1]).toMatch(/매도 AAPL 3주.*예약, \$150\.00 이하가.*3주까지.*주문 실패/);
+            expect(rows[2]).toMatch(/지정가 \$190\.00체결\$189\.50/);
+            expect(rows[3]).toMatch(/5주 중 2주 체결\$190\.00/);
+            expect(rows[4]).toContain('주문 확인 필요');
+        });
+
+        it('서른 건이 차면 더 볼 수 있다', async () => {
+            const many = (n: number) =>
+                Array.from({ length: n }, (_, i) =>
+                    order({ id: i + 1, status: 'canceled', resolvedAt: '2026-12-22T15:00:00Z' }),
+                );
+            mocked.getManualOrders.mockImplementation(async (limit) => many(Math.min(limit, 45)));
+            const user = renderList({ tab: 'history' });
+            await waitFor(() => expect(screen.getAllByRole('listitem')).toHaveLength(30));
+            await user.click(screen.getByRole('button', { name: '더 보기' }));
+            await waitFor(() => expect(screen.getAllByRole('listitem')).toHaveLength(45));
+            expect(screen.queryByRole('button', { name: '더 보기' })).not.toBeInTheDocument();
+        });
+
+        it('비어 있으면 그렇게 말한다', async () => {
+            renderList({ tab: 'history' });
+            expect(await screen.findByText('아직 주문 내역이 없습니다.')).toBeInTheDocument();
+        });
+    });
+
+    it('worst: 목록을 못 읽으면 "없음"으로 보이지 않게 알린다', async () => {
+        mocked.getManualOrders.mockRejectedValue(new Error('down'));
+        mocked.getConditions.mockRejectedValue(new Error('down'));
+        renderList({ tab: 'open' });
+        const alert = await screen.findByRole('alert');
+        await waitFor(() => expect(alert).toHaveTextContent('주문 내역을 불러오지 못했습니다.'));
+        expect(alert).toHaveTextContent('예약을 불러오지 못했습니다.');
+        expect(screen.queryByText('대기 중인 주문이 없습니다.')).not.toBeInTheDocument();
+        fireEvent.click(screen.getByRole('tab', { name: '내역' }));
+        expect(screen.queryByText('아직 주문 내역이 없습니다.')).not.toBeInTheDocument();
+    });
+
+    it('대기 주문을 누르면 그 종목을 연다', async () => {
+        mocked.getManualOrders.mockResolvedValue([order()]);
+        const user = renderList();
+        await user.click(
+            within(await screen.findByRole('listitem')).getByRole('button', { name: 'NVDA 열기' }),
+        );
+        expect(onPick).toHaveBeenCalledWith('NVDA', 'buy');
+    });
+});

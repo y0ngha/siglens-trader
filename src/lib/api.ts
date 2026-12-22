@@ -74,7 +74,7 @@ export interface IndexDipSnapshot {
 }
 
 /** 증권 계좌 이름(`BROKER` env) → 화면 표기. 모르는 이름은 그대로 보여 준다. */
-const BROKER_LABELS: Record<string, string> = { toss: 'Toss', meritz: '메리츠', paper: '가상계좌' };
+const BROKER_LABELS: Record<string, string> = { toss: '토스', meritz: '메리츠', paper: '가상계좌' };
 export const brokerLabel = (broker: string): string => BROKER_LABELS[broker] ?? broker;
 
 /** 계좌 하나의 숫자 — 봇은 계좌마다 따로 돈다. */
@@ -154,6 +154,21 @@ export interface Quote {
     previousClose: number | null;
     change: number | null;
     changePct: number | null;
+    /** 오늘 정규장의 시가. 확실하지 않으면(개장 전, 개장 직후) null. */
+    open: number | null;
+    dayHigh: number | null;
+    dayLow: number | null;
+    /** 미국 정규장이 열려 있는가. 시장가는 이때만 낼 수 있다. */
+    marketOpen: boolean;
+}
+
+/** 호가. 지금 가격에 가까운 것부터 10단계. */
+export interface Orderbook {
+    symbol: string;
+    /** 호가를 준 계좌. null이면 호가를 줄 수 있는 계좌가 없다. */
+    source: string | null;
+    asks: Array<{ price: number; quantity: number }>;
+    bids: Array<{ price: number; quantity: number }>;
 }
 
 export interface ChartBar {
@@ -196,7 +211,6 @@ export interface ChartDrawings {
     analyzedAt: string | null;
 }
 
-/** 일봉 차트 + siglens-core 지표 + 봇 규칙의 판독 + 저장된 AI 분석 + 작도. */
 /** 차트 시간축(siglens-core가 지원하는 것 전부). */
 export const CHART_TIMEFRAMES = [
     ['5Min', '5분'],
@@ -209,6 +223,7 @@ export const CHART_TIMEFRAMES = [
 ] as const;
 export type ChartTimeframe = (typeof CHART_TIMEFRAMES)[number][0];
 
+/** 차트 + siglens-core 지표 + 봇 규칙의 판독 + 저장된 AI 분석 + 작도. */
 export interface ChartData {
     symbol: string;
     timeframe: ChartTimeframe;
@@ -262,8 +277,18 @@ export interface ChartData {
     analysis: Array<{
         type: string;
         signal: string | null;
+        /** 뉴스 분석이면 "지금 주가를 움직이는 것". */
         summary: string | null;
         analyzedAt: string | null;
+        /** 뉴스 분석의 주요 소식과 예정된 일. */
+        events: string[];
+        upcoming: string[];
+        /** 시장(S&P 500)의 추세와 시장 대비 등락(기술적 분석에만 있다). */
+        market: {
+            label: string;
+            trend: string | null;
+            relative: Array<{ sessions: number; symbolPct: number; benchmarkPct: number }>;
+        } | null;
         /** AI가 찾은 패턴, 캔들, 전략의 해석(기술적 분석에만 있다). */
         details: Array<{
             kind: 'pattern' | 'candle' | 'strategy';
@@ -274,6 +299,9 @@ export interface ChartData {
     }>;
     drawings: ChartDrawings;
 }
+
+/** 즉석 AI 분석의 종류. */
+export type AnalysisKind = 'technical' | 'news';
 
 /** 종목 뉴스 머리기사 한 건(원문 언어 그대로). */
 export interface NewsHeadline {
@@ -302,8 +330,10 @@ export interface Account {
     error: string | null;
 }
 
-/** 조건 주문 — 조건이 맞으면 서버가 수동 주문을 낸다. */
-export type OrderCondition = 'price_gte' | 'price_lte' | 'at_close';
+/** 예약 주문 — 조건이 맞으면 서버가 시장가로 낸다. */
+export type OrderCondition = 'price_gte' | 'price_lte' | 'at_open' | 'at_close';
+/** % 예약의 기준. 날마다 그날의 시가, 전일 종가로 다시 계산한다. */
+export type TriggerBasis = 'open' | 'prev_close';
 export interface ConditionalOrder {
     id: number;
     broker: string;
@@ -312,15 +342,19 @@ export interface ConditionalOrder {
     quantity: number;
     condition: OrderCondition;
     triggerPrice: string | null;
+    triggerBasis: TriggerBasis | null;
+    /** 기준보다 몇 %. 오르면 +, 내리면 -. */
+    triggerPct: string | null;
     /** active | triggered | failed | canceled | expired */
     status: string;
     expiresAt: string;
     firedPrice: string | null;
     manualOrderId: number | null;
     note: string | null;
-    /** 짝 조건(손절 + 익절)의 묶음 번호. 짝이 없으면 null. */
+    /** 손절과 익절을 같이 건 묶음 번호. 따로 건 것은 null. */
     groupId: string | null;
     createdAt: string;
+    resolvedAt: string | null;
 }
 
 /** 매매 화면에서 직접 낸 주문 — 봇의 거래 내역과 별개다. */
@@ -330,11 +364,16 @@ export interface ManualOrder {
     symbol: string;
     side: 'buy' | 'sell';
     quantity: number;
+    /** 지정가. 시장가 주문이면 null. */
+    limitPrice: string | null;
+    /** submitted | pending | partial | filled | rejected | canceled | replaced | expired | error */
     status: string;
     filledQuantity: number;
     filledPrice: string | null;
     rejectReason: string | null;
     createdAt: string;
+    /** 끝난 시각. null이면 아직 살아 있다. */
+    resolvedAt: string | null;
 }
 
 export interface TickerSearchResult {
@@ -461,16 +500,35 @@ export const api = {
             { signal },
         ),
     getAccounts: (signal?: AbortSignal) => fetchJson<Account[]>('/accounts', { signal }),
-    getManualOrders: (signal?: AbortSignal) => fetchJson<ManualOrder[]>('/orders', { signal }),
+    getOrderbook: (symbol: string, broker: string, signal?: AbortSignal) =>
+        fetchJson<Orderbook>(
+            `/orderbook?symbol=${encodeURIComponent(symbol)}&broker=${encodeURIComponent(broker)}`,
+            { signal },
+        ),
+    getManualOrders: (limit: number, signal?: AbortSignal) =>
+        fetchJson<ManualOrder[]>(`/orders?limit=${limit}`, { signal }),
     placeOrder: (order: {
         broker: string;
         symbol: string;
         side: 'buy' | 'sell';
         quantity: number;
+        /** 없으면 시장가. */
+        limitPrice?: number;
     }) =>
         fetchJson<{ order: ManualOrder }>('/orders', {
             method: 'POST',
             body: JSON.stringify(order),
+        }),
+    cancelOrder: (id: number) =>
+        fetchJson<{ order: ManualOrder }>('/orders', {
+            method: 'POST',
+            body: JSON.stringify({ action: 'cancel', id }),
+        }),
+    /** 정정. `quantity`는 아직 체결되지 않은 수량을 몇 주로 바꿀지다. 그대로면 뺀다. */
+    amendOrder: (id: number, changes: { limitPrice: number; quantity?: number }) =>
+        fetchJson<{ order: ManualOrder }>('/orders', {
+            method: 'POST',
+            body: JSON.stringify({ action: 'amend', id, ...changes }),
         }),
     getConditions: (signal?: AbortSignal) =>
         fetchJson<ConditionalOrder[]>('/conditions', { signal }),
@@ -481,8 +539,11 @@ export const api = {
         quantity: number;
         condition: OrderCondition;
         triggerPrice?: number;
+        triggerBasis?: TriggerBasis;
+        triggerPct?: number;
+        /** 1 = 이번 장, 30 = 30일. */
         validDays?: number;
-        /** 손절과 익절을 한 짝으로 묶는 번호. 하나가 나가면 서버가 나머지를 취소한다. */
+        /** 손절과 익절을 묶는 번호. 하나가 나가면 서버가 나머지를 취소한다. */
         groupId?: string;
     }) =>
         fetchJson<{ order: ConditionalOrder }>('/conditions', {
@@ -494,15 +555,33 @@ export const api = {
             method: 'POST',
             body: JSON.stringify({ action: 'cancel', id }),
         }),
-    /** `force` — 방금 받은 분석이 있어도 다시 돌린다. */
-    triggerAnalysis: (symbol: string, timeframe: ChartTimeframe, force = false) =>
+    amendCondition: (
+        id: number,
+        changes: { quantity?: number; triggerPrice?: number; triggerPct?: number },
+    ) =>
+        fetchJson<{ order: ConditionalOrder }>('/conditions', {
+            method: 'POST',
+            body: JSON.stringify({ action: 'amend', id, ...changes }),
+        }),
+    /** `force`면 방금 받은 분석이 있어도 다시 돌린다. */
+    triggerAnalysis: (request: {
+        symbol: string;
+        type: AnalysisKind;
+        timeframe: ChartTimeframe;
+        force?: boolean;
+    }) =>
         fetchJson<{ status: 'running' | 'fresh' }>('/analysis/trigger', {
             method: 'POST',
-            body: JSON.stringify(force ? { symbol, timeframe, force } : { symbol, timeframe }),
+            body: JSON.stringify(request),
         }),
-    getAnalysisStatus: (symbol: string, timeframe: ChartTimeframe, signal?: AbortSignal) =>
+    getAnalysisStatus: (
+        symbol: string,
+        type: AnalysisKind,
+        timeframe: ChartTimeframe,
+        signal?: AbortSignal,
+    ) =>
         fetchJson<{ status: 'running' | 'idle'; error: string | null }>(
-            `/analysis/trigger?symbol=${encodeURIComponent(symbol)}&timeframe=${timeframe}`,
+            `/analysis/trigger?symbol=${encodeURIComponent(symbol)}&type=${type}&timeframe=${timeframe}`,
             { signal },
         ),
     dismissAlert: (id: number) =>

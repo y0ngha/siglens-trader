@@ -167,7 +167,11 @@ export async function cancelConditionGroup(
 ): Promise<number> {
     const rows = await db
         .update(conditionalOrders)
-        .set({ status: 'canceled', resolvedAt: new Date(), note: '짝 조건이 발동해 취소했습니다.' })
+        .set({
+            status: 'canceled',
+            resolvedAt: new Date(),
+            note: '다른 한쪽이 먼저 주문돼 취소했습니다.',
+        })
         .where(
             and(
                 eq(conditionalOrders.groupId, groupId),

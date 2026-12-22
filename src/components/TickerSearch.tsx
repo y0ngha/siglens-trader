@@ -3,13 +3,16 @@ import { useQuery } from '@tanstack/react-query';
 import { api, type TickerSearchResult } from '@/lib/api';
 
 interface TickerSearchProps {
-    onSelect: (result: TickerSearchResult) => void;
+    onSelect: (result: Pick<TickerSearchResult, 'symbol' | 'name'>) => void;
     placeholder?: string;
+    /** 검색어가 비어 있을 때 보여줄 최근 본 종목. */
+    recent?: string[];
 }
 
 export function TickerSearch({
     onSelect,
     placeholder = '종목 검색 (심볼 또는 회사명)',
+    recent = [],
 }: TickerSearchProps) {
     const [query, setQuery] = useState('');
     const [isOpen, setIsOpen] = useState(false);
@@ -33,7 +36,9 @@ export function TickerSearch({
         return () => document.removeEventListener('pointerdown', handleClickOutside);
     }, []);
 
-    function handleSelect(result: TickerSearchResult) {
+    const showRecent = isOpen && query.length === 0 && recent.length > 0;
+
+    function handleSelect(result: Pick<TickerSearchResult, 'symbol' | 'name'>) {
         onSelect(result);
         setQuery('');
         setIsOpen(false);
@@ -55,16 +60,38 @@ export function TickerSearch({
                     setQuery(e.target.value);
                     setIsOpen(true);
                 }}
-                onFocus={() => {
-                    if (query.length >= 1) setIsOpen(true);
-                }}
+                onFocus={() => setIsOpen(true)}
                 placeholder={placeholder}
                 className="w-full rounded-lg border border-[#262626] bg-[#0a0a0a] px-3 py-2 text-sm outline-none focus:border-neutral-500"
                 aria-label="종목 검색"
-                aria-expanded={isOpen && results.length > 0}
+                aria-expanded={showRecent || (isOpen && results.length > 0)}
                 role="combobox"
                 aria-autocomplete="list"
             />
+            {showRecent && (
+                <div className="absolute z-20 mt-1 w-full rounded-lg border border-[#262626] bg-[#141414] p-2 shadow-lg">
+                    <p className="px-1 text-[11px] text-neutral-500">최근 본 종목</p>
+                    <ul
+                        role="listbox"
+                        aria-label="최근 본 종목"
+                        className="mt-1 flex flex-wrap gap-1"
+                    >
+                        {recent.map((symbol) => (
+                            <li key={symbol}>
+                                <button
+                                    type="button"
+                                    role="option"
+                                    aria-selected={false}
+                                    onClick={() => handleSelect({ symbol, name: symbol })}
+                                    className="min-h-11 rounded bg-[#1f1f1f] px-3 text-sm"
+                                >
+                                    {symbol}
+                                </button>
+                            </li>
+                        ))}
+                    </ul>
+                </div>
+            )}
             {isOpen && results.length > 0 && (
                 <ul
                     role="listbox"

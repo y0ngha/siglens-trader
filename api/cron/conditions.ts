@@ -12,7 +12,7 @@ import {
 } from '../../lib/db/conditional-orders.js';
 import { fetchLivePriceDetail, type LivePriceDetail } from '../../lib/data/live-price.js';
 import { etDayStart, etMinutesOfDay } from '../../lib/analysis/daily-bars.js';
-import { OPEN_MINUTE, sessionOpen } from '../_lib/session.js';
+import { OPEN_MINUTE, sessionOpen, sessionPreviousClose } from '../_lib/session.js';
 import { AT_CLOSE_MINUTES } from '../conditions.js';
 import { submitManualOrder } from '../orders.js';
 
@@ -30,6 +30,8 @@ import { submitManualOrder } from '../orders.js';
  * - 감사 행(`cron_runs`)은 쓰지 않는다. 조건 주문 행 자체가 기록이다(발동 가격·시각·낸 주문·사유).
  * - 알림은 보내지 않는다.
  */
+const MINUTE_MS = 60_000;
+
 const quoteOf = (symbol: string): Promise<LivePriceDetail | null> =>
     fetchLivePriceDetail(symbol, { log: false }).catch(() => null);
 
@@ -40,8 +42,7 @@ function triggerPriceOf(
     now: Date,
 ): number | null {
     if (order.triggerBasis == null) return Number(order.triggerPrice);
-    const basis =
-        order.triggerBasis === 'open' ? sessionOpen(quote, now) : (quote?.previousClose ?? null);
+    const basis = (order.triggerBasis === 'open' ? sessionOpen : sessionPreviousClose)(quote, now);
     return basis == null ? null : basis * (1 + Number(order.triggerPct) / 100);
 }
 
@@ -67,7 +68,7 @@ async function handler(req: Request): Promise<Response> {
     if (active.length === 0) return Response.json({ active: 0, expired, fired: 0 });
 
     const minutesLeft = minutesUntilUsMarketClose(now, etMinutesOfDay(now));
-    const openedAt = new Date(etDayStart(now).getTime() + OPEN_MINUTE * 60_000);
+    const openedAt = new Date(etDayStart(now).getTime() + OPEN_MINUTE * MINUTE_MS);
     const symbols = [...new Set(active.filter((o) => !isTimed(o)).map((o) => o.symbol))];
     const quotes = new Map(
         await Promise.all(symbols.map(async (s) => [s, await quoteOf(s)] as const)),
@@ -81,8 +82,10 @@ async function handler(req: Request): Promise<Response> {
             if (order.condition === 'at_close') {
                 if (minutesLeft > AT_CLOSE_MINUTES) continue;
             } else if (order.condition === 'at_open') {
-                // 장중에 건 "장 시작" 예약은 다음 장의 것이다.
-                if (order.createdAt >= openedAt) continue;
+                // 장중에 건 "장 시작" 예약은 다음 장의 것이다. 열리는 순간에는 증권사가 아직 닫힌 것으로 보고 거절할 수
+                // 있고, 거절된 예약은 다시 나가지 않는다 — 1분 뒤에 낸다.
+                if (order.createdAt >= openedAt || now.getTime() - openedAt.getTime() < MINUTE_MS)
+                    continue;
             } else {
                 if (!met(order, quotes.get(order.symbol) ?? null, now)) continue;
                 const again = await quoteOf(order.symbol);

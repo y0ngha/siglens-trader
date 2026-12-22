@@ -41,12 +41,15 @@ export function MobileNav({ navItems }: { navItems: NavItem[] }) {
     }, [sheetOpen, closeSheet]);
 
     // Fix 1: Move focus into sheet on open; restore to trigger button on close
+    // 처음 그릴 때는 돌려줄 포커스가 없다 — 그때도 옮기면 페이지를 열 때마다 "더보기"가 포커스를 가져간다.
+    const wasOpenRef = useRef(false);
     useEffect(() => {
         if (sheetOpen) {
             firstSheetItemRef.current?.focus();
-        } else {
+        } else if (wasOpenRef.current) {
             moreButtonRef.current?.focus();
         }
+        wasOpenRef.current = sheetOpen;
     }, [sheetOpen]);
 
     // Fix 2: Lock background scroll while sheet is open

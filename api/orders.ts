@@ -75,7 +75,7 @@ async function place(db: Db, body: Record<string, unknown> | null): Promise<Resp
         return json({ error: '설정되지 않은 계좌입니다.' }, 400);
     }
     if (!SYMBOL.test(symbol)) return json({ error: '종목을 확인하세요.' }, 400);
-    if (side !== 'buy' && side !== 'sell') return json({ error: 'side는 buy 또는 sell' }, 400);
+    if (side !== 'buy' && side !== 'sell') return json({ error: '매수나 매도를 고르세요.' }, 400);
     if (!validQuantity(quantity)) {
         return json({ error: '수량은 1 이상의 정수여야 합니다.' }, 400);
     }
@@ -104,7 +104,7 @@ export function submitManualOrder(
         return Promise.resolve(
             json(
                 {
-                    error: '미국 정규장이 아닙니다. 시장가는 정규장에서만 낼 수 있습니다.',
+                    error: '미국 정규장이 아닙니다. 시장가는 정규장에서만 주문할 수 있습니다.',
                 },
                 409,
             ),
@@ -128,7 +128,7 @@ async function manualSellable(
     const botIsLive =
         ((await getConfigValue<string>(db, 'trading_mode')) ?? 'dry_run') !== 'dry_run';
     const sellable = await getSellableQuantity(symbol);
-    if (sellable == null) throw new Error('매도 가능 수량을 읽지 못했습니다');
+    if (sellable == null) throw new Error('증권사가 수량을 주지 않았습니다');
     // 봇 몫 = 열린 포지션 + 아직 포지션이 되지 않은 봇 매수(미체결·확인 필요).
     const botQuantity = botIsLive
         ? ((await getOpenPositionBySymbol(db, symbol))?.quantity ?? 0) +
@@ -144,9 +144,7 @@ const overSellable = (symbol: string, sellable: { quantity: number; botQuantity:
         {
             error:
                 `${symbol}은(는) ${sellable.quantity}주까지 팔 수 있습니다` +
-                (sellable.botQuantity > 0
-                    ? ` (봇이 운용 중인 ${sellable.botQuantity}주 제외).`
-                    : '.'),
+                (sellable.botQuantity > 0 ? ` (봇 ${sellable.botQuantity}주 제외).` : '.'),
             manualSellable: sellable.quantity,
         },
         409,
@@ -164,7 +162,7 @@ async function send(
         try {
             sellable = await manualSellable(db, symbol);
         } catch (err) {
-            return json({ error: `매도 가능 수량 확인 실패: ${message(err)}` }, 502);
+            return json({ error: `매도 가능 수량을 확인하지 못했습니다: ${message(err)}` }, 502);
         }
         if (quantity > sellable.quantity) return overSellable(symbol, sellable);
     }
@@ -233,7 +231,7 @@ async function send(
         });
         return json(
             {
-                error: `주문은 나갔습니다(${status}). 결과를 기록하지 못했습니다. ${CHECK_APP}`,
+                error: `주문은 나갔지만 결과를 기록하지 못했습니다. ${CHECK_APP}`,
                 order: row,
             },
             502,
@@ -339,7 +337,10 @@ const amend = (db: Db, body: Record<string, unknown>) => {
         try {
             order = await syncManualOrder(db, stale);
         } catch (err) {
-            return json({ error: `주문 상태 확인 실패: ${message(err)}`, order: stale }, 502);
+            return json(
+                { error: `주문 상태를 확인하지 못했습니다: ${message(err)}`, order: stale },
+                502,
+            );
         }
         if (!isLiveManualOrder(order)) return alreadyDone(order);
         const remaining = order.quantity - order.filledQuantity;
@@ -388,7 +389,7 @@ async function modifyPrice(
     } catch (err) {
         console.error('[orders] 정정 기록 실패', { id: order.id, next, error: message(err) });
         return json(
-            { error: `정정은 나갔습니다. 결과를 기록하지 못했습니다. ${CHECK_APP}`, order },
+            { error: `정정은 됐지만 결과를 기록하지 못했습니다. ${CHECK_APP}`, order },
             502,
         );
     }
@@ -411,7 +412,10 @@ async function replaceOrder(
                 return overSellable(order.symbol, { ...sellable, quantity: quantityAfterCancel });
             }
         } catch (err) {
-            return json({ error: `매도 가능 수량 확인 실패: ${message(err)}`, order }, 502);
+            return json(
+                { error: `매도 가능 수량을 확인하지 못했습니다: ${message(err)}`, order },
+                502,
+            );
         }
     }
     let canceled: ManualOrder;
@@ -438,7 +442,7 @@ async function replaceOrder(
     if (res.ok) return res;
     const body = (await res.json()) as Record<string, unknown>;
     return json(
-        { ...body, error: `기존 주문은 취소했습니다. 새 주문 실패: ${String(body.error)}` },
+        { ...body, error: `기존 주문은 취소됐고 새 주문은 실패했습니다: ${String(body.error)}` },
         res.status,
     );
 }

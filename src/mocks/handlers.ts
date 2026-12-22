@@ -869,6 +869,8 @@ const mockAccounts = [
 ];
 const mockConditions: Array<Record<string, unknown> & { id: number; status: string }> = [];
 const mockManualOrders: Array<Record<string, unknown>> = [];
+/** 뉴스 분석을 받은 종목. */
+const mockNewsAnalyzed = new Set<string>();
 
 export const handlers = [
     // Auth
@@ -1254,7 +1256,21 @@ export const handlers = [
             previousClose,
             change,
             changePct: (change / previousClose) * 100,
+            open: previousClose * 1.004,
+            dayHigh: previousClose * 1.03,
+            dayLow: previousClose * 0.98,
+            marketOpen: true,
         });
+    }),
+    http.get('/api/orderbook', ({ request }) => {
+        const symbol = (new URL(request.url).searchParams.get('symbol') ?? '').toUpperCase();
+        const price = mockQuotePrice(symbol);
+        const levels = (direction: 1 | -1) =>
+            Array.from({ length: 10 }, (_, i) => ({
+                price: Math.round((price + direction * (i + 1) * 0.05) * 100) / 100,
+                quantity: 100 + ((i * 370) % 900),
+            }));
+        return HttpResponse.json({ symbol, source: 'toss', asks: levels(1), bids: levels(-1) });
     }),
     http.get('/api/chart', ({ request }) => {
         const symbol = (new URL(request.url).searchParams.get('symbol') ?? '').toUpperCase();
@@ -1321,13 +1337,13 @@ export const handlers = [
                 structure: { swingStructure: 'HH_HL', regime: 'trending', adx: 28 },
                 volume: { ratio: 1.4, mfi: 61, cmf: 0.08 },
                 levels: {
-                    support: [{ price: base * 0.97, label: 'MA20' }],
-                    resistance: [{ price: base * 1.04, label: 'Pivot R1' }],
+                    support: [{ price: base * 0.97, label: '20일선' }],
+                    resistance: [{ price: base * 1.04, label: '피벗 R1' }],
                 },
                 signals: [
                     {
                         type: 'golden_cross',
-                        label: '골든크로스(20/50일선)',
+                        label: '골든크로스(50/200)',
                         direction: 'bullish',
                         phase: 'confirmed',
                         time: t(127),
@@ -1361,6 +1377,13 @@ export const handlers = [
                     signal: 'bullish',
                     summary: '200일선 위에서 단기 눌림. 거래량은 평균 수준입니다.',
                     analyzedAt: new Date().toISOString(),
+                    events: [],
+                    upcoming: [],
+                    market: {
+                        label: 'S&P 500 (SPY)',
+                        trend: 'bullish',
+                        relative: [{ sessions: 20, symbolPct: 3.4, benchmarkPct: 1.1 }],
+                    },
                     details: [
                         {
                             kind: 'pattern',
@@ -1370,6 +1393,20 @@ export const handlers = [
                         },
                     ],
                 },
+                ...(mockNewsAnalyzed.has(symbol)
+                    ? [
+                          {
+                              type: 'news',
+                              signal: 'bullish',
+                              summary: '증권사의 목표가 상향이 주가를 끌어올렸습니다.',
+                              analyzedAt: new Date().toISOString(),
+                              events: ['증권사 한 곳이 투자의견을 올렸습니다.'],
+                              upcoming: ['다음 달 실적 발표'],
+                              market: null,
+                              details: [],
+                          },
+                      ]
+                    : []),
             ],
         });
     }),
@@ -1388,18 +1425,30 @@ export const handlers = [
             ],
         });
     }),
+    http.get('/api/analysis/trigger', () => HttpResponse.json({ status: 'idle', error: null })),
+    http.post('/api/analysis/trigger', async ({ request }) => {
+        const body = (await request.json()) as { symbol: string; type?: string };
+        if (body.type === 'news') mockNewsAnalyzed.add(body.symbol);
+        return HttpResponse.json({ status: 'running' }, { status: 202 });
+    }),
     http.get('/api/conditions', () => HttpResponse.json(mockConditions)),
     http.post('/api/conditions', async ({ request }) => {
         const body = (await request.json()) as Record<string, unknown>;
-        if (body.action === 'cancel') {
+        if (body.action === 'cancel' || body.action === 'amend') {
             const found = mockConditions.find((c) => c.id === body.id && c.status === 'active');
             if (!found) {
                 return HttpResponse.json(
-                    { error: '이미 발동했거나 끝난 조건입니다.' },
+                    { error: '이미 주문이 나갔거나 끝난 예약입니다.' },
                     { status: 409 },
                 );
             }
-            found.status = 'canceled';
+            if (body.action === 'cancel') {
+                Object.assign(found, { status: 'canceled', resolvedAt: new Date().toISOString() });
+            } else {
+                if (body.quantity != null) found.quantity = body.quantity;
+                if (body.triggerPrice != null) found.triggerPrice = String(body.triggerPrice);
+                if (body.triggerPct != null) found.triggerPct = String(body.triggerPct);
+            }
             return HttpResponse.json({ order: found });
         }
         const order = {
@@ -1410,10 +1459,14 @@ export const handlers = [
             quantity: Number(body.quantity),
             condition: String(body.condition),
             triggerPrice: body.triggerPrice == null ? null : String(body.triggerPrice),
+            triggerBasis: body.triggerBasis ?? null,
+            triggerPct: body.triggerPct == null ? null : String(body.triggerPct),
             status: 'active',
             expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
             firedPrice: null,
+            manualOrderId: null,
             note: null,
+            resolvedAt: null,
             groupId: typeof body.groupId === 'string' ? body.groupId : null,
             createdAt: new Date().toISOString(),
         };
@@ -1422,16 +1475,62 @@ export const handlers = [
     }),
     http.get('/api/orders', () => HttpResponse.json(mockManualOrders)),
     http.post('/api/orders', async ({ request }) => {
-        const body = (await request.json()) as {
+        const input = (await request.json()) as Record<string, unknown>;
+        if (input.action === 'cancel' || input.action === 'amend') {
+            const found = mockManualOrders.find((o) => o.id === input.id && o.status === 'pending');
+            if (!found) {
+                return HttpResponse.json({ error: '이미 끝난 주문입니다.' }, { status: 409 });
+            }
+            const resolvedAt = new Date().toISOString();
+            if (input.action === 'cancel') {
+                Object.assign(found, { status: 'canceled', resolvedAt });
+                return HttpResponse.json({ order: found });
+            }
+            // 정정은 원주문을 닫고 새 번호의 주문을 만든다.
+            const next = {
+                ...found,
+                id: genId(),
+                limitPrice: String(input.limitPrice),
+                quantity: input.quantity ?? found.quantity,
+                createdAt: resolvedAt,
+            };
+            Object.assign(found, { status: 'replaced', resolvedAt });
+            mockManualOrders.unshift(next);
+            return HttpResponse.json({ order: next });
+        }
+        const body = input as unknown as {
             broker: string;
             symbol: string;
             side: 'buy' | 'sell';
             quantity: number;
+            limitPrice?: number;
         };
         const account = mockAccounts.find((a) => a.broker === body.broker);
         if (!account)
             return HttpResponse.json({ error: '설정되지 않은 계좌입니다.' }, { status: 400 });
         const price = mockQuotePrice(body.symbol);
+        const record = {
+            id: genId(),
+            ...body,
+            limitPrice: body.limitPrice == null ? null : String(body.limitPrice),
+            rejectReason: null,
+            createdAt: new Date().toISOString(),
+        };
+        // 바로 체결될 수 없는 지정가는 대기한다.
+        if (
+            body.limitPrice != null &&
+            (body.side === 'buy' ? body.limitPrice < price : body.limitPrice > price)
+        ) {
+            const order = {
+                ...record,
+                status: 'pending',
+                filledQuantity: 0,
+                filledPrice: null,
+                resolvedAt: null,
+            };
+            mockManualOrders.unshift(order);
+            return HttpResponse.json({ order });
+        }
         let holding = account.holdings.find((h) => h.symbol === body.symbol);
         if (body.side === 'sell') {
             const sellable = holding?.manualQuantity ?? 0;
@@ -1468,13 +1567,11 @@ export const handlers = [
             account.cash -= price * body.quantity;
         }
         const order = {
-            id: mockManualOrders.length + 1,
-            ...body,
+            ...record,
             status: 'filled',
             filledQuantity: body.quantity,
             filledPrice: String(price),
-            rejectReason: null,
-            createdAt: new Date().toISOString(),
+            resolvedAt: record.createdAt,
         };
         mockManualOrders.unshift(order);
         return HttpResponse.json({ order });

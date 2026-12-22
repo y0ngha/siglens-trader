@@ -55,7 +55,7 @@ const round2 = (n: number) => Math.round(n * 100) / 100;
 /** 오르면(+) "이상이 되면", 내리면(−) "이하가 되면". */
 const directionOf = (pct: number): Condition => (pct > 0 ? 'price_gte' : 'price_lte');
 
-const BAD_PCT = `기준보다 몇 %일 때인지 정하세요(${PCT_MIN} ~ ${PCT_MAX}, 0 제외).`;
+const BAD_PCT = `비율은 ${PCT_MIN}%에서 ${PCT_MAX}% 사이로 입력하세요(0 제외).`;
 
 async function create(body: Record<string, unknown>): Promise<Response> {
     const db = getDb();
@@ -66,7 +66,7 @@ async function create(body: Record<string, unknown>): Promise<Response> {
         return json({ error: '설정되지 않은 계좌입니다.' }, 400);
     }
     if (!SYMBOL.test(symbol)) return json({ error: '종목을 확인하세요.' }, 400);
-    if (side !== 'buy' && side !== 'sell') return json({ error: 'side는 buy 또는 sell' }, 400);
+    if (side !== 'buy' && side !== 'sell') return json({ error: '매수나 매도를 고르세요.' }, 400);
     if (!validQuantity(quantity)) return json({ error: '수량은 1 이상의 정수여야 합니다.' }, 400);
     if (typeof condition !== 'string' || !(CONDITIONS as readonly string[]).includes(condition)) {
         return json({ error: '조건을 확인하세요.' }, 400);
@@ -89,21 +89,21 @@ async function create(body: Record<string, unknown>): Promise<Response> {
     }
     // 짝 조건은 매도 가격 조건(손절, 익절)만 묶는다.
     if (groupId !== null && (side !== 'sell' || timed)) {
-        return json({ error: '짝 조건은 매도 가격 조건만 묶을 수 있습니다.' }, 400);
+        return json({ error: '손절과 익절만 함께 묶을 수 있습니다.' }, 400);
     }
     const validDays = body.validDays ?? 1;
     if (!timed && !VALID_DAYS.includes(validDays as number)) {
-        return json({ error: '유효 기간은 이번 장 또는 30일입니다.' }, 400);
+        return json({ error: '유효 기간은 당일 또는 30일입니다.' }, 400);
     }
 
     const now = new Date();
-    // "이번 장"은 지금 열려 있는 장이고, 닫혀 있으면 다음에 열리는 장이다. 한국 낮에 오늘 밤 장을 예약할 수 있다.
+    // "당일"은 지금 열려 있는 장이고, 닫혀 있으면 다음에 열리는 장이다. 한국 낮에 오늘 밤 장을 예약할 수 있다.
     const close = nextSession(now, 'close');
     if (
         condition === 'at_close' &&
         close.getTime() - now.getTime() <= AT_CLOSE_MINUTES * MINUTE_MS
     ) {
-        return json({ error: '마감이 임박했습니다. 시장가로 주문하세요.' }, 409);
+        return json({ error: '장 마감이 얼마 남지 않았습니다. 시장가로 주문하세요.' }, 409);
     }
     const expiresAt =
         condition === 'at_open'

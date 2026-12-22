@@ -467,7 +467,7 @@ describe('GET /api/chart', () => {
             expect(levels.length).toBeLessThanOrEqual(4);
             for (const l of levels) {
                 expect(l.layer).toBe('기본 지지 / 저항');
-                expect(l.label).toMatch(/^(지지|저항) \S/);
+                expect(l.label).toMatch(/^(지지|저항)$/);
                 if (l.kind === 'support') expect(l.price).toBeLessThan(last);
                 else expect(l.price).toBeGreaterThan(last);
             }

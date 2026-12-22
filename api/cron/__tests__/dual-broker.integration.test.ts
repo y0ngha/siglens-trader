@@ -872,7 +872,7 @@ describe('두 계좌 동시 운용 (paper + meritz, 실제 Postgres)', () => {
             });
             expect(await condition(stop)).toMatchObject({
                 status: 'canceled',
-                note: '짝 조건이 발동해 취소했습니다.',
+                note: '다른 한쪽이 먼저 주문돼 취소했습니다.',
             });
             expect((await condition(otherStop)).status).toBe('canceled');
             expect(await manualCount()).toBe(before + 2);

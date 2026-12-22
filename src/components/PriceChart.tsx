@@ -32,12 +32,20 @@ interface PriceChartProps {
     livePrice: number | null;
     /** 작도. null이면 그리지 않는다(끄기). */
     drawings: ChartDrawings | null;
-    /** 고른 계좌의 이 종목 평단 — 점선으로 긋는다. 보유가 없으면 null. */
-    avgPrice: number | null;
+    /** 내 평단과 대기 주문의 가격. 점선으로 긋고, 작도를 꺼도 남는다. */
+    myLines: MyLine[];
+}
+
+export interface MyLine {
+    price: number;
+    title: string;
+    color: string;
 }
 
 /** 평단선 색 — 범례와 같은 값. 작도의 어느 색과도 겹치지 않게 흰색. */
 export const AVG_PRICE_COLOR = '#fafafa';
+/** 대기 주문선 색 — 매수, 매도 버튼과 같은 색. */
+export const ORDER_COLORS = { buy: '#22c55e', sell: '#ef4444' } as const;
 
 /** 작도 선의 색 — 작도(패턴) 하나에 한 색. siglens의 패턴 팔레트와 같은 값. */
 const DRAWING_PALETTE = ['#22d3ee', '#f59e0b', '#f472b6', '#a3e635', '#a78bfa', '#fde047'];
@@ -74,6 +82,8 @@ const KST_TICK = new Intl.DateTimeFormat('ko-KR', {
     hour12: false,
 });
 const KST_FULL = KST_TICK;
+/** 이보다 좁으면 폰 화면으로 본다. */
+const NARROW_PX = 480;
 const UP = '#22c55e';
 const DOWN = '#ef4444';
 const usd = new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -82,8 +92,8 @@ const usd = new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFr
  * 일봉 캔들 + 거래량 + 이동평균선 + 작도. 끌어서 이동, 핀치·휠로 확대한다.
  *
  * 구성은 siglens의 차트(`widgets/chart`)를 따른다 — 같은 라이브러리, 거래량은 반투명 막대, 축은 한국어 날짜,
- * 가격은 천 단위 구분자, 작도는 캔들 패턴 표식 + 패턴·추세선의 선분 + 가격선. siglens의 지표 pane·타임프레임 전환·
- * 작도별 켜고 끄기·강조는 가져오지 않았다(next-intl·테마·저장소에 묶여 있다).
+ * 가격은 천 단위 구분자, 작도는 캔들 패턴 표식 + 패턴·추세선의 선분 + 가격선. siglens의 지표 pane과 작도 강조는
+ * 가져오지 않았다(next-intl·테마·저장소에 묶여 있다).
  */
 export function PriceChart({
     bars,
@@ -91,7 +101,7 @@ export function PriceChart({
     intraday = false,
     livePrice,
     drawings,
-    avgPrice,
+    myLines,
 }: PriceChartProps) {
     const containerRef = useRef<HTMLDivElement>(null);
     const chartRef = useRef<IChartApi | null>(null);
@@ -206,10 +216,12 @@ export function PriceChart({
         }
         if (!rangeSetRef.current) {
             // 최근 석 달을 먼저 보여준다 — 전체를 한 화면에 넣으면 모바일에서 봉이 실처럼 가늘다.
-            // 오른쪽 여백은 마지막 봉의 패턴 이름이 가격 꼬리표에 가리지 않게. 처음 한 번만 — 그 뒤는 보던 자리를 둔다.
+            // 오른쪽 여백은 최근 봉이 가격선의 꼬리표(지지, 매수 예약 등)에 가리지 않게. 폰에서는 봉이 좁아 더 비운다.
+            // 처음 한 번만 — 그 뒤는 보던 자리를 둔다.
+            const right = (containerRef.current?.clientWidth ?? 0) < NARROW_PX ? 16 : 6;
             chart
                 .timeScale()
-                .setVisibleLogicalRange({ from: bars.length - 60, to: bars.length + 6 });
+                .setVisibleLogicalRange({ from: bars.length - 60, to: bars.length + right });
             rangeSetRef.current = true;
         }
     }, [bars, ma]);
@@ -262,23 +274,24 @@ export function PriceChart({
         };
     }, [drawings]);
 
-    // 평단선은 작도와 따로 둔다 — 작도를 꺼도 내 평단은 남는다.
+    // 내 평단과 대기 주문은 작도와 따로 둔다 — 작도를 꺼도 남는다.
     useEffect(() => {
         const chart = chartRef.current;
         const candles = candlesRef.current;
-        if (!chart || !candles || avgPrice == null) return;
-        const line = candles.createPriceLine({
-            price: avgPrice,
-            color: AVG_PRICE_COLOR,
-            lineWidth: 1,
-            lineStyle: LineStyle.Dashed,
-            axisLabelVisible: true,
-            title: '평단',
-        });
+        if (!chart || !candles) return;
+        const lines = myLines.map((line) =>
+            candles.createPriceLine({
+                ...line,
+                lineWidth: 1,
+                lineStyle: LineStyle.Dashed,
+                axisLabelVisible: true,
+            }),
+        );
         return () => {
-            if (chartRef.current === chart) candles.removePriceLine(line);
+            if (chartRef.current !== chart) return;
+            for (const line of lines) candles.removePriceLine(line);
         };
-    }, [avgPrice]);
+    }, [myLines]);
 
     useEffect(() => {
         const last = bars[bars.length - 1];

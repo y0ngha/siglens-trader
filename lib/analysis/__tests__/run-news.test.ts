@@ -181,7 +181,7 @@ describe('runNewsAnalysis', () => {
         expect(mockFetchNews).not.toHaveBeenCalled();
     });
 
-    it('returns skipped when enrich returns empty', async () => {
+    it('뉴스는 있는데 카드를 하나도 못 읽었으면 오류다. "뉴스 없음"과 구분한다', async () => {
         mockFetchNews.mockResolvedValue([
             {
                 id: 'n1',
@@ -195,7 +195,10 @@ describe('runNewsAnalysis', () => {
         ]);
         mockedEnrich.mockResolvedValue([]);
         const result = await runNewsAnalysis(baseOptions);
-        expect(result.status).toBe('skipped');
+        expect(result).toEqual({
+            status: 'error',
+            error: '뉴스를 읽지 못했습니다. 잠시 뒤에 다시 시도하세요.',
+        });
         expect(mockedCore).not.toHaveBeenCalled();
     });
 

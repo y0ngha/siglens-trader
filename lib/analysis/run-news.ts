@@ -27,9 +27,13 @@ export async function runNewsAnalysis(options: RunAnalysisOptions): Promise<Anal
         const enriched = await enrichNewsCards(options.cardStore, options.symbol, news, {
             deadlineMs,
         });
-        // enrich가 비었거나 새 LLM 작업을 시작할 시간이 없으면 aggregate 단계를 건너뛴다.
+        // 뉴스는 있는데 하나도 읽지 못했으면 "뉴스 없음"이 아니라 실패다(카드 모델의 장애, 키 없음).
+        if (enriched.length === 0) {
+            return { status: 'error', error: '뉴스를 읽지 못했습니다. 잠시 뒤에 다시 시도하세요.' };
+        }
+        // 새 LLM 작업을 시작할 시간이 없으면 aggregate 단계를 건너뛴다.
         // 한 심볼이 전체 cron의 audit 마감을 막지 못하도록.
-        if (enriched.length === 0 || Date.now() >= deadlineMs) return { status: 'skipped' };
+        if (Date.now() >= deadlineMs) return { status: 'skipped' };
 
         const earningsReports = await fundamentalClient.getEarningsReports(options.symbol);
         const upcomingCalendar: EarningsCalendarItem[] = earningsReports.map((r) => ({
