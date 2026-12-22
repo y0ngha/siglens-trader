@@ -48,6 +48,11 @@ export interface ChartDrawings extends AnalysisDrawings {
 
 /** 가격선이 차트를 덮지 않게 — 지지·저항은 종류별로 이만큼만. */
 const MAX_KEY_LEVELS = 3;
+/**
+ * 패턴의 가격선(피보나치 되돌림·확장 등)은 지금 가격에 가까운 것부터 이만큼만. 실제 분석 한 건이 11개를 냈고
+ * (그중 둘은 가격의 1/3 아래였다) 가격축 이름표가 서로를 덮었다.
+ */
+const MAX_PATTERN_LEVELS = 4;
 
 const record = (v: unknown): Record<string, unknown> =>
     v && typeof v === 'object' ? (v as Record<string, unknown>) : {};
@@ -79,7 +84,12 @@ export function candlePatternMarkers(bars: Bar[]): ChartMarker[] {
  * 저장된 AI 기술적 분석 한 건 → 작도. AI가 낸 JSON이라 모양을 믿지 않는다: 숫자가 아니거나 0 이하인 가격,
  * 차트에 없는 봉을 가리키는 점은 버린다(선 하나가 틀리면 그 선만 빠진다).
  */
-export function analysisDrawings(result: unknown, barTimes: ReadonlySet<number>): AnalysisDrawings {
+export function analysisDrawings(
+    result: unknown,
+    barTimes: ReadonlySet<number>,
+    /** 지금 가격(마지막 봉의 종가) — 패턴 가격선을 가까운 순으로 고르는 기준. 없으면 AI가 낸 순서. */
+    lastPrice?: number,
+): AnalysisDrawings {
     let parsed: unknown = result;
     if (typeof result === 'string') {
         try {
@@ -90,6 +100,7 @@ export function analysisDrawings(result: unknown, barTimes: ReadonlySet<number>)
     }
     const root = record(parsed);
     const out: AnalysisDrawings = { markers: [], lines: [], levels: [] };
+    const patternLevels: ChartLevel[] = [];
     const point = (v: unknown) => {
         const p = record(v);
         return typeof p.time === 'number' && barTimes.has(p.time) && isFinitePositive(p.price)
@@ -110,7 +121,7 @@ export function analysisDrawings(result: unknown, barTimes: ReadonlySet<number>)
         for (const level of list(o.levels)) {
             const l = record(level);
             if (isFinitePositive(l.price)) {
-                out.levels.push({ price: l.price, label: text(l.label), kind: 'pattern' });
+                patternLevels.push({ price: l.price, label: text(l.label), kind: 'pattern' });
             }
         }
         for (const label of list(o.labels)) {
@@ -126,6 +137,11 @@ export function analysisDrawings(result: unknown, barTimes: ReadonlySet<number>)
             }
         }
     });
+
+    const distance = (l: ChartLevel) => (lastPrice ? Math.abs(l.price - lastPrice) : 0);
+    out.levels.push(
+        ...patternLevels.sort((a, b) => distance(a) - distance(b)).slice(0, MAX_PATTERN_LEVELS),
+    );
 
     const keyLevels = record(root.keyLevels);
     for (const kind of ['support', 'resistance'] as const) {

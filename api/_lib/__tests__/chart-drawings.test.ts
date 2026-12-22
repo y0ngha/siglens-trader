@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import { filterAnalysisResult, type AnalysisResponse } from '@y0ngha/siglens-core';
 import { analysisDrawings, candlePatternMarkers } from '../chart-drawings';
+import { ANALYSIS_TIER } from '../../../lib/analysis/types';
 
 const DAY = 86_400;
 const T0 = 1_700_000_000;
@@ -209,4 +211,93 @@ describe('analysisDrawings (저장된 AI 기술적 분석 → 선·가격선)', 
             expect(analysisDrawings(result, times)).toEqual({ markers: [], lines: [], levels: [] });
         },
     );
+
+    it('패턴 가격선은 지금 가격에 가까운 4개까지 — 피보나치 11개가 가격축을 덮지 않는다', () => {
+        const prices = [160.4, 153.5, 148, 142.4, 134.5, 171.5, 184.2, 200.5, 52.6, 20.3, 118.2];
+        const result = {
+            chartOverlays: [
+                { levels: prices.slice(0, 6).map((price) => ({ price, label: `p${price}` })) },
+                { levels: prices.slice(6).map((price) => ({ price, label: `p${price}` })) },
+            ],
+            keyLevels: { support: [{ price: 137 }], resistance: [{ price: 145 }] },
+        };
+        const near = analysisDrawings(result, times, 141.44).levels;
+        expect(near.filter((l) => l.kind === 'pattern').map((l) => l.price)).toEqual([
+            142.4, 148, 134.5, 153.5,
+        ]);
+        // 지지·저항은 그 수에 들지 않는다.
+        expect(near.filter((l) => l.kind !== 'pattern')).toHaveLength(2);
+        // 지금 가격을 모르면 AI가 낸 순서대로 4개.
+        expect(
+            analysisDrawings(result, times)
+                .levels.filter((l) => l.kind === 'pattern')
+                .map((l) => l.price),
+        ).toEqual([160.4, 153.5, 148, 142.4]);
+    });
+});
+
+/**
+ * "회원으로 연결" — siglens-core는 등급(`Tier`)에 따라 분석 결과의 가격 정보를 걸러 낸다. 비회원(`free`)에게는
+ * 지지·저항·진입·손절·목표가 잠기고, 회원(`member`)부터 열린다. 차트의 AI 작도는 그 가격들로 그리므로,
+ * 이 앱이 분석을 내는 등급(`ANALYSIS_TIER`)이 회원 등급의 정보를 모두 받아야 작도가 선다.
+ */
+describe('AI 작도는 회원 등급의 분석에서 나온다 (siglens-core 등급 필터)', () => {
+    const analysis = {
+        summary: '요약',
+        trend: 'bearish',
+        riskLevel: 'high',
+        indicatorResults: [],
+        patternSummaries: [],
+        strategyResults: [],
+        candlePatterns: [],
+        trendlines: [],
+        chartOverlays: [
+            {
+                segments: [
+                    {
+                        pane: 'price',
+                        from: { time: t(1), price: 120 },
+                        to: { time: t(9), price: 110 },
+                    },
+                ],
+                levels: [{ price: 118, label: 'breakout' }],
+            },
+        ],
+        keyLevels: {
+            support: [{ price: 101, reason: '' }],
+            resistance: [{ price: 125, reason: '' }],
+        },
+        priceTargets: {},
+        actionRecommendation: {
+            entryPrices: [108],
+            stopLoss: 99,
+            takeProfitPrices: [130],
+        },
+    } as unknown as AnalysisResponse;
+    const kinds = (tier: Parameters<typeof filterAnalysisResult>[1]) =>
+        analysisDrawings(filterAnalysisResult(analysis, tier).result, times, 110)
+            .levels.map((l) => l.kind)
+            .sort();
+
+    it('이 앱의 분석 등급은 회원 등급이 받는 것을 하나도 잃지 않는다', () => {
+        expect(filterAnalysisResult(analysis, ANALYSIS_TIER).lockedInfoDepth).toEqual(
+            filterAnalysisResult(analysis, 'member').lockedInfoDepth,
+        );
+        expect(filterAnalysisResult(analysis, ANALYSIS_TIER).lockedInfoDepth).toEqual([]);
+        expect(kinds(ANALYSIS_TIER)).toEqual(kinds('member'));
+        expect(kinds(ANALYSIS_TIER)).toEqual([
+            'entry',
+            'pattern',
+            'resistance',
+            'stop',
+            'support',
+            'target',
+        ]);
+    });
+
+    it('비회원 등급이면 지지·저항·진입·손절·목표가 그려지지 않는다 — 등급을 내리면 작도가 사라진다', () => {
+        const locked = filterAnalysisResult(analysis, 'free').lockedInfoDepth;
+        expect(locked).toEqual(expect.arrayContaining(['entry', 'stoploss', 'target']));
+        expect(kinds('free')).toEqual(['pattern']);
+    });
 });

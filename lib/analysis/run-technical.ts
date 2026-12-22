@@ -109,7 +109,7 @@ export async function runTechnicalAnalysis(
                 userApiKey: options.userApiKey,
                 marketDataProvider: getMarketDataProvider(),
                 // pro tier로 제출: free 디폴트면 1Hour가 게이팅되고 액션가격이 필터된다.
-                tierContext: { userId: null, tier: ANALYSIS_TIER },
+                tierContext: { userId: options.userId ?? null, tier: ANALYSIS_TIER },
                 // 상세 분석 항상 ON(스위치 없음). 지정 시 그 값을 따른다.
                 reasoning: options.reasoning ?? DEFAULT_ANALYSIS_REASONING,
                 signal,

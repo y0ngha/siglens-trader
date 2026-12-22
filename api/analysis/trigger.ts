@@ -1,4 +1,4 @@
-import { isAuthenticated } from '../_lib/auth.js';
+import { getSessionUser, isAuthenticated } from '../_lib/auth.js';
 import { getDb } from '../_lib/db.js';
 import {
     getAnalysisConfig,
@@ -16,7 +16,8 @@ import { priorAnalysisStore, resolveApiKey, withDeadline } from '../cron/_analys
  * 즉석 AI 기술적 분석 — 매매 화면에서 고른 종목의 일봉 분석을 지금 돌려 저장한다. 차트의 AI 작도(패턴·추세선·지지·저항·
  * 진입·손절·목표)는 저장된 분석에서 나오므로, 이 버튼이 봇의 신호가 없던 종목에도 작도를 만든다.
  *
- * review 크론과 같은 러너·같은 tier(`ANALYSIS_TIER` = 회원 등급 — 비회원 등급이면 core가 가격 레벨을 걸러 낸다)로 돈다.
+ * review 크론과 같은 러너·같은 tier(`ANALYSIS_TIER` — siglens 회원 등급이 받는 정보를 모두 받는다; 비회원 등급이면 core가
+ * 지지·저항·진입·손절·목표를 걸러 내 작도가 서지 않는다)로, **요청한 회원**(로그인한 운영자)의 id를 실어 돈다.
  * **주문과 무관하다** — 결과는 `analysis_results`에만 쌓인다.
  *
  * LLM 호출은 수십 초가 걸려 요청 안에서 기다리지 않는다: POST는 시작만 하고 202를 주고, 화면이 GET으로 끝났는지 묻는다.
@@ -34,7 +35,12 @@ const lastError = new Map<string, string>();
 
 const json = (body: unknown, status = 200) => Response.json(body, { status });
 
-async function run(symbol: string, modelId: string, useByok: boolean): Promise<void> {
+async function run(
+    symbol: string,
+    modelId: string,
+    useByok: boolean,
+    userId: string | null,
+): Promise<void> {
     const db = getDb();
     const deadlineMs = Date.now() + DEADLINE_MS;
     const name = (await getEnabledWatchlist(db)).find((w) => w.symbol === symbol)?.companyName;
@@ -44,6 +50,8 @@ async function run(symbol: string, modelId: string, useByok: boolean): Promise<v
             companyName: name ?? symbol,
             modelId: modelId as RunAnalysisOptions['modelId'],
             userApiKey: useByok ? resolveApiKey(modelId) : undefined,
+            // 분석을 요청한 회원으로 낸다(세션이 없는 Access·개발 우회 로그인이면 익명).
+            userId,
             timeframe: TIMEFRAME,
             priorAnalysisStore: priorAnalysisStore(db),
             deadlineMs,
@@ -98,7 +106,8 @@ async function post(req: Request): Promise<Response> {
             return json({ error: '기술적 분석이 꺼져 있습니다. 설정에서 켜세요.' }, 409);
         }
         lastError.delete(symbol);
-        void run(symbol, config.modelId, config.useByok)
+        const userId = (await getSessionUser(req))?.id ?? null;
+        void run(symbol, config.modelId, config.useByok, userId)
             .catch((err) => {
                 const message = (err instanceof Error ? err.message : String(err)).replace(
                     /^Error: /,

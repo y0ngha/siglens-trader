@@ -101,7 +101,7 @@ async function handler(req: Request): Promise<Response> {
     );
     let drawings: ChartDrawings = { markers: [], lines: [], levels: [], analyzedAt: null };
     try {
-        const fromAi = analysisDrawings(technical?.result, visibleTimes);
+        const fromAi = analysisDrawings(technical?.result, visibleTimes, bars.at(-1)?.close);
         drawings = {
             markers: [...candlePatternMarkers(bars), ...fromAi.markers]
                 .filter((m) => visibleTimes.has(m.time))

@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const m = vi.hoisted(() => ({
     auth: vi.fn(),
+    session: vi.fn(),
     config: vi.fn(),
     watchlist: vi.fn(),
     latest: vi.fn(),
@@ -9,7 +10,10 @@ const m = vi.hoisted(() => ({
     run: vi.fn(),
 }));
 
-vi.mock('../../_lib/auth', () => ({ isAuthenticated: () => m.auth() }));
+vi.mock('../../_lib/auth', () => ({
+    isAuthenticated: () => m.auth(),
+    getSessionUser: () => m.session(),
+}));
 vi.mock('../../_lib/db', () => ({ getDb: () => ({ fake: 'db' }) }));
 vi.mock('../../../lib/db/queries', () => ({
     getAnalysisConfig: (...a: unknown[]) => m.config(...a),
@@ -48,6 +52,7 @@ const settled = async (symbol: string) => {
 beforeEach(() => {
     vi.resetAllMocks();
     m.auth.mockResolvedValue(true);
+    m.session.mockResolvedValue({ id: 'user-1', email: 'op@example.test', name: null });
     m.config.mockResolvedValue({ enabled: true, modelId: 'claude-x', useByok: false });
     m.watchlist.mockResolvedValue([{ symbol: 'AAPL', companyName: 'Apple Inc' }]);
     m.latest.mockResolvedValue(undefined);
@@ -95,6 +100,8 @@ describe('/api/analysis/trigger', () => {
             companyName: 'Apple Inc',
             modelId: 'claude-x',
             userApiKey: undefined,
+            // 분석은 요청한 회원(로그인한 운영자)으로 나간다.
+            userId: 'user-1',
             timeframe: '1Day',
         });
         expect(m.save.mock.calls[0][1]).toMatchObject({
@@ -112,6 +119,11 @@ describe('/api/analysis/trigger', () => {
         await post({ symbol: 'NVDA' });
         await settled('NVDA');
         expect(m.run.mock.calls[0][0]).toMatchObject({ companyName: 'NVDA', userApiKey: 'k-test' });
+        // 세션이 없는 로그인(Access JWT·개발 우회)이면 익명으로 나간다.
+        m.session.mockResolvedValue(null);
+        await post({ symbol: 'ARM' });
+        await settled('ARM');
+        expect(m.run.mock.calls[1][0].userId).toBeNull();
         delete process.env.ANTHROPIC_API_KEY;
     });
 
