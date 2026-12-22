@@ -1264,10 +1264,39 @@ export const handlers = [
         );
         const avg = (i: number, n: number) =>
             i + 1 < n ? null : closes.slice(i + 1 - n, i + 1).reduce((a, b) => a + b, 0) / n;
+        const t = (i: number) => today - (129 - i) * 86_400;
         return HttpResponse.json({
+            drawings: {
+                markers: [
+                    { time: t(125), label: '망치형', position: 'below', tone: 'bullish' },
+                    { time: t(128), label: '하락 장악형', position: 'above', tone: 'bearish' },
+                ],
+                lines: [
+                    {
+                        from: { time: t(92), value: closes[92]! * 0.985 },
+                        to: { time: t(127), value: closes[127]! * 0.985 },
+                        dashed: false,
+                        group: 0,
+                    },
+                    {
+                        from: { time: t(100), value: closes[100]! * 1.03 },
+                        to: { time: t(126), value: closes[126]! * 1.03 },
+                        dashed: true,
+                        group: 1,
+                    },
+                ],
+                levels: [
+                    { price: base * 0.94, label: '지지', kind: 'support' },
+                    { price: base * 1.03, label: '저항', kind: 'resistance' },
+                    { price: base * 0.98, label: '진입', kind: 'entry' },
+                    { price: base * 0.92, label: '손절', kind: 'stop' },
+                    { price: base * 1.06, label: '목표', kind: 'target' },
+                ],
+                analyzedAt: new Date().toISOString(),
+            },
             symbol,
             bars: closes.map((close, i) => ({
-                time: today - (129 - i) * 86_400,
+                time: t(i),
                 open: closes[i - 1] ?? close,
                 high: close * 1.012,
                 low: close * 0.988,

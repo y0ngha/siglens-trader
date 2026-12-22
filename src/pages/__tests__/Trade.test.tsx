@@ -20,9 +20,9 @@ vi.mock('@/lib/api', async (orig) => {
 });
 // 차트·분석 패널은 자기 테스트(SymbolInsight.test.tsx)가 본다 — 여기서는 종목과 실시간 가격이 넘어가는지만.
 vi.mock('@/components/SymbolInsight', () => ({
-    SymbolChart: ({ symbol, livePrice }: { symbol: string; livePrice: number | null }) => (
+    SymbolChart: (p: { symbol: string; livePrice: number | null; avgPrice: number | null }) => (
         <div data-testid="chart">
-            {symbol}:{String(livePrice)}
+            {p.symbol}:{String(p.livePrice)}:평단 {String(p.avgPrice)}
         </div>
     ),
     SymbolAnalysis: ({ symbol }: { symbol: string }) => <div data-testid="analysis">{symbol}</div>,
@@ -114,7 +114,8 @@ describe('TradePage', () => {
         expect(screen.getByTestId('quote-change')).toHaveClass('text-green-400');
         expect(mockedApi.getQuote).toHaveBeenCalledWith('NVDA', expect.anything());
         // 차트에는 종목과 실시간 가격이, 분석 패널에는 종목이 넘어간다.
-        expect(screen.getByTestId('chart')).toHaveTextContent('NVDA:200');
+        // 들고 있지 않은 종목은 평단이 없다.
+        expect(screen.getByTestId('chart')).toHaveTextContent('NVDA:200:평단 null');
         expect(screen.getByTestId('analysis')).toHaveTextContent('NVDA');
     });
 
@@ -222,6 +223,8 @@ describe('TradePage', () => {
         expect(screen.getByText('보유 13주 (봇 10주 · 수동 3주)')).toBeInTheDocument();
         await waitFor(() => expect(screen.getByTestId('quote-price')).toHaveTextContent('$110.00'));
         expect(screen.getByTestId('quote-change')).toHaveClass('text-neutral-300');
+        // 고른 계좌의 평단이 차트로 넘어간다.
+        expect(screen.getByTestId('chart')).toHaveTextContent('AAPL:110:평단 100');
 
         await user.click(screen.getByRole('button', { name: '5주' }));
         expect(screen.getByText('팔 수 있는 수량은 3주입니다 (봇 10주 제외).')).toBeInTheDocument();

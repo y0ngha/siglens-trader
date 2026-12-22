@@ -210,7 +210,11 @@ export function TradePage() {
                         </div>
                     </div>
 
-                    <SymbolChart symbol={symbol} livePrice={price} />
+                    <SymbolChart
+                        symbol={symbol}
+                        livePrice={price}
+                        avgPrice={holding && holding.avgPrice > 0 ? holding.avgPrice : null}
+                    />
 
                     <div
                         className="mt-4 grid grid-cols-2 gap-2"

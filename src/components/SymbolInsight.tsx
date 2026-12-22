@@ -1,15 +1,26 @@
+import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api, ApiError, type ChartData } from '@/lib/api';
 import { Badge } from '@/components/Badge';
-import { MA_LEGEND, PriceChart } from '@/components/PriceChart';
+import { AVG_PRICE_COLOR, LEVEL_LEGEND, MA_LEGEND, PriceChart } from '@/components/PriceChart';
 import { signalLabel, signalVariant, typeLabel } from '@/lib/analysis-labels';
 
 const CHART_REFRESH_MS = 60_000;
 const num = (n: number | null) => (n == null ? '—' : n.toFixed(2));
 
-/** 일봉 차트(이동평균선 포함). 마지막 봉은 실시간 가격을 따라 움직인다. */
-export function SymbolChart({ symbol, livePrice }: { symbol: string; livePrice: number | null }) {
+/** 일봉 차트(이동평균선·작도·내 평단 포함). 마지막 봉은 실시간 가격을 따라 움직인다. */
+export function SymbolChart({
+    symbol,
+    livePrice,
+    avgPrice = null,
+}: {
+    symbol: string;
+    livePrice: number | null;
+    /** 고른 계좌의 이 종목 평단. 보유가 없으면 null. */
+    avgPrice?: number | null;
+}) {
     const chart = useChart(symbol);
+    const [showDrawings, setShowDrawings] = useState(true);
     if (chart.isLoading) {
         return <p className="mt-3 h-64 text-xs text-neutral-500 sm:h-80">차트를 불러오는 중…</p>;
     }
@@ -22,16 +33,58 @@ export function SymbolChart({ symbol, livePrice }: { symbol: string; livePrice: 
             </p>
         );
     }
+    const { drawings } = chart.data;
+    const hasDrawings =
+        drawings.markers.length + drawings.lines.length + drawings.levels.length > 0;
+    const drawnKinds = new Set<string>(drawings.levels.map((l) => l.kind));
     return (
         <div className="mt-3">
-            <PriceChart bars={chart.data.bars} ma={chart.data.ma} livePrice={livePrice} />
-            <p className="mt-1 flex gap-3 text-[10px] text-neutral-500">
+            <PriceChart
+                bars={chart.data.bars}
+                ma={chart.data.ma}
+                livePrice={livePrice}
+                drawings={showDrawings ? drawings : null}
+                avgPrice={avgPrice}
+            />
+            <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-neutral-500">
                 {MA_LEGEND.map(({ period, color }) => (
                     <span key={period}>
                         <span style={{ color }}>━</span> {period}일선
                     </span>
                 ))}
-            </p>
+                {avgPrice != null && (
+                    <span>
+                        <span style={{ color: AVG_PRICE_COLOR }}>┄</span> 내 평단 $
+                        {avgPrice.toFixed(2)}
+                    </span>
+                )}
+                {showDrawings &&
+                    LEVEL_LEGEND.filter((l) => drawnKinds.has(l.kind)).map(
+                        ({ kind, label, color }) => (
+                            <span key={kind}>
+                                <span style={{ color }}>┄</span> {label}
+                            </span>
+                        ),
+                    )}
+                {hasDrawings && (
+                    <button
+                        type="button"
+                        aria-pressed={showDrawings}
+                        onClick={() => setShowDrawings((v) => !v)}
+                        className="ml-auto min-h-11 rounded px-2 text-xs text-neutral-300 underline-offset-2 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-500"
+                    >
+                        작도 {showDrawings ? '끄기' : '켜기'}
+                    </button>
+                )}
+            </div>
+            {showDrawings && hasDrawings && (
+                <p className="text-[10px] text-neutral-500">
+                    {drawings.analyzedAt
+                        ? `선·가격선은 ${new Date(drawings.analyzedAt).toLocaleDateString('ko-KR')} AI 분석의 것입니다. `
+                        : ''}
+                    ▲▼●는 최근 캔들 패턴입니다.
+                </p>
+            )}
         </div>
     );
 }

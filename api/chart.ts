@@ -1,6 +1,11 @@
 import { calculateIndicators } from '@y0ngha/siglens-core';
 import { getDb } from './_lib/db.js';
 import { isAuthenticated } from './_lib/auth.js';
+import {
+    analysisDrawings,
+    candlePatternMarkers,
+    type ChartDrawings,
+} from './_lib/chart-drawings.js';
 import { readMrParams } from './_lib/mr-config.js';
 import { getLatestAnalysisResults } from '../lib/db/queries.js';
 import { getMarketDataProvider } from '../lib/data/fmp-market-data-provider.js';
@@ -35,7 +40,8 @@ function summarize(row: { analysisType: string; result: unknown; analyzedAt: Dat
 }
 
 /**
- * 매매 화면의 차트 — 일봉, 이동평균, 지표(siglens-core `calculateIndicators`), 봇 규칙의 판독, 저장된 AI 분석.
+ * 매매 화면의 차트 — 일봉, 이동평균, 지표(siglens-core `calculateIndicators`), 봇 규칙의 판독, 저장된 AI 분석,
+ * 작도(캔들 패턴 + 저장된 AI 기술적 분석의 선·가격선, `_lib/chart-drawings.ts`).
  *
  * 봉을 못 읽으면 502다. 지표·규칙 판독·AI 분석은 부가 정보라 없으면 null·빈 배열로 준다(봉이 200개 미만인
  * 최근 상장 종목은 규칙 판독이 null이다).
@@ -87,6 +93,27 @@ async function handler(req: Request): Promise<Response> {
         .filter((r) => !seen.has(r.analysisType) && seen.add(r.analysisType))
         .map(summarize);
 
+    // 작도 — 화면에 보이는 봉 위에만 얹는다. 실패해도 차트는 나간다.
+    const visibleTimes = new Set(bars.slice(start).map((b) => b.time));
+    // 일봉 분석만: 다른 시간축의 선은 이 차트의 봉에 맞지 않고, 그 가격선은 다른 시야의 것이다.
+    const technical = analysisRows.find(
+        (r) => r.analysisType === 'technical' && r.timeframe === '1Day',
+    );
+    let drawings: ChartDrawings = { markers: [], lines: [], levels: [], analyzedAt: null };
+    try {
+        const fromAi = analysisDrawings(technical?.result, visibleTimes);
+        drawings = {
+            markers: [...candlePatternMarkers(bars), ...fromAi.markers]
+                .filter((m) => visibleTimes.has(m.time))
+                .sort((a, b) => a.time - b.time),
+            lines: fromAi.lines,
+            levels: fromAi.levels,
+            analyzedAt: technical?.analyzedAt ?? null,
+        };
+    } catch (err) {
+        console.warn('[chart] 작도 계산 실패 — 작도 없이 보낸다', symbol, err);
+    }
+
     return Response.json({
         symbol,
         bars: bars.slice(start).map((b) => ({
@@ -119,6 +146,7 @@ async function handler(req: Request): Promise<Response> {
                   }
                 : null,
         analysis,
+        drawings,
     });
 }
 

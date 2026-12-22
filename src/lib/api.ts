@@ -166,7 +166,31 @@ export interface ChartBar {
     volume: number;
 }
 
-/** 일봉 차트 + siglens-core 지표 + 봇 규칙의 판독 + 저장된 AI 분석. */
+/** 차트 작도 — 캔들 패턴 표식(siglens-core)과 저장된 AI 기술적 분석의 선·가격선. */
+export interface ChartDrawings {
+    markers: Array<{
+        time: number;
+        label: string;
+        position: 'above' | 'below';
+        tone: 'bullish' | 'bearish' | 'neutral';
+    }>;
+    /** 차트 패턴·추세선·피보나치 등의 선분. 같은 작도의 선은 `group`이 같다. */
+    lines: Array<{
+        from: { time: number; value: number };
+        to: { time: number; value: number };
+        dashed: boolean;
+        group: number;
+    }>;
+    levels: Array<{
+        price: number;
+        label: string;
+        kind: 'support' | 'resistance' | 'entry' | 'stop' | 'target' | 'pattern';
+    }>;
+    /** 선·가격선이 나온 AI 분석의 시각. 저장된 분석이 없으면 null. */
+    analyzedAt: string | null;
+}
+
+/** 일봉 차트 + siglens-core 지표 + 봇 규칙의 판독 + 저장된 AI 분석 + 작도. */
 export interface ChartData {
     symbol: string;
     bars: ChartBar[];
@@ -193,6 +217,7 @@ export interface ChartData {
         summary: string | null;
         analyzedAt: string | null;
     }>;
+    drawings: ChartDrawings;
 }
 
 /** 증권 계좌가 실제로 들고 있는 주식 한 종목 — 봇 몫과 수동 몫으로 갈린다. */

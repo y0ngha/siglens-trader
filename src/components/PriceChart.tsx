@@ -3,12 +3,15 @@ import {
     CandlestickSeries,
     ColorType,
     createChart,
+    createSeriesMarkers,
     HistogramSeries,
     LineSeries,
+    LineStyle,
+    type IChartApi,
     type ISeriesApi,
     type UTCTimestamp,
 } from 'lightweight-charts';
-import type { ChartBar } from '@/lib/api';
+import type { ChartBar, ChartDrawings } from '@/lib/api';
 
 /** 이동평균선 색 — 범례(`MA_LEGEND`)와 같은 값. */
 const MA_COLORS: Record<string, string> = { '5': '#facc15', '20': '#60a5fa', '200': '#c084fc' };
@@ -19,20 +22,53 @@ interface PriceChartProps {
     ma: Record<string, (number | null)[]>;
     /** 실시간 가격 — 마지막 봉의 종가 자리에 넣는다. */
     livePrice: number | null;
+    /** 작도. null이면 그리지 않는다(끄기). */
+    drawings: ChartDrawings | null;
+    /** 고른 계좌의 이 종목 평단 — 점선으로 긋는다. 보유가 없으면 null. */
+    avgPrice: number | null;
 }
+
+/** 평단선 색 — 범례와 같은 값. 작도의 어느 색과도 겹치지 않게 흰색. */
+export const AVG_PRICE_COLOR = '#fafafa';
+
+/** 작도 선의 색 — 작도(패턴) 하나에 한 색. siglens의 패턴 팔레트와 같은 값. */
+const DRAWING_PALETTE = ['#22d3ee', '#f59e0b', '#f472b6', '#a3e635', '#a78bfa', '#fde047'];
+/** 가격선 색 — 범례(`LEVEL_LEGEND`)와 같은 값. */
+const LEVEL_COLORS: Record<ChartDrawings['levels'][number]['kind'], string> = {
+    support: '#22c55e',
+    resistance: '#ef4444',
+    entry: '#60a5fa',
+    stop: '#f97316',
+    target: '#2dd4bf',
+    pattern: '#a3a3a3',
+};
+export const LEVEL_LEGEND = [
+    { kind: 'support', label: '지지' },
+    { kind: 'resistance', label: '저항' },
+    { kind: 'entry', label: '진입' },
+    { kind: 'stop', label: '손절' },
+    { kind: 'target', label: '목표' },
+].map((l) => ({ ...l, color: LEVEL_COLORS[l.kind as keyof typeof LEVEL_COLORS] }));
+const TONE = {
+    bullish: { shape: 'arrowUp', color: '#22c55e' },
+    bearish: { shape: 'arrowDown', color: '#ef4444' },
+    neutral: { shape: 'circle', color: '#94a3b8' },
+} as const;
 
 const UP = '#22c55e';
 const DOWN = '#ef4444';
 const usd = new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
 /**
- * 일봉 캔들 + 거래량 + 이동평균선. 끌어서 이동, 핀치·휠로 확대한다.
+ * 일봉 캔들 + 거래량 + 이동평균선 + 작도. 끌어서 이동, 핀치·휠로 확대한다.
  *
  * 구성은 siglens의 차트(`widgets/chart`)를 따른다 — 같은 라이브러리, 거래량은 반투명 막대, 축은 한국어 날짜,
- * 가격은 천 단위 구분자. siglens의 지표 pane·작도·타임프레임 전환은 가져오지 않았다(next-intl·테마·저장소에 묶여 있다).
+ * 가격은 천 단위 구분자, 작도는 캔들 패턴 표식 + 패턴·추세선의 선분 + 가격선. siglens의 지표 pane·타임프레임 전환·
+ * 작도별 켜고 끄기·강조는 가져오지 않았다(next-intl·테마·저장소에 묶여 있다).
  */
-export function PriceChart({ bars, ma, livePrice }: PriceChartProps) {
+export function PriceChart({ bars, ma, livePrice, drawings, avgPrice }: PriceChartProps) {
     const containerRef = useRef<HTMLDivElement>(null);
+    const chartRef = useRef<IChartApi | null>(null);
     const candlesRef = useRef<ISeriesApi<'Candlestick'> | null>(null);
 
     useEffect(() => {
@@ -102,13 +138,81 @@ export function PriceChart({ bars, ma, livePrice }: PriceChartProps) {
         // 최근 석 달을 먼저 보여준다 — 전체를 한 화면에 넣으면 모바일에서 봉이 실처럼 가늘다.
         chart.timeScale().setVisibleLogicalRange({ from: bars.length - 60, to: bars.length + 2 });
         candlesRef.current = candles;
+        chartRef.current = chart;
         return () => {
             candlesRef.current = null;
+            chartRef.current = null;
             // autoSize의 ResizeObserver를 먼저 끊는다 — 지워진 차트에 크기 변경이 들어가지 않게(siglens와 같은 순서).
             chart.applyOptions({ autoSize: false });
             chart.remove();
         };
     }, [bars, ma]);
+
+    // 작도는 차트와 따로 얹는다 — 켜고 끌 때 차트를 다시 만들면 보던 확대·위치가 풀린다.
+    useEffect(() => {
+        const chart = chartRef.current;
+        const candles = candlesRef.current;
+        if (!chart || !candles || !drawings) return;
+        const lines = drawings.lines.map((line) => {
+            const series = chart.addSeries(LineSeries, {
+                color: DRAWING_PALETTE[line.group % DRAWING_PALETTE.length],
+                lineWidth: 2,
+                lineStyle: line.dashed ? LineStyle.Dashed : LineStyle.Solid,
+                priceLineVisible: false,
+                lastValueVisible: false,
+                crosshairMarkerVisible: false,
+            });
+            series.setData(
+                [line.from, line.to].map((p) => ({ time: p.time as UTCTimestamp, value: p.value })),
+            );
+            return series;
+        });
+        const levels = drawings.levels.map((level) =>
+            candles.createPriceLine({
+                price: level.price,
+                color: LEVEL_COLORS[level.kind],
+                lineWidth: 1,
+                lineStyle: LineStyle.Dashed,
+                axisLabelVisible: true,
+                title: level.label,
+            }),
+        );
+        const markers = createSeriesMarkers(
+            candles,
+            drawings.markers.map((m) => ({
+                time: m.time as UTCTimestamp,
+                position: m.position === 'below' ? ('belowBar' as const) : ('aboveBar' as const),
+                shape: TONE[m.tone].shape,
+                color: TONE[m.tone].color,
+                text: m.label,
+            })),
+        );
+        return () => {
+            // 차트가 먼저 지워졌으면(봉이 바뀜) 같이 사라졌다 — 지워진 차트를 건드리지 않는다.
+            if (chartRef.current !== chart) return;
+            markers.detach();
+            for (const level of levels) candles.removePriceLine(level);
+            for (const series of lines) chart.removeSeries(series);
+        };
+    }, [bars, ma, drawings]);
+
+    // 평단선은 작도와 따로 둔다 — 작도를 꺼도 내 평단은 남는다.
+    useEffect(() => {
+        const chart = chartRef.current;
+        const candles = candlesRef.current;
+        if (!chart || !candles || avgPrice == null) return;
+        const line = candles.createPriceLine({
+            price: avgPrice,
+            color: AVG_PRICE_COLOR,
+            lineWidth: 1,
+            lineStyle: LineStyle.Dashed,
+            axisLabelVisible: true,
+            title: '평단',
+        });
+        return () => {
+            if (chartRef.current === chart) candles.removePriceLine(line);
+        };
+    }, [bars, ma, avgPrice]);
 
     useEffect(() => {
         const last = bars[bars.length - 1];

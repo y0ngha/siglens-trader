@@ -5,7 +5,18 @@ const m = vi.hoisted(() => ({
     getBars: vi.fn(),
     analysis: vi.fn(),
     params: vi.fn(),
+    patternsFail: false,
 }));
+vi.mock('../_lib/chart-drawings', async (orig) => {
+    const real = await orig<typeof import('../_lib/chart-drawings')>();
+    return {
+        ...real,
+        candlePatternMarkers: (...a: Parameters<typeof real.candlePatternMarkers>) => {
+            if (m.patternsFail) throw new Error('core 예외');
+            return real.candlePatternMarkers(...a);
+        },
+    };
+});
 vi.mock('../_lib/db', () => ({ getDb: () => ({ fake: 'db' }) }));
 vi.mock('../_lib/auth', () => ({ isAuthenticated: () => m.auth() }));
 vi.mock('../_lib/mr-config', () => ({ readMrParams: () => m.params() }));
@@ -38,6 +49,7 @@ const get = (symbol = 'aapl') => GET(new Request(`http://localhost/api/chart?sym
 
 beforeEach(() => {
     vi.resetAllMocks();
+    m.patternsFail = false;
     m.auth.mockResolvedValue(true);
     m.getBars.mockResolvedValue(series(260));
     m.analysis.mockResolvedValue([]);
@@ -149,6 +161,102 @@ describe('GET /api/chart', () => {
         const res = await get();
         expect(res.status).toBe(502);
         expect((await res.json()).error).toContain(text);
+    });
+
+    describe('작도', () => {
+        const bars = series(260);
+        const at = (i: number) => bars[i]!.time;
+        const technical = (over: object = {}) => ({
+            analysisType: 'technical',
+            timeframe: '1Day',
+            analyzedAt: new Date('2026-12-21T20:45:00Z'),
+            result: {
+                chartOverlays: [
+                    {
+                        segments: [
+                            {
+                                from: { time: at(200), price: 140 },
+                                to: { time: at(250), price: 150 },
+                                style: 'solid',
+                                pane: 'price',
+                            },
+                            // 보이는 130봉보다 앞에서 시작하는 선은 그릴 수 없다.
+                            {
+                                from: { time: at(10), price: 102 },
+                                to: { time: at(250), price: 150 },
+                                style: 'solid',
+                                pane: 'price',
+                            },
+                        ],
+                    },
+                ],
+                keyLevels: { support: [{ price: 140 }], resistance: [] },
+                actionRecommendation: { stopLoss: 135 },
+            },
+            ...over,
+        });
+
+        it('최신 일봉 기술적 분석의 선·가격선을 싣는다 — 분석 시각과 함께', async () => {
+            m.analysis.mockResolvedValue([technical(), technical({ result: {} })]);
+            const { drawings } = await (await get()).json();
+            expect(drawings.lines).toEqual([
+                {
+                    from: { time: at(200), value: 140 },
+                    to: { time: at(250), value: 150 },
+                    dashed: false,
+                    group: 0,
+                },
+            ]);
+            expect(drawings.levels).toEqual([
+                { price: 140, label: '지지', kind: 'support' },
+                { price: 135, label: '손절', kind: 'stop' },
+            ]);
+            expect(drawings.analyzedAt).toBe('2026-12-21T20:45:00.000Z');
+        });
+
+        it('다른 시간축의 분석은 쓰지 않는다 — 그 선과 가격은 이 차트의 것이 아니다', async () => {
+            m.analysis.mockResolvedValue([technical({ timeframe: '1Hour' })]);
+            const { drawings } = await (await get()).json();
+            expect(drawings).toMatchObject({ lines: [], levels: [], analyzedAt: null });
+        });
+
+        it('캔들 패턴 표식은 저장된 분석이 없어도 붙는다 (보이는 봉, 시간순)', async () => {
+            const withPattern = series(260);
+            const last = withPattern.length - 1;
+            withPattern[last - 1] = {
+                ...withPattern[last - 1]!,
+                open: 152,
+                high: 152.2,
+                low: 150.8,
+                close: 151,
+            };
+            withPattern[last] = {
+                ...withPattern[last]!,
+                open: 150.5,
+                high: 154.2,
+                low: 150.3,
+                close: 154,
+            };
+            m.getBars.mockResolvedValue(withPattern);
+            const { drawings, bars: visible } = await (await get()).json();
+            expect(drawings.markers.length).toBeGreaterThan(0);
+            const visibleTimes = new Set(visible.map((b: { time: number }) => b.time));
+            const markerTimes = drawings.markers.map((x: { time: number }) => x.time);
+            expect(markerTimes.every((x: number) => visibleTimes.has(x))).toBe(true);
+            expect(markerTimes).toEqual([...markerTimes].sort((a, b) => a - b));
+        });
+
+        it('worst: 작도 계산이 던져도 차트는 나간다 — 작도만 비운다', async () => {
+            m.patternsFail = true;
+            m.analysis.mockResolvedValue([technical()]);
+            const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+            const res = await get();
+            expect(res.status).toBe(200);
+            const body = await res.json();
+            expect(body.bars).toHaveLength(130);
+            expect(body.drawings).toEqual({ markers: [], lines: [], levels: [], analyzedAt: null });
+            warn.mockRestore();
+        });
     });
 
     it('worst: 부가 정보(AI 분석·규칙 설정) 조회가 실패해도 차트는 준다', async () => {

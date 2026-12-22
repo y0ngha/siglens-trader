@@ -337,7 +337,7 @@ in-flight 가드, 손실 한도 기록이 모두 그 계좌의 것이다.
 | Route | What |
 |---|---|
 | `GET /api/quote?symbol=` | 현재가·전일 종가·변동(금액, %). 가격을 못 읽으면 `price: null`(200) — 0이나 직전 값으로 채우지 않는다 |
-| `GET /api/chart?symbol=` | 일봉 차트 묶음: 최근 130봉(OHLCV), 5·20·200일선(봉과 같은 길이, 기간이 모자란 곳은 null), siglens-core `calculateIndicators`의 마지막 값(RSI(14)·MACD 히스토그램·볼린저), **봇 규칙의 판독**(`readSymbol` — RSI(2)·200일선·5일선, 종목 조건만 보고 국면·예산·한도는 보지 않는다; 봉 200개 미만이면 null), 저장된 AI 분석(유형별 최신 한 건의 신호·요약). 봉을 못 읽으면 502, 부가 정보 실패는 null·빈 배열. AI 분석을 **새로 돌리지 않는다** — LLM 호출은 여전히 review 크론뿐이다 |
+| `GET /api/chart?symbol=` | 일봉 차트 묶음: 최근 130봉(OHLCV), 5·20·200일선(봉과 같은 길이, 기간이 모자란 곳은 null), siglens-core `calculateIndicators`의 마지막 값(RSI(14)·MACD 히스토그램·볼린저), **봇 규칙의 판독**(`readSymbol` — RSI(2)·200일선·5일선, 종목 조건만 보고 국면·예산·한도는 보지 않는다; 봉 200개 미만이면 null), 저장된 AI 분석(유형별 최신 한 건의 신호·요약), **작도**(`drawings`, `_lib/chart-drawings.ts`): 최근 캔들 패턴 표식(siglens-core가 봉에서 바로 찾는다 — 다봉 하나 + 단봉 하나까지)과 최신 **일봉** AI 기술적 분석의 선분(`chartOverlays`의 가격 pane 선)·가격선(작도의 레벨, 지지·저항 각 3개까지, 진입·손절·목표). AI JSON은 모양을 믿지 않는다 — 숫자가 아닌 가격, 보이는 봉 밖의 점은 그 선만 버린다. 다른 시간축의 분석은 쓰지 않는다. 봉을 못 읽으면 502, 부가 정보 실패는 null·빈 배열(작도 계산이 던지면 작도만 비운다). AI 분석을 **새로 돌리지 않는다** — LLM 호출은 여전히 review 크론뿐이다 |
 | `GET /api/accounts` | 계좌별 현금과 **브로커가 실제로 든** 미국 주식. 보유는 `botQuantity`(그 계좌의 열린 봇 포지션, `dry_run`이면 0)와 `manualQuantity`로 가른다. 한 계좌의 조회 실패는 그 계좌의 `error`; 봇 포지션을 못 읽으면 보유를 내지 않는다 |
 | `GET /api/orders` | 최근 수동 주문 30건. 그 전에 결말이 안 난 주문을 브로커에 다시 묻는다(`refreshManualOrders`) |
 | `POST /api/orders` `{ broker, symbol, side, quantity }` | 시장가 주문 |
