@@ -142,7 +142,7 @@ function toEarningsDate(value: RawFmpEarningsReport): string | null {
 /** FMP가 한 번에 주는 최대 기사 수. */
 const MAX_ARTICLES = 250;
 /** 이보다 적게 온 쪽이 마지막이다. 뒤에 더 있어도 한두 건 모자라게 오는 일이 있어 꽉 찼는지로 보지 않는다. */
-const LAST_PAGE_BELOW = 200;
+const LAST_PAGE_BELOW = 240;
 const MAX_PAGES = 4;
 
 function mapRawToNewsItem(raw: RawFmpNews, symbol: string, publishedAt: string): NewsItem {

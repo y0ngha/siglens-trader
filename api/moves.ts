@@ -1,6 +1,13 @@
-import { alignNewsWithPriceMoves, US_EQUITY_SESSION, type NewsItem } from '@y0ngha/siglens-core';
+import {
+    alignNewsWithPriceMoves,
+    isUsTradingDay,
+    US_EQUITY_SESSION,
+    type NewsItem,
+} from '@y0ngha/siglens-core';
 import { isAuthenticated } from './_lib/auth.js';
 import { koreanTitles, toHeadlines } from './_lib/headlines.js';
+import { OPEN_MINUTE } from './_lib/session.js';
+import { etDateOf, etMinutesOfDay } from '../lib/analysis/daily-bars.js';
 import { tellingFirst } from '../lib/analysis/telling-news.js';
 import { getMarketDataProvider } from '../lib/data/fmp-market-data-provider.js';
 import { FmpNewsClient, MARKET_SYMBOL } from '../lib/data/fmp-news.js';
@@ -20,23 +27,60 @@ const WINDOW_DAYS = 14;
 const BASE_DAYS = 10;
 const MAX_HEADLINES = 3;
 const MAX_MARKET_HEADLINES = 2;
-/** 한 번에 FMP를 여러 번 부른다. 종목을 오가도 다시 부르지 않게 이만큼 돌려쓴다. */
+/** 일봉과 마지막 장의 기사를 돌려쓰는 시간. */
 const CACHE_MS = 5 * 60_000;
 
 const client = new FmpNewsClient();
 const dateOf = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+
+/**
+ * 읽은 것을 조각마다 돌려쓴다. 이 화면은 봇의 시세 조회와 같은 FMP 통로를 쓰므로, 다시 읽을 때는 묵었거나 실패한 조각만
+ * 읽는다. 실패는 남기지 않고, 읽는 중이면 같이 기다린다.
+ */
+const memo = new Map<string, { until: number; value: Promise<unknown> }>();
+const MEMO_MAX = 500;
+function cached<T>(key: string, load: () => Promise<T>, ttl: (value: T) => number): Promise<T> {
+    const hit = memo.get(key);
+    if (hit && Date.now() < hit.until) return hit.value as Promise<T>;
+    if (memo.size >= MEMO_MAX) memo.clear();
+    const value = load();
+    const entry = { until: Infinity, value };
+    memo.set(key, entry);
+    value.then(
+        (loaded) => {
+            entry.until = Date.now() + ttl(loaded);
+        },
+        () => memo.delete(key),
+    );
+    return value;
+}
 
 interface Close {
     date: string;
     close: number;
 }
 
-async function dailyCloses(symbol: string, from: string): Promise<Close[]> {
-    const bars = await getMarketDataProvider().getBars({ symbol, timeframe: '1Day', from });
-    // 거래가 멈춘 종목은 오늘 봉의 가격이 0이나 null로 온다. 그대로 쓰면 −100%가 된다.
-    return bars
-        .filter((b) => isFinitePositive(b.close))
-        .map((b) => ({ date: dateOf(b.time * 1000), close: b.close }));
+const dailyCloses = (symbol: string, from: string): Promise<Close[]> =>
+    cached(
+        `bars ${symbol}`,
+        async () => {
+            const bars = await getMarketDataProvider().getBars({ symbol, timeframe: '1Day', from });
+            // 거래가 멈춘 종목은 오늘 봉의 가격이 0이나 null로 온다. 그대로 쓰면 −100%가 된다.
+            return bars
+                .filter((b) => isFinitePositive(b.close))
+                .map((b) => ({ date: dateOf(b.time * 1000), close: b.close }));
+        },
+        (closes) => (lacksToday(closes) ? 0 : CACHE_MS),
+    );
+
+/** 장이 열린 날인데 오늘 봉이 없다. 일봉 공급자는 오늘 시세를 못 읽으면 말없이 어제까지만 준다. */
+function lacksToday(closes: Close[]): boolean {
+    const now = new Date();
+    return (
+        isUsTradingDay(now) &&
+        etMinutesOfDay(now) >= OPEN_MINUTE &&
+        closes.at(-1)?.date !== etDateOf(now)
+    );
 }
 
 /** 그날의 등락(%)과 앞 거래일. 앞 종가가 없으면 null. */
@@ -74,62 +118,58 @@ async function read(symbol: string) {
     const [closes, benchmark] = await Promise.all([
         dailyCloses(isMarket ? BENCHMARK : symbol, from),
         // 시장과 견주는 것은 덤이다. 못 읽어도 종목의 등락과 뉴스는 보여준다.
-        isMarket ? [] : dailyCloses(BENCHMARK, from).catch(failed('시장 일봉')),
+        dailyCloses(BENCHMARK, from).catch(failed('시장 일봉')),
     ]);
+    const barsComplete = !lacksToday(closes) && benchmark !== null && !lacksToday(benchmark);
     const moves = align(closes, [], windowStart);
     const latest = closes.at(-1)?.date;
-    if (!moves || !latest) return { days: [], complete: benchmark !== null };
+    if (!moves || !latest) return { days: [], complete: barsComplete };
     const usualMarketMove =
-        align(benchmark ?? [], [], windowStart)?.medianAbsDailyChangePct ?? null;
+        (benchmark && align(benchmark, [], windowStart)?.medianAbsDailyChangePct) ?? null;
 
-    /** 그 장에 속하는 기사. 조회 실패는 null(뉴스가 없는 것과 다르다). */
-    const newsOf = async (about: string, date: string, previous: string) => {
-        const items = await client
-            .fetchNewsBetween(about, previous, date)
-            .catch(failed(`뉴스 ${about} ${date}`));
-        if (!items) return null;
-        // 창의 첫날이면 전날 저녁 기사가 창 밖이다. 그것까지 들어오게 더 앞에서부터 맞춘다.
-        const sessions = align(closes, items, from)?.itemSessions;
-        return tellingFirst(
-            about,
-            items.filter((_, i) => sessions?.[i] === date),
-        );
-    };
+    /** 그 장에 속하는 머리기사. 조회 실패는 null(뉴스가 없는 것과 다르다). */
+    const headlinesOf = (about: string, sessions: Close[], date: string, previous: string) =>
+        cached(
+            `news ${about} ${date}`,
+            async () => {
+                const items = await client.fetchNewsBetween(about, previous, date);
+                // 창의 첫날이면 전날 저녁 기사가 창 밖이다. 그것까지 들어오게 더 앞에서부터 맞춘다.
+                const sessionOf = align(sessions, items, from)?.itemSessions;
+                const ofDay = items.filter((_, i) => sessionOf?.[i] === date);
+                return toHeadlines(tellingFirst(about, ofDay), MAX_HEADLINES);
+            },
+            // 지난 장의 기사는 더 늘지 않는다.
+            () => (date === latest ? CACHE_MS : DAY_MS),
+        ).catch(failed(`뉴스 ${about} ${date}`));
 
     const dates = [...new Set([latest, ...moves.moveDays.map((d) => d.date)])].sort().reverse();
-    const rows = await Promise.all(
-        dates.map(async (date) => {
-            const own = moveOn(closes, date);
-            if (!own) return null;
-            const market = moveOn(benchmark ?? [], date)?.pct ?? null;
-            // 시장이 평소보다 크게, 같은 방향으로 움직인 날. 그때만 시장 뉴스를 같이 놓는다.
-            const withMarket =
-                market != null &&
-                usualMarketMove != null &&
-                Math.abs(market) > usualMarketMove &&
-                Math.sign(market) === Math.sign(own.pct);
-            const [items, marketItems] = await Promise.all([
-                newsOf(symbol, date, own.previous),
-                withMarket ? newsOf(MARKET_SYMBOL, date, own.previous) : [],
-            ]);
-            return {
-                date,
-                changePct: own.pct,
-                marketPct: market,
-                withMarket,
-                items: items && toHeadlines(items, MAX_HEADLINES),
-                marketItems: marketItems && toHeadlines(marketItems, MAX_MARKET_HEADLINES),
-            };
-        }),
-    );
-    const days = rows.filter((d) => d !== null);
-    return {
-        days,
-        complete: benchmark !== null && days.every((d) => d.items && d.marketItems),
-    };
+    const days = [];
+    // 하루씩 차례로 읽는다. 한꺼번에 읽으면 봇의 시세 조회가 뒤에서 기다린다.
+    for (const date of dates) {
+        const own = moveOn(closes, date);
+        if (!own) continue;
+        const market = isMarket || !benchmark ? null : moveOn(benchmark, date);
+        // 시장이 평소보다 크게, 같은 방향으로 움직인 날. 그때만 시장 뉴스를 같이 놓는다.
+        const together =
+            market &&
+            usualMarketMove != null &&
+            Math.abs(market.pct) > usualMarketMove &&
+            Math.sign(market.pct) === Math.sign(own.pct);
+        const [items, marketItems] = await Promise.all([
+            headlinesOf(symbol, closes, date, own.previous),
+            together ? headlinesOf(MARKET_SYMBOL, benchmark!, date, market.previous) : [],
+        ]);
+        days.push({
+            date,
+            changePct: own.pct,
+            marketPct: market?.pct ?? null,
+            withMarket: Boolean(together),
+            items,
+            marketItems: marketItems && marketItems.slice(0, MAX_MARKET_HEADLINES),
+        });
+    }
+    return { days, complete: barsComplete && days.every((d) => d.items && d.marketItems) };
 }
-
-const cache = new Map<string, { at: number; result: ReturnType<typeof read> }>();
 
 async function handler(req: Request): Promise<Response> {
     if (!(await isAuthenticated(req))) return new Response('Forbidden', { status: 403 });
@@ -137,17 +177,8 @@ async function handler(req: Request): Promise<Response> {
     const symbol = (new URL(req.url).searchParams.get('symbol') ?? '').trim().toUpperCase();
     if (!SYMBOL.test(symbol)) return Response.json({ error: 'Invalid symbol' }, { status: 400 });
 
-    let hit = cache.get(symbol);
-    if (!hit || Date.now() - hit.at >= CACHE_MS) {
-        hit = { at: Date.now(), result: read(symbol) };
-        cache.set(symbol, hit);
-        // 실패와 일부 실패는 돌려쓰지 않는다.
-        void hit.result.catch(() => cache.delete(symbol));
-    }
     try {
-        const { days, complete } = await hit.result;
-        if (!complete) cache.delete(symbol);
-        // 한국어 제목은 돌려쓰는 값에 넣지 않는다. 뉴스 요약을 받으면 바로 바뀌어야 한다.
+        const { days, complete } = await read(symbol);
         const inKorean = await koreanTitles(
             days.flatMap((d) => [...(d.items ?? []), ...(d.marketItems ?? [])]),
         );

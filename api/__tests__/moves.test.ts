@@ -189,7 +189,9 @@ describe('GET /api/moves', () => {
             if (symbol === 'MARKET' && broken) throw new Error('FMP 429');
             return [item(`${symbol} falls`, `${to.slice(5)}T10:00`)];
         });
-        const [today] = await days();
+        const answer = await (await get()).json();
+        expect(answer.complete).toBe(false);
+        const [today] = answer.days;
         expect(titles(today.items)).toEqual(['NVDA falls']);
         expect(today).toMatchObject({ withMarket: true, marketItems: null });
         broken = false;
@@ -267,11 +269,97 @@ describe('GET /api/moves', () => {
         }
     });
 
-    it('다 읽었는지를 같이 준다', async () => {
-        expect((await (await get()).json()).complete).toBe(true);
-        vi.setSystemTime(Date.now() + 5 * 60_000);
-        m.news.mockRejectedValue(new Error('FMP 429'));
-        expect((await (await get()).json()).complete).toBe(false);
+    describe('다 읽었는지(complete)', () => {
+        const complete = async (query?: string) => (await (await get(query)).json()).complete;
+        /** 오늘 시세를 못 읽어 어제까지만 온 일봉. */
+        const lacking = (broken: string) => {
+            const bars = m.bars.getMockImplementation()!;
+            m.bars.mockImplementation(async (symbol: string) =>
+                symbol === broken ? (await bars(symbol)).slice(0, -1) : bars(symbol),
+            );
+        };
+
+        it('다 읽었으면 true, 뉴스를 못 읽었으면 false', async () => {
+            expect(await complete()).toBe(true);
+            m.news.mockRejectedValue(new Error('FMP 429'));
+            expect(await complete('?symbol=ARM')).toBe(false);
+        });
+
+        it.each(['SPY', 'NVDA'])(
+            'worst: 장이 열린 날인데 %s의 오늘 봉이 없으면 일부 실패다. 돌려쓰지 않고 다시 읽는다',
+            async (broken) => {
+                const bars = m.bars.getMockImplementation()!;
+                lacking(broken);
+                expect(await complete()).toBe(false);
+                m.bars.mockImplementation(bars);
+                expect(await complete()).toBe(true);
+                expect((await days())[0]).toMatchObject({ date: '2026-12-22', marketPct: -0.7 });
+            },
+        );
+
+        it.each([
+            ['개장 전', '2026-12-22T14:29:00Z', false],
+            ['개장 뒤', '2026-12-22T14:30:00Z', true],
+            ['장이 끝난 저녁', '2026-12-23T00:00:00Z', true],
+            ['휴장일(성탄절)', '2026-12-25T18:00:00Z', false],
+        ])('%s에 오늘 봉이 없는 것이 실패인가', async (_when, now, failure) => {
+            vi.setSystemTime(new Date(now));
+            lacking('SPY');
+            lacking('NVDA');
+            expect(await complete()).toBe(!failure);
+        });
+    });
+
+    describe('FMP를 아껴 부른다(봇의 시세 조회와 같은 통로다)', () => {
+        const askedFor = (symbol: string) =>
+            m.news.mock.calls.filter(([s]) => s === symbol).map(([, , to]) => to.slice(5));
+
+        it('뉴스는 한 번에 둘까지만 묻는다', async () => {
+            let running = 0;
+            let most = 0;
+            m.news.mockImplementation(async () => {
+                most = Math.max(most, ++running);
+                await new Promise((resolve) => setTimeout(resolve, 1));
+                running--;
+                return [];
+            });
+            await days();
+            expect(m.news.mock.calls.length).toBeGreaterThan(4);
+            expect(most).toBe(2);
+        });
+
+        it('지난 장의 기사는 다시 묻지 않는다. 마지막 장의 것만 5분 뒤에 다시 읽는다', async () => {
+            await get();
+            expect(askedFor('NVDA')).toEqual(['12-22', '12-17', '12-16', '12-10']);
+            m.news.mockClear();
+            vi.setSystemTime(Date.now() + 5 * 60_000);
+            await get();
+            expect(askedFor('NVDA')).toEqual(['12-22']);
+        });
+
+        it('같은 날의 시장 기사는 종목마다 다시 묻지 않는다', async () => {
+            await get();
+            const once = askedFor('MARKET');
+            expect(once).toEqual(['12-22', '12-17', '12-10']);
+            await get('?symbol=ARM');
+            await get('?symbol=MARKET');
+            expect(askedFor('MARKET')).toEqual(once);
+        });
+
+        it('worst: 다시 읽을 때는 실패한 것만 읽는다', async () => {
+            m.news.mockImplementation(async (symbol: string, _from: string, to: string) => {
+                if (symbol === 'NVDA' && to === '2026-12-17') throw new Error('FMP 429');
+                return [];
+            });
+            await get();
+            m.news.mockClear();
+            m.bars.mockClear();
+            await get();
+            expect(m.news.mock.calls.map(([symbol, , to]) => `${symbol} ${to}`)).toEqual([
+                'NVDA 2026-12-17',
+            ]);
+            expect(m.bars).not.toHaveBeenCalled();
+        });
     });
 
     it('edge: 일봉이 거의 없으면(새로 상장) 빈 목록', async () => {

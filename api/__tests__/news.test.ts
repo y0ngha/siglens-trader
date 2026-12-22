@@ -109,6 +109,26 @@ describe('GET /api/news', () => {
         ]);
     });
 
+    it.each([
+        [
+            "getting 'hit by a bus' — and Nvidia now has a plan",
+            "getting 'hit by a bus', and Nvidia now has a plan",
+        ],
+        ['Nasdaq falls 2% – 5 stocks to watch', 'Nasdaq falls 2%, 5 stocks to watch'],
+        ['Boeing 737–800 orders for 2026–27', 'Boeing 737-800 orders for 2026-27'],
+        [
+            'S&P cuts Nvidia from AA to AA– over controls',
+            'S&P cuts Nvidia from AA to AA- over controls',
+        ],
+        ['Acme posts EPS of –$0.12', 'Acme posts EPS of -$0.12'],
+        ['Chips—again', 'Chips, again'],
+        ['A pre-market rally', 'A pre-market rally'],
+    ])('영문 제목의 줄표를 걷어낸다. 숫자의 뜻은 바꾸지 않는다: %s', async (titleEn, shown) => {
+        m.fetchNews.mockResolvedValue([{ ...item(1), titleEn }]);
+        const { items } = await (await get()).json();
+        expect(items[0].title).toBe(shown);
+    });
+
     it('worst: 한국어 제목을 못 읽어도 원문 제목으로 준다', async () => {
         m.cards.mockRejectedValue(new Error('db down'));
         const { items } = await (await get()).json();
