@@ -1,5 +1,16 @@
 # Changelog
 
+# [0.46.0](https://github.com/y0ngha/siglens-trader/compare/v0.45.0...v0.46.0) (2026-12-22)
+
+
+### Features
+
+* 두 증권 계좌 동시 운용 + 수동 매매 화면(차트·작도) + 가상 계좌 ([#110](https://github.com/y0ngha/siglens-trader/issues/110)) ([dda6331](https://github.com/y0ngha/siglens-trader/commit/dda63317ea2e94ee7cf6ab80ce6df9fd922f804e))
+* 메리츠증권 브로커 구현체 — Broker 추상체 하나에 토스·메리츠 구현체 둘 ([#109](https://github.com/y0ngha/siglens-trader/issues/109)) ([3140746](https://github.com/y0ngha/siglens-trader/commit/3140746d91acd907bdc653af46ac994426f7d8e7))
+* 조건 주문·장마감 주문, 매매 화면의 즉석 AI 분석 ([#111](https://github.com/y0ngha/siglens-trader/issues/111)) ([2845f52](https://github.com/y0ngha/siglens-trader/commit/2845f52ccbac17c567fb1badddcdd2660b6a6a12))
+* AI 분석 다시 돌리기 — 방금 받은 분석이 있어도 한 번 더 누르면 재분석 ([#113](https://github.com/y0ngha/siglens-trader/issues/113)) ([af80945](https://github.com/y0ngha/siglens-trader/commit/af809458e5d3ab82f84068ff5ee67eacd6ab9baa))
+* AI 작도를 회원으로 연결 — 요청한 회원의 id로 분석, 패턴 가격선 정리 ([#112](https://github.com/y0ngha/siglens-trader/issues/112)) ([3f4e72c](https://github.com/y0ngha/siglens-trader/commit/3f4e72c503ac5df203881597b6d18b77c236bfe3))
+
 # [0.45.0](https://github.com/y0ngha/siglens-trader/compare/v0.44.0...v0.45.0) (2026-12-18)
 
 
