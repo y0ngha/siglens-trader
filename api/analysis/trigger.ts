@@ -24,7 +24,7 @@ import { priorAnalysisStore, resolveApiKey, withDeadline } from '../cron/_analys
  */
 const SYMBOL = /^[A-Z][A-Z0-9.-]{0,9}$/;
 const TIMEFRAME = '1Day';
-/** 이보다 새 분석이 있으면 다시 돌리지 않는다 — 일봉 분석은 몇 분 사이에 달라지지 않고, 호출마다 돈이 든다. */
+/** 이보다 새 분석이 있으면 다시 돌리지 않는다(`force`가 아니면) — 일봉 분석은 몇 분 사이에 달라지지 않고, 호출마다 돈이 든다. */
 const FRESH_MS = 30 * 60_000;
 const DEADLINE_MS = 300_000;
 const MAX_RUNNING = 2;
@@ -78,7 +78,10 @@ async function post(req: Request): Promise<Response> {
     if (!(await isAuthenticated(req))) return new Response('Forbidden', { status: 403 });
     if (req.method !== 'POST') return new Response(null, { status: 405 });
 
-    const body = (await req.json().catch(() => null)) as { symbol?: unknown } | null;
+    const body = (await req.json().catch(() => null)) as {
+        symbol?: unknown;
+        force?: unknown;
+    } | null;
     if (!body) return json({ error: 'Invalid JSON' }, 400);
     if (!body.symbol || typeof body.symbol !== 'string') {
         return json({ error: 'Missing symbol' }, 400);
@@ -95,7 +98,9 @@ async function post(req: Request): Promise<Response> {
     try {
         const db = getDb();
         const latest = await getLatestAnalysisResult(db, symbol, 'technical');
+        // `force` — 운영자가 "다시 분석"을 눌렀다. 새 분석이 있다는 답을 이미 보고 누른 것이라 가드를 건너뛴다.
         if (
+            body.force !== true &&
             latest?.timeframe === TIMEFRAME &&
             Date.now() - latest.analyzedAt.getTime() < FRESH_MS
         ) {

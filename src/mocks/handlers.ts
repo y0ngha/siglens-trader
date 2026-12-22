@@ -1027,7 +1027,7 @@ export const handlers = [
 
     // Trigger analysis
     http.post('/api/analysis/trigger', async ({ request }) => {
-        const body = (await request.json()) as { symbol: string };
+        const body = (await request.json()) as { symbol: string; force?: boolean };
         analysisResults.push({
             id: genId(),
             symbol: body.symbol,
@@ -1035,7 +1035,7 @@ export const handlers = [
             result: JSON.stringify({ trend: 'bullish', riskLevel: 'medium' }),
             createdAt: new Date().toISOString(),
         });
-        return HttpResponse.json({ status: 'fresh' });
+        return HttpResponse.json({ status: body.force ? 'running' : 'fresh' });
     }),
     http.get('/api/analysis/trigger', () => HttpResponse.json({ status: 'idle', error: null })),
 
