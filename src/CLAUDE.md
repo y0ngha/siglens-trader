@@ -36,7 +36,8 @@ Mobile-first PWA dashboard for monitoring and controlling the auto-trading syste
     - **분석 · 뉴스**(`components/SymbolInsight.tsx`): AI 분석(요약, 시장 대비 등락, 접어 둔 패턴 · 캔들 · 전략 해석), 기본 분석(AI 없이, siglens-core), 보조지표,
       봇의 매수 조건(일봉에서만). 뉴스 탭(`components/SymbolNews.tsx`)은 종목 / 시장을 고르고, 최근 등락과 뉴스(`/api/moves`), AI 뉴스 요약, 머리기사
       링크를 보여준다. 등락의 날짜는 미국 날짜이고 뉴스의 시각은 한국 시간이다. `분석 받기`는 서버에 분석을 시작시키고 3초마다 끝났는지 물어, 끝나면 차트를
-      다시 읽는다. 30분 안에 받은 분석이 있으면 버튼이 `새로 받기`로 바뀌어 한 번 더 누르면 재분석한다.
+      다시 읽는다. 버튼이 뜰 때도 한 번 물어 돌고 있으면 이어서 기다리고, 기다리다 화면을 떠나면 결과를 묵은 것으로 적어 둔다 — 돌아왔을 때 그사이 끝난
+      분석이 바로 보인다. 30분 안에 받은 분석이 있으면 버튼이 `새로 받기`로 바뀌어 한 번 더 누르면 재분석한다.
     - 문구는 짧게, 증권 앱에서 쓰는 말로. 줄표와 가운뎃점은 화면에 쓰지 않는다. 서버가 준 사유의 영문 코드는 `reasonText`가 말로 바꾼다.
 - 화면 확대는 꺼 둔다: `index.html` viewport의 `maximum-scale=1, user-scalable=no`와 `index.css`의 `html { touch-action: pan-x pan-y }`(iOS Safari는 viewport 쪽을 무시해서 CSS가 실제로 막는다). 차트의 핀치 확대는 lightweight-charts가 직접 처리하므로 그대로 된다.
 - 입력칸 글자는 터치 기기에서 16px 이상이다(`index.css`의 `(max-width: 640px), (pointer: coarse)` 규칙) — iOS Safari가 16px 미만 입력칸에 포커스하면 화면을 확대한다. 입력칸에 더 작은 글자 크기를 강제하지 말 것(`!important` 금지).

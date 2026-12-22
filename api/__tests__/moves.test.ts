@@ -178,9 +178,61 @@ describe('GET /api/moves', () => {
 
     it('worst: 뉴스를 못 읽은 날은 null이다. 등락은 그대로 준다. 그 답은 돌려쓰지 않는다', async () => {
         m.news.mockRejectedValue(new Error('FMP 429'));
-        expect((await days())[0]).toMatchObject({ changePct: -0.5, items: null, marketItems: [] });
+        expect((await days())[0]).toMatchObject({ changePct: -0.5, items: null });
         m.news.mockResolvedValue([item('Nvidia drops', '12-22T10:00')]);
         expect(titles((await days())[0].items)).toEqual(['Nvidia drops']);
+    });
+
+    it('worst: 시장 뉴스만 못 읽었으면 "없음"이 아니라 null이고, 그 답도 돌려쓰지 않는다', async () => {
+        let broken = true;
+        m.news.mockImplementation(async (symbol: string, _from: string, to: string) => {
+            if (symbol === 'MARKET' && broken) throw new Error('FMP 429');
+            return [item(`${symbol} falls`, `${to.slice(5)}T10:00`)];
+        });
+        const [today] = await days();
+        expect(titles(today.items)).toEqual(['NVDA falls']);
+        expect(today).toMatchObject({ withMarket: true, marketItems: null });
+        broken = false;
+        expect(titles((await days())[0].marketItems)).toEqual(['MARKET falls']);
+    });
+
+    it('worst: 종목 뉴스만 못 읽은 답도 돌려쓰지 않는다', async () => {
+        let broken = true;
+        m.news.mockImplementation(async (symbol: string, _from: string, to: string) => {
+            if (symbol === 'NVDA' && broken) throw new Error('FMP 429');
+            return [item(`${symbol} falls`, `${to.slice(5)}T10:00`)];
+        });
+        const [today] = await days();
+        expect(today.items).toBeNull();
+        expect(titles(today.marketItems)).toEqual(['MARKET falls']);
+        broken = false;
+        expect(titles((await days())[0].items)).toEqual(['NVDA falls']);
+    });
+
+    it('worst: 시장 일봉을 못 읽어도 종목의 등락과 뉴스는 준다. 그 답은 돌려쓰지 않는다', async () => {
+        const bars = m.bars.getMockImplementation()!;
+        m.bars.mockImplementation(async (symbol: string) => {
+            if (symbol === 'SPY') throw new Error('FMP 429');
+            return bars(symbol);
+        });
+        m.news.mockResolvedValue([item('Nvidia drops', '12-22T10:00')]);
+        const [today] = await days();
+        expect(today).toMatchObject({ changePct: -0.5, marketPct: null, withMarket: false });
+        expect(titles(today.items)).toEqual(['Nvidia drops']);
+        m.bars.mockImplementation(bars);
+        expect((await days())[0].marketPct).toBe(-0.7);
+    });
+
+    it('edge: 창의 첫날에도 전날 마감 뒤에 나온 기사가 붙는다', async () => {
+        // 12-22에서 14일 앞은 12-08이다. 12-07 저녁의 실적 발표가 12-08을 움직였다.
+        m.bars.mockImplementation(async (symbol: string) =>
+            symbol === 'SPY' ? series({}) : series({ '12-08': 12 }),
+        );
+        m.news.mockImplementation(async (_symbol: string, _from: string, to: string) =>
+            to === '2026-12-08' ? [item('Earnings beat', '12-07T17:00')] : [],
+        );
+        const first = (await days()).find((d: { date: string }) => d.date === '2026-12-08');
+        expect(titles(first.items)).toEqual(['Earnings beat']);
     });
 
     it('AI가 읽은 기사는 한국어 제목이다. 돌려쓰는 동안 요약을 받아도 바로 바뀐다', async () => {

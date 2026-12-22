@@ -132,6 +132,7 @@ beforeEach(() => {
     lw.state.oscillators.length = 0;
     vi.stubGlobal('localStorage', memoryStorage());
     mockedApi.getChart.mockResolvedValue(chartData());
+    mockedApi.getAnalysisStatus.mockReset().mockResolvedValue({ status: 'idle', error: null });
 });
 
 describe('SymbolChart', () => {
@@ -922,8 +923,11 @@ describe('SymbolAnalysis', () => {
         it('실패 뒤 다시 누르면 앞선 실패를 새 실행의 결과로 읽지 않는다', async () => {
             const user = userEvent.setup();
             mockedApi.triggerAnalysis.mockResolvedValue({ status: 'running' });
-            mockedApi.getAnalysisStatus.mockResolvedValueOnce({ status: 'idle', error: 'boom' });
+            mockedApi.getAnalysisStatus.mockResolvedValue({ status: 'idle', error: 'boom' });
             renderIn(<SymbolAnalysis symbol="NVDA" />);
+            await waitFor(() => expect(mockedApi.getAnalysisStatus).toHaveBeenCalledTimes(1));
+            // 전에 실패한 기록은 누르기 전에는 말하지 않는다.
+            expect(screen.queryByRole('status')).not.toBeInTheDocument();
             await user.click(await button());
             expect(await screen.findByRole('status')).toHaveTextContent(
                 '분석하지 못했습니다: boom',
@@ -932,9 +936,23 @@ describe('SymbolAnalysis', () => {
             mockedApi.getAnalysisStatus.mockResolvedValue({ status: 'running', error: null });
             await user.click(await button());
             expect(await screen.findByRole('button', { name: '분석 중…' })).toBeDisabled();
-            await waitFor(() => expect(mockedApi.getAnalysisStatus).toHaveBeenCalledTimes(2));
+            await waitFor(() => expect(mockedApi.getAnalysisStatus).toHaveBeenCalledTimes(3));
             expect(screen.queryByRole('status')).not.toBeInTheDocument();
             expect(screen.getByRole('button', { name: '분석 중…' })).toBeDisabled();
+        });
+
+        it('다른 화면을 보고 돌아왔는데 아직 돌고 있으면 이어서 기다리고, 끝나면 차트를 다시 읽는다', async () => {
+            mockedApi.getAnalysisStatus.mockResolvedValue({ status: 'running', error: null });
+            renderIn(<SymbolAnalysis symbol="NVDA" />);
+            expect(await screen.findByRole('button', { name: '분석 중…' })).toBeDisabled();
+            expect(mockedApi.triggerAnalysis).not.toHaveBeenCalled();
+            const read = mockedApi.getChart.mock.calls.length;
+            mockedApi.getAnalysisStatus.mockResolvedValue({ status: 'idle', error: null });
+            await waitFor(
+                () => expect(screen.getByRole('button', { name: '분석 받기' })).toBeEnabled(),
+                { timeout: 5000 },
+            );
+            await waitFor(() => expect(mockedApi.getChart).toHaveBeenCalledTimes(read + 1));
         });
 
         it('방금 받은 분석이 있으면 돌리지 않고 차트만 다시 읽는다. 한 번 더 누르면 재분석한다', async () => {
@@ -946,7 +964,8 @@ describe('SymbolAnalysis', () => {
             expect(await screen.findByRole('status')).toHaveTextContent(
                 '30분 안에 받은 분석이 있습니다. 새로 받으려면 한 번 더 누르세요.',
             );
-            expect(mockedApi.getAnalysisStatus).not.toHaveBeenCalled();
+            // 화면을 열 때 물은 한 번뿐이다. 돌지 않는 분석을 기다리지 않는다.
+            expect(mockedApi.getAnalysisStatus).toHaveBeenCalledTimes(1);
             await waitFor(() => expect(mockedApi.getChart).toHaveBeenCalledTimes(2));
 
             mockedApi.triggerAnalysis.mockResolvedValueOnce({ status: 'running' });

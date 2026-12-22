@@ -109,11 +109,15 @@ function MoveRow({ day, isMarket, open }: { day: MoveDay; isMarket: boolean; ope
             ) : (
                 <Headlines items={day.items} />
             )}
-            {day.marketItems.length > 0 && (
-                <>
-                    <p className="mt-1 text-[11px] text-neutral-500">시장 뉴스</p>
-                    <Headlines items={day.marketItems} />
-                </>
+            {day.marketItems == null ? (
+                <p className="pb-2 text-yellow-500">시장 뉴스를 불러오지 못했습니다.</p>
+            ) : (
+                day.marketItems.length > 0 && (
+                    <>
+                        <p className="mt-1 text-[11px] text-neutral-500">시장 뉴스</p>
+                        <Headlines items={day.marketItems} />
+                    </>
+                )
             )}
         </details>
     );

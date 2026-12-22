@@ -71,6 +71,21 @@ describe('AnalysisPage', () => {
         expect(screen.getByText('약세')).toBeInTheDocument();
     });
 
+    it('시장 전체의 뉴스 요약은 종목 이름 자리에 "시장"이라고 적는다', async () => {
+        mockedApi.getAnalysis.mockResolvedValue([
+            {
+                id: 1,
+                symbol: 'MARKET',
+                analysisType: 'news',
+                result: { overallSentiment: 'bearish' },
+                createdAt: new Date().toISOString(),
+            },
+        ]);
+        renderWithQuery(<AnalysisPage />);
+        expect(await screen.findByRole('heading', { name: '시장' })).toBeInTheDocument();
+        expect(screen.queryByText('MARKET')).not.toBeInTheDocument();
+    });
+
     it('shows empty state when no analysis data', async () => {
         mockedApi.getAnalysis.mockResolvedValue([]);
 

@@ -327,7 +327,8 @@ export interface MoveDay {
     withMarket: boolean;
     /** null이면 못 읽은 것이다. */
     items: NewsHeadline[] | null;
-    marketItems: NewsHeadline[];
+    /** 시장도 함께 움직인 날의 시장 뉴스. null이면 못 읽은 것이다. */
+    marketItems: NewsHeadline[] | null;
 }
 
 /** 증권 계좌가 실제로 들고 있는 주식 한 종목 — 봇 몫과 수동 몫으로 갈린다. */

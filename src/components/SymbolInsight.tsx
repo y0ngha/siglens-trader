@@ -537,17 +537,19 @@ export function AnalyzeButton({
         queryKey: ['analysis-status', symbol, kind, timeframe] as const,
         queryFn: ({ queryKey: [, qSymbol, qKind, qTimeframe], signal }) =>
             api.getAnalysisStatus(qSymbol, qKind, qTimeframe, signal),
-        enabled: waiting,
-        refetchInterval: ANALYSIS_POLL_MS,
+        refetchInterval: waiting && ANALYSIS_POLL_MS,
         staleTime: 0,
         gcTime: 0,
     });
     useEffect(() => {
-        if (!waiting || status.data?.status !== 'idle') return;
+        // 다른 탭을 보고 돌아왔는데 아직 돌고 있으면 이어서 기다린다.
+        if (status.data?.status === 'running') return setWaiting(true);
+        if (!waiting || !status.data) return;
         setWaiting(false);
         setMessage(status.data.error ? `분석하지 못했습니다: ${status.data.error}` : null);
-        reload();
-    }, [waiting, status.data, reload]);
+    }, [waiting, status.data]);
+    // 분석이 끝나면 결과를 다시 읽는다. 기다리다 화면을 떠나도 그렇다: 그사이 끝난 분석이 돌아왔을 때 바로 보인다.
+    useEffect(() => (waiting ? reload : undefined), [waiting, reload]);
 
     const busy = waiting || start.isPending;
     return (

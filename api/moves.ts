@@ -1,9 +1,4 @@
-import {
-    alignNewsWithPriceMoves,
-    US_EQUITY_SESSION,
-    type NewsItem,
-    type NewsPriceMoves,
-} from '@y0ngha/siglens-core';
+import { alignNewsWithPriceMoves, US_EQUITY_SESSION, type NewsItem } from '@y0ngha/siglens-core';
 import { isAuthenticated } from './_lib/auth.js';
 import { koreanTitles, toHeadlines } from './_lib/headlines.js';
 import { tellingFirst } from '../lib/analysis/telling-news.js';
@@ -52,50 +47,57 @@ function moveOn(closes: Close[], date: string): { pct: number; previous: string 
         : null;
 }
 
-/** 그 장에 속하는 기사. 조회 실패는 null(뉴스가 없는 것과 다르다). */
-async function newsOf(symbol: string, date: string, previous: string, align: Align) {
-    const items = await client.fetchNewsBetween(symbol, previous, date).catch((err) => {
-        console.warn('[moves] 뉴스 조회 실패', symbol, date, String(err));
-        return null;
+/** 어느 날이 큰 움직임이고 어느 기사가 어느 장의 것인지. `windowStart`보다 앞선 기사는 어느 장에도 들지 않는다. */
+const align = (closes: Close[], items: NewsItem[], windowStart: string) =>
+    alignNewsWithPriceMoves({
+        closes,
+        publishedAt: items.map((n) => n.publishedAt),
+        session: US_EQUITY_SESSION,
+        windowStart,
     });
-    if (!items) return null;
-    const sessions = align(items)?.itemSessions;
-    return tellingFirst(
-        symbol,
-        items.filter((_, i) => sessions?.[i] === date),
-    );
-}
-type Align = (items: NewsItem[]) => NewsPriceMoves | null;
 
+const failed = (what: string) => (err: unknown) => {
+    console.warn(`[moves] ${what} 조회 실패`, String(err));
+    return null;
+};
+
+/** `complete`가 false면 일부를 못 읽은 답이다. */
 async function read(symbol: string) {
     const now = Date.now();
     const from = dateOf(now - (WINDOW_DAYS + BASE_DAYS) * DAY_MS);
+    const windowStart = dateOf(now - WINDOW_DAYS * DAY_MS);
     const isMarket = symbol === MARKET_SYMBOL;
     const [closes, benchmark] = await Promise.all([
         dailyCloses(isMarket ? BENCHMARK : symbol, from),
-        isMarket ? [] : dailyCloses(BENCHMARK, from),
+        // 시장과 견주는 것은 덤이다. 못 읽어도 종목의 등락과 뉴스는 보여준다.
+        isMarket ? [] : dailyCloses(BENCHMARK, from).catch(failed('시장 일봉')),
     ]);
-    const alignWith =
-        (of: Close[]): Align =>
-        (items) =>
-            alignNewsWithPriceMoves({
-                closes: of,
-                publishedAt: items.map((n) => n.publishedAt),
-                session: US_EQUITY_SESSION,
-                windowStart: dateOf(now - WINDOW_DAYS * DAY_MS),
-            });
-    const align = alignWith(closes);
-    const moves = align([]);
+    const moves = align(closes, [], windowStart);
     const latest = closes.at(-1)?.date;
-    if (!moves || !latest) return { days: [] };
-    const usualMarketMove = alignWith(benchmark)([])?.medianAbsDailyChangePct ?? null;
+    if (!moves || !latest) return { days: [], complete: benchmark !== null };
+    const usualMarketMove =
+        align(benchmark ?? [], [], windowStart)?.medianAbsDailyChangePct ?? null;
+
+    /** 그 장에 속하는 기사. 조회 실패는 null(뉴스가 없는 것과 다르다). */
+    const newsOf = async (about: string, date: string, previous: string) => {
+        const items = await client
+            .fetchNewsBetween(about, previous, date)
+            .catch(failed(`뉴스 ${about} ${date}`));
+        if (!items) return null;
+        // 창의 첫날이면 전날 저녁 기사가 창 밖이다. 그것까지 들어오게 더 앞에서부터 맞춘다.
+        const sessions = align(closes, items, from)?.itemSessions;
+        return tellingFirst(
+            about,
+            items.filter((_, i) => sessions?.[i] === date),
+        );
+    };
 
     const dates = [...new Set([latest, ...moves.moveDays.map((d) => d.date)])].sort().reverse();
-    const days = await Promise.all(
+    const read = await Promise.all(
         dates.map(async (date) => {
             const own = moveOn(closes, date);
             if (!own) return null;
-            const market = moveOn(benchmark, date)?.pct ?? null;
+            const market = moveOn(benchmark ?? [], date)?.pct ?? null;
             // 시장이 평소보다 크게, 같은 방향으로 움직인 날. 그때만 시장 뉴스를 같이 놓는다.
             const withMarket =
                 market != null &&
@@ -103,8 +105,8 @@ async function read(symbol: string) {
                 Math.abs(market) > usualMarketMove &&
                 Math.sign(market) === Math.sign(own.pct);
             const [items, marketItems] = await Promise.all([
-                newsOf(symbol, date, own.previous, align),
-                withMarket ? newsOf(MARKET_SYMBOL, date, own.previous, align) : [],
+                newsOf(symbol, date, own.previous),
+                withMarket ? newsOf(MARKET_SYMBOL, date, own.previous) : [],
             ]);
             return {
                 date,
@@ -112,11 +114,15 @@ async function read(symbol: string) {
                 marketPct: market,
                 withMarket,
                 items: items && toHeadlines(items, MAX_HEADLINES),
-                marketItems: toHeadlines(marketItems ?? [], MAX_MARKET_HEADLINES),
+                marketItems: marketItems && toHeadlines(marketItems, MAX_MARKET_HEADLINES),
             };
         }),
     );
-    return { days: days.filter((d) => d !== null) };
+    const days = read.filter((d) => d !== null);
+    return {
+        days,
+        complete: benchmark !== null && days.every((d) => d.items && d.marketItems),
+    };
 }
 
 const cache = new Map<string, { at: number; result: ReturnType<typeof read> }>();
@@ -131,22 +137,22 @@ async function handler(req: Request): Promise<Response> {
     if (!hit || Date.now() - hit.at >= CACHE_MS) {
         hit = { at: Date.now(), result: read(symbol) };
         cache.set(symbol, hit);
-        // 실패는 돌려쓰지 않는다.
+        // 실패와 일부 실패는 돌려쓰지 않는다.
         void hit.result.catch(() => cache.delete(symbol));
     }
     try {
-        const { days } = await hit.result;
-        if (days.some((d) => d.items == null)) cache.delete(symbol);
+        const { days, complete } = await hit.result;
+        if (!complete) cache.delete(symbol);
         // 한국어 제목은 돌려쓰는 값에 넣지 않는다. 뉴스 요약을 받으면 바로 바뀌어야 한다.
         const inKorean = await koreanTitles(
-            days.flatMap((d) => [...(d.items ?? []), ...d.marketItems]),
+            days.flatMap((d) => [...(d.items ?? []), ...(d.marketItems ?? [])]),
         );
         return Response.json({
             symbol,
             days: days.map((d) => ({
                 ...d,
                 items: d.items && d.items.map(inKorean),
-                marketItems: d.marketItems.map(inKorean),
+                marketItems: d.marketItems && d.marketItems.map(inKorean),
             })),
         });
     } catch (err) {

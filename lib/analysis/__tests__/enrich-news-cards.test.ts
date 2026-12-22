@@ -83,6 +83,16 @@ describe('enrichNewsCards', () => {
         expect(result).toHaveLength(10);
     });
 
+    it('읽을 기사 수를 정해 줄 수 있다(시장 요약은 20건)', async () => {
+        mockGetCards.mockResolvedValueOnce(new Map());
+        mockRun.mockImplementation(async () => ({ status: 'done', result: card('ok') }));
+        const { enrichNewsCards } = await import('../enrich-news-cards');
+        const news = Array.from({ length: 25 }, (_, i) => makeNews(`n${i}`));
+        const result = await enrichNewsCards(fakeStore, 'MARKET', news, { limit: 20 });
+        expect(result.map((n) => n.id)).toEqual(news.slice(0, 20).map((n) => n.id));
+        expect(mockRun).toHaveBeenCalledTimes(20);
+    });
+
     it('caps input at 10 articles', async () => {
         mockGetCards.mockResolvedValueOnce(new Map());
         mockRun.mockImplementation(async () => ({ status: 'done', result: card('ok') }));
