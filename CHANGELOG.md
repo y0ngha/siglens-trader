@@ -1,5 +1,12 @@
 # Changelog
 
+# [0.48.0](https://github.com/y0ngha/siglens-trader/compare/v0.47.1...v0.48.0) (2026-12-22)
+
+
+### Features
+
+* 차트 아래 RSI와 MACD 창, 시장 뉴스, 최근 등락과 뉴스 ([#119](https://github.com/y0ngha/siglens-trader/issues/119)) ([01d223c](https://github.com/y0ngha/siglens-trader/commit/01d223ce40598705fc007b0d10dfd5f65ec36417))
+
 ## [0.47.1](https://github.com/y0ngha/siglens-trader/compare/v0.47.0...v0.47.1) (2026-12-22)
 
 
