@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const m = vi.hoisted(() => ({
     auth: vi.fn(),
@@ -49,11 +49,17 @@ const get = (symbol = 'aapl') => GET(new Request(`http://localhost/api/chart?sym
 
 beforeEach(() => {
     vi.resetAllMocks();
+    // 저장된 분석은 나이를 본다. 시각을 고정하지 않으면 며칠 뒤부터 실패한다.
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-22T17:00:00Z') });
     m.patternsFail = false;
     m.auth.mockResolvedValue(true);
     m.getBars.mockResolvedValue(series(260));
     m.analysis.mockResolvedValue([]);
     m.params.mockResolvedValue({ rsiEntry: 10 });
+});
+
+afterEach(() => {
+    vi.useRealTimers();
 });
 
 describe('GET /api/chart', () => {
@@ -273,7 +279,8 @@ describe('GET /api/chart', () => {
                 analyzedAt: null,
             },
             { analysisType: 'fundamental', result: 'not json', analyzedAt: null },
-            { analysisType: 'entry_review', result: null, analyzedAt: null },
+            // 화면이 쓰지 않는 종류(지금은 만들지 않는 것 포함)는 보내지 않는다.
+            { analysisType: 'options', result: { signal: 'bullish' }, analyzedAt: null },
         ]);
         const { analysis } = await (await get()).json();
         const none = { events: [], upcoming: [], market: null, details: [] };
@@ -310,8 +317,57 @@ describe('GET /api/chart', () => {
             },
             { ...none, type: 'news', signal: 'neutral', summary: null, analyzedAt: null },
             { ...none, type: 'fundamental', signal: null, summary: null, analyzedAt: null },
-            { ...none, type: 'entry_review', signal: null, summary: null, analyzedAt: null },
         ]);
+    });
+
+    describe('오래된 분석은 쓰지 않는다', () => {
+        const DAY_MS = 86_400_000;
+        const stored = (analysisType: string, days: number, timeframe = '1Day') => ({
+            analysisType,
+            timeframe,
+            result: { trend: 'bullish', keyLevels: { support: [{ price: 140 }], resistance: [] } },
+            analyzedAt: new Date(Date.now() - days * DAY_MS),
+        });
+        const chart = async (timeframe: string) =>
+            (
+                await GET(
+                    new Request(`http://localhost/api/chart?symbol=aapl&timeframe=${timeframe}`),
+                )
+            ).json();
+
+        it.each([
+            ['technical', '1Hour', 13, true],
+            ['technical', '1Hour', 16, false],
+            ['technical', '1Day', 40, true],
+            ['technical', '1Day', 85, false],
+            ['news', '1Day', 6, true],
+            ['news', '1Day', 8, false],
+            ['fundamental', '1Day', 40, true],
+            ['fundamental', '1Day', 85, false],
+        ])('%s(%s) %i일 전: %s', async (type, timeframe, days, used) => {
+            m.analysis.mockResolvedValue([stored(type, days, timeframe)]);
+            const body = await chart(timeframe);
+            expect(body.analysis.map((a: { type: string }) => a.type)).toEqual(used ? [type] : []);
+            if (type !== 'technical') return;
+            // 요약만이 아니라 그 가격선도 그리지 않는다. 대신 core의 기본 가격대를 긋는다.
+            const ai = body.drawings.levels.filter(
+                (l: { layer: string }) => l.layer === '지지 / 저항',
+            );
+            expect(ai).toHaveLength(used ? 1 : 0);
+            expect(body.drawings.analyzedAt === null).toBe(!used);
+            expect(body.drawings.levels.length).toBeGreaterThan(0);
+        });
+
+        it('5분봉: 화면의 첫 봉보다 앞선 분석은 쓰지 않는다', async () => {
+            const now = Date.now() / 1000;
+            const minutes = series(200).map((b, i) => ({ ...b, time: now - (200 - i) * 300 }));
+            m.getBars.mockResolvedValue(minutes);
+            // 130봉 = 10시간 50분.
+            m.analysis.mockResolvedValue([stored('technical', 10 / 24, '5Min')]);
+            expect((await chart('5Min')).analysis).toHaveLength(1);
+            m.analysis.mockResolvedValue([stored('technical', 11 / 24, '5Min')]);
+            expect((await chart('5Min')).analysis).toEqual([]);
+        });
     });
 
     it('뉴스 분석은 주가를 움직이는 것, 주요 소식, 예정된 일을 준다. 모양이 다르면 그 칸만 비운다', async () => {

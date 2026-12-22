@@ -90,6 +90,36 @@ describe('OrderBook', () => {
         expect(onPick).toHaveBeenCalledWith(200.1);
     });
 
+    it('단계가 모자라면 그 바깥을 잔량 없는 가격으로 채운다. 누를 수 있는 칸은 늘 위아래 다섯이다', async () => {
+        mocked.getOrderbook.mockResolvedValue({
+            symbol: 'NVDA',
+            source: 'toss',
+            asks: [{ price: 134.58, quantity: 511 }],
+            bids: [],
+        });
+        renderBook({ price: 134.56 });
+        await screen.findByRole('button', { name: '매도 호가 $134.58, 511주' });
+        const names = (label: string) =>
+            within(screen.getByRole('list', { name: label }))
+                .getAllByRole('button')
+                .map((b) => b.getAttribute('aria-label'));
+        expect(names('매도 호가')).toEqual([
+            '매도 호가 $134.90',
+            '매도 호가 $134.80',
+            '매도 호가 $134.70',
+            '매도 호가 $134.60',
+            '매도 호가 $134.58, 511주',
+        ]);
+        expect(names('매수 호가')).toEqual([
+            '매수 호가 $134.50',
+            '매수 호가 $134.40',
+            '매수 호가 $134.30',
+            '매수 호가 $134.20',
+            '매수 호가 $134.10',
+        ]);
+        expect(screen.queryByText(/잔량이 없어/)).not.toBeInTheDocument();
+    });
+
     it('worst: 조회에 실패해도 가격표로 고를 수 있다', async () => {
         mocked.getOrderbook.mockRejectedValue(new Error('down'));
         renderBook();

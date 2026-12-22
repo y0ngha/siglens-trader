@@ -1,5 +1,6 @@
 import {
     aggregateBarsToWeekly,
+    analysisHistoryQuery,
     calculateIndicators,
     getCandlePatternLabel,
     getMultiCandlePatternLabel,
@@ -32,6 +33,10 @@ const VISIBLE_BARS = 130;
 const MA_PERIODS = [5, 20, 60, 120, 200] as const;
 /** AI 분석의 패턴, 캔들, 전략 해석 한 줄. 원문은 길어 앞부분만 보낸다. */
 const DETAIL_SUMMARY_CHARS = 600;
+
+const DAY_MS = 86_400_000;
+/** 뉴스와 실적 분석을 쓰는 기간. 지난 이야기를 지금 주가의 이유로 읽으면 안 된다. 여기 없는 종류는 화면이 쓰지 않는다. */
+const ANALYSIS_MAX_AGE_MS: Record<string, number> = { news: 7 * DAY_MS, fundamental: 45 * DAY_MS };
 
 const round = (n: number | null | undefined) =>
     typeof n === 'number' && Number.isFinite(n) ? Math.round(n * 100) / 100 : null;
@@ -165,7 +170,7 @@ async function handler(req: Request): Promise<Response> {
 
     let bars;
     try {
-        const from = new Date(Date.now() - CHART_TIMEFRAMES[timeframe] * 86_400_000)
+        const from = new Date(Date.now() - CHART_TIMEFRAMES[timeframe] * DAY_MS)
             .toISOString()
             .slice(0, 10);
         const provider = getMarketDataProvider();
@@ -207,10 +212,20 @@ async function handler(req: Request): Promise<Response> {
                   close: b.close,
               })),
           );
-    const [params, analysisRows] = await Promise.all([
+    const [params, storedAnalyses] = await Promise.all([
         reading ? readMrParams(db).catch(() => null) : null,
         getLatestAnalysisResults(db, symbol).catch(() => []),
     ]);
+    // 오래된 분석은 없는 것으로 본다. 몇 달 전의 지지, 손절선이 지금 차트에 그려지면 안 된다. 기술적 분석은 core가 다음
+    // 분석의 참고로 삼는 기간까지, 그리고 화면의 첫 봉보다 앞서지 않은 것만 쓴다.
+    const now = Date.now();
+    const maxAge: Record<string, number> = {
+        ...ANALYSIS_MAX_AGE_MS,
+        technical: Math.min(analysisHistoryQuery(timeframe).sinceMs, now - bars[start].time * 1000),
+    };
+    const analysisRows = storedAnalyses.filter(
+        (r) => now - new Date(r.analyzedAt ?? now).getTime() < (maxAge[r.analysisType] ?? 0),
+    );
     // 최신순으로 온다 — 유형마다 첫 행이 최신이다.
     const seen = new Set<string>();
     const analysis = analysisRows
