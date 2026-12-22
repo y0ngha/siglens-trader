@@ -309,7 +309,7 @@ describe('계좌 지정 (?broker=)', () => {
         expect((await res.json()).error).toBe('브로커(meritz) 보유 조회 실패: down');
     });
 
-    it('worst: 설정되지 않은 계좌는 400 — 브로커도 락도 건드리지 않는다', async () => {
+    it('worst: 설정되지 않은 계좌는 400: 브로커도 락도 건드리지 않는다', async () => {
         process.env.BROKER = 'toss';
         for (const broker of ['meritz', 'nope']) {
             const res = await POST(at('POST', broker, { hash: 'x' }));

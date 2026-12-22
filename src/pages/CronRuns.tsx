@@ -150,7 +150,7 @@ function formatMrDetail(mr: MrDetail): string {
     if (mr.signal === true) parts.push('신호');
     // 'sold_today' 등 — mr_hold가 "신호 없음"인지 "오늘 이미 매도돼 재진입 안 함"인지 구분한다.
     if (mr.reason !== null) parts.push(`사유 ${mr.reason}`);
-    return parts.join(' · ');
+    return parts.join(', ');
 }
 
 /** 지수 저가 마감 트랙(`detail.idx`) — 가상 기록(`idx_buy`·`idx_sell`)과 실제 주문(`idx_entry`·`idx_exit`)이 같은 모양을 쓴다. */
@@ -165,7 +165,7 @@ function formatIndexDipDetail(detail: unknown): string | null {
     if (typeof holdDays === 'number') parts.push(`보유 ${holdDays}일`);
     if (typeof entryPrice === 'number') parts.push(`진입 $${entryPrice.toFixed(2)}`);
     if (typeof netReturn === 'number') parts.push(`수익률 ${(netReturn * 100).toFixed(2)}%`);
-    return parts.join(' · ');
+    return parts.join(', ');
 }
 
 type ReviewDetail = {
@@ -201,7 +201,7 @@ function formatReviewDetail(r: ReviewDetail): string {
     if (r.fraction !== null) parts.push(`비중 ${r.fraction.toFixed(2)}`);
     if (r.confidence !== null) parts.push(`확신도 ${r.confidence.toFixed(2)}`);
     if (r.afterClose) parts.push('장마감 후');
-    return parts.join(' · ');
+    return parts.join(', ');
 }
 
 /** A bare `{ reason: string }` detail with no `.mr`/review shape (e.g. execute's
@@ -241,7 +241,7 @@ function formatAbsTime(dateStr: string): string {
 }
 
 function formatDuration(ms: number | null): string {
-    if (ms == null) return '—';
+    if (ms == null) return '-';
     if (ms < 1000) return `${ms}ms`;
     return `${(ms / 1000).toFixed(1)}s`;
 }
@@ -483,7 +483,7 @@ function decisionActionLabel(action: string): string {
         case 'mr_skip_weekend':
             return '휴장 전날 매수 금지';
         case 'mr_skip_cash_bracket':
-            return '현금 구간 — 지수 ETF만';
+            return '현금 구간: 지수 ETF만';
         case 'mr_exit_ma5':
             return 'MA5 회복 청산';
         case 'mr_exit_time':
@@ -570,7 +570,7 @@ function parseSummary(cronType: string, summary: unknown): string {
         if (cronType === 'execute') {
             const parts: string[] = [];
             if (s.exitOnly === true) {
-                const forced = s.exitsForcedFull === true ? ' · 전량청산' : '';
+                const forced = s.exitsForcedFull === true ? ', 전량청산' : '';
                 // ⚠는 회로차단기 발동 전용이다. 창 밖 진입 차단은 정상 상태라 붙이지 않는다.
                 const mark = isWindowBlock(s.entriesBlockedBy) ? '' : '⚠ ';
                 parts.push(`${mark}청산전용 (${breakerLabel(s.entriesBlockedBy)})${forced}`);
@@ -593,7 +593,7 @@ function parseSummary(cronType: string, summary: unknown): string {
                     .filter(([, v]) => v > 0)
                     .slice(0, 4)
                     .map(([k, v]) => `${decisionActionLabel(k)} ${v}`);
-                if (entries.length > 0) parts.push(entries.join('·'));
+                if (entries.length > 0) parts.push(entries.join(', '));
             }
             return parts.join(' / ');
         }
@@ -602,7 +602,7 @@ function parseSummary(cronType: string, summary: unknown): string {
             const parts: string[] = [];
             if (typeof s.pending === 'number') parts.push(`대상 ${s.pending}`);
             if (typeof s.processed === 'number') parts.push(`처리 ${s.processed}`);
-            return parts.join(' · ');
+            return parts.join(', ');
         }
 
         if (isAnalysisCronType(cronType)) {
@@ -612,7 +612,7 @@ function parseSummary(cronType: string, summary: unknown): string {
                 const cached = typeof status.cached === 'number' ? status.cached : 0;
                 const skipped = typeof status.skipped === 'number' ? status.skipped : 0;
                 const error = typeof status.error === 'number' ? status.error : 0;
-                return `done ${done} · cached ${cached} · skipped ${skipped} · error ${error}`;
+                return `done ${done}, cached ${cached}, skipped ${skipped}, error ${error}`;
             }
             const saved =
                 s.saved ?? s.analysisCount ?? s.savedCount ?? s.count ?? s.resultsCount ?? null;
@@ -630,7 +630,7 @@ function parseSummary(cronType: string, summary: unknown): string {
                 (typeof s.consistencyAlerts === 'number' ? s.consistencyAlerts : 0) +
                 (typeof s.holdingsMismatches === 'number' ? s.holdingsMismatches : 0);
             if (alerts > 0) parts.push(`⚠ 이상 ${alerts}`);
-            return parts.join(' · ');
+            return parts.join(', ');
         }
 
         // fallback: up to 3 numeric key:value pairs
@@ -638,7 +638,7 @@ function parseSummary(cronType: string, summary: unknown): string {
             .filter(([, v]) => typeof v === 'number')
             .slice(0, 3)
             .map(([k, v]) => `${k}:${v}`);
-        return numericPairs.join(' · ');
+        return numericPairs.join(', ');
     } catch {
         return '';
     }
@@ -672,7 +672,7 @@ function summaryHasAlert(cronType: string, summary: unknown): boolean {
 function analysisResults(summary: unknown) {
     if (!isRecord(summary) || !Array.isArray(summary.results)) return [];
     return summary.results.filter(isRecord).map((item) => ({
-        symbol: typeof item.symbol === 'string' ? item.symbol : '—',
+        symbol: typeof item.symbol === 'string' ? item.symbol : '-',
         status: typeof item.status === 'string' ? item.status : 'unknown',
         error: typeof item.error === 'string' ? item.error : undefined,
     }));
@@ -754,7 +754,7 @@ function DecisionsList({ runId }: { runId: string }) {
                     <div className="flex flex-wrap items-center gap-2">
                         {/* symbol */}
                         <span className="font-mono text-xs font-medium text-[#fafafa]">
-                            {decision.symbol ?? '—'}
+                            {decision.symbol ?? '-'}
                         </span>
                         {/* action chip */}
                         <span
@@ -768,7 +768,7 @@ function DecisionsList({ runId }: { runId: string }) {
                                 EXEC
                             </span>
                         ) : (
-                            <span className="text-[10px] text-neutral-600">—</span>
+                            <span className="text-[10px] text-neutral-600">-</span>
                         )}
                         {/* score — suppressed for mr rows: the score column holds RSI(2)
                             as an unbounded numeric string, and the mr detail line below
@@ -835,20 +835,20 @@ function DecisionsList({ runId }: { runId: string }) {
                                         <span className="font-mono text-[10px] leading-relaxed text-neutral-500">
                                             {/* 가중치 순 — 컨플루언스(12)가 가장 큰 축이다. */}
                                             {components.confluence !== null &&
-                                                `컨플루언스 ${components.confluence} · `}
-                                            기술 {components.technical} · 뉴스 {components.news} ·
-                                            옵션 {components.options} · 펀더멘털{' '}
+                                                `컨플루언스 ${components.confluence}, `}
+                                            기술 {components.technical}, 뉴스 {components.news},
+                                            옵션 {components.options}, 펀더멘털{' '}
                                             {components.fundamental}
                                             {components.congress !== null &&
-                                                ` · 의회 ${components.congress}`}
+                                                `, 의회 ${components.congress}`}
                                         </span>
                                     )}
                                     {gate && (
                                         <div className="space-y-0.5">
                                             <span className="font-mono text-[10px] leading-relaxed text-neutral-500">
-                                                게이트 {gate.source} · fraction{' '}
+                                                게이트 {gate.source}, fraction{' '}
                                                 {gate.fraction.toFixed(2)}
-                                                {gate.limitedBy && ` · 한도 ${gate.limitedBy}`}
+                                                {gate.limitedBy && `, 한도 ${gate.limitedBy}`}
                                             </span>
                                             {gate.reason && (
                                                 <p className="line-clamp-2 text-[10px] leading-relaxed text-neutral-500">

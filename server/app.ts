@@ -207,10 +207,10 @@ export function startCron(): ScheduledTask[] {
         // 한다. 개발 환경은 종전대로 경고 후 진행.
         if (process.env.NODE_ENV === 'production') {
             throw new Error(
-                '[cron] CRON_SECRET unset in production — refusing to start with the scheduler disabled',
+                '[cron] CRON_SECRET unset in production: refusing to start with the scheduler disabled',
             );
         }
-        console.warn('[cron] CRON_SECRET unset — scheduler disabled');
+        console.warn('[cron] CRON_SECRET unset: scheduler disabled');
         return [];
     }
     const jobs = CRON_JOBS.flatMap((job) =>

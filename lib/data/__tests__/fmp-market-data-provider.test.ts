@@ -18,7 +18,7 @@ describe('FmpMarketProvider', () => {
         vi.clearAllMocks();
     });
 
-    describe('getBars — 1Day', () => {
+    describe('getBars: 1Day', () => {
         it('maps EOD bars to UTC-midnight time, returns them chronologically, and appends a newer today-quote bar', async () => {
             // FMP returns daily bars newest-first.
             const eod = [
@@ -116,7 +116,7 @@ describe('FmpMarketProvider', () => {
         });
     });
 
-    describe('getBars — intraday', () => {
+    describe('getBars: intraday', () => {
         it('converts EDT (summer) timestamps ET→UTC (-4) and returns them chronologically', async () => {
             // FMP returns intraday newest-first; ET wall-clock times in June → EDT (-4)
             const raw = [
@@ -258,7 +258,7 @@ describe('FmpMarketProvider', () => {
         });
     });
 
-    describe('getBars — bar OHLCV NaN filtering', () => {
+    describe('getBars: bar OHLCV NaN filtering', () => {
         it('drops intraday bars with non-finite OHLCV and keeps valid ones', async () => {
             const raw = [
                 // valid bar (newest first — reversed to chronological)

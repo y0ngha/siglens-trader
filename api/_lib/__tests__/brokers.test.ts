@@ -39,7 +39,7 @@ describe('perBroker', () => {
         });
     });
 
-    it('?broker= 이면 그 계좌만 돌리고 응답을 그대로 돌려준다 — 스케줄러가 계좌별로 틱을 건다', async () => {
+    it('?broker= 이면 그 계좌만 돌리고 응답을 그대로 돌려준다. 스케줄러가 계좌별로 틱을 건다', async () => {
         process.env.BROKER = 'toss,meritz';
         const handler = vi.fn(async () => Response.json({ ran: currentBroker() }));
         const res = await perBroker(handler)(
@@ -59,7 +59,7 @@ describe('perBroker', () => {
         expect(handler).not.toHaveBeenCalled();
     });
 
-    it('병렬이다 — 느린 계좌가 다른 계좌를 기다리게 하지 않는다', async () => {
+    it('병렬이다. 느린 계좌가 다른 계좌를 기다리게 하지 않는다', async () => {
         process.env.BROKER = 'toss,meritz';
         const order: string[] = [];
         let releaseToss!: () => void;
@@ -76,7 +76,7 @@ describe('perBroker', () => {
         expect(order).toEqual(['meritz', 'toss']);
     });
 
-    it('worst: 한 계좌가 던져도 다른 계좌는 끝까지 돈다 — 상태 코드는 가장 나쁜 것', async () => {
+    it('worst: 한 계좌가 던져도 다른 계좌는 끝까지 돈다. 상태 코드는 가장 나쁜 것', async () => {
         process.env.BROKER = 'toss,meritz';
         vi.spyOn(console, 'error').mockImplementation(() => {});
         const res = await perBroker(async () => {

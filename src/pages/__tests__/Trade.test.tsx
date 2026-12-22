@@ -102,7 +102,7 @@ beforeEach(() => {
 });
 
 describe('TradePage', () => {
-    it('계좌마다 현금을 보여주고, 실계좌·가상 계좌를 구분해 알린다', async () => {
+    it('계좌마다 현금을 보여주고, 실계좌, 가상 계좌를 구분해 알린다', async () => {
         const user = userEvent.setup();
         renderPage();
         expect(await screen.findByRole('radio', { name: /Toss.*\$1,000\.00/ })).toBeChecked();
@@ -143,7 +143,7 @@ describe('TradePage', () => {
         expect(change).toHaveClass('text-red-400');
     });
 
-    it('매수: 수량을 고르고 두 번 눌러야 주문이 나간다 — 예상 금액과 주문 뒤 현금을 미리 보여준다', async () => {
+    it('매수: 수량을 고르고 두 번 눌러야 주문이 나간다. 예상 금액과 주문 뒤 현금을 미리 보여준다', async () => {
         const user = userEvent.setup();
         renderPage();
         await pickSymbol(user);
@@ -156,7 +156,7 @@ describe('TradePage', () => {
         await user.click(screen.getByRole('button', { name: '매수 2주' }));
         expect(mockedApi.placeOrder).not.toHaveBeenCalled();
         await user.click(
-            screen.getByRole('button', { name: /한 번 더 누르면 주문 — NVDA 2주 시장가 매수/ }),
+            screen.getByRole('button', { name: /한 번 더 누르면 주문: NVDA 2주 시장가 매수/ }),
         );
 
         expect(mockedApi.placeOrder).toHaveBeenCalledWith({
@@ -170,7 +170,7 @@ describe('TradePage', () => {
         );
     });
 
-    it('확인 단계에서 수량을 바꾸면 확인이 풀린다 — 확인한 것과 다른 주문이 나가지 않는다', async () => {
+    it('확인 단계에서 수량을 바꾸면 확인이 풀린다. 확인한 것과 다른 주문이 나가지 않는다', async () => {
         const user = userEvent.setup();
         renderPage();
         await pickSymbol(user);
@@ -212,7 +212,7 @@ describe('TradePage', () => {
         expect(input).toHaveValue('25');
     });
 
-    it('새로고침: 주소에 남은 계좌·종목으로 바로 열린다 — 이상한 종목 글자는 무시한다', async () => {
+    it('새로고침: 주소에 남은 계좌, 종목으로 바로 열린다. 이상한 종목 글자는 무시한다', async () => {
         mockedApi.getQuote.mockResolvedValue({
             symbol: 'AAPL',
             price: 110,
@@ -247,7 +247,7 @@ describe('TradePage', () => {
         await user.click(await screen.findByRole('button', { name: 'AAPL 선택' }));
 
         expect(screen.getByRole('radio', { name: '매도' })).toBeChecked();
-        expect(screen.getByText('보유 13주 (봇 10주 · 수동 3주)')).toBeInTheDocument();
+        expect(screen.getByText('보유 13주 (봇 10주, 수동 3주)')).toBeInTheDocument();
         await waitFor(() => expect(screen.getByTestId('quote-price')).toHaveTextContent('$110.00'));
         expect(screen.getByTestId('quote-change')).toHaveClass('text-neutral-300');
         // 고른 계좌의 평단이 차트로 넘어간다.
@@ -268,7 +268,7 @@ describe('TradePage', () => {
         });
     });
 
-    it('worst: 시세를 못 읽으면 주문 버튼이 잠긴다 — 금액을 모르는 주문을 내지 않는다', async () => {
+    it('worst: 시세를 못 읽으면 주문 버튼이 잠긴다. 금액을 모르는 주문을 내지 않는다', async () => {
         mockedApi.getQuote.mockResolvedValue({
             symbol: 'NVDA',
             price: null,
@@ -282,7 +282,7 @@ describe('TradePage', () => {
         await waitFor(() =>
             expect(screen.getByTestId('quote-price')).toHaveTextContent('시세 없음'),
         );
-        expect(screen.getByTestId('order-amount')).toHaveTextContent('—');
+        expect(screen.getByTestId('order-amount')).toHaveTextContent('-');
         expect(screen.getByRole('button', { name: '매수 1주' })).toBeDisabled();
     });
 
@@ -320,7 +320,7 @@ describe('TradePage', () => {
         expect(await screen.findByRole(role)).toHaveTextContent(text);
     });
 
-    it('최근 수동 주문을 계좌·상태와 함께 보여준다', async () => {
+    it('최근 수동 주문을 계좌, 상태와 함께 보여준다', async () => {
         mockedApi.getManualOrders.mockResolvedValue([
             filled(),
             filled({ id: 2, broker: 'paper', side: 'sell', status: 'error', filledPrice: null }),
@@ -333,7 +333,7 @@ describe('TradePage', () => {
         expect(rows[1]).toHaveTextContent(/매도 NVDA 2주.*가상계좌.*확인 필요/);
     });
 
-    it('worst: 계좌 조회 실패·부분 실패를 숨기지 않는다', async () => {
+    it('worst: 계좌 조회 실패, 부분 실패를 숨기지 않는다', async () => {
         mockedApi.getAccounts.mockResolvedValue([
             { broker: 'toss', cash: null, holdings: null, error: 'IP address not allowed' },
         ]);
@@ -348,10 +348,10 @@ describe('TradePage', () => {
         expect(await screen.findByRole('alert')).toHaveTextContent('계좌를 불러오지 못했습니다');
     });
 
-    describe('조건 주문 · 장마감 주문', () => {
+    describe('조건 주문, 장마감 주문', () => {
         const submitButton = (name: RegExp) => screen.getByRole('button', { name });
 
-        it('가격 도달 시: 조건 가격이 지금보다 낮으면 "이하가 되면" — 두 번 눌러 조건을 건다(주문은 나가지 않는다)', async () => {
+        it('가격 도달 시: 조건 가격이 지금보다 낮으면 "이하가 되면": 두 번 눌러 조건을 건다(주문은 나가지 않는다)', async () => {
             const user = userEvent.setup();
             renderPage();
             await pickSymbol(user);
@@ -380,13 +380,13 @@ describe('TradePage', () => {
             );
             expect(mockedApi.placeOrder).not.toHaveBeenCalled();
             expect(await screen.findByRole('status')).toHaveTextContent(
-                /조건을 걸었습니다: NVDA 1주 매수 — 가격이 \$180\.50 이하가 되면/,
+                /조건을 걸었습니다: NVDA 1주 매수, 가격이 \$180\.50 이하가 되면/,
             );
             // 걸고 나면 "지금"으로 돌아온다 — 다음 누름이 또 조건이 되지 않게.
             expect(screen.getByRole('radio', { name: '지금' })).toBeChecked();
         });
 
-        it('조건 가격이 지금보다 높으면 "이상이 되면", 30일을 고르면 30일 — 조건 매수는 현금으로 막지 않는다', async () => {
+        it('조건 가격이 지금보다 높으면 "이상이 되면", 30일을 고르면 30일: 조건 매수는 현금으로 막지 않는다', async () => {
             const user = userEvent.setup();
             renderPage();
             await pickSymbol(user);
@@ -415,7 +415,7 @@ describe('TradePage', () => {
             );
         });
 
-        it('조건 매도는 수동 몫까지만 — 봇의 주식에는 조건도 걸 수 없다', async () => {
+        it('조건 매도는 수동 몫까지만: 봇의 주식에는 조건도 걸 수 없다', async () => {
             const user = userEvent.setup();
             mockedApi.getQuote.mockResolvedValue({
                 symbol: 'AAPL',
@@ -435,7 +435,7 @@ describe('TradePage', () => {
             expect(screen.getByText(/팔 수 있는 수량은 3주입니다/)).toBeInTheDocument();
         });
 
-        it('장 마감 직전: 가격·기간 없이 건다', async () => {
+        it('장 마감 직전: 가격, 기간 없이 건다', async () => {
             const user = userEvent.setup();
             renderPage();
             await pickSymbol(user);

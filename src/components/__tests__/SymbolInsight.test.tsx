@@ -80,7 +80,7 @@ const chartData = (over: Partial<ChartData> = {}): ChartData => ({
         entrySignal: true,
     },
     analysis: [],
-    drawings: { markers: [], lines: [], levels: [], analyzedAt: null },
+    drawings: { markers: [], lines: [], levels: [], patterns: [], analyzedAt: null },
     ...over,
 });
 
@@ -96,7 +96,7 @@ beforeEach(() => {
 });
 
 describe('SymbolChart', () => {
-    it('캔들·거래량·이동평균선 셋을 그린다 — 값이 없는(null) 구간은 선에서 뺀다', async () => {
+    it('캔들, 거래량, 이동평균선 셋을 그린다. 값이 없는(null) 구간은 선에서 뺀다', async () => {
         renderIn(<SymbolChart symbol="NVDA" livePrice={null} />);
         expect(screen.getByText('차트를 불러오는 중…')).toBeInTheDocument();
         expect(await screen.findByRole('img', { name: '일봉 차트' })).toBeInTheDocument();
@@ -136,6 +136,7 @@ describe('SymbolChart', () => {
 
     describe('작도', () => {
         const drawings: ChartData['drawings'] = {
+            patterns: ['헤드앤숄더', '엘리어트 파동'],
             markers: [
                 { time: bar(1).time, label: '망치형', position: 'below', tone: 'bullish' },
                 { time: bar(2).time, label: '하락 장악형', position: 'above', tone: 'bearish' },
@@ -156,7 +157,7 @@ describe('SymbolChart', () => {
             analyzedAt: '2026-12-21T20:45:00.000Z',
         };
 
-        it('선분·가격선·캔들 패턴 표식을 차트에 얹는다', async () => {
+        it('선분, 가격선, 캔들 패턴 표식을 차트에 얹는다', async () => {
             mockedApi.getChart.mockResolvedValue(chartData({ drawings }));
             renderIn(<SymbolChart symbol="NVDA" livePrice={null} />);
             await screen.findByRole('button', { name: '작도 끄기' });
@@ -188,9 +189,13 @@ describe('SymbolChart', () => {
             expect(screen.getByText('손절')).toBeInTheDocument();
             expect(screen.queryByText('목표')).not.toBeInTheDocument();
             expect(screen.getByText(/AI 분석의 것입니다/)).toBeInTheDocument();
+            // 선만 보고는 무슨 패턴인지 알 수 없어 이름을 같이 적는다.
+            expect(
+                screen.getByText(/그려진 작도: 헤드앤숄더, 엘리어트 파동\./),
+            ).toBeInTheDocument();
         });
 
-        it('끄면 작도만 지운다 — 차트는 다시 만들지 않는다(보던 위치 유지). 다시 켜면 다시 그린다', async () => {
+        it('끄면 작도만 지운다. 차트는 다시 만들지 않는다(보던 위치 유지). 다시 켜면 다시 그린다', async () => {
             mockedApi.getChart.mockResolvedValue(chartData({ drawings }));
             renderIn(<SymbolChart symbol="NVDA" livePrice={null} />);
             const user = userEvent.setup();
@@ -227,7 +232,7 @@ describe('SymbolChart', () => {
     });
 
     describe('내 평단', () => {
-        it('평단을 점선 가격선으로 긋는다 — 작도와 무관하게', async () => {
+        it('평단을 점선 가격선으로 긋는다. 작도와 무관하게', async () => {
             renderIn(<SymbolChart symbol="NVDA" livePrice={null} avgPrice={98.5} />);
             await screen.findByRole('img', { name: '일봉 차트' });
             const candles = lw.state.added[0]!.api;
@@ -238,7 +243,7 @@ describe('SymbolChart', () => {
             expect(screen.getByText(/내 평단 \$98\.50/)).toBeInTheDocument();
         });
 
-        it('평단이 바뀌면(계좌 전환) 옛 선을 지우고 새로 긋는다 — 차트는 그대로', async () => {
+        it('평단이 바뀌면(계좌 전환) 옛 선을 지우고 새로 긋는다. 차트는 그대로', async () => {
             const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
             const ui = (avg: number | null) => (
                 <QueryClientProvider client={client}>
@@ -269,7 +274,7 @@ describe('SymbolChart', () => {
         });
     });
 
-    it('실시간 가격이 마지막 봉의 종가가 되고 고가·저가를 넓힌다', async () => {
+    it('실시간 가격이 마지막 봉의 종가가 되고 고가, 저가를 넓힌다', async () => {
         const view = renderIn(<SymbolChart symbol="NVDA" livePrice={120} />);
         await screen.findByRole('img', { name: '일봉 차트' });
         const candles = lw.state.added[0].api;
@@ -296,7 +301,7 @@ describe('SymbolChart', () => {
         );
     });
 
-    it('봉이 갱신돼도(장중 1분마다) 차트를 다시 만들지 않는다 — 데이터만 바꾸고 보던 위치를 둔다', async () => {
+    it('봉이 갱신돼도(장중 1분마다) 차트를 다시 만들지 않는다. 데이터만 바꾸고 보던 위치를 둔다', async () => {
         const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
         render(
             <QueryClientProvider client={client}>
@@ -319,7 +324,7 @@ describe('SymbolChart', () => {
         expect(lw.state.added).toHaveLength(5);
     });
 
-    it('edge: 마지막 봉이 오늘 것이 아니면 실시간 가격을 넣지 않는다 — 어제 봉을 오늘 가격으로 바꾸면 안 된다', async () => {
+    it('edge: 마지막 봉이 오늘 것이 아니면 실시간 가격을 넣지 않는다. 어제 봉을 오늘 가격으로 바꾸면 안 된다', async () => {
         mockedApi.getChart.mockResolvedValue(chartData({ bars: [bar(-1), bar(0), bar(1)] }));
         renderIn(<SymbolChart symbol="NVDA" livePrice={120} />);
         await screen.findByRole('img', { name: '일봉 차트' });
@@ -352,12 +357,12 @@ describe('SymbolChart', () => {
 });
 
 describe('SymbolAnalysis', () => {
-    it('지표와 봇 규칙의 판독을 보여준다 — 신호 구간', async () => {
+    it('지표와 봇 규칙의 판독을 보여준다. 신호 구간', async () => {
         renderIn(<SymbolAnalysis symbol="NVDA" />);
         expect(await screen.findByRole('heading', { name: 'NVDA 분석' })).toBeInTheDocument();
         expect(screen.getByText('RSI(14)').nextSibling).toHaveTextContent('28.40');
         expect(screen.getByText('MACD 히스토그램').nextSibling).toHaveTextContent('-0.52');
-        expect(screen.getByText('볼린저 하단').nextSibling).toHaveTextContent('—');
+        expect(screen.getByText('볼린저 하단').nextSibling).toHaveTextContent('-');
         expect(screen.getByText(/200일선\(90\.00\) 위/)).toBeInTheDocument();
         expect(screen.getByText(/RSI\(2\) 8\.30/)).toBeInTheDocument();
         expect(screen.getByText(/종목 조건 충족/)).toBeInTheDocument();
@@ -388,7 +393,7 @@ describe('SymbolAnalysis', () => {
         expect(await screen.findByText(/200개 미만/)).toBeInTheDocument();
     });
 
-    it('저장된 AI 분석: 유형·신호·요약·날짜', async () => {
+    it('저장된 AI 분석: 유형, 신호, 요약, 날짜', async () => {
         mockedApi.getChart.mockResolvedValue(
             chartData({
                 analysis: [
@@ -468,7 +473,7 @@ describe('SymbolAnalysis', () => {
             expect(screen.getByRole('button', { name: '분석 중…' })).toBeDisabled();
         });
 
-        it('방금 받은 분석이 있으면 돌리지 않고 차트만 다시 읽는다 — 한 번 더 누르면 재분석한다', async () => {
+        it('방금 받은 분석이 있으면 돌리지 않고 차트만 다시 읽는다. 한 번 더 누르면 재분석한다', async () => {
             const user = userEvent.setup();
             mockedApi.triggerAnalysis.mockResolvedValueOnce({ status: 'fresh' });
             renderIn(<SymbolAnalysis symbol="NVDA" />);

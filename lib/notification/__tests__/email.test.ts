@@ -266,7 +266,7 @@ describe('email notification module', () => {
         };
 
         it('계좌가 하나면 종전 제목 그대로', () => {
-            expect(buildTradeExecutedEmail(trade).subject).toBe('[Trader] BUY AAPL — 3주');
+            expect(buildTradeExecutedEmail(trade).subject).toBe('[Trader] BUY AAPL: 3주');
             expect(buildErrorEmail('x', 'y').subject).toBe('[Trader] 오류: x');
         });
 
@@ -274,10 +274,10 @@ describe('email notification module', () => {
             process.env.BROKER = 'toss,meritz';
             const { runWithBroker } = await import('../../broker-context');
             expect(runWithBroker('meritz', () => buildTradeExecutedEmail(trade).subject)).toBe(
-                '[Trader·meritz] BUY AAPL — 3주',
+                '[Trader/meritz] BUY AAPL: 3주',
             );
             expect(runWithBroker('toss', () => buildErrorEmail('x', 'y').subject)).toBe(
-                '[Trader·toss] 오류: x',
+                '[Trader/toss] 오류: x',
             );
             expect(
                 runWithBroker(
@@ -292,7 +292,7 @@ describe('email notification module', () => {
                             approveUrl: null,
                         }).subject,
                 ),
-            ).toBe('[Trader·meritz] 승인 요청: SELL AAPL');
+            ).toBe('[Trader/meritz] 승인 요청: SELL AAPL');
         });
     });
 });

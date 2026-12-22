@@ -29,7 +29,7 @@ export function resolveApiKey(modelId: string): string | undefined {
     if (envKey === null) return undefined;
     const value = process.env[envKey];
     if (!value) {
-        console.warn(`[resolveApiKey] ${envKey} is not set — BYOK calls for ${modelId} will fail`);
+        console.warn(`[resolveApiKey] ${envKey} is not set: BYOK calls for ${modelId} will fail`);
     }
     return value;
 }

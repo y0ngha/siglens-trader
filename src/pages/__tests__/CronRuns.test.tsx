@@ -135,7 +135,7 @@ describe('CronRunsPage', () => {
         expect(screen.getByText('12.3s')).toBeInTheDocument();
         expect(screen.getByText('85ms')).toBeInTheDocument();
         // null duration
-        expect(screen.getAllByText('—').length).toBeGreaterThanOrEqual(1);
+        expect(screen.getAllByText('-').length).toBeGreaterThanOrEqual(1);
         // summary: execute
         expect(screen.getByText(/3종목/)).toBeInTheDocument();
         // summary: technical
@@ -196,7 +196,7 @@ describe('CronRunsPage', () => {
         expect(row?.querySelector('[aria-hidden="true"]')).toHaveClass('bg-orange-500');
     });
 
-    it('keeps a normal completed run green (regression — no false-positive warning color)', async () => {
+    it('keeps a normal completed run green (regression: no false-positive warning color)', async () => {
         mockedApi.getCronRuns.mockResolvedValue({
             runs: [
                 {
@@ -505,7 +505,7 @@ describe('CronRunsPage', () => {
                     action: 'hold',
                     executed: false,
                     score: '50.0',
-                    reason: '신호 50/100 — 대기',
+                    reason: '신호 50/100: 대기',
                     detail: {
                         components: {
                             confluence: 50,
@@ -544,11 +544,11 @@ describe('CronRunsPage', () => {
         expect(componentsLine).toBeInTheDocument();
         // 컨플루언스가 가중치 최상위 축이라 맨 앞, 의회가 맨 뒤.
         expect(componentsLine).toHaveTextContent(
-            '컨플루언스 50 · 기술 51 · 뉴스 52 · 옵션 53 · 펀더멘털 54 · 의회 55',
+            '컨플루언스 50, 기술 51, 뉴스 52, 옵션 53, 펀더멘털 54, 의회 55',
         );
     });
 
-    it('구 레코드(컨플루언스·의회 없음)도 나머지 축만으로 렌더된다', async () => {
+    it('구 레코드(컨플루언스, 의회 없음)도 나머지 축만으로 렌더된다', async () => {
         const user = userEvent.setup();
         mockedApi.getCronRuns.mockResolvedValue({ runs: [mockRuns[0]] });
         mockedApi.getCronDecisions.mockResolvedValue({
@@ -583,7 +583,7 @@ describe('CronRunsPage', () => {
         });
 
         const componentsLine = screen.getByText(/기술 51/);
-        expect(componentsLine).toHaveTextContent('기술 51 · 뉴스 52 · 옵션 53 · 펀더멘털 54');
+        expect(componentsLine).toHaveTextContent('기술 51, 뉴스 52, 옵션 53, 펀더멘털 54');
         expect(componentsLine).not.toHaveTextContent('컨플루언스');
         expect(componentsLine).not.toHaveTextContent('의회');
         expect(document.querySelector('pre')).toBeNull();
@@ -684,7 +684,7 @@ describe('CronRunsPage', () => {
                     action: 'gate_error',
                     executed: false,
                     score: '78.0',
-                    reason: '신호 78/100 — 매수',
+                    reason: '신호 78/100: 매수',
                     // Real shape from execute.ts: { ...scoreDetail, ...gateDetail } — both
                     // components and gate are present together.
                     detail: {
@@ -744,7 +744,7 @@ describe('CronRunsPage', () => {
                     action: 'entry_deferred',
                     executed: false,
                     score: '71.0',
-                    reason: '신호 71/100 — 매수',
+                    reason: '신호 71/100: 매수',
                     detail: {
                         gate: {
                             kind: 'entry',
@@ -900,7 +900,7 @@ describe('CronRunsPage', () => {
         });
 
         expect(screen.getByText('매수')).toBeInTheDocument();
-        expect(screen.getByText(/RSI2 8\.2/)).toHaveTextContent('RSI2 8.2 · 순위 1');
+        expect(screen.getByText(/RSI2 8\.2/)).toHaveTextContent('RSI2 8.2, 순위 1');
         // 구 컨플루언스 점수 분해나 raw JSON 폴백은 렌더되지 않는다.
         expect(document.querySelector('pre')).toBeNull();
     });
@@ -1007,7 +1007,7 @@ describe('CronRunsPage', () => {
         });
 
         expect(screen.getByText('재난 손절')).toBeInTheDocument();
-        expect(screen.getByText(/가격 \$175\.00 · 손절 \$180\.00/)).toBeInTheDocument();
+        expect(screen.getByText(/가격 \$175\.00, 손절 \$180\.00/)).toBeInTheDocument();
         // raw score ('0') is suppressed for mr rows, and no raw JSON dump.
         expect(screen.queryByText('0')).not.toBeInTheDocument();
         expect(document.querySelector('pre')).toBeNull();

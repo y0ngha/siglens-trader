@@ -69,7 +69,7 @@ describe('createSession', () => {
         await expect(createSession(db, 'user-1', NOW)).resolves.toBe('session-1');
     });
 
-    it("sweeps the user's expired rows — nothing else ever reaps unpresented sessions", async () => {
+    it("sweeps the user's expired rows: nothing else ever reaps unpresented sessions", async () => {
         const { db, ops } = createFakeDb([[{ id: 'session-1' }], []]);
         await createSession(db, 'user-1', NOW);
         expect(ops).toEqual(['insert', 'delete']);
@@ -220,7 +220,7 @@ describe('authenticate', () => {
         expect(mockVerifyPassword).toHaveBeenCalledTimes(1);
     });
 
-    it('returns null — and creates no session — on a wrong password', async () => {
+    it('returns null: and creates no session: on a wrong password', async () => {
         mockVerifyPassword.mockResolvedValue(false);
         const { db, ops } = createFakeDb([
             [{ id: 'user-1', email: 'operator@example.com', name: null, passwordHash: 'h' }],

@@ -104,7 +104,7 @@ export function describeCronHealth(issues: readonly CronHealthIssue[]): string[]
             return `최근 24시간 동안 크론 ${issue.count}건이 실패했습니다 (${issue.types.join(', ')}).`;
         }
         if (issue.kind === 'no_decision') {
-            return `매매 판단 단계가 ${DECISION_SILENCE_MS / 3_600_000}시간 동안 한 번도 끝나지 않았습니다 — execute 크론이나 판단 창(마감 20분 전)을 확인하세요.`;
+            return `매매 판단 단계가 ${DECISION_SILENCE_MS / 3_600_000}시간 동안 한 번도 끝나지 않았습니다. execute 크론이나 판단 창(마감 20분 전)을 확인하세요.`;
         }
         if (issue.sinceMs === null) {
             return '기록된 크론 실행이 없습니다. 스케줄러가 아예 동작하지 않는 상태일 수 있습니다.';

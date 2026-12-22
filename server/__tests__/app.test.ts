@@ -4,7 +4,7 @@ import { existsSync, readdirSync } from 'node:fs';
 import { app, CRON_JOBS, startCron } from '../app.js';
 
 describe('CRON_JOBS', () => {
-    it('keeps the 5 cron schedules (UTC) — no hourly analysis crons', () => {
+    it('keeps the 5 cron schedules (UTC): no hourly analysis crons', () => {
         expect(CRON_JOBS.map((j) => [j.name, j.schedule])).toEqual([
             // 5분마다 호출하고 실제 실행 여부는 핸들러의 `execute_interval_min` 게이트가 정한다.
             ['execute', '2-59/5 13-21 * * 1-5'],
@@ -50,7 +50,7 @@ describe('startCron', () => {
         expect(() => startCron()).toThrow(/CRON_SECRET/);
     });
 
-    it('execute·reconcile은 계좌마다 따로 틱을 건다 — 느린 계좌가 다른 계좌의 틱을 버리지 않는다', () => {
+    it('execute, reconcile은 계좌마다 따로 틱을 건다. 느린 계좌가 다른 계좌의 틱을 버리지 않는다', () => {
         process.env.CRON_SECRET = 'test-secret';
         const originalBroker = process.env.BROKER;
         try {
@@ -105,7 +105,7 @@ describe('app routing', () => {
     });
 });
 
-describe('정적 자산 서빙 — 청크 로드 실패 방지', () => {
+describe('정적 자산 서빙: 청크 로드 실패 방지', () => {
     /**
      * 프로덕션 사고 재현: 배포 후 옛 문서를 든 탭이 사라진 청크를 요청하면, SPA 폴백이
      * `index.html`을 200 + `text/html`로 돌려줬다. 브라우저는 JS를 기대했으므로
@@ -113,7 +113,7 @@ describe('정적 자산 서빙 — 청크 로드 실패 방지', () => {
      * 아니라 "모듈 파싱 실패"로 위장됐다. 게다가 Cloudflare가 그 HTML 응답을 4시간
      * 캐시해(`max-age=14400`) 재배포로도 낫지 않았다.
      */
-    it('없는 해시 자산은 404다 — index.html로 폴백하지 않는다', async () => {
+    it('없는 해시 자산은 404다. index.html로 폴백하지 않는다', async () => {
         const res = await app.request('/assets/Status-DOESNOTEXIST.js');
 
         expect(res.status).toBe(404);
@@ -121,7 +121,7 @@ describe('정적 자산 서빙 — 청크 로드 실패 방지', () => {
         expect(res.headers.get('content-type') ?? '').not.toContain('text/html');
     });
 
-    it('알 수 없는 /api/*는 여전히 404 — SPA로 새지 않는다', async () => {
+    it('알 수 없는 /api/*는 여전히 404: SPA로 새지 않는다', async () => {
         const res = await app.request('/api/does-not-exist');
         expect(res.status).toBe(404);
     });
@@ -142,14 +142,14 @@ describe('정적 자산 서빙 — 청크 로드 실패 방지', () => {
         expect(res.headers.get('content-type') ?? '').toContain('text/html');
     });
 
-    ifDist('SPA 문서는 캐시하지 않는다 — 옛 문서가 살면 새 청크를 못 찾는다', async () => {
+    ifDist('SPA 문서는 캐시하지 않는다. 옛 문서가 살면 새 청크를 못 찾는다', async () => {
         for (const path of ['/', '/positions']) {
             const res = await app.request(path);
             expect(res.headers.get('cache-control'), path).toContain('no-cache');
         }
     });
 
-    ifDist('응답 본문이 비어 있지 않다 — 헤더만 보다 0바이트 응답을 놓쳤다', async () => {
+    ifDist('응답 본문이 비어 있지 않다. 헤더만 보다 0바이트 응답을 놓쳤다', async () => {
         // 실제 사고: `c.res`를 갈아끼워 캐시 헤더를 얹었더니 본문 스트림이 소비돼 모든
         // 응답이 0바이트가 됐다. 상태 코드와 헤더는 멀쩡해 보였고, Cloudflare 520으로
         // 프로덕션에서야 드러났다. 헤더 단언만으로는 못 잡는다.
@@ -162,7 +162,7 @@ describe('정적 자산 서빙 — 청크 로드 실패 방지', () => {
         expect((await js.text()).length).toBeGreaterThan(0);
     });
 
-    ifDist('실재하는 자산은 영구 캐시된다 — 파일명에 콘텐츠 해시가 있다', async () => {
+    ifDist('실재하는 자산은 영구 캐시된다. 파일명에 콘텐츠 해시가 있다', async () => {
         const asset = readdirSync('./dist/assets').find((f) => f.endsWith('.js'));
         expect(asset, 'dist/assets에 js가 있어야 한다').toBeDefined();
 

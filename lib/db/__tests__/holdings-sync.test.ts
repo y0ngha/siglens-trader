@@ -255,7 +255,7 @@ describe('applyHoldingsSync', () => {
     });
 });
 
-describe('manualShortfallMessages — 수동 몫이 가리는 불일치', () => {
+describe('manualShortfallMessages: 수동 몫이 가리는 불일치', () => {
     const h = (symbol: string, quantity: number) => ({
         symbol,
         quantity,
@@ -270,7 +270,7 @@ describe('manualShortfallMessages — 수동 몫이 가리는 불일치', () => 
         avgPrice: '100',
     });
 
-    it('브로커 보유 < 봇 포지션 + 수동 몫이면 알린다 — 봇 매도가 장부에 안 올랐을 수 있다', () => {
+    it('브로커 보유 < 봇 포지션 + 수동 몫이면 알린다. 봇 매도가 장부에 안 올랐을 수 있다', () => {
         // 봇 10 · 수동 5인데 브로커 11주: excludeManualHoldings는 10주로 맞춰 불일치 0건을 낸다.
         const out = manualShortfallMessages(
             [h('NVDA', 11)],
@@ -284,8 +284,8 @@ describe('manualShortfallMessages — 수동 몫이 가리는 불일치', () => 
     it.each([
         ['딱 맞음', 15, 10, 5],
         ['브로커가 더 많음(앱 밖에서 산 주식)', 20, 10, 5],
-        ['봇 포지션 없음 — 가릴 봇 수량이 없다', 2, 0, 5],
-        ['수동 몫 없음 — 일반 대조가 잡는다', 6, 10, 0],
+        ['봇 포지션 없음: 가릴 봇 수량이 없다', 2, 0, 5],
+        ['수동 몫 없음: 일반 대조가 잡는다', 6, 10, 0],
     ])('edge: %s → 알리지 않는다', (_name, held, bot, manual) => {
         expect(
             manualShortfallMessages(
@@ -297,7 +297,7 @@ describe('manualShortfallMessages — 수동 몫이 가리는 불일치', () => 
     });
 });
 
-describe('excludeManualHoldings — 앱에서 수동으로 산 주식을 덜어낸다', () => {
+describe('excludeManualHoldings: 앱에서 수동으로 산 주식을 덜어낸다', () => {
     const net = (entries: Array<[string, number]>) => new Map(entries);
 
     it('수동 몫이 없으면 그대로(같은 객체)', () => {
@@ -305,7 +305,7 @@ describe('excludeManualHoldings — 앱에서 수동으로 산 주식을 덜어�
         expect(excludeManualHoldings([h], [pos(1, 'AAPL', 10, '180')], net([]))[0]).toBe(h);
     });
 
-    it('봇 포지션 위에 얹힌 수동 몫을 뺀다 — 섞인 평단은 쓰지 않는다(0 → DB 평단 유지)', () => {
+    it('봇 포지션 위에 얹힌 수동 몫을 뺀다. 섞인 평단은 쓰지 않는다(0 → DB 평단 유지)', () => {
         const out = excludeManualHoldings(
             [us('AAPL', 13, 175)],
             [pos(1, 'AAPL', 10, '180')],
@@ -315,7 +315,7 @@ describe('excludeManualHoldings — 앱에서 수동으로 산 주식을 덜어�
         expect(diffHoldings([pos(1, 'AAPL', 10, '180')], out, new Set(['AAPL']))).toEqual([]);
     });
 
-    it('봇 포지션이 없는 종목은 수동 몫만큼 빼고 평단을 남긴다 — 남은 수량은 고아 체결로 잡힌다', () => {
+    it('봇 포지션이 없는 종목은 수동 몫만큼 빼고 평단을 남긴다. 남은 수량은 고아 체결로 잡힌다', () => {
         const out = excludeManualHoldings([us('AMD', 5, 100)], [], net([['AMD', 3]]));
         expect(out[0]).toMatchObject({ quantity: 2, avgPrice: 100 });
         expect(diffHoldings([], out, new Set(['AMD']))).toMatchObject([
@@ -326,7 +326,7 @@ describe('excludeManualHoldings — 앱에서 수동으로 산 주식을 덜어�
         expect(diffHoldings([], all, new Set(['AMD']))).toEqual([]);
     });
 
-    it('worst: 수동으로 산 주식을 앱 밖에서 팔았으면 장부의 수동 몫을 그대로 빼지 않는다 — 봇 포지션이 줄어든 것처럼 보이면 안 된다', () => {
+    it('worst: 수동으로 산 주식을 앱 밖에서 팔았으면 장부의 수동 몫을 그대로 빼지 않는다. 봇 포지션이 줄어든 것처럼 보이면 안 된다', () => {
         // 장부상 수동 3주, 계좌에는 봇의 10주뿐.
         const out = excludeManualHoldings(
             [us('AAPL', 10, 180)],

@@ -43,13 +43,13 @@ export function VersionBadge() {
             <span title="브라우저가 들고 있는 SPA 번들 버전">앱 {bundle}</span>
             {typeof serverVersion === 'string' && (
                 <>
-                    <span className="mx-1.5 text-neutral-700">·</span>
+                    <span className="mx-1.5 text-neutral-700">/</span>
                     <span title="서버 컨테이너의 이미지 태그">서버 {serverVersion}</span>
                 </>
             )}
             {stale && (
                 <span className="ml-1.5 text-amber-500" role="status">
-                    (새로고침 필요 — 옛 번들이 캐시돼 있습니다)
+                    (새로고침 필요. 옛 번들이 캐시돼 있습니다)
                 </span>
             )}
         </p>

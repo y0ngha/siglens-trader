@@ -177,7 +177,7 @@ describe('StatusPage', () => {
         });
         renderWithQuery(<StatusPage />);
         const card = await screen.findByTestId('index-dip');
-        expect(card).toHaveTextContent('12건 · 승률 58% · 평균 -0.61%');
+        expect(card).toHaveTextContent('12건, 승률 58%, 평균 -0.61%');
         expect(card).toHaveTextContent('청산 기록 없음');
         expect(card).toHaveTextContent('QQQ $612.40');
     });
@@ -189,7 +189,7 @@ describe('StatusPage', () => {
         expect(screen.queryByTestId('index-dip')).toBeNull();
     });
 
-    describe('자동 사이징 (2026-10-05) — 총자산에서 도출한 칸 수·한도', () => {
+    describe('자동 사이징 (2026-10-05): 총자산에서 도출한 칸 수, 한도', () => {
         const sizing = {
             equity: 2000,
             slots: 4,
@@ -207,9 +207,9 @@ describe('StatusPage', () => {
             return screen.findByTestId('auto-sizing');
         };
 
-        it('칸 수·칸당 금액·손실 한도를 보여 준다', async () => {
+        it('칸 수, 칸당 금액, 손실 한도를 보여 준다', async () => {
             mockedApi.getStatus.mockResolvedValue({ ...defaultStatus, sizing });
-            expect(await row()).toHaveTextContent('4칸 · 칸당 $500.00 · 손실 한도 $80.00');
+            expect(await row()).toHaveTextContent('4칸, 칸당 $500.00, 손실 한도 $80.00');
         });
 
         it('시세로 계산한 런이 아니면 이전 판단의 칸 수임을 밝힌다', async () => {
@@ -235,7 +235,7 @@ describe('StatusPage', () => {
                 },
             });
             const el = await row();
-            expect(el).toHaveTextContent('8칸 · 잔고 조회 실패');
+            expect(el).toHaveTextContent('8칸, 잔고 조회 실패');
             expect(el).not.toHaveTextContent('$');
         });
 
@@ -580,7 +580,7 @@ describe('StatusPage', () => {
                 quantity: 0,
                 price: '520.00',
                 executedAt: new Date(Date.now() - 60 * 60 * 1000).toISOString(), // 1 hour ago (within 24h TTL)
-                reason: '잔고 부족 — 신호 75/100 매수 신호 발생했으나 최대 노출 한도 초과로 미실행',
+                reason: '잔고 부족: 신호 75/100 매수 신호 발생했으나 최대 노출 한도 초과로 미실행',
                 mode: 'skipped',
                 dismissedAt: null,
             },
@@ -597,7 +597,7 @@ describe('StatusPage', () => {
         expect(screen.getByText('잔고 부족')).toBeInTheDocument();
         expect(
             screen.getByText(
-                '잔고 부족 — 신호 75/100 매수 신호 발생했으나 최대 노출 한도 초과로 미실행',
+                '잔고 부족: 신호 75/100 매수 신호 발생했으나 최대 노출 한도 초과로 미실행',
             ),
         ).toBeInTheDocument();
     });
@@ -626,7 +626,7 @@ describe('StatusPage', () => {
                 quantity: 0,
                 price: '520.00',
                 executedAt: new Date(Date.now() - 25 * 60 * 60 * 1000).toISOString(), // 25 hours ago (beyond 24h TTL)
-                reason: '잔고 부족 — 미실행',
+                reason: '잔고 부족: 미실행',
                 mode: 'skipped',
                 dismissedAt: null,
             },
@@ -651,7 +651,7 @@ describe('StatusPage', () => {
             quantity: 0,
             price: '100.00',
             executedAt: new Date(Date.now() - i * 3600000).toISOString(),
-            reason: '잔고 부족 — 미실행',
+            reason: '잔고 부족: 미실행',
             mode: 'skipped',
             dismissedAt: null,
         }));
@@ -1113,7 +1113,7 @@ describe('StatusPage', () => {
         await waitFor(() => {
             expect(screen.getAllByText('$123.45').length).toBeGreaterThanOrEqual(1);
         });
-        expect(screen.getAllByText('—').length).toBeGreaterThanOrEqual(1);
+        expect(screen.getAllByText('-').length).toBeGreaterThanOrEqual(1);
     });
 
     // --- Responsive layout tests ---

@@ -99,7 +99,13 @@ async function handler(req: Request): Promise<Response> {
     const technical = analysisRows.find(
         (r) => r.analysisType === 'technical' && r.timeframe === '1Day',
     );
-    let drawings: ChartDrawings = { markers: [], lines: [], levels: [], analyzedAt: null };
+    let drawings: ChartDrawings = {
+        markers: [],
+        lines: [],
+        levels: [],
+        patterns: [],
+        analyzedAt: null,
+    };
     try {
         const fromAi = analysisDrawings(technical?.result, visibleTimes, bars.at(-1)?.close);
         drawings = {
@@ -108,10 +114,11 @@ async function handler(req: Request): Promise<Response> {
                 .sort((a, b) => a.time - b.time),
             lines: fromAi.lines,
             levels: fromAi.levels,
+            patterns: fromAi.patterns,
             analyzedAt: technical?.analyzedAt ?? null,
         };
     } catch (err) {
-        console.warn('[chart] 작도 계산 실패 — 작도 없이 보낸다', symbol, err);
+        console.warn('[chart] 작도 계산 실패: 작도 없이 보낸다', symbol, err);
     }
 
     return Response.json({

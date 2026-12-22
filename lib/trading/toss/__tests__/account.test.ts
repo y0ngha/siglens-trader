@@ -84,7 +84,7 @@ describe('account', () => {
         });
     });
 
-    it('worst: getBuyingPower 값이 비정상이거나 없으면 throw — 0으로 읽으면 한도가 줄어든다', async () => {
+    it('worst: getBuyingPower 값이 비정상이거나 없으면 throw: 0으로 읽으면 한도가 줄어든다', async () => {
         const { getBuyingPower } = await import('../account');
         mockTossFetch.mockResolvedValueOnce({ currency: 'USD', cashBuyingPower: 'abc' });
         await expect(getBuyingPower('USD')).rejects.toThrow('unreadable');
@@ -110,7 +110,7 @@ describe('account', () => {
         });
     });
 
-    it('worst: getSellableQuantity 값 누락 시 null — 0("못 판다")과 구분한다', async () => {
+    it('worst: getSellableQuantity 값 누락 시 null: 0("못 판다")과 구분한다', async () => {
         mockTossFetch.mockResolvedValueOnce({});
         const { getSellableQuantity } = await import('../account');
         // 0을 돌려주면 호출부가 "매도 가능 수량 0"으로 읽어 청산을 조용히 건너뛴다.

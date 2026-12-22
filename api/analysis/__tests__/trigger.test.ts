@@ -90,7 +90,7 @@ describe('/api/analysis/trigger', () => {
         expect(m.run).not.toHaveBeenCalled();
     });
 
-    it('일봉 분석을 회사명과 함께 돌려 저장한다 — 요청은 기다리지 않는다(202)', async () => {
+    it('일봉 분석을 회사명과 함께 돌려 저장한다. 요청은 기다리지 않는다(202)', async () => {
         const res = await post({ symbol: ' aapl ' });
         expect(res.status).toBe(202);
         expect(await res.json()).toEqual({ status: 'running' });
@@ -140,7 +140,7 @@ describe('/api/analysis/trigger', () => {
         expect(m.save).toHaveBeenCalledTimes(1);
     });
 
-    it('같은 종목의 요청 둘이 동시에 와도 한 번만 돌린다 — 거절된 요청은 자리를 남기지 않는다', async () => {
+    it('같은 종목의 요청 둘이 동시에 와도 한 번만 돌린다. 거절된 요청은 자리를 남기지 않는다', async () => {
         const [a, b] = await Promise.all([post({ symbol: 'QQQ' }), post({ symbol: 'QQQ' })]);
         expect([a.status, b.status]).toEqual([202, 202]);
         await settled('QQQ');
@@ -168,7 +168,7 @@ describe('/api/analysis/trigger', () => {
         await settled('BB');
     });
 
-    it('30분 안에 받은 일봉 분석이 있으면 다시 돌리지 않는다 — 다른 시간축·오래된 분석은 돌린다', async () => {
+    it('30분 안에 받은 일봉 분석이 있으면 다시 돌리지 않는다. 다른 시간축, 오래된 분석은 돌린다', async () => {
         m.latest.mockResolvedValue({ timeframe: '1Day', analyzedAt: new Date() });
         const fresh = await post({ symbol: 'AAPL' });
         expect(fresh.status).toBe(200);
@@ -187,7 +187,7 @@ describe('/api/analysis/trigger', () => {
         expect(m.run).toHaveBeenCalledTimes(2);
     });
 
-    it('force면 방금 받은 분석이 있어도 다시 돌린다 — 돌고 있는 것과 동시 2건 상한은 그대로', async () => {
+    it('force면 방금 받은 분석이 있어도 다시 돌린다. 돌고 있는 것과 동시 2건 상한은 그대로', async () => {
         m.latest.mockResolvedValue({ timeframe: '1Day', analyzedAt: new Date() });
         expect((await post({ symbol: 'AAPL', force: 'yes' })).status).toBe(200); // true만 받는다
         const res = await post({ symbol: 'AAPL', force: true });
@@ -215,7 +215,7 @@ describe('/api/analysis/trigger', () => {
         expect(m.run).not.toHaveBeenCalled();
     });
 
-    it('분석이 실패하면 저장하지 않고 사유를 상태로 준다 — 다시 누르면 사유가 지워진다', async () => {
+    it('분석이 실패하면 저장하지 않고 사유를 상태로 준다. 다시 누르면 사유가 지워진다', async () => {
         m.run.mockResolvedValueOnce({ status: 'error', error: 'usage limit' });
         await post({ symbol: 'AMD' });
         expect(await settled('AMD')).toEqual({ status: 'idle', error: 'usage limit' });

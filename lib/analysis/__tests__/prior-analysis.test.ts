@@ -37,12 +37,12 @@ describe('mapRowsToPriorAnalyses', () => {
         expect(mapRowsToPriorAnalyses([row({ trend: 'bullish' })])).toEqual([]);
     });
 
-    it('trend/riskLevel이 문자열이 아니면 스킵한다 — 구버전 프롬프트가 남긴 다른 모양', () => {
+    it('trend/riskLevel이 문자열이 아니면 스킵한다. 구버전 프롬프트가 남긴 다른 모양', () => {
         expect(mapRowsToPriorAnalyses([row({ trend: 1, riskLevel: 'medium' })])).toEqual([]);
         expect(mapRowsToPriorAnalyses([row({ trend: 'bullish', riskLevel: null })])).toEqual([]);
     });
 
-    it('trend/riskLevel이 유니온 밖 문자열이면 스킵한다 — 타입만으로는 안 걸린다', () => {
+    it('trend/riskLevel이 유니온 밖 문자열이면 스킵한다. 타입만으로는 안 걸린다', () => {
         // `typeof === 'string'`만 보면 통과해 캐스팅된다. 런타임에 터지지도 않는다 —
         // core 렌더러가 그 값을 그대로 보간해 **"과거에 이렇게 판단했다"는 사실 진술로**
         // 프롬프트에 싣는다. 모델이 자기 과거 판단을 사실 대조하게 만드는 기능인데
@@ -77,7 +77,7 @@ describe('mapRowsToPriorAnalyses', () => {
         expect(result[0]).not.toHaveProperty('takeProfitPrices');
     });
 
-    it('비정상(NaN/음수/문자열) 숫자는 개별적으로 드롭된다 — 행 전체를 버리지 않는다', () => {
+    it('비정상(NaN/음수/문자열) 숫자는 개별적으로 드롭된다. 행 전체를 버리지 않는다', () => {
         const result = mapRowsToPriorAnalyses([
             row({
                 trend: 'bearish',
@@ -100,7 +100,7 @@ describe('mapRowsToPriorAnalyses', () => {
         ]);
     });
 
-    it('model_id로 필터링하지 않는다 — 행에 modelId가 있든 없든, 어떤 값이든 전부 포함한다', () => {
+    it('model_id로 필터링하지 않는다. 행에 modelId가 있든 없든, 어떤 값이든 전부 포함한다', () => {
         const rows = [
             { ...row({ trend: 'bullish', riskLevel: 'low' }), modelId: 'claude-sonnet-4' } as any,
             {

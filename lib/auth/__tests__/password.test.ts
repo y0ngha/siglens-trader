@@ -10,7 +10,7 @@ describe('password hashing', () => {
         await expect(verifyPassword('wrong password', hash)).resolves.toBe(false);
     });
 
-    it('stays on cost 12 — siglens hashes must remain verifiable after a merge', () => {
+    it('stays on cost 12: siglens hashes must remain verifiable after a merge', () => {
         expect(BCRYPT_SALT_ROUNDS).toBe(12);
     });
 });

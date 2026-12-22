@@ -16,7 +16,7 @@ describe('realizedPnlForSell', () => {
         expect(realizedPnlForSell(100, 100, 5)).toBe(0);
     });
 
-    it('rounds to cents — eliminates float noise (10.1 - 10) * 3', () => {
+    it('rounds to cents: eliminates float noise (10.1 - 10) * 3', () => {
         // Raw: (10.1 - 10) * 3 = 0.30000000000000004
         expect(realizedPnlForSell(10.1, 10, 3)).toBe(0.3);
     });
@@ -42,8 +42,8 @@ describe('realizedPnlForSell', () => {
     });
 });
 
-describe('realizedPnlForSell — 비유한 입력 방어', () => {
-    it('NaN이 섞이면 0으로 떨어진다 — SUM 전체를 NaN으로 만들면 안 된다', () => {
+describe('realizedPnlForSell: 비유한 입력 방어', () => {
+    it('NaN이 섞이면 0으로 떨어진다. SUM 전체를 NaN으로 만들면 안 된다', () => {
         // Postgres numeric은 NaN을 저장하고, SUM에 하나만 섞여도 결과가 NaN이 된다.
         // 그러면 `todayPnl < -limit`이 항상 false라 그날 내내 손실 차단기가 침묵한다.
         expect(realizedPnlForSell(NaN, 100, 10)).toBe(0);

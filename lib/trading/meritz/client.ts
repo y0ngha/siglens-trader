@@ -51,7 +51,7 @@ function parseError(status: number, text: string): MeritzApiError {
     try {
         const json = JSON.parse(text) as MeritzEnvelope<unknown>;
         if (typeof json.rsp_cd === 'string' && json.rsp_cd) {
-            const message = [json.rsp_msg, json.rsp_sub_msg].filter(Boolean).join(' — ');
+            const message = [json.rsp_msg, json.rsp_sub_msg].filter(Boolean).join(': ');
             return new MeritzApiError(json.rsp_cd, message || text, status);
         }
     } catch {

@@ -23,7 +23,7 @@ afterEach(() => {
     vi.useRealTimers();
 });
 
-describe('가상 계좌 — 시작 현금', () => {
+describe('가상 계좌: 시작 현금', () => {
     it('기본 $10,000', async () => {
         expect(await paper.getBuyingPower('USD')).toBe(10_000);
         expect(await paper.getBuyingPower('KRW')).toBe(0);
@@ -43,8 +43,8 @@ describe('가상 계좌 — 시작 현금', () => {
     });
 });
 
-describe('가상 계좌 — 주문', () => {
-    it('매수는 실시간 가격에 즉시 전량 체결되고 현금·보유가 움직인다', async () => {
+describe('가상 계좌: 주문', () => {
+    it('매수는 실시간 가격에 즉시 전량 체결되고 현금, 보유가 움직인다', async () => {
         const out = await paper.executeBuyOrder('AAPL', 10, 'c1');
         expect(out).toMatchObject({
             clientOrderId: 'c1',
@@ -95,7 +95,7 @@ describe('가상 계좌 — 주문', () => {
         expect(await paper.getBuyingPower('USD')).toBe(10_000 - 1000 + 480 + 720);
     });
 
-    it('같은 clientOrderId는 같은 주문이다 — 두 번 체결하지 않는다', async () => {
+    it('같은 clientOrderId는 같은 주문이다. 두 번 체결하지 않는다', async () => {
         const first = await paper.executeBuyOrder('AAPL', 10, 'approve-7');
         price.fetch.mockResolvedValue(999);
         const again = await paper.executeBuyOrder('AAPL', 10, 'approve-7');
@@ -103,7 +103,7 @@ describe('가상 계좌 — 주문', () => {
         expect(await paper.getBuyingPower('USD')).toBe(9000);
     });
 
-    it('worst: 가격을 못 읽으면 체결가를 지어내지 않고 거절한다 — 장부는 그대로', async () => {
+    it('worst: 가격을 못 읽으면 체결가를 지어내지 않고 거절한다. 장부는 그대로', async () => {
         for (const bad of [null, 0, -5, Number.NaN]) {
             price.fetch.mockResolvedValue(bad as number | null);
             expect(await paper.executeBuyOrder('AAPL', 1)).toMatchObject({
@@ -117,7 +117,7 @@ describe('가상 계좌 — 주문', () => {
         expect(await paper.getBuyingPower('USD')).toBe(10_000);
     });
 
-    it('worst: 현금보다 큰 매수는 거절 — 딱 맞는 금액은 체결', async () => {
+    it('worst: 현금보다 큰 매수는 거절: 딱 맞는 금액은 체결', async () => {
         expect(await paper.executeBuyOrder('AAPL', 101)).toMatchObject({
             status: 'rejected',
             rejectReason: 'insufficient-cash',
@@ -143,7 +143,7 @@ describe('가상 계좌 — 주문', () => {
     });
 });
 
-describe('가상 계좌 — 주문 조회', () => {
+describe('가상 계좌: 주문 조회', () => {
     it('getOrder는 체결된 주문을 돌려주고, 모르는 id는 throw', async () => {
         const { orderId } = await paper.executeBuyOrder('AAPL', 2);
         expect(await paper.getOrder(orderId)).toEqual({
@@ -177,7 +177,7 @@ describe('가상 계좌 — 주문 조회', () => {
         expect(first.orderedAt).toEqual(new Date('2026-12-22T14:50:00Z'));
     });
 
-    it('cancelOrder는 throw — 조용히 성공하면 reconcile이 취소된 것으로 읽는다', async () => {
+    it('cancelOrder는 throw: 조용히 성공하면 reconcile이 취소된 것으로 읽는다', async () => {
         await expect(paper.cancelOrder('paper-1')).rejects.toThrow('nothing to cancel');
     });
 
@@ -194,7 +194,7 @@ describe('가상 계좌 — 주문 조회', () => {
     });
 });
 
-describe('가상 계좌 — Redis 장부', () => {
+describe('가상 계좌: Redis 장부', () => {
     it('Redis가 있으면 `paper:account` 한 키에 읽고 쓴다(재시작해도 남는다)', async () => {
         const data = new Map<string, unknown>();
         redis.client = {
@@ -219,7 +219,7 @@ describe('가상 계좌 — Redis 장부', () => {
     });
 });
 
-describe('가상 계좌 — 동시 주문', () => {
+describe('가상 계좌: 동시 주문', () => {
     it('worst: 크론과 수동 주문이 겹쳐도 체결이 사라지지 않는다 (주문을 한 줄로 세운다)', async () => {
         // 시세 조회가 느려 두 주문의 읽고-고쳐-쓰기가 겹치는 상황.
         price.fetch.mockImplementation(

@@ -78,8 +78,7 @@ function Row({
                     )}
                     {active && (
                         <span className="text-neutral-500">
-                            {' '}
-                            · {new Date(o.expiresAt).toLocaleDateString('ko-KR')}까지
+                            , {new Date(o.expiresAt).toLocaleDateString('ko-KR')}까지
                         </span>
                     )}
                 </span>
@@ -101,7 +100,7 @@ function Row({
                 >
                     {/* 발동은 했는데 낸 주문의 기록이 없다 — 주문 직후의 잠깐이거나, 그 사이 서버가 죽었다. */}
                     {o.status === 'triggered' && (o.manualOrderId == null || o.note)
-                        ? '발동 — 주문 확인 필요'
+                        ? '발동: 주문 확인 필요'
                         : (STATUS_LABEL[o.status] ?? o.status)}
                     {o.firedPrice && (
                         <span className="ml-2 font-mono">{usd(Number(o.firedPrice))}</span>

@@ -74,7 +74,7 @@ function seedOrder(over: Partial<FakeOrder> = {}): FakeOrder {
 }
 
 describe('meritz client', () => {
-    it('토큰을 발급받아 authorization · mac_address(구분자 제거) 헤더로 보낸다', async () => {
+    it('토큰을 발급받아 authorization, mac_address(구분자 제거) 헤더로 보낸다', async () => {
         const { meritzFetch } = await client();
         const env = await meritzFetch('GET', HOURS, {
             query: { ovrs_stck_mrkt_tr_cls_code: '01' },
@@ -117,7 +117,7 @@ describe('meritz client', () => {
         );
     });
 
-    it('worst: HTTP 500 + rsp_cd는 업무 오류 — MeritzApiError로 던지고 GET도 재시도하지 않는다', async () => {
+    it('worst: HTTP 500 + rsp_cd는 업무 오류: MeritzApiError로 던지고 GET도 재시도하지 않는다', async () => {
         server.use(
             http.get(`${BASE}${HOURS}`, () =>
                 HttpResponse.json(
@@ -129,11 +129,11 @@ describe('meritz client', () => {
         const { meritzFetch, MeritzApiError } = await client();
         const err = await meritzFetch('GET', HOURS).catch((e) => e);
         expect(err).toBeInstanceOf(MeritzApiError);
-        expect(err).toMatchObject({ code: '0000', status: 500, message: '범위 밖 — 코드 확인' });
+        expect(err).toMatchObject({ code: '0000', status: 500, message: '범위 밖: 코드 확인' });
         expect(util.delay).not.toHaveBeenCalled();
     });
 
-    it('worst: rsp_cd 없는 5xx(인프라 장애) — GET은 백오프 재시도 후 성공', async () => {
+    it('worst: rsp_cd 없는 5xx(인프라 장애): GET은 백오프 재시도 후 성공', async () => {
         let n = 0;
         server.use(
             http.get(`${BASE}${HOURS}`, () =>
@@ -158,7 +158,7 @@ describe('meritz client', () => {
         expect(util.delay).toHaveBeenCalledTimes(2);
     });
 
-    it('worst: POST 인프라 장애는 재시도하지 않는다 — 멱등 키가 없어 중복 주문이 된다', async () => {
+    it('worst: POST 인프라 장애는 재시도하지 않는다. 멱등 키가 없어 중복 주문이 된다', async () => {
         let n = 0;
         server.use(
             http.post(`${BASE}${BUY}`, () => {
@@ -173,7 +173,7 @@ describe('meritz client', () => {
         expect(n).toBe(1);
     });
 
-    it('호출 한도(EGW00200)는 POST도 재시도한다 — 게이트웨이가 처리하지 않은 요청이다', async () => {
+    it('호출 한도(EGW00200)는 POST도 재시도한다. 게이트웨이가 처리하지 않은 요청이다', async () => {
         let n = 0;
         server.use(
             http.post(`${BASE}${BUY}`, () =>
@@ -234,7 +234,7 @@ describe('meritz client', () => {
         expect(state.tokensIssued).toBe(2);
     });
 
-    it('worst: 게이트웨이 코드로 인한 재발급은 10분에 한 번 — 토큰과 무관한 오류가 재발급 폭주가 되지 않는다', async () => {
+    it('worst: 게이트웨이 코드로 인한 재발급은 10분에 한 번: 토큰과 무관한 오류가 재발급 폭주가 되지 않는다', async () => {
         server.use(
             http.get(`${BASE}${HOURS}`, () =>
                 HttpResponse.json({ rsp_cd: 'EGW00999', rsp_msg: 'mac' }, { status: 500 }),
@@ -249,7 +249,7 @@ describe('meritz client', () => {
         expect(state.tokensIssued).toBe(3);
     });
 
-    it('worst: POST는 게이트웨이 코드에 재발급·재전송하지 않는다 (주문이 넘어간 뒤일 수 있다)', async () => {
+    it('worst: POST는 게이트웨이 코드에 재발급, 재전송하지 않는다 (주문이 넘어간 뒤일 수 있다)', async () => {
         let n = 0;
         server.use(
             http.post(`${BASE}${BUY}`, () => {
@@ -295,7 +295,7 @@ describe('meritz client', () => {
         ]);
     });
 
-    it('worst: 페이지가 끝나지 않으면 throw — 잘린 목록으로 답하지 않는다', async () => {
+    it('worst: 페이지가 끝나지 않으면 throw: 잘린 목록으로 답하지 않는다', async () => {
         server.use(
             http.get(`${BASE}${HOLDINGS}`, () =>
                 HttpResponse.json({ data: [{}], rsp_cd: '5762', tr_cont: '1', tr_cont_key: 'k' }),
@@ -325,7 +325,7 @@ describe('meritz client', () => {
 });
 
 describe('meritz account', () => {
-    it('getHoldings: 일반 잔고만 정규화한다 (소수·대출 제외, 미국 → US)', async () => {
+    it('getHoldings: 일반 잔고만 정규화한다 (소수, 대출 제외, 미국 → US)', async () => {
         state.holdings = [
             { symbol: 'AAPL', exch: 'OQ', qty: '10.0000000000', sellable: '10.0000000000' },
             { symbol: 'AAPL', exch: 'OQ', qty: '0.5000000000', kind: '2' },
@@ -363,7 +363,7 @@ describe('meritz account', () => {
     });
 
     it.each([{ ovrs_stck_symb_iscd: 'AAPL' }, { rmnd_clcd: '1' }])(
-        'worst: 구분·종목을 못 읽는 잔고 행 %j → throw (보유 없음으로 읽지 않는다)',
+        'worst: 구분, 종목을 못 읽는 잔고 행 %j → throw (보유 없음으로 읽지 않는다)',
         async (row) => {
             server.use(
                 http.get(`${BASE}${HOLDINGS}`, () =>
@@ -453,7 +453,7 @@ describe('meritz account', () => {
         ['002', '0000', '0000', false], // 스펙 예시 — 닫힌 시장은 두 시각이 모두 0000
         ['002', '2330', '0600', true], // 모르는 코드 + 운영 시각 있음: 휴장으로 읽지 않는다(손절까지 건너뛴다)
         ['002', '0000', '0600', true],
-    ])('isUsMarketOpen: 코드 %s · 개시 %s · 종료 %s → %s', async (code, begin, fin, open) => {
+    ])('isUsMarketOpen: 코드 %s, 개시 %s, 종료 %s → %s', async (code, begin, fin, open) => {
         state.marketCode = code;
         state.marketHours = [begin, fin];
         const { isUsMarketOpen } = await account();
@@ -469,7 +469,7 @@ describe('meritz account', () => {
 });
 
 describe('meritz orders', () => {
-    it('worst: 빈 심볼 · 0주 · 소수 수량은 요청 전에 거부', async () => {
+    it('worst: 빈 심볼, 0주, 소수 수량은 요청 전에 거부', async () => {
         const { executeBuyOrder, executeSellOrder } = await orders();
         await expect(executeBuyOrder('', 1)).rejects.toThrow('Invalid symbol');
         await expect(executeBuyOrder('AAPL', 0)).rejects.toThrow('positive integer');
@@ -477,7 +477,7 @@ describe('meritz orders', () => {
         expect(state.calls).toHaveLength(0);
     });
 
-    it('매수: 거래소를 찾아 시장가로 내고, 당일 목록에서 일자·체결을 읽어 filled', async () => {
+    it('매수: 거래소를 찾아 시장가로 내고, 당일 목록에서 일자, 체결을 읽어 filled', async () => {
         const { executeBuyOrder } = await orders();
         const out = await executeBuyOrder('ibm', 3, 'coid-1');
         expect(callsTo(BUY)[0]!.body).toEqual({
@@ -507,7 +507,7 @@ describe('meritz orders', () => {
         expect(out.clientOrderId).toMatch(/^[0-9a-f-]{36}$/);
     });
 
-    it('매도: 거래소는 잔고 행에서 읽는다 — 시세 조회에 기대지 않는다', async () => {
+    it('매도: 거래소는 잔고 행에서 읽는다. 시세 조회에 기대지 않는다', async () => {
         state.holdings = [{ symbol: 'IBM', exch: 'NY', qty: '5', sellable: '5' }];
         server.use(http.get(`${BASE}${PRICES}`, () => HttpResponse.error())); // 시세 장애
         const { executeSellOrder } = await orders();
@@ -523,7 +523,7 @@ describe('meritz orders', () => {
         expect(callsTo(PRICES).length).toBeGreaterThan(0);
     });
 
-    it('거래소는 프로세스에 캐시한다 — 두 번째 주문은 시세를 다시 묻지 않는다', async () => {
+    it('거래소는 프로세스에 캐시한다. 두 번째 주문은 시세를 다시 묻지 않는다', async () => {
         const { executeBuyOrder } = await orders();
         await executeBuyOrder('AAPL', 1);
         const probes = callsTo(PRICES).length;
@@ -534,7 +534,7 @@ describe('meritz orders', () => {
         );
     });
 
-    it('거래소는 Redis에도 둔다 — 캐시가 있으면 시세를 묻지 않고, 없으면 찾아서 30일 저장', async () => {
+    it('거래소는 Redis에도 둔다. 캐시가 있으면 시세를 묻지 않고, 없으면 찾아서 30일 저장', async () => {
         state.token = 'cached-token';
         const store = new Map<string, unknown>([
             ['meritz:oauth:token', 'cached-token'],
@@ -608,7 +608,7 @@ describe('meritz orders', () => {
         });
     });
 
-    it('worst: 호출 한도가 끝내 안 풀리면 rejected — 처리되지 않은 요청이다', async () => {
+    it('worst: 호출 한도가 끝내 안 풀리면 rejected: 처리되지 않은 요청이다', async () => {
         server.use(
             http.post(`${BASE}${BUY}`, () =>
                 HttpResponse.json({ rsp_cd: 'EGW00200', rsp_msg: '초당 한도' }, { status: 500 }),
@@ -622,7 +622,7 @@ describe('meritz orders', () => {
     });
 
     it.each(['EGW00500', 'IGW50099'])(
-        'worst: 주문이 게이트웨이 코드 %s로 실패하면 rethrow — 주문이 넘어간 뒤일 수 있다',
+        'worst: 주문이 게이트웨이 코드 %s로 실패하면 rethrow: 주문이 넘어간 뒤일 수 있다',
         async (code) => {
             server.use(
                 http.post(`${BASE}${SELL}`, () =>
@@ -634,7 +634,7 @@ describe('meritz orders', () => {
         },
     );
 
-    it('worst: 주문 요청이 rsp_cd 없이 실패하면 rethrow — 접수 여부를 모른다', async () => {
+    it('worst: 주문 요청이 rsp_cd 없이 실패하면 rethrow: 접수 여부를 모른다', async () => {
         let n = 0;
         server.use(
             http.post(`${BASE}${SELL}`, () => {
@@ -665,7 +665,7 @@ describe('meritz orders', () => {
     });
 
     it.each([undefined, {}, { oder_no: null }, { oder_no: 0, warn_cls_code: 0 }])(
-        'worst: 200인데 접수 결과 %j를 못 읽으면 거절이 아니라 id 없는 pending — 체결됐을 수 있다',
+        'worst: 200인데 접수 결과 %j를 못 읽으면 거절이 아니라 id 없는 pending: 체결됐을 수 있다',
         async (data) => {
             server.use(
                 http.post(`${BASE}${SELL}`, () => HttpResponse.json({ data, rsp_cd: '0001' })),
@@ -704,7 +704,7 @@ describe('meritz orders', () => {
         expect(out).toEqual({ orderId: '', clientOrderId: 'c', status: 'pending' });
     });
 
-    it('미체결이 이어지면 3회 폴링 뒤 pending — 주문 id는 보존', async () => {
+    it('미체결이 이어지면 3회 폴링 뒤 pending: 주문 id는 보존', async () => {
         state.onOrder = () => {};
         const { executeBuyOrder } = await orders();
         const out = await executeBuyOrder('AAPL', 5, 'c');
@@ -788,7 +788,7 @@ describe('meritz orders', () => {
         );
     });
 
-    it('worst: 기간 내역에 맞는 주문이 두 건이면 고르지 않는다 — id 없는 pending', async () => {
+    it('worst: 기간 내역에 맞는 주문이 두 건이면 고르지 않는다. id 없는 pending', async () => {
         state.onOrder = (o) => {
             o.date = '20261223';
             seedOrder({ date: '20261221', no: o.no, qty: o.qty }); // 다른 날의 같은 번호·종목·수량
@@ -797,7 +797,7 @@ describe('meritz orders', () => {
         expect(await executeBuyOrder('AAPL', 3)).toMatchObject({ orderId: '', status: 'pending' });
     });
 
-    it('worst: 같은 번호의 다른 종목 · 다른 수량 주문을 내 주문으로 읽지 않는다', async () => {
+    it('worst: 같은 번호의 다른 종목, 다른 수량 주문을 내 주문으로 읽지 않는다', async () => {
         state.onOrder = (o) => {
             o.symbol = 'MSFT';
             o.fills.push({ qty: o.qty, price: 1 });
@@ -824,7 +824,7 @@ describe('meritz orders', () => {
         expect(util.delay).not.toHaveBeenCalled();
     });
 
-    it('worst: 당일 목록 · 기간 내역이 모두 실패하면 id 없는 pending (주문은 이미 접수됐다)', async () => {
+    it('worst: 당일 목록, 기간 내역이 모두 실패하면 id 없는 pending (주문은 이미 접수됐다)', async () => {
         server.use(
             http.get(`${BASE}${TODAY}`, () => new HttpResponse('down', { status: 503 })),
             http.get(`${BASE}${HISTORY}`, () => new HttpResponse('down', { status: 503 })),
@@ -895,7 +895,7 @@ describe('meritz orders', () => {
         await expect(getOrder('20261218-999')).rejects.toThrow('not found');
     });
 
-    it('getOrder: 당일 목록에서는 취소 요청만으로 CANCELED가 아니다 — 취소확인수량을 본다', async () => {
+    it('getOrder: 당일 목록에서는 취소 요청만으로 CANCELED가 아니다. 취소확인수량을 본다', async () => {
         const o = seedOrder({ qty: 3, cancelNo: 998 }); // 취소 접수됨, 확인 전
         const { getOrder } = await orders();
         expect((await getOrder(`${o.date}-${o.no}`)).status).toBe('PENDING');
@@ -947,7 +947,7 @@ describe('meritz orders', () => {
         { cntg_qty: 1 }, // 주문수량 없음
         { odqt: 'x', cntg_qty: 1 },
         { odqt: 3, cntg_qty: '' },
-    ])('worst: 수량을 못 읽는 행 %j은 상태를 지어내지 않는다 — not found로 실패', async (qty) => {
+    ])('worst: 수량을 못 읽는 행 %j은 상태를 지어내지 않는다. not found로 실패', async (qty) => {
         server.use(
             http.get(`${BASE}${TODAY}`, () =>
                 HttpResponse.json({
@@ -969,7 +969,7 @@ describe('meritz orders', () => {
         await expect(getOrder('20261222-7')).rejects.toThrow('not found');
     });
 
-    it('worst: getOrder — 없는 주문 · 잘못된 id · 같은 번호 다른 날짜는 throw', async () => {
+    it('worst: getOrder: 없는 주문, 잘못된 id, 같은 번호 다른 날짜는 throw', async () => {
         const o = seedOrder();
         const { getOrder } = await orders();
         await expect(getOrder('20261222-555')).rejects.toThrow('order 20261222-555 not found');
@@ -984,7 +984,7 @@ describe('meritz orders', () => {
         await expect(getOrder('20261222-1')).rejects.toMatchObject({ code: 'http-503' });
     });
 
-    it('cancelOrder: 주문일자 · 원주문번호 · 시장가 구분 · 잔량으로 취소한다', async () => {
+    it('cancelOrder: 주문일자, 원주문번호, 시장가 구분, 잔량으로 취소한다', async () => {
         const o = seedOrder({ qty: 5, fills: [{ qty: 2, price: 10 }] });
         const { cancelOrder, getOrder } = await orders();
         await cancelOrder(`${o.date}-${o.no}`);
@@ -1008,7 +1008,7 @@ describe('meritz orders', () => {
         expect(callsTo(CANCEL)).toHaveLength(0);
     });
 
-    it('worst: 취소가 거절(rsp_cd) · 미접수(warn) · 없는 주문이면 throw', async () => {
+    it('worst: 취소가 거절(rsp_cd), 미접수(warn), 없는 주문이면 throw', async () => {
         const o = seedOrder({ qty: 2 });
         const { cancelOrder } = await orders();
         await expect(cancelOrder('20261222-555')).rejects.toThrow('not found');
@@ -1037,7 +1037,7 @@ describe('meritz orders', () => {
         await expect(cancelOrder(`${o.date}-${o.no}`)).rejects.toThrow('(?)');
     });
 
-    it('listBrokerOrders: 시작일을 하루 앞당겨 조회하고 종목 · 방향 · 수량 · KST 시각을 정규화한다', async () => {
+    it('listBrokerOrders: 시작일을 하루 앞당겨 조회하고 종목, 방향, 수량, KST 시각을 정규화한다', async () => {
         seedOrder({
             date: '20261221',
             symbol: 'AAPL',
@@ -1072,7 +1072,7 @@ describe('meritz orders', () => {
         ]);
     });
 
-    it('worst: listBrokerOrders — 그 종목에 시각을 못 읽는 행이 있으면 throw (빼고 "없다"고 답하지 않는다)', async () => {
+    it('worst: listBrokerOrders: 그 종목에 시각을 못 읽는 행이 있으면 throw (빼고 "없다"고 답하지 않는다)', async () => {
         seedOrder({ symbol: 'MSFT', time: '' }); // 다른 종목의 깨진 행은 상관없다
         const { listBrokerOrders } = await orders();
         await expect(listBrokerOrders('AAPL', '2026-12-22', '2026-12-22')).resolves.toEqual([]);

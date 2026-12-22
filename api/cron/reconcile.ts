@@ -289,7 +289,7 @@ async function handler(req: Request): Promise<Response> {
                                 resolvedAt: new Date(),
                             });
                             await notifyError(
-                                `부분체결 후 취소 — 수동 확인: ${order.symbol}`,
+                                `부분체결 후 취소, 수동 확인: ${order.symbol}`,
                                 `${order.side} 주문 ${order.tossOrderId} 가 ${detail.filledQuantity}주 부분체결 후 취소됨. 평균체결가 ${detail.avgFilledPrice}. trade/position 수동 기록 필요.`,
                             );
                             results.push({
@@ -343,7 +343,7 @@ async function handler(req: Request): Promise<Response> {
                                 resolvedAt: new Date(),
                             });
                             await notifyError(
-                                `부분체결 타임아웃 — 수동 확인: ${order.symbol}`,
+                                `부분체결 타임아웃, 수동 확인: ${order.symbol}`,
                                 `${order.side} 주문 ${order.tossOrderId} 가 30분 경과 부분체결(${detail.filledQuantity}주 @ ${detail.avgFilledPrice}). 잔량 취소 시도함. 수동 기록 필요.`,
                             );
                             results.push({

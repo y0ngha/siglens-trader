@@ -77,7 +77,7 @@ describe('POST /api/auth/login', () => {
         });
     });
 
-    it('503s and logs when the database is unreachable — not a silent 500', async () => {
+    it('503s and logs when the database is unreachable: not a silent 500', async () => {
         const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
         mockAuthenticate.mockRejectedValue(new Error('connection refused'));
 

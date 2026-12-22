@@ -452,7 +452,7 @@ describe('safeAnalysisEntryPrices', () => {
         ).toEqual([150]);
     });
 
-    it('없거나 모양이 어긋나면 빈 배열 — 게이트가 통과로 읽는다', () => {
+    it('없거나 모양이 어긋나면 빈 배열: 게이트가 통과로 읽는다', () => {
         expect(safeAnalysisEntryPrices(withAction(baseAction))).toEqual([]);
         expect(safeAnalysisEntryPrices({ actionRecommendation: null })).toEqual([]);
         expect(safeAnalysisEntryPrices(null)).toEqual([]);
@@ -466,7 +466,7 @@ describe('safeAnalysisStopLoss', () => {
         expect(safeAnalysisStopLoss(withAction({ ...baseAction, stopLoss: 140 }))).toBe(140);
     });
 
-    it('보정값이 있으면 보정값이 이긴다 — core가 못 쓴다고 판정한 값으로 청산하지 않는다', () => {
+    it('보정값이 있으면 보정값이 이긴다. core가 못 쓴다고 판정한 값으로 청산하지 않는다', () => {
         expect(
             safeAnalysisStopLoss(
                 withAction({

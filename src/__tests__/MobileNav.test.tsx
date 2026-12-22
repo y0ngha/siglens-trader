@@ -35,7 +35,7 @@ function renderMobileNav(initialRoute = '/') {
     );
 }
 
-describe('MobileNav — primary tabs', () => {
+describe('MobileNav: primary tabs', () => {
     it('renders exactly 4 primary tab links', () => {
         renderMobileNav();
         const nav = screen.getByTestId('mobile-nav');
@@ -73,7 +73,7 @@ describe('MobileNav — primary tabs', () => {
     });
 });
 
-describe('MobileNav — overflow sheet', () => {
+describe('MobileNav: overflow sheet', () => {
     it('overflow sheet is NOT in the DOM before sheet opens', () => {
         renderMobileNav();
         expect(screen.queryByTestId('overflow-sheet')).not.toBeInTheDocument();
@@ -140,7 +140,7 @@ describe('MobileNav — overflow sheet', () => {
     });
 });
 
-describe('MobileNav — 더보기 active state on overflow route', () => {
+describe('MobileNav: 더보기 active state on overflow route', () => {
     it('더보기 button shows overflow-active=true when on /analysis', () => {
         renderMobileNav('/analysis');
         const btn = screen.getByTestId('more-button');
@@ -168,7 +168,7 @@ describe('MobileNav — 더보기 active state on overflow route', () => {
     });
 });
 
-describe('MobileNav — 승인 badge', () => {
+describe('MobileNav: 승인 badge', () => {
     it('renders badge on 승인 when count > 0', () => {
         const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
         const itemsWithBadge = TEST_NAV_ITEMS.map((item) =>

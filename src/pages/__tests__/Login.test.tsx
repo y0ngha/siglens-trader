@@ -35,7 +35,7 @@ describe('LoginPage', () => {
         vi.clearAllMocks();
     });
 
-    it('offers no signup path — accounts are provisioned server-side', () => {
+    it('offers no signup path: accounts are provisioned server-side', () => {
         renderLogin();
         expect(screen.queryByText(/회원가입/)).not.toBeInTheDocument();
     });

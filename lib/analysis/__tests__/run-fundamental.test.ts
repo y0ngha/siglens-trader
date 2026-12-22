@@ -33,7 +33,7 @@ describe('runFundamentalAnalysis', () => {
         vi.clearAllMocks();
     });
 
-    it('passes currentPrice as a lazy getter — no quote fetched unless core calls it', async () => {
+    it('passes currentPrice as a lazy getter: no quote fetched unless core calls it', async () => {
         mockedCore.mockResolvedValue({ status: 'cached', result: {} } as any);
         mockGetQuote.mockResolvedValue({
             price: 412.5,

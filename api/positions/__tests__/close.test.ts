@@ -241,7 +241,7 @@ describe('POST /api/positions/[id]/close', () => {
 // auto 모드: 브로커 주문이 실제로 나가야 한다
 // ---------------------------------------------------------------------------
 
-describe('POST /api/positions/[id]/close — auto 모드', () => {
+describe('POST /api/positions/[id]/close: auto 모드', () => {
     let handler: (req: Request) => Promise<Response>;
 
     beforeEach(async () => {
@@ -280,7 +280,7 @@ describe('POST /api/positions/[id]/close — auto 모드', () => {
         );
     });
 
-    it('체결이 확정되지 않으면 포지션을 닫지 않는다 — 유령 보유를 만들지 않기 위해서다', async () => {
+    it('체결이 확정되지 않으면 포지션을 닫지 않는다. 유령 보유를 만들지 않기 위해서다', async () => {
         mockExecuteSellOrder.mockResolvedValue({
             orderId: 'ord-2',
             clientOrderId: 'coid-2',
@@ -322,7 +322,7 @@ describe('POST /api/positions/[id]/close — auto 모드', () => {
         expect(mockClosePosition).not.toHaveBeenCalled();
     });
 
-    it('체결 확정은 booking 트랜잭션 안에서 기록한다 — trade 없는 filled 행을 남기지 않는다', async () => {
+    it('체결 확정은 booking 트랜잭션 안에서 기록한다. trade 없는 filled 행을 남기지 않는다', async () => {
         mockExecuteSellOrder.mockResolvedValue({
             orderId: 'ord-9',
             clientOrderId: 'coid-9',
@@ -378,7 +378,7 @@ describe('POST /api/positions/[id]/close — auto 모드', () => {
         expect(mockClosePosition).not.toHaveBeenCalled();
     });
 
-    it('같은 심볼 매도가 이미 떠 있으면 409 — 두 번째 전량 매도를 내지 않는다', async () => {
+    it('같은 심볼 매도가 이미 떠 있으면 409: 두 번째 전량 매도를 내지 않는다', async () => {
         mockGetPendingSubmittedOrders.mockResolvedValue([
             { symbol: 'AAPL', side: 'sell', status: 'submitted' },
         ]);
@@ -389,7 +389,7 @@ describe('POST /api/positions/[id]/close — auto 모드', () => {
         expect(mockExecuteSellOrder).not.toHaveBeenCalled();
     });
 
-    it('결말 미확정(error) 매도는 청산을 막지 않는다 — 청산을 막는 가드는 원칙 7 위반', async () => {
+    it('결말 미확정(error) 매도는 청산을 막지 않는다. 청산을 막는 가드는 원칙 7 위반', async () => {
         // execute의 매도 가드와 같은 세 상태만 본다. `error`까지 막으면 브로커 조회가
         // 실패한 30분 동안 수동 청산이 통째로 불가능해진다.
         mockGetPendingSubmittedOrders.mockResolvedValue([
@@ -409,7 +409,7 @@ describe('POST /api/positions/[id]/close — auto 모드', () => {
         expect(mockExecuteSellOrder).toHaveBeenCalled();
     });
 
-    it('force: true면 브로커 주문 없이 장부만 닫는다 — 매도가능 0에 갇힌 유령 행 정리용', async () => {
+    it('force: true면 브로커 주문 없이 장부만 닫는다. 매도가능 0에 갇힌 유령 행 정리용', async () => {
         mockGetSellableQuantity.mockResolvedValue(0);
 
         const res = await handler(
@@ -421,7 +421,7 @@ describe('POST /api/positions/[id]/close — auto 모드', () => {
         expect(mockClosePosition).toHaveBeenCalledWith(fakeDb, 1, 150);
         expect(mockInsertTrade).toHaveBeenCalledWith(
             expect.anything(),
-            expect.objectContaining({ reason: '수동 청산 (강제 — 브로커 주문 없음)' }),
+            expect.objectContaining({ reason: '수동 청산 (강제: 브로커 주문 없음)' }),
         );
     });
 });
@@ -430,7 +430,7 @@ describe('POST /api/positions/[id]/close — auto 모드', () => {
 // semi_auto: 승인 경로가 실주문이므로 이 버튼도 실주문이어야 한다
 // ---------------------------------------------------------------------------
 
-describe('POST /api/positions/[id]/close — semi_auto 모드', () => {
+describe('POST /api/positions/[id]/close: semi_auto 모드', () => {
     let handler: (req: Request) => Promise<Response>;
 
     beforeEach(async () => {
@@ -444,7 +444,7 @@ describe('POST /api/positions/[id]/close — semi_auto 모드', () => {
         mockFetchLivePrice.mockResolvedValue(150);
     });
 
-    it('브로커에 매도 주문을 낸다 — DB만 닫으면 실계좌에 유령 보유가 남는다', async () => {
+    it('브로커에 매도 주문을 낸다. DB만 닫으면 실계좌에 유령 보유가 남는다', async () => {
         mockExecuteSellOrder.mockResolvedValue({
             orderId: 'ord-11',
             clientOrderId: 'coid-11',
@@ -470,7 +470,7 @@ describe('POST /api/positions/[id]/close — semi_auto 모드', () => {
 // dry_run: 브로커를 절대 건드리지 않는다
 // ---------------------------------------------------------------------------
 
-describe('POST /api/positions/[id]/close — dry_run 모드', () => {
+describe('POST /api/positions/[id]/close: dry_run 모드', () => {
     it('브로커 주문을 내지 않는다', async () => {
         const handler = (await import('../[id]/close')).POST;
         mockGetConfigValue.mockResolvedValue('dry_run');

@@ -99,7 +99,7 @@ describe('dryRunFillPrice', () => {
     });
 });
 
-describe('executeExit — dry_run', () => {
+describe('executeExit: dry_run', () => {
     it('closes a full position at the cost-adjusted price and books realized PnL', async () => {
         const out = await executeExit(ctx('dry_run'), exitArgs);
         const fill = 110 * 0.999;
@@ -145,7 +145,7 @@ describe('executeExit — dry_run', () => {
     });
 });
 
-describe('executeExit — semi_auto', () => {
+describe('executeExit: semi_auto', () => {
     it('queues an approval and is not a fill', async () => {
         const out = await executeExit(ctx('semi_auto'), exitArgs);
         expect(q.insertPendingOrder).toHaveBeenCalledWith(
@@ -157,7 +157,7 @@ describe('executeExit — semi_auto', () => {
     });
 });
 
-describe('executeExit — auto', () => {
+describe('executeExit: auto', () => {
     it('books a clean fill atomically and tracks it as filled', async () => {
         mockSell.mockResolvedValue({
             status: 'filled',
@@ -224,7 +224,7 @@ describe('executeExit — auto', () => {
     });
 });
 
-describe('executeEntry — dry_run', () => {
+describe('executeEntry: dry_run', () => {
     it('buys at the cost-adjusted price and opens the position with its stop', async () => {
         const out = await executeEntry(ctx('dry_run'), entryArgs);
         const fill = 100 * 1.001;
@@ -244,7 +244,7 @@ describe('executeEntry — dry_run', () => {
         expect(out.exposureDelta).toBeCloseTo(fill * 10);
     });
 
-    it('never averages in — an open position means already_open', async () => {
+    it('never averages in: an open position means already_open', async () => {
         q.getOpenPositionBySymbol.mockResolvedValue({ id: 1 });
         const out = await executeEntry(ctx('dry_run'), entryArgs);
         expect(out.action).toBe('already_open');
@@ -252,8 +252,8 @@ describe('executeEntry — dry_run', () => {
     });
 });
 
-describe('executeEntry — semi_auto', () => {
-    it('queues an approval, counts it as exposure and cash (A9 — sized within the run)', async () => {
+describe('executeEntry: semi_auto', () => {
+    it('queues an approval, counts it as exposure and cash (A9: sized within the run)', async () => {
         const out = await executeEntry(ctx('semi_auto'), entryArgs);
         expect(q.insertPendingOrder).toHaveBeenCalledWith(
             db,
@@ -265,7 +265,7 @@ describe('executeEntry — semi_auto', () => {
     });
 });
 
-describe('executeEntry — auto', () => {
+describe('executeEntry: auto', () => {
     it('fails closed without buying power and skips when cash is short', async () => {
         expect(
             (await executeEntry(ctx('auto'), { ...entryArgs, remainingBuyingPower: null })).action,

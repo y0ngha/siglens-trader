@@ -35,7 +35,7 @@ export function createTokenManager(cfg: TokenManagerConfig) {
             if (!_redisWarnedOnce) {
                 _redisWarnedOnce = true;
                 console.warn(
-                    `[${cfg.prefix}-token] Redis not configured — token cache + refresh lock disabled; not safe for production (token re-issue storms).`,
+                    `[${cfg.prefix}-token] Redis not configured: token cache + refresh lock disabled; not safe for production (token re-issue storms).`,
                 );
             }
             return null;

@@ -182,7 +182,7 @@ export async function autoRecoverFilledOrders(db: Db): Promise<AutoRecoveryResul
                     quantity,
                     price,
                     executedAt: order.resolvedAt ?? new Date(),
-                    reason: `자동 복구 — orderTracking ${order.idempotencyKey}에서 복원`,
+                    reason: `자동 복구: orderTracking ${order.idempotencyKey}에서 복원`,
                     mode: 'auto',
                     cronRunId: order.cronRunId ?? undefined,
                     clientOrderId: order.clientOrderId ?? undefined,
@@ -259,7 +259,7 @@ export async function autoRecoverFilledOrders(db: Db): Promise<AutoRecoveryResul
             details.push(`${order.symbol} ${order.side} ${quantity}주 @ $${price}: 자동 복구 완료`);
         } catch (err) {
             failed++;
-            details.push(`${order.symbol} ${order.side}: 자동 복구 실패 — ${String(err)}`);
+            details.push(`${order.symbol} ${order.side}: 자동 복구 실패: ${String(err)}`);
             // `POSITION_ALREADY_CLOSED`는 **일시적 경합**이다 — 조회와 UPDATE 사이에 execute나
             // 수동 청산이 포지션을 건드렸다는 뜻이고, 주석이 말하는 대로 "롤백하고 재시도"가
             // 의도다. 그런데 무조건 `needs_review`로 넘기면 이 주문이 `filled` 조회 집합에서
@@ -273,7 +273,7 @@ export async function autoRecoverFilledOrders(db: Db): Promise<AutoRecoveryResul
             const age = Date.now() - new Date(order.submittedAt).getTime();
             if (isRace && age < RECOVERY_RETRY_WINDOW_MS) {
                 details.push(
-                    `${order.symbol} ${order.side}: 포지션 경합 — 다음 실행에서 재시도합니다`,
+                    `${order.symbol} ${order.side}: 포지션 경합, 다음 실행에서 재시도합니다`,
                 );
                 continue;
             }

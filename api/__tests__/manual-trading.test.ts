@@ -109,7 +109,7 @@ describe('GET /api/quote', () => {
         expect((await quoteGET(get('/api/quote?symbol=a%20b;'))).status).toBe(400);
     });
 
-    it('현재가와 전일 대비(금액·%)를 돌려준다', async () => {
+    it('현재가와 전일 대비(금액, %)를 돌려준다', async () => {
         m.quote.mockResolvedValue({ source: 'fmp_quote', price: 102, previousClose: 100 });
         const body = await (await quoteGET(get('/api/quote?symbol=aapl'))).json();
         expect(body).toEqual({
@@ -122,7 +122,7 @@ describe('GET /api/quote', () => {
         expect(m.quote).toHaveBeenCalledWith('AAPL', { log: false });
     });
 
-    it('worst: 가격을 못 읽으면 null이다 — 0으로 채우지 않는다', async () => {
+    it('worst: 가격을 못 읽으면 null이다. 0으로 채우지 않는다', async () => {
         m.quote.mockResolvedValue({ source: 'fmp_quote', price: null, reason: 'empty_response' });
         expect(await (await quoteGET(get('/api/quote?symbol=AAPL'))).json()).toMatchObject({
             price: null,
@@ -152,7 +152,7 @@ describe('GET /api/accounts', () => {
         ).toBe(405);
     });
 
-    it('계좌마다 그 계좌의 컨텍스트에서 현금·보유를 읽고, 보유를 봇 몫과 수동 몫으로 가른다', async () => {
+    it('계좌마다 그 계좌의 컨텍스트에서 현금, 보유를 읽고, 보유를 봇 몫과 수동 몫으로 가른다', async () => {
         m.cash.mockImplementation(async () => (currentBroker() === 'toss' ? 1000 : 2000));
         m.holdings.mockImplementation(async () =>
             currentBroker() === 'toss'
@@ -202,7 +202,7 @@ describe('GET /api/accounts', () => {
         expect(body[0].holdings[0]).toMatchObject({ botQuantity: 0, manualQuantity: 13 });
     });
 
-    it('worst: 한 계좌의 조회 실패는 그 계좌의 error — 현금 0·빈 보유로 채우지 않고 다른 계좌는 그대로', async () => {
+    it('worst: 한 계좌의 조회 실패는 그 계좌의 error: 현금 0, 빈 보유로 채우지 않고 다른 계좌는 그대로', async () => {
         m.cash.mockImplementation(async () => {
             if (currentBroker() === 'toss') throw new Error('IP address not allowed');
             return 2000;
@@ -216,7 +216,7 @@ describe('GET /api/accounts', () => {
         expect(body[1]).toMatchObject({ broker: 'meritz', cash: 2000, error: null });
     });
 
-    it('worst: 봇 포지션을 못 읽으면 보유를 내지 않는다 — 봇의 주식이 수동 몫으로 보이면 안 된다', async () => {
+    it('worst: 봇 포지션을 못 읽으면 보유를 내지 않는다. 봇의 주식이 수동 몫으로 보이면 안 된다', async () => {
         m.holdings.mockResolvedValue([us('AAPL', 13)]);
         m.openPositions.mockRejectedValue('db down');
         const body = await (await accountsGET(get('/api/accounts'))).json();
@@ -247,13 +247,13 @@ describe('POST /api/orders', () => {
         ['소수 수량', { ...buy, quantity: 1.5 }],
         ['문자열 수량', { ...buy, quantity: '2' }],
         ['너무 큰 수량', { ...buy, quantity: 100_001 }],
-    ])('400: %s — 주문을 내지 않는다', async (_name, body) => {
+    ])('400: %s: 주문을 내지 않는다', async (_name, body) => {
         expect((await order(body)).status).toBe(400);
         expect(m.insert).not.toHaveBeenCalled();
         expect(m.buy).not.toHaveBeenCalled();
     });
 
-    it('정규장이 아니면 409 — 시장가 주문을 내지 않는다', async () => {
+    it('정규장이 아니면 409: 시장가 주문을 내지 않는다', async () => {
         m.sessionOpen.mockReturnValue(false);
         expect((await order(buy)).status).toBe(409);
         expect(m.buy).not.toHaveBeenCalled();
@@ -287,7 +287,7 @@ describe('POST /api/orders', () => {
         expect(m.config).not.toHaveBeenCalled();
     });
 
-    it('미체결(pending)은 결말을 닫지 않는다 — 조회 때 브로커에 다시 묻는다', async () => {
+    it('미체결(pending)은 결말을 닫지 않는다. 조회 때 브로커에 다시 묻는다', async () => {
         m.buy.mockResolvedValue({ status: 'pending', orderId: 'b-2', avgFilledPrice: null });
         await order(buy);
         const update = m.update.mock.calls[0][2];
@@ -296,7 +296,7 @@ describe('POST /api/orders', () => {
         expect(update.filledQuantity).toBeUndefined();
     });
 
-    it('worst: 결말이 안 났는데 주문 번호도 없으면 "처리 중"으로 두지 않는다 — 다시 물을 길이 없다', async () => {
+    it('worst: 결말이 안 났는데 주문 번호도 없으면 "처리 중"으로 두지 않는다. 다시 물을 길이 없다', async () => {
         m.buy.mockResolvedValue({ status: 'pending', orderId: '', avgFilledPrice: null });
         const res = await order(buy);
         expect(res.status).toBe(502);
@@ -307,7 +307,7 @@ describe('POST /api/orders', () => {
         });
     });
 
-    it('edge: "체결"인데 체결 수량이 0이면 닫지 않는다 — 0주 체결로 적으면 수동 몫에서 영영 빠진다', async () => {
+    it('edge: "체결"인데 체결 수량이 0이면 닫지 않는다. 0주 체결로 적으면 수동 몫에서 영영 빠진다', async () => {
         m.buy.mockResolvedValue({
             status: 'filled',
             orderId: 'b-9',
@@ -320,7 +320,7 @@ describe('POST /api/orders', () => {
         expect(update.resolvedAt).toBeUndefined();
     });
 
-    it('worst: 주문이 나간 뒤 기록에 실패하면 "주문은 나갔다"고 알린다 — 다시 누르면 두 번째 주문이다', async () => {
+    it('worst: 주문이 나간 뒤 기록에 실패하면 "주문은 나갔다"고 알린다. 다시 누르면 두 번째 주문이다', async () => {
         m.update.mockRejectedValue(new Error('db down'));
         vi.spyOn(console, 'error').mockImplementation(() => {});
         const res = await order(buy);
@@ -357,7 +357,7 @@ describe('POST /api/orders', () => {
         expect(update.filledQuantity).toBeUndefined();
     });
 
-    it('worst: 주문 호출이 던지면 거절이 아니라 "확인 필요"다 — 502, 장부는 error', async () => {
+    it('worst: 주문 호출이 던지면 거절이 아니라 "확인 필요"다. 502, 장부는 error', async () => {
         m.buy.mockRejectedValue(new Error('timeout'));
         const res = await order(buy);
         expect(res.status).toBe(502);
@@ -377,7 +377,7 @@ describe('POST /api/orders', () => {
         expect((await res.json()).order).toMatchObject({ id: 7, status: 'submitted' });
     });
 
-    describe('매도 — 봇의 주식은 팔지 않는다', () => {
+    describe('매도: 봇의 주식은 팔지 않는다', () => {
         const sell = { broker: 'toss', symbol: 'AAPL', side: 'sell', quantity: 3 };
 
         it('매도 가능 수량에서 봇 포지션을 뺀 만큼만 받는다', async () => {
@@ -394,7 +394,7 @@ describe('POST /api/orders', () => {
             expect(m.sell).toHaveBeenCalledTimes(1);
         });
 
-        it('아직 포지션이 되지 않은 봇 매수(미체결·확인 필요)도 봇 몫이다', async () => {
+        it('아직 포지션이 되지 않은 봇 매수(미체결, 확인 필요)도 봇 몫이다', async () => {
             m.sellable.mockResolvedValue(13);
             m.positionBySymbol.mockResolvedValue({ quantity: 6 });
             m.claimed.mockResolvedValue(new Map([['AAPL', 4]]));
@@ -406,7 +406,7 @@ describe('POST /api/orders', () => {
             expect(m.sell).not.toHaveBeenCalled();
         });
 
-        it('worst: 같은 종목의 매도 둘이 동시에 와도 한 줄로 선다 — 둘 다 같은 수량을 보고 나가지 않는다', async () => {
+        it('worst: 같은 종목의 매도 둘이 동시에 와도 한 줄로 선다. 둘 다 같은 수량을 보고 나가지 않는다', async () => {
             // 계좌에 수동 5주. 첫 매도가 체결되면 매도 가능 수량이 0이 된다.
             let held = 5;
             m.sellable.mockImplementation(async () => held);

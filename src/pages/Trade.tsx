@@ -171,7 +171,7 @@ export function TradePage() {
         onSuccess: () => {
             setNotice({
                 ok: true,
-                text: `조건을 걸었습니다: ${symbol} ${quantity}주 ${side === 'buy' ? '매수' : '매도'} — ${conditionText}. 화면을 닫아도 서버가 봅니다.`,
+                text: `조건을 걸었습니다: ${symbol} ${quantity}주 ${side === 'buy' ? '매수' : '매도'}, ${conditionText}. 화면을 닫아도 서버가 봅니다.`,
             });
             setTiming('now');
             setTriggerText('');
@@ -240,8 +240,8 @@ export function TradePage() {
             </div>
             <p className="text-[11px] text-neutral-500">
                 {account?.broker === 'paper'
-                    ? '가상 계좌입니다 — 실제 돈이 움직이지 않습니다.'
-                    : '실제 계좌입니다 — 주문은 시장가로 바로 나갑니다(미국 정규장).'}
+                    ? '가상 계좌입니다. 실제 돈이 움직이지 않습니다.'
+                    : '실제 계좌입니다. 주문은 시장가로 바로 나갑니다(미국 정규장).'}
             </p>
             {account?.error && (
                 <p role="alert" className="text-xs text-yellow-500">
@@ -261,7 +261,7 @@ export function TradePage() {
                                 {holding
                                     ? `보유 ${holding.quantity}주` +
                                       (holding.botQuantity > 0
-                                          ? ` (봇 ${holding.botQuantity}주 · 수동 ${holding.manualQuantity}주)`
+                                          ? ` (봇 ${holding.botQuantity}주, 수동 ${holding.manualQuantity}주)`
                                           : '')
                                     : '보유 없음'}
                             </p>
@@ -299,7 +299,7 @@ export function TradePage() {
                     <div
                         className="mt-4 grid grid-cols-2 gap-2"
                         role="radiogroup"
-                        aria-label="매수·매도"
+                        aria-label="매수, 매도"
                     >
                         {(['buy', 'sell'] as const).map((s) => (
                             <button
@@ -393,7 +393,7 @@ export function TradePage() {
                                 : timing === 'close'
                                   ? '마감 5분 전에 시장가로 냅니다(오늘만). '
                                   : ''}
-                            조건은 서버가 1분마다 봅니다 — 체결가는 조건 가격과 다를 수 있습니다.
+                            조건은 서버가 1분마다 봅니다. 체결가는 조건 가격과 다를 수 있습니다.
                         </p>
                     )}
 
@@ -453,13 +453,13 @@ export function TradePage() {
                     <p className="mt-3 text-xs text-neutral-400">
                         예상 금액{' '}
                         <span className="font-mono text-neutral-200" data-testid="order-amount">
-                            {amount != null ? usd(amount) : '—'}
+                            {amount != null ? usd(amount) : '-'}
                         </span>
                         {timing === 'now' &&
                             side === 'buy' &&
                             amount != null &&
                             account?.cash != null &&
-                            !overMax && <> · 주문 뒤 현금 {usd(account.cash - amount)}</>}
+                            !overMax && <>, 주문 뒤 현금 {usd(account.cash - amount)}</>}
                     </p>
                     {overMax && (
                         <p className="mt-1 text-xs text-yellow-500">
@@ -487,10 +487,10 @@ export function TradePage() {
                                 ? '조건 가격을 입력하세요'
                                 : timing === 'now'
                                   ? armed
-                                      ? `한 번 더 누르면 주문 — ${symbol} ${quantity}주 시장가 ${sideLabel}`
+                                      ? `한 번 더 누르면 주문: ${symbol} ${quantity}주 시장가 ${sideLabel}`
                                       : `${sideLabel} ${quantity}주`
                                   : armed
-                                    ? `한 번 더 누르면 조건 걸기 — ${conditionText} ${symbol} ${quantity}주 ${sideLabel}`
+                                    ? `한 번 더 누르면 조건 걸기: ${conditionText} ${symbol} ${quantity}주 ${sideLabel}`
                                     : `${conditionText} ${sideLabel} ${quantity}주`}
                     </button>
 
@@ -527,7 +527,7 @@ function describeResult(order: ManualOrder): { ok: boolean; text: string } {
     }
     return {
         ok: true,
-        text: `접수: ${head} ${order.quantity}주 — ${STATUS_LABEL[order.status] ?? order.status}. 아래 목록에서 결과를 확인하세요.`,
+        text: `접수: ${head} ${order.quantity}주, ${STATUS_LABEL[order.status] ?? order.status}. 아래 목록에서 결과를 확인하세요.`,
     };
 }
 
@@ -562,7 +562,7 @@ function Holdings({
                                         <span className="text-sm font-medium">{h.symbol}</span>
                                         <span className="ml-2 text-[11px] text-neutral-500">
                                             {h.quantity}주
-                                            {h.botQuantity > 0 && ` · 봇 ${h.botQuantity}주`}
+                                            {h.botQuantity > 0 && `, 봇 ${h.botQuantity}주`}
                                         </span>
                                     </span>
                                     <span className="text-right font-mono text-xs">

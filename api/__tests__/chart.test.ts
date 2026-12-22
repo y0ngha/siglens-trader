@@ -68,7 +68,7 @@ describe('GET /api/chart', () => {
         expect((await GET(new Request('http://localhost/api/chart'))).status).toBe(400);
     });
 
-    it('최근 130봉과 같은 길이의 이동평균선을 돌려준다 — 200일선은 보이는 구간 전체에 값이 있다', async () => {
+    it('최근 130봉과 같은 길이의 이동평균선을 돌려준다. 200일선은 보이는 구간 전체에 값이 있다', async () => {
         const body = await (await get()).json();
         expect(m.getBars).toHaveBeenCalledWith(
             expect.objectContaining({ symbol: 'AAPL', timeframe: '1Day' }),
@@ -112,7 +112,7 @@ describe('GET /api/chart', () => {
         expect(rule).toMatchObject({ aboveTrend: true, rsi2: 100, entrySignal: false });
     });
 
-    it('edge: 일봉이 200개 미만이면 규칙 판독은 null — 차트는 그대로 준다', async () => {
+    it('edge: 일봉이 200개 미만이면 규칙 판독은 null: 차트는 그대로 준다', async () => {
         m.getBars.mockResolvedValue(series(50));
         const body = await (await get()).json();
         expect(body.rule).toBeNull();
@@ -121,7 +121,7 @@ describe('GET /api/chart', () => {
         expect(m.params).not.toHaveBeenCalled();
     });
 
-    it('저장된 AI 분석은 유형마다 최신 한 건 — 신호와 요약만 추린다', async () => {
+    it('저장된 AI 분석은 유형마다 최신 한 건: 신호와 요약만 추린다', async () => {
         m.analysis.mockResolvedValue([
             {
                 analysisType: 'technical',
@@ -196,7 +196,7 @@ describe('GET /api/chart', () => {
             ...over,
         });
 
-        it('최신 일봉 기술적 분석의 선·가격선을 싣는다 — 분석 시각과 함께', async () => {
+        it('최신 일봉 기술적 분석의 선, 가격선을 싣는다. 분석 시각과 함께', async () => {
             m.analysis.mockResolvedValue([technical(), technical({ result: {} })]);
             const { drawings } = await (await get()).json();
             expect(drawings.lines).toEqual([
@@ -214,7 +214,7 @@ describe('GET /api/chart', () => {
             expect(drawings.analyzedAt).toBe('2026-12-21T20:45:00.000Z');
         });
 
-        it('다른 시간축의 분석은 쓰지 않는다 — 그 선과 가격은 이 차트의 것이 아니다', async () => {
+        it('다른 시간축의 분석은 쓰지 않는다. 그 선과 가격은 이 차트의 것이 아니다', async () => {
             m.analysis.mockResolvedValue([technical({ timeframe: '1Hour' })]);
             const { drawings } = await (await get()).json();
             expect(drawings).toMatchObject({ lines: [], levels: [], analyzedAt: null });
@@ -246,7 +246,7 @@ describe('GET /api/chart', () => {
             expect(markerTimes).toEqual([...markerTimes].sort((a, b) => a - b));
         });
 
-        it('worst: 작도 계산이 던져도 차트는 나간다 — 작도만 비운다', async () => {
+        it('worst: 작도 계산이 던져도 차트는 나간다. 작도만 비운다', async () => {
             m.patternsFail = true;
             m.analysis.mockResolvedValue([technical()]);
             const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
@@ -254,12 +254,18 @@ describe('GET /api/chart', () => {
             expect(res.status).toBe(200);
             const body = await res.json();
             expect(body.bars).toHaveLength(130);
-            expect(body.drawings).toEqual({ markers: [], lines: [], levels: [], analyzedAt: null });
+            expect(body.drawings).toEqual({
+                markers: [],
+                lines: [],
+                levels: [],
+                patterns: [],
+                analyzedAt: null,
+            });
             warn.mockRestore();
         });
     });
 
-    it('worst: 부가 정보(AI 분석·규칙 설정) 조회가 실패해도 차트는 준다', async () => {
+    it('worst: 부가 정보(AI 분석, 규칙 설정) 조회가 실패해도 차트는 준다', async () => {
         m.analysis.mockRejectedValue(new Error('db down'));
         m.params.mockRejectedValue(new Error('db down'));
         const res = await get();

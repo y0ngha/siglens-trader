@@ -68,7 +68,7 @@ export interface ApprovalNotification {
 
 /** 계좌가 여럿이면 어느 계좌의 일인지 제목에 싣는다 — 같은 종목 체결 메일이 계좌마다 온다. */
 function tag(): string {
-    return configuredBrokers().length > 1 ? `[Trader·${activeBroker()}]` : '[Trader]';
+    return configuredBrokers().length > 1 ? `[Trader/${activeBroker()}]` : '[Trader]';
 }
 
 export function buildTradeExecutedEmail(trade: TradeNotification): {
@@ -76,7 +76,7 @@ export function buildTradeExecutedEmail(trade: TradeNotification): {
     html: string;
 } {
     return {
-        subject: `${tag()} ${trade.side.toUpperCase()} ${trade.symbol} — ${trade.quantity}주`,
+        subject: `${tag()} ${trade.side.toUpperCase()} ${trade.symbol}: ${trade.quantity}주`,
         html: `
             <h2>${trade.side === 'buy' ? '매수' : '매도'} 체결</h2>
             <p><strong>${escapeHtml(trade.symbol)}</strong> ${trade.quantity}주 @ $${trade.price}</p>
@@ -181,14 +181,14 @@ export function buildDigestEmail(rows: DigestRow[]): { subject: string; html: st
         .map(
             (r) => `
         <section style="border-top:1px solid #eee;padding:12px 0">
-          <p style="margin:0 0 4px;font-weight:bold;font-size:13px;color:#666">${escapeHtml(r.kind)} · ${escapeHtml(r.createdAt.toISOString())}</p>
+          <p style="margin:0 0 4px;font-weight:bold;font-size:13px;color:#666">${escapeHtml(r.kind)}, ${escapeHtml(r.createdAt.toISOString())}</p>
           <p style="margin:0 0 8px;font-weight:bold">${escapeHtml(r.subject)}</p>
           <div>${r.html}</div>
         </section>`,
         )
         .join('');
     const html = `
-        <h2>야간 알림 요약 — ${rows.length}건</h2>
+        <h2>야간 알림 요약: ${rows.length}건</h2>
         <p>수면 모드(00:00부터 아침 요약 발송 시각 전까지, KST) 동안 수신된 알림입니다.</p>
         ${sections}
     `;
