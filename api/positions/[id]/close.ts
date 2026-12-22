@@ -13,7 +13,7 @@ import {
     updateOrderTracking,
 } from '../../../lib/db/queries.js';
 import { realizedPnlForSell } from '../../../lib/strategy/pnl.js';
-import { executeSellOrder } from '../../../lib/trading/orders.js';
+import { sellForBot } from '../../_lib/bot-sell.js';
 import { getSellableQuantity } from '../../../lib/trading/account.js';
 import { fetchLivePrice } from '../../../lib/data/live-price.js';
 import { isFinitePositive } from '../../../lib/validation.js';
@@ -146,7 +146,7 @@ async function closeInAccount(
 
         let outcome;
         try {
-            outcome = await executeSellOrder(position.symbol, sellQuantity, clientOrderId);
+            outcome = await sellForBot(db, position.symbol, sellQuantity, clientOrderId);
         } catch (err) {
             await updateOrderTracking(db, idempotencyKey, {
                 status: 'error',

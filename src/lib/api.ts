@@ -524,8 +524,14 @@ export const api = {
             method: 'POST',
             body: JSON.stringify({ action: 'cancel', id }),
         }),
-    /** 정정. `quantity`는 아직 체결되지 않은 수량을 몇 주로 바꿀지다. 그대로면 뺀다. */
-    amendOrder: (id: number, changes: { limitPrice: number; quantity?: number }) =>
+    /**
+     * 정정. `quantity`는 남은 수량 `remaining`(화면이 보여준 값)을 몇 주로 바꿀지다. 수량을 바꾸지 않았으면 둘 다 뺀다 —
+     * 고치는 사이 체결됐을 수 있어, 서버가 지금 남은 수량으로 가격만 바꾼다.
+     */
+    amendOrder: (
+        id: number,
+        changes: { limitPrice: number; quantity?: number; remaining?: number },
+    ) =>
         fetchJson<{ order: ManualOrder }>('/orders', {
             method: 'POST',
             body: JSON.stringify({ action: 'amend', id, ...changes }),

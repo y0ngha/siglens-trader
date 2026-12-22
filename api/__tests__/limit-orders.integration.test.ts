@@ -13,7 +13,22 @@ import { eq, sql } from 'drizzle-orm';
 import { setupServer } from 'msw/node';
 import * as schema from '../../lib/db/schema';
 import type { Db } from '../../lib/db';
-import type { ManualOrder } from '../../lib/db/manual-orders';
+import {
+    amendConditionalOrder,
+    getConditionalOrder,
+    insertConditionalOrder,
+    resolveConditionalOrder,
+} from '../../lib/db/conditional-orders';
+import {
+    getLiveManualBuys,
+    getManualNetBySymbol,
+    getUnresolvedManualOrders,
+    hasReplacement,
+    insertManualOrder,
+    replacementPrefix,
+    updateManualOrder,
+    type ManualOrder,
+} from '../../lib/db/manual-orders';
 import { runWithBroker } from '../../lib/broker-context';
 import { getBuyingPower } from '../../lib/trading/account';
 import { resetPaperAccount } from '../../lib/trading/paper';
@@ -35,6 +50,7 @@ vi.mock('@y0ngha/siglens-core', async (importOriginal) => ({
 }));
 vi.mock('../../lib/data/live-price', () => ({
     fetchLivePrice: async (symbol: string) => ctx.prices[symbol] ?? null,
+    fetchLivePriceDetail: async (symbol: string) => ({ price: ctx.prices[symbol] ?? null }),
 }));
 vi.mock('../../lib/sleep', () => ({ sleep: async () => {} }));
 vi.mock('../../lib/trading/_util', async (importOriginal) => ({
@@ -237,8 +253,8 @@ describe('지정가 주문 (가상 계좌)', () => {
             limitPrice: 99,
             quantity: 5000,
         });
-        // 가상 계좌는 현금 부족을 거절(200 + rejected)로 답한다.
-        expect(res.status).toBe(200);
+        expect(res.status).toBe(409);
+        expect(res.body.error).toContain('기존 주문은 취소됐고 새 주문은 실패했습니다');
         expect(res.body.order).toMatchObject({
             status: 'rejected',
             rejectReason: 'insufficient-cash',
@@ -312,6 +328,113 @@ describe('지정가 주문 (가상 계좌)', () => {
         expect(await list('?limit=9999')).toHaveLength(200);
         expect(await list('?limit=abc')).toHaveLength(30);
         expect(await list('?limit=-1')).toHaveLength(30);
+    });
+});
+
+describe('끝난 주문은 되돌리지 않는다 (실제 DB)', () => {
+    it('취소나 체결과 겹친 옛 조회가 늦게 도착해도 결말과 체결 수량이 남는다', async () => {
+        const row = await insertManualOrder(db, {
+            symbol: 'AAPL',
+            side: 'buy',
+            quantity: 5,
+            clientOrderId: 'late-read',
+            limitPrice: 100,
+            status: 'pending',
+            brokerOrderId: 'b-1',
+        });
+        await updateManualOrder(db, row.id, {
+            status: 'filled',
+            filledQuantity: 5,
+            filledPrice: 99.5,
+            resolvedAt: new Date(),
+        });
+        // 체결 직전에 시작한 조회가 이제 도착했다.
+        const latest = await updateManualOrder(db, row.id, {
+            status: 'pending',
+            filledQuantity: 0,
+        });
+        expect(latest).toMatchObject({ status: 'filled', filledQuantity: 5, filledPrice: '99.5' });
+        expect((await getManualNetBySymbol(db)).get('AAPL')).toBe(5);
+    });
+});
+
+describe('장부 쿼리 (실제 DB)', () => {
+    const add = async (over: Partial<typeof schema.manualOrders.$inferInsert>) =>
+        (
+            await db
+                .insert(schema.manualOrders)
+                .values({
+                    broker: 'paper',
+                    symbol: 'AAPL',
+                    side: 'buy',
+                    quantity: 10,
+                    status: 'filled',
+                    filledQuantity: 10,
+                    clientOrderId: `c-${Math.random()}`,
+                    ...over,
+                })
+                .returning()
+        )[0]!;
+    const daysAgo = (n: number) => new Date(Date.now() - n * 86_400_000);
+
+    it('수동 몫은 낸 순서가 아니라 체결된 순서로 센다. 늦게 체결된 지정가 매수가 앞선 매도에 지워지지 않는다', async () => {
+        // 앱 밖에서 산 10주가 있다. 지정가 매수(1번)를 걸고, 그 10주를 팔고(2번), 나중에 1번이 체결됐다.
+        await add({ resolvedAt: daysAgo(1) });
+        await add({ side: 'sell', resolvedAt: daysAgo(2) });
+        expect((await getManualNetBySymbol(db)).get('AAPL')).toBe(10);
+    });
+
+    it('며칠 만에 다시 열어도 살아 있던 주문을 다시 묻는다. 결말을 모르는 것은 이틀까지만', async () => {
+        const live = await add({ status: 'pending', filledQuantity: 0, createdAt: daysAgo(4) });
+        await add({ status: 'error', filledQuantity: 0, createdAt: daysAgo(4) });
+        const recent = await add({ status: 'error', filledQuantity: 0, createdAt: daysAgo(1) });
+        await add({ status: 'partial', resolvedAt: daysAgo(3), createdAt: daysAgo(4) });
+        expect((await getUnresolvedManualOrders(db)).map((o) => o.id).sort()).toEqual(
+            [live.id, recent.id].sort(),
+        );
+    });
+
+    it('봇의 매도를 막을 수 있는 주문: 이 계좌에 살아 있는 매수만', async () => {
+        const live = { status: 'pending', filledQuantity: 0, brokerOrderId: 'b-1' };
+        const mine = await add(live);
+        await add({ ...live, broker: 'meritz' });
+        await add({ ...live, side: 'sell' });
+        await add({ ...live, symbol: 'MSFT' });
+        await add({ ...live, brokerOrderId: null });
+        await add({ ...live, resolvedAt: new Date() });
+        const found = await runWithBroker('paper', () => getLiveManualBuys(db, 'AAPL'));
+        expect(found.map((o) => o.id)).toEqual([mine.id]);
+    });
+
+    it('정정을 잇는 주문이 있는지: 거절된 정정은 잇지 못한 것이다', async () => {
+        const original = await add({ status: 'pending' });
+        expect(await hasReplacement(db, original.id)).toBe(false);
+        await add({ clientOrderId: `${replacementPrefix(original.id)}1`, status: 'rejected' });
+        expect(await hasReplacement(db, original.id)).toBe(false);
+        await add({ clientOrderId: `${replacementPrefix(original.id)}2`, status: 'pending' });
+        expect(await hasReplacement(db, original.id)).toBe(true);
+        // 번호가 앞부분만 같은 다른 주문의 것과 섞이지 않는다.
+        expect(await hasReplacement(db, original.id * 10)).toBe(false);
+    });
+
+    it('감시하는 사이 고친 예약은 옛 조건으로 나가지 않는다', async () => {
+        await db.delete(schema.conditionalOrders);
+        const seen = await insertConditionalOrder(db, {
+            symbol: 'AAPL',
+            side: 'sell',
+            quantity: 100,
+            condition: 'price_lte',
+            triggerPrice: 90,
+            expiresAt: daysAgo(-1),
+        });
+        await amendConditionalOrder(db, seen.id, { quantity: 10 });
+        expect(await resolveConditionalOrder(db, seen.id, 'triggered', 89, seen)).toBeUndefined();
+        const now = (await getConditionalOrder(db, seen.id))!;
+        expect(now).toMatchObject({ status: 'active', quantity: 10 });
+        expect(await resolveConditionalOrder(db, seen.id, 'triggered', 89, now)).toMatchObject({
+            status: 'triggered',
+            quantity: 10,
+        });
     });
 });
 
@@ -398,7 +521,6 @@ describe('지정가 주문 (메리츠 실제 클라이언트)', () => {
         expect(await row(body.order.id)).toMatchObject({ status: 'replaced', filledQuantity: 4 });
         meritz.orders[1]!.fills.push({ qty: 6, price: 96 });
         await list();
-        const { getManualNetBySymbol } = await import('../../lib/db/manual-orders');
         expect((await getManualNetBySymbol(db)).get('AAPL')).toBe(10);
     });
 

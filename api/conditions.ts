@@ -1,5 +1,6 @@
 import { getDb } from './_lib/db.js';
 import { isAuthenticated } from './_lib/auth.js';
+import { isConditionMet } from './_lib/condition-trigger.js';
 import { nextSession } from './_lib/session.js';
 import {
     amendConditionalOrder,
@@ -14,6 +15,7 @@ import {
     type TriggerBasis,
 } from '../lib/db/conditional-orders.js';
 import { configuredBrokers, runWithBroker } from '../lib/broker-context.js';
+import { fetchLivePriceDetail } from '../lib/data/live-price.js';
 
 /**
  * 예약 주문(조건 주문) — 가격이 닿으면, 장이 열리면, 장 마감 직전에 시장가로 내는 **수동 주문**의 예약.
@@ -151,13 +153,34 @@ async function amend(id: number, body: Record<string, unknown>): Promise<Respons
     if (triggerPct !== undefined && (row.triggerBasis == null || !validPct(triggerPct))) {
         return json({ error: BAD_PCT }, 400);
     }
-    const order = await amendConditionalOrder(db, id, {
+    const changes = {
         quantity,
         triggerPrice,
         ...(triggerPct === undefined
             ? {}
             : { triggerPct: round2(triggerPct), condition: directionOf(triggerPct) }),
-    });
+    };
+    if (triggerPrice !== undefined || triggerPct !== undefined) {
+        // 방향은 그대로라, 현재가 너머로 고치면 1분 안에 시장가 주문이 나간다. 걸 때처럼 여기서도 막는다.
+        const quote = await fetchLivePriceDetail(row.symbol, { log: false }).catch(() => null);
+        if (quote?.price == null) {
+            return json({ error: '시세를 읽지 못해 수정하지 않았습니다. 다시 시도하세요.' }, 502);
+        }
+        const next = {
+            condition: changes.condition ?? row.condition,
+            triggerPrice: triggerPrice === undefined ? row.triggerPrice : String(triggerPrice),
+            triggerBasis: row.triggerBasis,
+            triggerPct:
+                changes.triggerPct === undefined ? row.triggerPct : String(changes.triggerPct),
+        };
+        if (isConditionMet(next, quote, new Date())) {
+            return json(
+                { error: '현재가가 이미 그 조건에 맞습니다. 바로 주문하려면 시장가를 쓰세요.' },
+                409,
+            );
+        }
+    }
+    const order = await amendConditionalOrder(db, id, changes);
     return order ? json({ order }) : tooLate();
 }
 

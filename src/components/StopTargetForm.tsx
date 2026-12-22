@@ -123,9 +123,8 @@ export function StopTargetForm({
                         : reason,
                 );
             }
-            return done;
         },
-        onSuccess: (done) => {
+        onSuccess: () => {
             setNotice({
                 ok: true,
                 text: `걸었습니다. ${symbol} ${quantity}주, ${summary}. 30일 동안 유효합니다.`,

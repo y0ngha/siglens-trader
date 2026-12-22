@@ -136,8 +136,7 @@ describe('MyOrders', () => {
         expect(rows[2]).toContain('손절, 익절 세트');
         // 사유에 섞인 코드는 말로 바꾼다.
         expect(rows[2]).toContain('주문 거절: 주문 가능 금액이 부족합니다');
-        expect(rows[3]).toContain('장이 열리면메리츠, 예약');
-        expect(rows[3]).not.toContain('까지');
+        expect(rows[3]).toMatch(/장이 열리면메리츠, 예약, .*까지/);
     });
 
     it('취소는 한 번 누르면 나간다', async () => {
@@ -201,12 +200,33 @@ describe('MyOrders', () => {
             field('가격', '188');
             await user.click(screen.getByRole('button', { name: '바꿀 수량 줄이기' }));
             await user.click(screen.getByRole('button', { name: '정정하기' }));
-            expect(mocked.amendOrder).toHaveBeenCalledWith(1, { limitPrice: 188, quantity: 4 });
+            expect(mocked.amendOrder).toHaveBeenCalledWith(1, {
+                limitPrice: 188,
+                quantity: 4,
+                remaining: 5,
+            });
             await screen.findByRole('status');
             await user.click(screen.getByRole('button', { name: 'NVDA 매수 5주 정정' }));
             await user.click(screen.getByRole('button', { name: 'NVDA 매수 5주 닫기' }));
             expect(screen.queryByLabelText('가격')).not.toBeInTheDocument();
         });
+
+        it('worst: 고치는 사이 일부 체결돼도, 수량을 건드리지 않았으면 가격만 보낸다', async () => {
+            mocked.getManualOrders.mockResolvedValueOnce([order()]);
+            const user = renderList();
+            await user.click(await screen.findByRole('button', { name: 'NVDA 매수 5주 정정' }));
+            // 목록이 다시 읽히며 2주가 체결됐다.
+            mocked.getManualOrders.mockResolvedValue([
+                order({ status: 'partial', filledQuantity: 2 }),
+            ]);
+            await waitFor(() => expect(screen.getByText(/5주 중 2주 체결/)).toBeInTheDocument(), {
+                timeout: 6000,
+            });
+            field('가격', '191');
+            await user.click(screen.getByRole('button', { name: '정정하기' }));
+            // 처음 본 5주를 보내면 모두 7주를 산다.
+            expect(mocked.amendOrder).toHaveBeenCalledWith(1, { limitPrice: 191 });
+        }, 10_000);
 
         it('worst: 정정이 실패하면 고치던 칸을 그대로 두고 사유를 보여준다', async () => {
             mocked.getManualOrders.mockResolvedValue([order()]);
@@ -229,10 +249,7 @@ describe('MyOrders', () => {
             await user.click(await screen.findByRole('button', { name: 'AAPL 매도 3주 수정' }));
             field('조건 가격', '148');
             await user.click(screen.getByRole('button', { name: '수정하기' }));
-            expect(mocked.amendCondition).toHaveBeenCalledWith(1, {
-                triggerPrice: 148,
-                quantity: 3,
-            });
+            expect(mocked.amendCondition).toHaveBeenCalledWith(1, { triggerPrice: 148 });
         });
 
         it('% 예약: 크기만 고친다. 방향(내리면)은 그대로다', async () => {
@@ -245,10 +262,7 @@ describe('MyOrders', () => {
             expect(screen.getByLabelText('내리면 %')).toHaveValue('3');
             await user.click(screen.getByRole('button', { name: '내리면 % 늘리기' }));
             await user.click(screen.getByRole('button', { name: '수정하기' }));
-            expect(mocked.amendCondition).toHaveBeenCalledWith(1, {
-                triggerPct: -3.5,
-                quantity: 3,
-            });
+            expect(mocked.amendCondition).toHaveBeenCalledWith(1, { triggerPct: -3.5 });
         });
 
         it('장 마감 예약은 수량만 고친다', async () => {

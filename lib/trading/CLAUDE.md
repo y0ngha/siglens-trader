@@ -137,7 +137,8 @@ How it differs from Toss — each of these shaped the implementation:
   either side and trusts the result only if exactly one order matches number · symbol · side · quantity. Otherwise it
   returns `pending` with an **empty id** rather than guessing a date — a guessed date can point at another day's order.
 - **Status is derived, not reported.** `REJECTED` (`ovrs_stck_oder_stat_cls_code` 1·2) → `FILLED` (filled ≥ ordered) →
-  `REPLACED` (an accepted amend row whose `orgl_oder_no` points at the order) → `CANCELED` (today: `cncl_cnfr_qty > 0`; history: an accepted cancel row whose `orgl_oder_no` points at the order; or
+  `REPLACED` (an accepted amend row whose `orgl_oder_no` points at the order — same date, or the previous date when that
+  date has no such order: an amend sent after KST midnight may carry the next day's `oder_date`) → `CANCELED` (today: `cncl_cnfr_qty > 0`; history: an accepted cancel row whose `orgl_oder_no` points at the order; or
   stat 3) → `PARTIAL_FILLED` → `PENDING`. A row whose quantities cannot be read is dropped, so the lookup fails
   ("not found") instead of reporting a fill of 0. `getOrder` looks in `/orders/today` first, then `/orders/history`.
 - **Average fill price = `cntg_camt ÷ filled quantity`** (the spec does not say whether `cntg_crnc_prc` is an average
@@ -166,8 +167,7 @@ How it differs from Toss — each of these shaped the implementation:
 
 Unverified against a live account (the spec is silent) — check on the first real order:
 the timezone of `oder_exec_ymdh` (read as KST; reconcile's adoption window depends on it), whether `oder_date` is the
-KST date (`listBrokerOrders` starts one day early; an amend sent after KST midnight may carry a different date than
-its original), whether the order book needs a real-time quote subscription (all zeros → `null`), how an expired token is actually reported, whether order status
+KST date (`listBrokerOrders` starts one day early, `findOrder` reads one day past the order's date), whether the order book needs a real-time quote subscription (all zeros → `null`), how an expired token is actually reported, whether order status
 `4` (미접수) is terminal (read as `PENDING`), and whether a cancel row's `oder_date` is the original order's date.
 
 ## Paper (virtual account)

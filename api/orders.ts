@@ -15,11 +15,15 @@ import {
     updateManualOrder,
     type ManualOrder,
 } from '../lib/db/manual-orders.js';
-import { refreshManualOrders, syncManualOrder } from './_lib/manual-orders.js';
+import {
+    cancelManualOrder,
+    refreshManualOrders,
+    replacementKey,
+    syncManualOrder,
+} from './_lib/manual-orders.js';
 import { configuredBrokers, runWithBroker } from '../lib/broker-context.js';
 import { executeBuyOrder, executeSellOrder, modifyOrder } from '../lib/trading/orders.js';
-import { cancelOrder, getSellableQuantity } from '../lib/trading/account.js';
-import { sleep } from '../lib/sleep.js';
+import { getSellableQuantity } from '../lib/trading/account.js';
 
 /**
  * 수동 주문 — 운영자가 매매 화면에서 직접 내는 시장가 · 지정가 주문과 그 취소 · 정정.
@@ -239,10 +243,6 @@ async function send(
     }
 }
 
-/** 취소가 확정될 때까지 잠깐 기다려 보는 횟수와 간격. */
-const SETTLE_ATTEMPTS = 3;
-const SETTLE_INTERVAL_MS = 700;
-
 /** 끝난 주문에 손대려 한 경우의 답 — 무엇으로 끝났는지 말한다. */
 const alreadyDone = (order: ManualOrder) =>
     json(
@@ -293,27 +293,24 @@ async function refused(
     order: ManualOrder,
     what: '취소' | '정정',
     err: unknown,
+    amendedTo?: number,
 ): Promise<Response> {
-    const latest = await syncManualOrder(db, order).catch(() => order);
+    const latest = await syncManualOrder(db, order, { amendedTo }).catch(() => order);
+    if (amendedTo !== undefined && latest.status === 'replaced') {
+        // 응답은 못 받았지만 정정은 됐다. 새 주문의 번호를 모른다.
+        return json(
+            { error: `정정은 됐지만 새 주문 번호를 받지 못했습니다. ${CHECK_APP}`, order: latest },
+            502,
+        );
+    }
     if (!isLiveManualOrder(latest)) return alreadyDone(latest);
     return json({ error: `${what}하지 못했습니다: ${message(err)}`, order: latest }, 502);
-}
-
-/** 취소를 내고 확정까지 잠깐 기다린다. 확정 전이면 살아 있는 주문을 그대로 돌려준다(다음 조회가 맞춘다). */
-async function cancelAndSettle(db: Db, order: ManualOrder): Promise<ManualOrder> {
-    await cancelOrder(order.brokerOrderId!);
-    let latest = order;
-    for (let i = 0; i < SETTLE_ATTEMPTS && isLiveManualOrder(latest); i++) {
-        if (i > 0) await sleep(SETTLE_INTERVAL_MS);
-        latest = await syncManualOrder(db, order).catch(() => latest);
-    }
-    return latest;
 }
 
 const cancel = (db: Db, id: unknown) =>
     withLiveOrder(db, id, async (order) => {
         try {
-            return json({ order: await cancelAndSettle(db, order) });
+            return json({ order: await cancelManualOrder(db, order) });
         } catch (err) {
             return refused(db, order, '취소', err);
         }
@@ -322,11 +319,17 @@ const cancel = (db: Db, id: unknown) =>
 /**
  * 정정. 가격만 바꾸면 브로커의 정정을 쓴다. 수량까지 바꾸면 취소하고 새로 낸다 — 토스는 미국 주식의 수량 정정을
  * 받지 않고, 메리츠는 정정 수량의 뜻이 문서에 없다.
+ *
+ * `quantity`는 화면이 보여준 남은 수량(`remaining`)을 몇 주로 바꿀지다. 고치는 사이 체결된 만큼은 뺀다 — 남은 5주를
+ * 4주로 바꾸는 동안 2주가 체결됐으면 2주를 더 내야 한다. 4주를 내면 모두 6주를 산다.
  */
 const amend = (db: Db, body: Record<string, unknown>) => {
-    const { limitPrice, quantity } = body;
+    const { limitPrice, quantity, remaining: seen } = body;
     if (!validPrice(limitPrice)) return json({ error: '지정가를 확인하세요.' }, 400);
-    if (quantity !== undefined && !validQuantity(quantity)) {
+    if (
+        (quantity !== undefined && !validQuantity(quantity)) ||
+        (seen !== undefined && !validQuantity(seen))
+    ) {
         return json({ error: '수량은 1 이상의 정수여야 합니다.' }, 400);
     }
     return withLiveOrder(db, body.id, async (stale) => {
@@ -344,9 +347,11 @@ const amend = (db: Db, body: Record<string, unknown>) => {
         }
         if (!isLiveManualOrder(order)) return alreadyDone(order);
         const remaining = order.quantity - order.filledQuantity;
-        return quantity === undefined || quantity === remaining
+        const filledSince = Math.max(0, (seen ?? remaining) - remaining);
+        const target = quantity === undefined ? remaining : quantity - filledSince;
+        return target === remaining
             ? modifyPrice(db, order, remaining, limitPrice)
-            : replaceOrder(db, order, remaining, quantity, limitPrice);
+            : replaceOrder(db, order, remaining, target, limitPrice);
     });
 };
 
@@ -360,7 +365,7 @@ async function modifyPrice(
     try {
         next = await modifyOrder(order.brokerOrderId!, limitPrice);
     } catch (err) {
-        return refused(db, order, '정정', err);
+        return refused(db, order, '정정', err, limitPrice);
     }
     // 정정은 나갔다. 원주문은 닫히고 새 번호의 주문이 남은 수량을 잇는다 — 장부에도 새 행으로 적는다.
     try {
@@ -368,14 +373,14 @@ async function modifyPrice(
             symbol: order.symbol,
             side: order.side as 'buy' | 'sell',
             quantity: remaining,
-            clientOrderId: crypto.randomUUID(),
+            clientOrderId: replacementKey(order.id),
             limitPrice,
             ...(next.orderId
                 ? { status: 'pending', brokerOrderId: next.orderId }
                 : { status: 'error', rejectReason: 'no-order-id' }),
         });
         // 원주문의 마지막 체결 수량을 읽어 닫는다. 아직 정정 대기면 다음 조회가 닫는다.
-        await syncManualOrder(db, order).catch(() => undefined);
+        const original = await syncManualOrder(db, order).catch(() => order);
         if (!next.orderId) {
             return json(
                 {
@@ -385,7 +390,18 @@ async function modifyPrice(
                 502,
             );
         }
-        return json({ order: await syncManualOrder(db, replacement).catch(() => replacement) });
+        const latest = await syncManualOrder(db, replacement).catch(() => replacement);
+        if (latest.status === 'rejected') {
+            // 정정이 접수된 뒤 거절됐다. 원주문은 원래 가격으로 살아 있다.
+            return json(
+                {
+                    error: '정정이 거절됐습니다. 기존 주문은 그대로 걸려 있습니다.',
+                    order: original,
+                },
+                409,
+            );
+        }
+        return json({ order: latest });
     } catch (err) {
         console.error('[orders] 정정 기록 실패', { id: order.id, next, error: message(err) });
         return json(
@@ -420,7 +436,7 @@ async function replaceOrder(
     }
     let canceled: ManualOrder;
     try {
-        canceled = await cancelAndSettle(db, order);
+        canceled = await cancelManualOrder(db, order);
     } catch (err) {
         return refused(db, order, '정정', err);
     }
@@ -439,12 +455,37 @@ async function replaceOrder(
     const rest = quantity - (canceled.filledQuantity - order.filledQuantity);
     if (rest <= 0) return json({ order: canceled });
     const res = await send(db, order.symbol, side, rest, limitPrice);
-    if (res.ok) return res;
-    const body = (await res.json()) as Record<string, unknown>;
+    const body = (await res.json()) as { error?: string; order?: ManualOrder };
+    // 증권사의 거절은 200으로 온다(주문의 상태로 말한다). 기존 주문은 이미 취소됐으니 "정정했다"로 읽히면 안 된다.
+    const refusedNew = body.order && ['rejected', 'canceled'].includes(body.order.status);
+    if (res.ok && !refusedNew) return json(body);
+    const why = body.error ?? body.order?.rejectReason ?? '사유 없음';
     return json(
-        { ...body, error: `기존 주문은 취소됐고 새 주문은 실패했습니다: ${String(body.error)}` },
-        res.status,
+        { ...body, error: `기존 주문은 취소됐고 새 주문은 실패했습니다: ${why}` },
+        res.ok ? 409 : res.status,
     );
+}
+
+/** 목록을 주기 전에 브로커의 답을 기다려 주는 시간. */
+const REFRESH_WAIT_MS = 3000;
+let refreshing: Promise<void> | null = null;
+/**
+ * 결말이 안 난 주문을 다시 묻되 오래 기다리지 않는다 — 한 증권사가 멈춰도 목록은 나가야 다른 계좌의 주문을 취소할 수
+ * 있다. 다 못 물었으면 뒤에서 이어 가고, 화면의 다음 조회가 그 결과를 본다. 여러 탭이 물어도 한 번에 하나만 돈다.
+ */
+function refreshSoon(db: Db): Promise<void> {
+    refreshing ??= refreshManualOrders(db)
+        .catch((err) => console.warn('[orders] refresh failed', err))
+        .finally(() => {
+            refreshing = null;
+        });
+    let timer: ReturnType<typeof setTimeout>;
+    return Promise.race([
+        refreshing,
+        new Promise<void>((resolve) => {
+            timer = setTimeout(resolve, REFRESH_WAIT_MS);
+        }),
+    ]).finally(() => clearTimeout(timer));
 }
 
 async function handler(req: Request): Promise<Response> {
@@ -457,7 +498,7 @@ async function handler(req: Request): Promise<Response> {
         return place(db, body);
     }
     if (req.method !== 'GET') return new Response(null, { status: 405 });
-    await refreshManualOrders(db).catch((err) => console.warn('[orders] refresh failed', err));
+    await refreshSoon(db);
     const limit = Number(new URL(req.url).searchParams.get('limit') ?? DEFAULT_LIST);
     return json(
         await getRecentManualOrders(

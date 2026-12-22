@@ -1,4 +1,4 @@
-import { and, desc, eq, gt, inArray, isNull, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, inArray, isNull, like, ne, or, sql } from 'drizzle-orm';
 import type { Db } from './index.js';
 import { manualOrders } from './schema.js';
 import { brokerScope } from './broker-scope.js';
@@ -48,6 +48,11 @@ export async function getManualOrder(db: Db, id: number): Promise<ManualOrder | 
     return rows[0];
 }
 
+/**
+ * 주문의 결과를 적는다. **끝난 주문(`resolvedAt`)은 고치지 않고** 지금 행을 돌려준다 — 화면이 몇 초마다 브로커에 다시
+ * 묻기 때문에, 취소나 체결과 겹친 옛 조회가 늦게 도착할 수 있다. 그것이 "미체결, 0주"로 덮으면 체결 수량이 수동 몫에서
+ * 사라져 그 주식이 봇의 것으로 보인다.
+ */
 export async function updateManualOrder(
     db: Db,
     id: number,
@@ -64,11 +69,16 @@ export async function updateManualOrder(
         .update(manualOrders)
         .set({
             ...updates,
+            // 체결은 줄지 않는다. 옛 조회가 늦게 도착해도 아는 체결 수량을 낮추지 않는다.
+            filledQuantity:
+                updates.filledQuantity == null
+                    ? undefined
+                    : sql`greatest(${manualOrders.filledQuantity}, ${updates.filledQuantity})`,
             filledPrice: updates.filledPrice == null ? undefined : String(updates.filledPrice),
         })
-        .where(eq(manualOrders.id, id))
+        .where(and(eq(manualOrders.id, id), isNull(manualOrders.resolvedAt)))
         .returning();
-    return rows[0];
+    return rows[0] ?? getManualOrder(db, id);
 }
 
 /** 최근 수동 주문(계좌 컨텍스트 안이면 그 계좌만) — 살아 있는 주문이 먼저. */
@@ -84,9 +94,43 @@ export async function getRecentManualOrders(db: Db, limit = 30): Promise<ManualO
         .limit(limit);
 }
 
+/** 정정으로 생긴 주문의 `client_order_id` 앞부분. 원주문과 잇는 표시다. */
+export const replacementPrefix = (originalId: number) => `amend-${originalId}-`;
+
+/** 이 주문을 잇는 정정 주문이 장부에 있는가. 거절된 정정은 잇지 못한 것이다(원주문이 그대로 살아 있다). */
+export async function hasReplacement(db: Db, originalId: number): Promise<boolean> {
+    const rows = await db
+        .select({ id: manualOrders.id })
+        .from(manualOrders)
+        .where(
+            and(
+                like(manualOrders.clientOrderId, `${replacementPrefix(originalId)}%`),
+                ne(manualOrders.status, 'rejected'),
+            ),
+        )
+        .limit(1);
+    return rows.length > 0;
+}
+
+/** 이 계좌에 걸려 있는 이 종목의 수동 매수. 봇의 매도를 막을 수 있는 주문이다. */
+export async function getLiveManualBuys(db: Db, symbol: string): Promise<ManualOrder[]> {
+    const rows = await db
+        .select()
+        .from(manualOrders)
+        .where(
+            and(
+                eq(manualOrders.symbol, symbol),
+                eq(manualOrders.side, 'buy'),
+                isNull(manualOrders.resolvedAt),
+                brokerScope(manualOrders.broker),
+            ),
+        );
+    return rows.filter((o) => isLiveManualOrder(o) && o.brokerOrderId);
+}
+
 /**
- * 결말이 안 난 최근 이틀의 주문 — 조회 때 브로커에 다시 물을 대상. 주문은 모두 당일 유효라 하루면 끝나지만, 하루를
- * 넘긴 것을 닫으려면(`refreshManualOrders`) 그 뒤에도 한 번은 봐야 한다.
+ * 결말이 안 난 주문 — 조회 때 브로커에 다시 물을 대상. 살아 있는 주문은 나이를 보지 않는다: 며칠 만에 앱을 열어도
+ * 그사이의 체결이 장부에 올라야 한다(하루를 넘긴 것은 `refreshManualOrders`가 닫는다). 결말을 모르는 것(`error`)은 이틀까지만 묻는다.
  */
 export async function getUnresolvedManualOrders(db: Db): Promise<ManualOrder[]> {
     return db
@@ -96,14 +140,18 @@ export async function getUnresolvedManualOrders(db: Db): Promise<ManualOrder[]> 
             and(
                 inArray(manualOrders.status, [...MANUAL_OPEN_STATUSES]),
                 isNull(manualOrders.resolvedAt),
-                gt(manualOrders.createdAt, sql`now() - interval '48 hours'`),
+                or(
+                    ne(manualOrders.status, 'error'),
+                    gt(manualOrders.createdAt, sql`now() - interval '48 hours'`),
+                ),
                 brokerScope(manualOrders.broker),
             ),
         );
 }
 
 /**
- * 종목별 "앱에서 수동으로 산 주식 수" — 체결을 **시간순으로** 더하되 0 아래로 내려가지 않는다.
+ * 종목별 "앱에서 수동으로 산 주식 수" — 체결을 **시간순으로** 더하되 0 아래로 내려가지 않는다. 지정가는 낸 순서와
+ * 체결된 순서가 다르므로 끝난 시각으로 늘어놓는다(아직 살아 있는 일부 체결은 지금이다).
  *
  * 앱 밖에서 산 주식을 앱에서 팔면 그 매도는 이 장부에 없던 주식의 것이다. 단순 합(매수 − 매도)으로 두면 그 음수가
  * 남아 나중에 앱에서 산 주식을 지워 버리고(−10 뒤 +10 = 0), 그 주식이 봇 보유 대조에 "장부에 없는 보유"로 잡혀
@@ -118,7 +166,7 @@ export async function getManualNetBySymbol(db: Db): Promise<Map<string, number>>
         })
         .from(manualOrders)
         .where(and(gt(manualOrders.filledQuantity, 0), brokerScope(manualOrders.broker)))
-        .orderBy(manualOrders.id);
+        .orderBy(sql`coalesce(${manualOrders.resolvedAt}, now())`, manualOrders.id);
     const net = new Map<string, number>();
     for (const row of rows) {
         const signed = row.side === 'buy' ? row.filledQuantity : -row.filledQuantity;

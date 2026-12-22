@@ -13,7 +13,8 @@ import { TickerSearch } from '@/components/TickerSearch';
 import { StopTargetForm } from '@/components/StopTargetForm';
 import { SymbolAnalysis, SymbolChart, SymbolNews } from '@/components/SymbolInsight';
 import { OrderPanel } from '@/components/OrderPanel';
-import { MyOrders, useConditions, useManualOrders, type ListTab } from '@/components/MyOrders';
+import { MyOrders, type ListTab } from '@/components/MyOrders';
+import { useConditions, useManualOrders } from '@/lib/useMyOrders';
 import {
     errorText,
     isLiveOrder,

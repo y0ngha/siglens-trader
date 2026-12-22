@@ -342,6 +342,26 @@ describe('GET /api/chart', () => {
     });
 
     it.each([
+        ['추세 — 하락, 지지·저항 확인', '추세, 하락, 지지, 저항 확인'],
+        ['목표 $130–$140, 5—6월', '목표 $130 ~ $140, 5 ~ 6월'],
+        ['· 첫째\n— 둘째\n셋째', '첫째\n둘째\n셋째'],
+        ['**강세** 전환', '강세 전환'],
+        ['-3.5% 하락, 하이-로우', '-3.5% 하락, 하이-로우'],
+    ])('AI가 쓴 글의 줄표, 가운뎃점, 굵게 표시를 걷어낸다: %j', async (written, shown) => {
+        m.analysis.mockResolvedValue([
+            {
+                analysisType: 'news',
+                result: { currentDriverKo: written, keyEventsKo: [written] },
+                analyzedAt: null,
+            },
+        ]);
+        expect((await (await get()).json()).analysis[0]).toMatchObject({
+            summary: shown,
+            events: [shown],
+        });
+    });
+
+    it.each([
         [
             '온전한 값',
             {

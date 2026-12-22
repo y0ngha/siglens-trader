@@ -263,6 +263,7 @@ describe('/api/conditions', () => {
         const amend = (body: Record<string, unknown>) => post({ action: 'amend', id: 1, ...body });
         beforeEach(() => {
             m.getOne.mockResolvedValue(row());
+            m.quote.mockResolvedValue({ price: 160 });
             m.amend.mockImplementation(async (_db, id, c) => ({ ...row({ id }), ...c }));
         });
 
@@ -276,7 +277,9 @@ describe('/api/conditions', () => {
         });
 
         it('% 조건은 %를 바꾼다. 부호가 바뀌면 방향도 바뀐다', async () => {
-            m.getOne.mockResolvedValue(row({ triggerPrice: null, triggerBasis: 'open' }));
+            m.getOne.mockResolvedValue(
+                row({ triggerPrice: null, triggerBasis: 'open', triggerPct: '-3' }),
+            );
             await amend({ triggerPct: 2.005 });
             expect(m.amend.mock.calls[0][2]).toMatchObject({
                 triggerPct: 2.01,
@@ -298,6 +301,40 @@ describe('/api/conditions', () => {
         it('시각 조건에 가격을 줄 수 없다. 수량은 바꿀 수 있다', async () => {
             m.getOne.mockResolvedValue(row({ condition: 'at_close', triggerPrice: null }));
             expect((await amend({ triggerPrice: 10 })).status).toBe(400);
+            expect((await amend({ quantity: 1 })).status).toBe(200);
+        });
+
+        it('worst: 현재가 너머로 고치면 막는다. 방향이 그대로라 1분 안에 시장가 주문이 나간다', async () => {
+            // "150 이하가 되면"을 170으로: 지금 160이라 이미 맞는다.
+            const res = await amend({ triggerPrice: 170 });
+            expect(res.status).toBe(409);
+            expect((await res.json()).error).toContain('이미 그 조건에 맞습니다');
+            // 시가 100에서 5% 오르면(105) → 지금 160이라 이미 맞는다.
+            m.getOne.mockResolvedValue(
+                row({
+                    condition: 'price_gte',
+                    triggerPrice: null,
+                    triggerBasis: 'open',
+                    triggerPct: '70',
+                }),
+            );
+            m.quote.mockResolvedValue({
+                price: 160,
+                open: 100,
+                dayHigh: 165,
+                dayLow: 95,
+                at: Date.now(),
+            });
+            expect((await amend({ triggerPct: 5 })).status).toBe(409);
+            expect((await amend({ triggerPct: 65 })).status).toBe(200);
+            expect(m.amend).toHaveBeenCalledTimes(1);
+        });
+
+        it('worst: 시세를 못 읽으면 가격은 고치지 않는다. 수량만 바꾸는 것은 된다', async () => {
+            m.quote.mockRejectedValue(new Error('fmp down'));
+            const res = await amend({ triggerPrice: 140 });
+            expect(res.status).toBe(502);
+            expect(m.amend).not.toHaveBeenCalled();
             expect((await amend({ quantity: 1 })).status).toBe(200);
         });
 
@@ -343,7 +380,14 @@ describe('조건 주문 감시 크론', () => {
         m.active.mockResolvedValue([row({ broker: 'meritz' })]);
         m.quote.mockResolvedValue({ price: 149.5 });
         expect(await (await tick()).json()).toEqual({ active: 1, expired: 0, fired: 1 });
-        expect(m.resolve).toHaveBeenCalledWith({ fake: 'db' }, 1, 'triggered', 149.5);
+        expect(m.resolve).toHaveBeenCalledWith(
+            { fake: 'db' },
+            1,
+            'triggered',
+            149.5,
+            // 본 조건과 수량 그대로일 때만 잡는다(그사이 고쳤으면 다음 틱이 다시 본다).
+            expect.objectContaining({ id: 1 }),
+        );
         expect(m.submit).toHaveBeenCalledWith(
             { fake: 'db' },
             { broker: 'meritz', symbol: 'AAPL', side: 'sell', quantity: 2 },
@@ -403,7 +447,14 @@ describe('조건 주문 감시 크론', () => {
         it('시가 기준: 100에서 3% 내린 97 이하에서 나간다', async () => {
             expect(await firedAt('open', -3, quote(97.01))).toBe(0);
             expect(await firedAt('open', -3, quote(97))).toBe(1);
-            expect(m.resolve).toHaveBeenCalledWith({ fake: 'db' }, 1, 'triggered', 97);
+            expect(m.resolve).toHaveBeenCalledWith(
+                { fake: 'db' },
+                1,
+                'triggered',
+                97,
+                // 본 조건과 수량 그대로일 때만 잡는다(그사이 고쳤으면 다음 틱이 다시 본다).
+                expect.objectContaining({ id: 1 }),
+            );
             expect(await firedAt('open', 5, quote(104.9))).toBe(0);
             expect(await firedAt('open', 5, quote(105))).toBe(1);
         });
@@ -459,7 +510,14 @@ describe('조건 주문 감시 크론', () => {
         vi.setSystemTime(new Date(opened + 60_000));
         expect(await (await tick()).json()).toMatchObject({ active: 2, fired: 1 });
         expect(m.resolve).toHaveBeenCalledTimes(1);
-        expect(m.resolve).toHaveBeenCalledWith({ fake: 'db' }, 1, 'triggered', null);
+        expect(m.resolve).toHaveBeenCalledWith(
+            { fake: 'db' },
+            1,
+            'triggered',
+            null,
+            // 본 조건과 수량 그대로일 때만 잡는다(그사이 고쳤으면 다음 틱이 다시 본다).
+            expect.objectContaining({ id: 1 }),
+        );
         expect(m.quote).not.toHaveBeenCalled();
     });
 
@@ -491,7 +549,14 @@ describe('조건 주문 감시 크론', () => {
         m.minutesLeft.mockReturnValue(5);
         expect(await (await tick()).json()).toMatchObject({ fired: 1 });
         expect(m.quote).not.toHaveBeenCalled();
-        expect(m.resolve).toHaveBeenCalledWith({ fake: 'db' }, 1, 'triggered', null);
+        expect(m.resolve).toHaveBeenCalledWith(
+            { fake: 'db' },
+            1,
+            'triggered',
+            null,
+            // 본 조건과 수량 그대로일 때만 잡는다(그사이 고쳤으면 다음 틱이 다시 본다).
+            expect.objectContaining({ id: 1 }),
+        );
     });
 
     it('주문이 거부되면(HTTP 오류) failed와 사유를 남긴다', async () => {

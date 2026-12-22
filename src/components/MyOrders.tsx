@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 import {
     api,
     brokerLabel,
@@ -9,6 +9,7 @@ import {
     type ManualOrder,
 } from '@/lib/api';
 import { Stepper } from '@/components/Stepper';
+import { FIRST_PAGE, useConditions, useManualOrders } from '@/lib/useMyOrders';
 import {
     describeCondition,
     errorText,
@@ -25,30 +26,9 @@ import {
     usd,
 } from '@/lib/trade';
 
-const REFRESH_MS = 10_000;
-/** 대기 주문이 있으면 더 자주 읽는다. 체결이 바로 보여야 한다. */
-const LIVE_REFRESH_MS = 4000;
-const FIRST_PAGE = 30;
 const ALL = 200;
 
 export type ListTab = 'open' | 'holdings' | 'history';
-
-export function useManualOrders(limit = FIRST_PAGE) {
-    return useQuery({
-        queryKey: ['manual-orders', limit] as const,
-        queryFn: ({ queryKey: [, qLimit], signal }) => api.getManualOrders(qLimit, signal),
-        refetchInterval: (query) =>
-            query.state.data?.some(isLiveOrder) ? LIVE_REFRESH_MS : REFRESH_MS,
-        placeholderData: keepPreviousData,
-    });
-}
-export function useConditions() {
-    return useQuery({
-        queryKey: ['conditions'],
-        queryFn: ({ signal }) => api.getConditions(signal),
-        refetchInterval: REFRESH_MS,
-    });
-}
 
 /**
  * 대기, 보유, 내역. 대기 주문과 예약은 여기서 바로 고치고 취소한다.
@@ -131,6 +111,11 @@ export function MyOrders({
 }
 
 type Notice = { ok: boolean; text: string } | null;
+interface QuantityChange {
+    /** 고치기 시작할 때 보여준 수량. */
+    from: number;
+    to: number;
+}
 
 function Waiting({
     orders,
@@ -202,18 +187,18 @@ function Waiting({
             order?: ManualOrder;
             reservation?: ConditionalOrder;
             value: number | null;
-            quantity: number;
+            /** 바꾸지 않았으면 null. */
+            quantity: QuantityChange | null;
         }) => {
             const { order, reservation, value, quantity } = change;
             if (order) {
-                const rest = order.quantity - order.filledQuantity;
                 await api.amendOrder(order.id, {
                     limitPrice: value!,
-                    ...(quantity === rest ? {} : { quantity }),
+                    ...(quantity && { quantity: quantity.to, remaining: quantity.from }),
                 });
             } else if (reservation) {
                 await api.amendCondition(reservation.id, {
-                    quantity,
+                    ...(quantity && { quantity: quantity.to }),
                     ...(value == null
                         ? {}
                         : reservation.triggerBasis
@@ -302,9 +287,7 @@ function Waiting({
                                 sub={[
                                     brokerLabel(r.broker),
                                     '예약',
-                                    r.condition === 'at_open' || r.condition === 'at_close'
-                                        ? null
-                                        : `${shortTime(r.expiresAt)}까지`,
+                                    `${shortTime(r.expiresAt)}까지`,
                                     r.groupId ? '손절, 익절 세트' : null,
                                 ]}
                                 note={reasonText(r.note)}
@@ -412,7 +395,7 @@ function WaitingRow({
                     <span className={sideTone(side)}>{sideLabel(side)}</span>{' '}
                     <span className="font-medium">{symbol}</span> {quantity}주
                 </span>
-                <span className="block font-mono text-neutral-200">{main}</span>
+                <span className="block text-neutral-200 tabular-nums">{main}</span>
                 <span className="block text-[11px] text-neutral-500">
                     {sub.filter(Boolean).join(', ')}
                 </span>
@@ -455,13 +438,15 @@ function EditForm({
     quantity: number;
     submitLabel: string;
     busy: boolean;
-    onSubmit: (value: number | null, quantity: number) => void;
+    onSubmit: (value: number | null, quantity: QuantityChange | null) => void;
 }) {
     const [valueText, setValueText] = useState(field?.value ?? '');
-    const [quantityText, setQuantityText] = useState(String(quantity));
+    // 고치는 사이 일부 체결되면 남은 수량이 줄어든다. 처음 보여준 수량에서 바꿨는지를 본다.
+    const [from] = useState(quantity);
+    const [quantityText, setQuantityText] = useState(String(from));
     const value = Number(valueText);
     const nextQuantity = Number(quantityText);
-    const same = nextQuantity === quantity && (field == null || value === Number(field.value));
+    const same = nextQuantity === from && (field == null || value === Number(field.value));
     const valid = (field == null || value > 0) && nextQuantity > 0 && !same;
     return (
         <div className="mt-2 grid grid-cols-2 gap-2">
@@ -497,7 +482,12 @@ function EditForm({
             <button
                 type="button"
                 disabled={!valid || busy}
-                onClick={() => onSubmit(field ? value : null, nextQuantity)}
+                onClick={() =>
+                    onSubmit(
+                        field ? value : null,
+                        nextQuantity === from ? null : { from, to: nextQuantity },
+                    )
+                }
                 className="col-span-2 min-h-11 rounded bg-neutral-200 text-sm font-semibold text-black disabled:opacity-40"
             >
                 {busy ? '처리 중…' : submitLabel}

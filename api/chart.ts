@@ -36,6 +36,14 @@ const DETAIL_SUMMARY_CHARS = 600;
 const round = (n: number | null | undefined) =>
     typeof n === 'number' && Number.isFinite(n) ? Math.round(n * 100) / 100 : null;
 
+/** AI가 쓴 글에서 굵게 표시, 줄표, 가운뎃점을 걷어낸다. 화면의 문구와 같은 규칙이다. */
+const plain = (text: string) =>
+    text
+        .replace(/\*\*/g, '')
+        .replace(/^[ \t]*[·—–][ \t]*/gm, '')
+        .replace(/(\d)[ \t]*[—–][ \t]*(?=\$?\d)/g, '$1 ~ ')
+        .replace(/[ \t]*[·—–][ \t]*/g, ', ');
+
 /** 저장된 AI 분석 한 건에서 화면이 쓰는 것만 — 원문 JSON은 크다. */
 function summarize(row: { analysisType: string; result: unknown; analyzedAt: Date | null }) {
     let obj: Record<string, unknown> = {};
@@ -53,7 +61,7 @@ function summarize(row: { analysisType: string; result: unknown; analyzedAt: Dat
         type: row.analysisType,
         details: analysisDetails(obj),
         signal: typeof signal === 'string' ? signal : null,
-        summary: typeof summary === 'string' ? summary : null,
+        summary: typeof summary === 'string' ? plain(summary) : null,
         events: textList(obj.keyEventsKo),
         upcoming: textList(obj.upcomingEventsKo),
         market: marketReading(obj.marketBackdrop),
@@ -65,7 +73,8 @@ const MAX_NEWS_EVENTS = 5;
 const textList = (value: unknown): string[] =>
     (Array.isArray(value) ? value : [])
         .filter((v): v is string => typeof v === 'string' && v.trim() !== '')
-        .slice(0, MAX_NEWS_EVENTS);
+        .slice(0, MAX_NEWS_EVENTS)
+        .map(plain);
 
 /** 시장(S&P 500)의 추세와 시장 대비 등락. siglens-core가 봉에서 계산해 분석에 붙인 값이다. 모양이 다르면 null. */
 function marketReading(value: unknown) {
@@ -119,7 +128,7 @@ function analysisDetails(obj: Record<string, unknown>) {
                     kind,
                     name: kind === 'candle' ? candleName(name) : name,
                     trend: typeof item.trend === 'string' ? item.trend : null,
-                    summary: summary.replace(/\*\*/g, '').slice(0, DETAIL_SUMMARY_CHARS),
+                    summary: plain(summary).slice(0, DETAIL_SUMMARY_CHARS),
                 },
             ];
         });

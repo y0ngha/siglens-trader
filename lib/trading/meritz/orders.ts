@@ -134,12 +134,25 @@ interface OrderRow {
 }
 
 const orderId = (date: string, no: number) => `${date}-${no}`;
+/** `YYYYMMDD`의 `days`일 뒤. */
+const shiftDate = (date: string, days: number) =>
+    ymd(Date.parse(`${date.slice(0, 4)}-${date.slice(4, 6)}-${date.slice(6)}`) + days * DAY_MS);
+/** history의 iscd는 거래소 접미어가 붙는다("PLTR.OQ"). */
+const symbolOf = (r: OrderRowRaw) =>
+    (r.ovrs_stck_symb_iscd ?? (r.iscd ?? '').replace(/\.[^.]*$/, '')).toUpperCase();
 
 /**
  * 원주문과 정정 주문 행을 정규화한다. 정정하면 새 번호의 행이 생기고 그 행이 실제로 체결되는 주문이다. 취소 행은
  * 주문이 아니라, 가리키는 주문의 취소 여부를 정하는 데만 쓴다.
  */
 function toOrderRows(raws: OrderRowRaw[]): OrderRow[] {
+    // 주문 번호 → 종목 · 방향. 번호는 날마다 다시 매겨져 종목까지 봐야 같은 주문인지 안다.
+    const what = (r: OrderRowRaw) => `${symbolOf(r)}:${r.seln_byov_clcd}`;
+    const orders = new Map(
+        raws
+            .filter((r) => r.oder_rctf_cncl_cls_code !== '2')
+            .map((r) => [orderId(String(r.oder_date), Number(r.oder_no)), what(r)]),
+    );
     // 접수된 취소·정정 행이 가리키는 주문. `orgl_oder_no`는 최초 주문이 아니라 바로 앞 주문이다(스펙).
     const targetsOf = (kind: '1' | '2') =>
         new Set(
@@ -147,9 +160,18 @@ function toOrderRows(raws: OrderRowRaw[]): OrderRow[] {
                 .filter(
                     (r) =>
                         r.oder_rctf_cncl_cls_code === kind &&
-                        r.ovrs_stck_oder_stat_cls_code === '0',
+                        r.ovrs_stck_oder_stat_cls_code === '0' &&
+                        r.oder_date,
                 )
-                .map((r) => orderId(String(r.oder_date), Number(r.orgl_oder_no))),
+                .map((r) => {
+                    const no = Number(r.orgl_oder_no);
+                    const sameDay = orderId(r.oder_date!, no);
+                    // 행에 원주문의 날짜는 없다. 한국 자정을 넘겨 정정하면 정정 행의 날짜가 원주문의 다음 날일 수
+                    // 있다(스펙이 말하지 않는다) — 같은 날짜에 그 종목의 그 번호가 없으면 전날의 주문이다.
+                    return orders.get(sameDay) === what(r)
+                        ? sameDay
+                        : orderId(shiftDate(r.oder_date!, -1), no);
+                }),
         );
     const cancelTargets = targetsOf('2');
     const amendTargets = targetsOf('1');
@@ -184,8 +206,7 @@ function toOrderRows(raws: OrderRowRaw[]): OrderRow[] {
         out.push({
             date: r.oder_date,
             no,
-            // history의 iscd는 거래소 접미어가 붙는다("PLTR.OQ")
-            symbol: (r.ovrs_stck_symb_iscd ?? (r.iscd ?? '').replace(/\.[^.]*$/, '')).toUpperCase(),
+            symbol: symbolOf(r),
             side: r.seln_byov_clcd === '1' ? 'SELL' : 'BUY',
             quantity,
             filled,
@@ -234,11 +255,16 @@ function parseOrderId(id: string): { date: string; no: number } {
     return { date: m[1]!, no: Number(m[2]) };
 }
 
-/** 당일 목록(취소확인수량이 있다)에서 먼저 찾고, 없으면 그 날짜의 기간 내역에서 찾는다. */
+/**
+ * 당일 목록(취소확인수량이 있다)에서 먼저 찾고, 없으면 그 날짜의 기간 내역에서 찾는다. 내역은 다음 날까지 읽는다 —
+ * 자정을 넘겨 취소 · 정정한 행이 거기 있다.
+ */
 async function findOrder(id: string): Promise<OrderRow> {
     const { date, no } = parseOrderId(id);
     const match = (o: OrderRow) => o.date === date && o.no === no;
-    const row = (await todayOrders()).find(match) ?? (await historyOrders(date, date)).find(match);
+    const row =
+        (await todayOrders()).find(match) ??
+        (await historyOrders(date, shiftDate(date, 1))).find(match);
     if (!row) throw new Error(`Meritz: order ${id} not found`);
     return row;
 }

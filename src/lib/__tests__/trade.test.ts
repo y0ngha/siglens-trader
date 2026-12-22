@@ -55,6 +55,9 @@ describe('숫자와 글자', () => {
         expect(errorText(new ApiError(409, '{"error":"수량 초과"}'))).toBe('수량 초과');
         expect(errorText(new Error('boom'))).toBe('boom');
         expect(errorText('x')).toBe('x');
+        expect(errorText(new ApiError(409, '{"error":"새 주문 실패: insufficient-cash"}'))).toBe(
+            '새 주문 실패: 주문 가능 금액이 부족합니다',
+        );
     });
 
     it('거절 사유: 아는 코드는 말로, 모르는 것은 증권사가 준 그대로', () => {

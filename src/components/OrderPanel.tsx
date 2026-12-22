@@ -77,8 +77,12 @@ export function OrderPanel({
 }) {
     const queryClient = useQueryClient();
     const [chosenKind, setKind] = useState<Kind | null>(null);
-    // 시장가는 정규장에서만 낼 수 있다. 고르기 전에는 지금 낼 수 있는 쪽을 보여준다.
-    const kind: Kind = chosenKind ?? (quote?.marketOpen === false ? 'limit' : 'market');
+    // 시장가는 정규장에서만 낼 수 있다. 처음 받은 시세로 지금 낼 수 있는 쪽을 골라 두고, 그 뒤로는 저절로 바꾸지 않는다 —
+    // 가격을 적는 사이 장이 열려 지정가가 시장가로 바뀌면, 같은 버튼이 다른 주문을 낸다.
+    const kind: Kind = chosenKind ?? 'market';
+    useEffect(() => {
+        if (chosenKind === null && quote) setKind(quote.marketOpen ? 'market' : 'limit');
+    }, [chosenKind, quote]);
     const [limitText, setLimitText] = useState<string | null>(null);
     const [quantityText, setQuantityText] = useState('1');
     const [chosenWhen, setWhen] = useState<When>('price');

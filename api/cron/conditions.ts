@@ -12,7 +12,8 @@ import {
 } from '../../lib/db/conditional-orders.js';
 import { fetchLivePriceDetail, type LivePriceDetail } from '../../lib/data/live-price.js';
 import { etDayStart, etMinutesOfDay } from '../../lib/analysis/daily-bars.js';
-import { OPEN_MINUTE, sessionOpen, sessionPreviousClose } from '../_lib/session.js';
+import { isConditionMet } from '../_lib/condition-trigger.js';
+import { OPEN_MINUTE } from '../_lib/session.js';
 import { AT_CLOSE_MINUTES } from '../conditions.js';
 import { submitManualOrder } from '../orders.js';
 
@@ -34,24 +35,6 @@ const MINUTE_MS = 60_000;
 
 const quoteOf = (symbol: string): Promise<LivePriceDetail | null> =>
     fetchLivePriceDetail(symbol, { log: false }).catch(() => null);
-
-/** 이 조건이 지금 보는 가격. 기준(시가 · 전일 종가)을 모르면 null. */
-function triggerPriceOf(
-    order: ConditionalOrder,
-    quote: LivePriceDetail | null,
-    now: Date,
-): number | null {
-    if (order.triggerBasis == null) return Number(order.triggerPrice);
-    const basis = (order.triggerBasis === 'open' ? sessionOpen : sessionPreviousClose)(quote, now);
-    return basis == null ? null : basis * (1 + Number(order.triggerPct) / 100);
-}
-
-function met(order: ConditionalOrder, quote: LivePriceDetail | null, now: Date): boolean {
-    const price = quote?.price;
-    const trigger = triggerPriceOf(order, quote, now);
-    if (price == null || trigger == null || !Number.isFinite(trigger)) return false;
-    return order.condition === 'price_gte' ? price >= trigger : price <= trigger;
-}
 
 const isTimed = (order: ConditionalOrder) =>
     order.condition === 'at_close' || order.condition === 'at_open';
@@ -87,12 +70,14 @@ async function handler(req: Request): Promise<Response> {
                 if (order.createdAt >= openedAt || now.getTime() - openedAt.getTime() < MINUTE_MS)
                     continue;
             } else {
-                if (!met(order, quotes.get(order.symbol) ?? null, now)) continue;
+                if (!isConditionMet(order, quotes.get(order.symbol) ?? null, now)) continue;
                 const again = await quoteOf(order.symbol);
-                if (!met(order, again, now)) continue;
+                if (!isConditionMet(order, again, now)) continue;
                 firedPrice = again!.price;
             }
-            if (!(await resolveConditionalOrder(db, order.id, 'triggered', firedPrice))) continue;
+            // 조건을 보는 사이 운영자가 고쳤으면 잡히지 않는다. 다음 틱이 고친 조건으로 다시 본다.
+            if (!(await resolveConditionalOrder(db, order.id, 'triggered', firedPrice, order)))
+                continue;
         } catch (err) {
             // 발동을 잡기 전의 실패 — 조건은 active로 남아 다음 틱이 다시 본다.
             console.error('[conditions] 조건 확인 실패', { id: order.id, error: String(err) });

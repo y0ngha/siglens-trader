@@ -883,7 +883,8 @@ describe('meritz orders', () => {
             avgFilledPrice: 10,
         });
         expect(callsTo(HISTORY)[0]!.query).toBe(
-            '?oder_sta_date=20261218&oder_fin_date=20261218&seln_byov_clcd=0&cntg_cls_code=0',
+            // 다음 날까지 읽는다: 한국 자정을 넘겨 취소 · 정정한 행이 거기 있다.
+            '?oder_sta_date=20261218&oder_fin_date=20261219&seln_byov_clcd=0&cntg_cls_code=0',
         );
     });
 
@@ -1131,6 +1132,23 @@ describe('meritz orders', () => {
             const { getOrder } = await orders();
             expect((await getOrder(`20261221-${o.no}`)).status).toBe('REPLACED');
             expect((await getOrder(`20261221-${o.no + 1}`)).status).toBe('FILLED');
+        });
+
+        it('한국 자정을 넘겨 정정하면(정정 행의 날짜가 다음 날) 원주문은 그래도 REPLACED다', async () => {
+            const o = seedOrder({ date: '20261221', limit: 150, amendedQty: 1 });
+            const next = seedOrder({ date: '20261222', limit: 151, amendOf: o.no });
+            const { getOrder } = await orders();
+            expect((await getOrder(`20261221-${o.no}`)).status).toBe('REPLACED');
+            expect((await getOrder(`20261222-${next.no}`)).status).toBe('PENDING');
+        });
+
+        it('worst: 다음 날의 같은 번호가 이 종목의 주문이면 그쪽이 정정된 것이다. 전날 주문을 닫지 않는다', async () => {
+            const old = seedOrder({ date: '20261221', limit: 150 });
+            const same = seedOrder({ date: '20261222', limit: 150, no: old.no, amendedQty: 1 });
+            seedOrder({ date: '20261222', limit: 151, amendOf: same.no });
+            const { getOrder } = await orders();
+            expect((await getOrder(`20261221-${old.no}`)).status).toBe('PENDING');
+            expect((await getOrder(`20261222-${same.no}`)).status).toBe('REPLACED');
         });
 
         it('worst: 거절된 정정은 원주문을 닫지 않는다', async () => {

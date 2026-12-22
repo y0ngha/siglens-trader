@@ -65,6 +65,8 @@ export async function resolveConditionalOrder(
     id: number,
     status: 'triggered' | 'canceled',
     firedPrice?: number | null,
+    /** 판단할 때 본 행. 그사이 고쳤으면 잡지 않는다 — 고치기 전의 조건과 수량으로 주문이 나가면 안 된다. */
+    seen?: Pick<ConditionalOrder, 'condition' | 'quantity' | 'triggerPrice' | 'triggerPct'>,
 ): Promise<ConditionalOrder | undefined> {
     const rows = await db
         .update(conditionalOrders)
@@ -73,7 +75,20 @@ export async function resolveConditionalOrder(
             resolvedAt: new Date(),
             firedPrice: firedPrice == null ? undefined : String(firedPrice),
         })
-        .where(and(eq(conditionalOrders.id, id), eq(conditionalOrders.status, 'active')))
+        .where(
+            and(
+                eq(conditionalOrders.id, id),
+                eq(conditionalOrders.status, 'active'),
+                ...(seen
+                    ? [
+                          eq(conditionalOrders.condition, seen.condition),
+                          eq(conditionalOrders.quantity, seen.quantity),
+                          sql`${conditionalOrders.triggerPrice} is not distinct from ${seen.triggerPrice}`,
+                          sql`${conditionalOrders.triggerPct} is not distinct from ${seen.triggerPct}`,
+                      ]
+                    : []),
+            ),
+        )
         .returning();
     return rows[0];
 }

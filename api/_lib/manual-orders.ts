@@ -1,10 +1,17 @@
+import crypto from 'node:crypto';
 import type { Db } from '../../lib/db/index.js';
 import {
     getUnresolvedManualOrders,
+    hasReplacement,
+    insertManualOrder,
+    isLiveManualOrder,
+    replacementPrefix,
     updateManualOrder,
     type ManualOrder,
 } from '../../lib/db/manual-orders.js';
 import { runWithBroker } from '../../lib/broker-context.js';
+import { sleep } from '../../lib/sleep.js';
+import { cancelOrder } from '../../lib/trading/account.js';
 import { getOrder } from '../../lib/trading/orders.js';
 import type { OrderDetail } from '../../lib/trading/types.js';
 
@@ -12,6 +19,8 @@ import type { OrderDetail } from '../../lib/trading/types.js';
 const MAX_REFRESH = 20;
 /** 주문은 모두 당일 유효다. 이만큼 지났는데도 브로커가 끝났다고 말하지 않으면 끝난 것으로 닫는다. */
 const DAY_ORDER_MS = 24 * 60 * 60 * 1000;
+/** 한 계좌의 주문을 다시 묻는 데 쓰는 시간. 넘으면 남은 것은 다음 호출이 묻는다 — 멈춘 브로커 하나가 목록을 붙잡으면 안 된다. */
+const REFRESH_BUDGET_MS = 8000;
 /** 접수 기록만 있고 주문 번호가 없는 채 이만큼 지났으면 결과를 적기 전에 서버가 멈춘 것이다. */
 const LOST_SUBMIT_MS = 5 * 60 * 1000;
 
@@ -24,7 +33,8 @@ export function manualStatusFromDetail(detail: OrderDetail) {
               filledQuantity > 0
                 ? 'filled'
                 : 'pending'
-            : detail.status === 'REJECTED'
+            : // 정정이 거절되면 정정 주문 쪽이 이 상태로 끝나고 원주문은 그대로 살아 있다(토스).
+              ['REJECTED', 'REPLACE_REJECTED', 'CANCEL_REJECTED'].includes(detail.status)
               ? 'rejected'
               : detail.status === 'REPLACED'
                 ? 'replaced'
@@ -48,10 +58,72 @@ export function manualStatusFromDetail(detail: OrderDetail) {
     };
 }
 
-/** 주문 하나를 브로커에 다시 묻고 장부를 맞춘다. 그 주문의 계좌 컨텍스트 안에서 부른다. 조회 실패는 throw. */
-export async function syncManualOrder(db: Db, order: ManualOrder): Promise<ManualOrder> {
-    const detail = await getOrder(order.brokerOrderId!);
-    return (await updateManualOrder(db, order.id, manualStatusFromDetail(detail))) ?? order;
+/**
+ * 주문 하나를 브로커에 다시 묻고 장부를 맞춘다. 그 주문의 계좌 컨텍스트 안에서 부른다. 조회 실패는 throw.
+ *
+ * 정정됐는데 그것을 잇는 주문이 장부에 없으면(정정 응답을 못 받았거나 증권사 앱에서 정정했다) "확인 필요"로 한 줄을 적는다.
+ * 새 주문은 증권사에 살아 있을 수 있다 — 조용히 닫으면 운영자가 모르는 채로 체결된다.
+ */
+export async function syncManualOrder(
+    db: Db,
+    order: ManualOrder,
+    options: {
+        /** 방금 바꾸려던 가격. 없으면 원주문의 가격으로 적는다. */
+        amendedTo?: number;
+        /** 취소로 끝났을 때 남길 사유. */
+        cancelReason?: string;
+    } = {},
+): Promise<ManualOrder> {
+    const update = manualStatusFromDetail(await getOrder(order.brokerOrderId!));
+    const latest =
+        (await updateManualOrder(db, order.id, {
+            ...update,
+            ...(options.cancelReason &&
+            (update.status === 'canceled' || update.status === 'partial')
+                ? { rejectReason: options.cancelReason }
+                : {}),
+        })) ?? order;
+    if (latest.status === 'replaced' && !(await hasReplacement(db, order.id))) {
+        const rest = order.quantity - latest.filledQuantity;
+        if (rest > 0) {
+            await insertManualOrder(db, {
+                symbol: order.symbol,
+                side: order.side as 'buy' | 'sell',
+                quantity: rest,
+                clientOrderId: replacementKey(order.id),
+                limitPrice: options.amendedTo ?? (Number(order.limitPrice) || undefined),
+                status: 'error',
+                rejectReason: 'replacement-unknown',
+            });
+        }
+    }
+    return latest;
+}
+
+/** 정정으로 생긴 주문의 `client_order_id`. 거절된 뒤 다시 정정할 수 있어 끝에 임의의 글자를 붙인다. */
+export const replacementKey = (originalId: number) =>
+    `${replacementPrefix(originalId)}${crypto.randomUUID()}`;
+
+/** 취소가 확정될 때까지 잠깐 기다려 보는 횟수와 간격. */
+const SETTLE_ATTEMPTS = 3;
+const SETTLE_INTERVAL_MS = 700;
+
+/**
+ * 취소를 내고 확정까지 잠깐 기다린다. 확정 전이면 살아 있는 주문을 그대로 돌려준다(다음 조회가 맞춘다).
+ * 그 주문의 계좌 컨텍스트 안에서 부른다. 브로커가 취소를 받지 않으면 throw.
+ */
+export async function cancelManualOrder(
+    db: Db,
+    order: ManualOrder,
+    cancelReason?: string,
+): Promise<ManualOrder> {
+    await cancelOrder(order.brokerOrderId!);
+    let latest = order;
+    for (let i = 0; i < SETTLE_ATTEMPTS && isLiveManualOrder(latest); i++) {
+        if (i > 0) await sleep(SETTLE_INTERVAL_MS);
+        latest = await syncManualOrder(db, order, { cancelReason }).catch(() => latest);
+    }
+    return latest;
 }
 
 async function refreshOne(db: Db, order: ManualOrder): Promise<void> {
@@ -103,9 +175,11 @@ export async function refreshManualOrders(db: Db): Promise<void> {
     for (const order of await getUnresolvedManualOrders(db)) {
         byBroker.set(order.broker, [...(byBroker.get(order.broker) ?? []), order]);
     }
+    const deadline = Date.now() + REFRESH_BUDGET_MS;
     await Promise.all(
         [...byBroker.values()].map(async (orders) => {
             for (const order of orders.slice(0, MAX_REFRESH)) {
+                if (Date.now() > deadline) return;
                 await refreshOne(db, order).catch((err) =>
                     console.warn('[manual-orders] 기록 실패', { id: order.id, error: String(err) }),
                 );

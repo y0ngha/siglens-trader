@@ -24,8 +24,14 @@ export const tone = (n: number | null | undefined) =>
     n == null || n === 0 ? 'text-neutral-300' : n > 0 ? 'text-green-400' : 'text-red-400';
 export const sideTone = (side: string) => (side === 'buy' ? 'text-green-400' : 'text-red-400');
 
-export const errorText = (err: unknown) =>
-    err instanceof ApiError ? err.displayMessage : err instanceof Error ? err.message : String(err);
+export const errorText = (err: unknown): string =>
+    reasonText(
+        err instanceof ApiError
+            ? err.displayMessage
+            : err instanceof Error
+              ? err.message
+              : String(err),
+    )!;
 
 /** 숫자와 소수점 하나만 남긴다. 입력칸의 글자는 그대로 둔다(지우는 도중에 되돌리지 않는다). */
 export const decimalInput = (text: string) =>
@@ -93,6 +99,8 @@ export const orderStatus = (status: string) => ORDER_STATUS[status] ?? status;
 const REASONS: Record<string, string> = {
     'no-price': '시세를 읽지 못했습니다',
     'no-order-id': '주문 번호를 받지 못했습니다. 증권사 앱에서 확인하세요',
+    'replacement-unknown': '정정된 주문의 번호를 모릅니다. 증권사 앱에서 확인하세요',
+    'canceled-for-bot': '봇의 매도를 위해 취소했습니다',
     'lookup-failed': '결과를 조회하지 못했습니다. 증권사 앱에서 확인하세요',
     'insufficient-cash': '주문 가능 금액이 부족합니다',
     'insufficient-holdings': '팔 수 있는 수량이 부족합니다',

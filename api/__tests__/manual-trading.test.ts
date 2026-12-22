@@ -22,6 +22,7 @@ const m = vi.hoisted(() => ({
     getManual: vi.fn(),
     cancel: vi.fn(),
     modify: vi.fn(),
+    hasReplacement: vi.fn(),
 }));
 
 vi.mock('../_lib/db', () => ({ getDb: () => ({ fake: 'db' }) }));
@@ -47,6 +48,8 @@ vi.mock('../../lib/db/manual-orders', () => ({
     getManualOrder: (...a: unknown[]) => m.getManual(...a),
     isLiveManualOrder: (o: { status: string; resolvedAt: unknown }) =>
         o.resolvedAt == null && ['submitted', 'pending', 'partial'].includes(o.status),
+    replacementPrefix: (id: number) => `amend-${id}-`,
+    hasReplacement: (...a: unknown[]) => m.hasReplacement(...a),
 }));
 vi.mock('../../lib/sleep', () => ({ sleep: async () => {} }));
 vi.mock('../../lib/trading/account', () => ({
@@ -545,6 +548,65 @@ describe('GET /api/orders', () => {
         expect((await ordersGET(get('/api/orders'))).status).toBe(200);
     });
 
+    it('증권사가 멈춰도 목록은 3초 안에 나간다. 물음은 뒤에서 이어지고, 그동안 겹쳐 돌지 않는다', async () => {
+        vi.useFakeTimers();
+        m.unresolved.mockResolvedValue([open()]);
+        let answer: (v: unknown) => void = () => {};
+        m.getOrder.mockImplementation(() => new Promise((r) => (answer = r)));
+        const first = ordersGET(get('/api/orders'));
+        await vi.advanceTimersByTimeAsync(3000);
+        expect((await first).status).toBe(200);
+        const second = ordersGET(get('/api/orders'));
+        await vi.advanceTimersByTimeAsync(3000);
+        await second;
+        expect(m.unresolved).toHaveBeenCalledTimes(1);
+        answer({ status: 'FILLED', filledQuantity: 2, avgFilledPrice: 50 });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(m.update).toHaveBeenCalledWith(
+            expect.anything(),
+            1,
+            expect.objectContaining({ status: 'filled' }),
+        );
+        vi.useRealTimers();
+    });
+
+    it('한 계좌가 느리면 8초까지만 묻고 나머지는 다음으로 미룬다', async () => {
+        vi.useFakeTimers();
+        m.unresolved.mockResolvedValue([open({ id: 1 }), open({ id: 2 }), open({ id: 3 })]);
+        m.getOrder.mockImplementation(
+            () =>
+                new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 10_000)),
+        );
+        const res = ordersGET(get('/api/orders'));
+        await vi.advanceTimersByTimeAsync(3000);
+        await res;
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(m.getOrder).toHaveBeenCalledTimes(1);
+        vi.useRealTimers();
+    });
+
+    it('증권사 앱에서 정정한 주문은 이어지는 주문을 "확인 필요"로 남긴다', async () => {
+        m.unresolved.mockResolvedValue([open({ quantity: 5, limitPrice: '90' })]);
+        m.getOrder.mockResolvedValue({ status: 'REPLACED', filledQuantity: 1, avgFilledPrice: 90 });
+        m.hasReplacement.mockResolvedValue(false);
+        m.update.mockImplementation(async (_db, id, u) => ({
+            ...open({ id, quantity: 5, limitPrice: '90' }),
+            ...u,
+        }));
+        await ordersGET(get('/api/orders'));
+        expect(m.insert.mock.calls[0][1]).toMatchObject({
+            quantity: 4,
+            limitPrice: 90,
+            status: 'error',
+            rejectReason: 'replacement-unknown',
+        });
+        // 이미 이어지는 주문이 있으면 또 적지 않는다.
+        m.insert.mockClear();
+        m.hasReplacement.mockResolvedValue(true);
+        await ordersGET(get('/api/orders'));
+        expect(m.insert).not.toHaveBeenCalled();
+    });
+
     it('접수 기록만 있고 주문 번호가 없는 채 5분이 지나면 확인 필요로 바꾼다', async () => {
         const lost = { brokerOrderId: null, status: 'submitted' };
         m.unresolved.mockResolvedValue([
@@ -613,6 +675,7 @@ describe('지정가 주문의 취소와 정정 (브로커가 던지는 경우)',
         m.getManual.mockResolvedValue(live());
         m.update.mockImplementation(async (_db, id, u) => ({ ...live({ id }), ...u }));
         m.getOrder.mockResolvedValue(detail('PENDING'));
+        m.hasReplacement.mockResolvedValue(true);
         vi.spyOn(console, 'error').mockImplementation(() => {});
     });
 
@@ -686,6 +749,60 @@ describe('지정가 주문의 취소와 정정 (브로커가 던지는 경우)',
         });
     });
 
+    it('worst: 정정 요청이 시간 초과됐는데 정정은 됐다면 "이미 정정된 주문"이 아니라 새 주문을 확인하라고 한다', async () => {
+        m.modify.mockRejectedValue(new Error('timeout'));
+        m.hasReplacement.mockResolvedValue(false);
+        m.getOrder
+            .mockResolvedValueOnce(detail('PENDING'))
+            .mockResolvedValue(detail('REPLACED', 4));
+        const res = await order({ action: 'amend', id: 7, limitPrice: 96 });
+        expect(res.status).toBe(502);
+        expect((await res.json()).error).toContain('새 주문 번호를 받지 못했습니다');
+        // 증권사에 살아 있을 새 주문을 장부에 남긴다. 조용히 닫으면 모르는 채로 체결된다.
+        expect(m.insert.mock.calls[0][1]).toMatchObject({
+            symbol: 'AAPL',
+            side: 'buy',
+            quantity: 6,
+            limitPrice: 96,
+            status: 'error',
+            rejectReason: 'replacement-unknown',
+            clientOrderId: expect.stringMatching(/^amend-7-/),
+        });
+    });
+
+    it('worst: 정정이 거절됐고 원주문이 살아 있으면 새 주문을 적지 않는다', async () => {
+        m.modify.mockRejectedValue(new Error('정정할 수 없습니다'));
+        const res = await order({ action: 'amend', id: 7, limitPrice: 96 });
+        expect(res.status).toBe(502);
+        expect((await res.json()).error).toBe('정정하지 못했습니다: 정정할 수 없습니다');
+        expect(m.insert).not.toHaveBeenCalled();
+    });
+
+    it('worst: 접수된 정정이 나중에 거절되면(토스 REPLACE_REJECTED) 기존 주문이 그대로라고 말한다', async () => {
+        m.modify.mockResolvedValue({ orderId: 't-2' });
+        m.insert.mockResolvedValue(live({ id: 8, brokerOrderId: 't-2', limitPrice: '96' }));
+        m.getOrder.mockImplementation(async (id: string) =>
+            detail(id === 't-2' ? 'REPLACE_REJECTED' : 'PENDING'),
+        );
+        const res = await order({ action: 'amend', id: 7, limitPrice: 96 });
+        expect(res.status).toBe(409);
+        const body = await res.json();
+        expect(body.error).toBe('정정이 거절됐습니다. 기존 주문은 그대로 걸려 있습니다.');
+        expect(body.order).toMatchObject({ id: 7, status: 'pending' });
+    });
+
+    it('worst: 수량을 바꾼 새 주문이 거절되면 성공으로 답하지 않는다. 기존 주문은 이미 취소됐다', async () => {
+        m.getOrder
+            .mockResolvedValueOnce(detail('PENDING'))
+            .mockResolvedValue(detail('CANCELED', 0));
+        m.buy.mockResolvedValue({ status: 'rejected', rejectReason: 'insufficient-buying-power' });
+        const res = await order({ action: 'amend', id: 7, limitPrice: 96, quantity: 50 });
+        expect(res.status).toBe(409);
+        expect((await res.json()).error).toBe(
+            '기존 주문은 취소됐고 새 주문은 실패했습니다: insufficient-buying-power',
+        );
+    });
+
     it('worst: 정정이 나간 뒤 기록에 실패하면 "나갔다"고 알린다', async () => {
         m.modify.mockResolvedValue({ orderId: 't-2' });
         m.insert.mockRejectedValue(new Error('db down'));
@@ -712,6 +829,53 @@ describe('지정가 주문의 취소와 정정 (브로커가 던지는 경우)',
         expect(res.status).toBe(200);
         expect((await res.json()).order).toMatchObject({ status: 'partial', filledQuantity: 5 });
         expect(m.buy).not.toHaveBeenCalled();
+    });
+
+    it('수량 정정: 화면이 수량을 보여준 뒤에 체결된 만큼도 뺀다. 남은 5주를 4주로 바꾸는 사이 2주가 체결됐으면 2주', async () => {
+        m.getManual.mockResolvedValue(live({ quantity: 5 }));
+        m.update.mockImplementation(async (_db, id, u) => ({ ...live({ id, quantity: 5 }), ...u }));
+        m.getOrder
+            .mockResolvedValueOnce(detail('PARTIAL_FILLED', 2))
+            .mockResolvedValue(detail('CANCELED', 2));
+        m.buy.mockResolvedValue({ status: 'pending', orderId: 't-2' });
+        const res = await order({
+            action: 'amend',
+            id: 7,
+            limitPrice: 96,
+            quantity: 4,
+            remaining: 5,
+        });
+        expect(res.status).toBe(200);
+        expect(m.buy).toHaveBeenCalledWith('AAPL', 2, expect.any(String), 96);
+    });
+
+    it('수량 정정: 바꾸려던 수량이 이미 다 체결됐으면 나머지를 취소만 한다', async () => {
+        m.getManual.mockResolvedValue(live({ quantity: 5 }));
+        m.update.mockImplementation(async (_db, id, u) => ({ ...live({ id, quantity: 5 }), ...u }));
+        m.getOrder
+            .mockResolvedValueOnce(detail('PARTIAL_FILLED', 3))
+            .mockResolvedValue(detail('CANCELED', 3));
+        const res = await order({
+            action: 'amend',
+            id: 7,
+            limitPrice: 96,
+            quantity: 2,
+            remaining: 5,
+        });
+        expect(res.status).toBe(200);
+        expect(m.cancel).toHaveBeenCalled();
+        expect(m.buy).not.toHaveBeenCalled();
+    });
+
+    it('화면이 본 남은 수량이 이상하면 400', async () => {
+        const res = await order({
+            action: 'amend',
+            id: 7,
+            limitPrice: 96,
+            quantity: 2,
+            remaining: 0,
+        });
+        expect(res.status).toBe(400);
     });
 
     it('worst: 취소가 확정되지 않으면 새 주문을 내지 않는다. 둘 다 체결될 수 있다', async () => {
@@ -767,6 +931,9 @@ describe('manualStatusFromDetail', () => {
         // 일부 체결 뒤 취소: 체결분이 있으므로 취소로 닫지 않는다.
         ['CANCELED', 1, 'partial', true],
         ['REPLACED', 0, 'replaced', true],
+        // 정정 · 취소의 거절은 그 요청으로 생긴 주문 쪽에 남는다(원주문은 이전 상태로 돌아간다).
+        ['REPLACE_REJECTED', 0, 'rejected', true],
+        ['CANCEL_REJECTED', 0, 'rejected', true],
         // 정정으로 닫힌 원주문의 체결분은 그 행에 남는다.
         ['REPLACED', 2, 'replaced', true],
         ['PARTIAL_FILLED', 1, 'partial', false],

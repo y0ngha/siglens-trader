@@ -318,6 +318,20 @@ describe('OrderPanel: 지정가', () => {
         fireEvent.click(screen.getByRole('radio', { name: '시장가' }));
         expect(summary()).toBe('시장가는 정규장에서만 주문할 수 있습니다');
     });
+
+    it('worst: 가격을 적는 사이 장이 열려도 지정가가 시장가로 바뀌지 않는다', async () => {
+        const { rerender } = renderPanel({ quote: { ...quote, marketOpen: false } });
+        set('가격', '195');
+        rerender({ quote: { ...quote, marketOpen: true } });
+        expect(screen.getByRole('radio', { name: '지정가' })).toBeChecked();
+        expect(summary()).toBe('토스에서 NVDA 1주 $195.00 지정가 매수');
+    });
+
+    it('시세가 오기 전에는 정하지 않는다. 첫 시세가 장 마감이면 지정가로 시작한다', () => {
+        const { rerender } = renderPanel({ quote: undefined });
+        rerender({ quote: { ...quote, marketOpen: false } });
+        expect(screen.getByRole('radio', { name: '지정가' })).toBeChecked();
+    });
 });
 
 describe('OrderPanel: 예약', () => {
