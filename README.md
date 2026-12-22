@@ -175,7 +175,7 @@ Variables needed to run locally in `dry_run` (see `.env.example` for all of them
 | `DISABLE_AUTH` | Set to `true` locally to skip login (ignored in production) |
 | `SIGLENS_GITHUB_TOKEN` | Needed by `yarn install` |
 
-`TOSS_APP_KEY` and `TOSS_SECRET_KEY` are needed only for `semi_auto` and `auto`; `RESEND_API_KEY` and `NOTIFICATION_EMAIL_FROM` only for email.
+`TOSS_APP_KEY` and `TOSS_SECRET_KEY` are needed only for `semi_auto` and `auto` (with `BROKER=meritz`, the `MERITZ_*` variables in `.env.example` instead); `RESEND_API_KEY` and `NOTIFICATION_EMAIL_FROM` only for email.
 
 | Script | Purpose |
 |---|---|

@@ -2,7 +2,8 @@
 export type OrderSide = 'BUY' | 'SELL';
 export type OrderType = 'MARKET' | 'LIMIT';
 
-// 토스 주문 상태 (응답) — unknown code 허용 위해 string 유니온 + (string & {})
+// 정규화 주문 상태 — 토스의 상태 코드를 그대로 어휘로 쓴다(다른 브로커 구현체는 이 값으로 매핑한다).
+// unknown code 허용 위해 string 유니온 + (string & {})
 export type TossOrderStatus =
     | 'PENDING'
     | 'PENDING_CANCEL'
@@ -44,7 +45,7 @@ export interface OrderDetail {
     canceledAt: string | null;
 }
 
-// HoldingsItem 정규화 (string → number)
+// 보유 종목 정규화 (string → number) — 이름과 달리 모든 브로커 구현체가 이 모양으로 돌려준다
 export interface TossHolding {
     symbol: string;
     quantity: number;
@@ -59,5 +60,39 @@ export interface TossHolding {
 export interface OAuth2TokenResponse {
     access_token: string;
     token_type: 'Bearer';
-    expires_in: number;
+    expires_in: number | string; // 메리츠는 스펙상 문자열
+}
+
+// 브로커 주문 목록의 한 건 — reconcile이 id 없는 주문을 종목·방향·수량·시각으로 맞춰 볼 때 쓴다
+export interface BrokerOrderSummary {
+    orderId: string;
+    symbol: string;
+    side: OrderSide;
+    quantity: number;
+    status: TossOrderStatus;
+    orderedAt: Date;
+}
+
+/**
+ * 브로커 추상체. 구현체는 `toss/`·`meritz/`이고 `broker.ts`가 `BROKER` env로 고른다.
+ * 계약(값을 못 읽을 때 throw / null / 0 중 무엇인지)은 `toss/`의 각 함수 주석이 기준이다.
+ */
+export interface Broker {
+    executeBuyOrder(
+        symbol: string,
+        quantity: number,
+        clientOrderId?: string,
+    ): Promise<OrderOutcome>;
+    executeSellOrder(
+        symbol: string,
+        quantity: number,
+        clientOrderId?: string,
+    ): Promise<OrderOutcome>;
+    getOrder(orderId: string): Promise<OrderDetail>;
+    listBrokerOrders(symbol: string, fromKst: string, toKst: string): Promise<BrokerOrderSummary[]>;
+    cancelOrder(orderId: string): Promise<void>;
+    getHoldings(): Promise<TossHolding[]>;
+    getBuyingPower(currency: 'USD' | 'KRW'): Promise<number>;
+    getSellableQuantity(symbol: string): Promise<number | null>;
+    isUsMarketOpen(etDate: string): Promise<boolean>;
 }

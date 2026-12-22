@@ -17,7 +17,7 @@ vi.mock('@upstash/redis', () => ({
 }));
 
 // lock 모킹 — 기본값: 락 획득 성공 (token string) → 기존 테스트 유지
-vi.mock('../../lock', () => ({
+vi.mock('../../../lock', () => ({
     acquireLock: vi.fn(async () => 'test-refresh-lock-token'),
     releaseLock: vi.fn(async () => {}),
 }));
@@ -105,7 +105,7 @@ describe('token manager', () => {
         mockFetch.mockResolvedValueOnce(
             tokenResponse({ access_token: 'new-tok', token_type: 'Bearer', expires_in: 100 }),
         );
-        const lockMod = await import('../../lock');
+        const lockMod = await import('../../../lock');
         vi.mocked(lockMod.acquireLock).mockResolvedValueOnce('refresh-lock-token');
         const { forceRefreshToken } = await import('../token');
         const token = await forceRefreshToken();
@@ -189,7 +189,7 @@ describe('token manager', () => {
         mockGet
             .mockResolvedValueOnce(null) // 최초 캐시 확인: 미스
             .mockResolvedValue('polled-tok'); // 폴링 시 캐시 히트
-        const lockMod = await import('../../lock');
+        const lockMod = await import('../../../lock');
         vi.mocked(lockMod.acquireLock).mockResolvedValueOnce(null);
 
         vi.useFakeTimers();
@@ -209,7 +209,7 @@ describe('token manager', () => {
     it('worst: 락 경합 — 폴링 내내 캐시 없음 → MAX_WAIT_MS 후 throw', async () => {
         // 초기 캐시 미스 → 락 획득 계속 실패 → 폴링 전체 캐시 미스 → 타임아웃 throw
         mockGet.mockResolvedValue(null);
-        const lockMod = await import('../../lock');
+        const lockMod = await import('../../../lock');
         vi.mocked(lockMod.acquireLock).mockResolvedValue(null);
 
         vi.useFakeTimers();
@@ -227,7 +227,7 @@ describe('token manager', () => {
 
     it('forceRefreshToken(staleToken) — 캐시가 staleToken과 다르면 재발급 없이 캐시 반환', async () => {
         redisStore.set('toss:oauth:token', 'fresh-Y');
-        const lockMod = await import('../../lock');
+        const lockMod = await import('../../../lock');
         vi.mocked(lockMod.acquireLock).mockResolvedValueOnce('refresh-lock-token');
         const { forceRefreshToken } = await import('../token');
         const result = await forceRefreshToken('stale-X');
@@ -240,7 +240,7 @@ describe('token manager', () => {
         mockFetch.mockResolvedValueOnce(
             tokenResponse({ access_token: 'brand-new', token_type: 'Bearer', expires_in: 100 }),
         );
-        const lockMod = await import('../../lock');
+        const lockMod = await import('../../../lock');
         vi.mocked(lockMod.acquireLock).mockResolvedValueOnce('refresh-lock-token');
         const { forceRefreshToken } = await import('../token');
         const result = await forceRefreshToken('stale-X');
