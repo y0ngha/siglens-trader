@@ -163,6 +163,22 @@ describe('SymbolChart', () => {
             expect(visible()).toEqual([true, true]);
         });
 
+        it.each([
+            ['싼 종목이나 짧은 분봉', [0.0034, -0.02, null], 4],
+            ['비싼 종목', [-9.89, 0.2, null], 2],
+        ])('MACD의 눈금은 값의 크기에 맞춘다: %s', async (_what, macd, precision) => {
+            const { oscillators } = chartData();
+            mockedApi.getChart.mockResolvedValue(
+                chartData({ oscillators: { ...oscillators, macd } }),
+            );
+            await open();
+            const inMacdPane = lw.chart.addSeries.mock.calls.filter(([, , pane]) => pane === 2);
+            expect(inMacdPane).toHaveLength(3);
+            for (const [, options] of inMacdPane) {
+                expect(options).toMatchObject({ priceFormat: { precision } });
+            }
+        });
+
         it('하나씩 접고 편다. 다음에 열어도 그대로다. 작도를 꺼도 고를 수 있다', async () => {
             const user = await open();
             await user.click(screen.getByRole('button', { name: 'MACD' }));

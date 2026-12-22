@@ -232,6 +232,22 @@ describe('runNewsAnalysis', () => {
         expect(mockedCore).not.toHaveBeenCalled();
     });
 
+    it.each([
+        ['TSLA', undefined],
+        ['TSLA', true],
+        ['MARKET', undefined],
+        ['MARKET', true],
+    ])('%s: 새로 돌리라는 말(force: %s)을 core에 그대로 넘긴다', async (symbol, force) => {
+        mockFetchNews.mockResolvedValue([{ id: 'n1', titleEn: 't' }]);
+        mockedEnrich.mockResolvedValue(enrichedFixture);
+        mockGetEarningsReports.mockResolvedValue([]);
+        mockedCore.mockResolvedValue({ status: 'done', result: {} } as never);
+        mockedDigest.mockResolvedValue({ status: 'done', result: {} } as never);
+        await runNewsAnalysis({ ...baseOptions, symbol, force });
+        const called = symbol === 'MARKET' ? mockedDigest : mockedCore;
+        expect(called.mock.calls[0][0].force).toBe(force);
+    });
+
     describe('시장 전체 (MARKET)', () => {
         const market = { ...baseOptions, symbol: 'MARKET' };
         beforeEach(() => {

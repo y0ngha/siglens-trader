@@ -108,12 +108,14 @@ describe('GET /api/chart', () => {
                 close: b.close / 200,
             })),
         );
-        const { oscillators, indicators } = await (await get()).json();
+        const { oscillators, indicators, ma } = await (await get()).json();
         for (const key of ['rsi', 'macd', 'signal', 'histogram']) {
             expect(oscillators[key]).toHaveLength(130);
             expect(oscillators[key].every((v: unknown) => typeof v === 'number')).toBe(true);
         }
         expect(oscillators.rsi.at(-1)).toBe(indicators.rsi14);
+        // 이동평균도 두 자리로 자르면 선이 계단으로 그려진다.
+        expect(new Set(ma['20'].slice(-20)).size).toBeGreaterThan(10);
         expect(new Set(oscillators.histogram.slice(-5)).size).toBeGreaterThan(2);
     });
 

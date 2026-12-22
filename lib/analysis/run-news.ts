@@ -65,6 +65,7 @@ export async function runNewsAnalysis(options: RunAnalysisOptions): Promise<Anal
             news: enriched,
             userApiKey: options.userApiKey,
             tier: ANALYSIS_TIER,
+            force: options.force,
             // 상세 분석 항상 ON(스위치 없음). 지정 시 그 값을 따른다.
             reasoning: options.reasoning ?? DEFAULT_ANALYSIS_REASONING,
         };

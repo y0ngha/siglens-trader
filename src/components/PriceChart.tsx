@@ -210,16 +210,23 @@ export function PriceChart({
                 title: '',
             });
         }
+        // 싼 종목이나 짧은 분봉의 MACD는 소수 셋째 자리 아래로 움직인다. 두 자리로 적으면 눈금이 모두 0.00이다.
+        const small = oscillators.macd.every((v) => Math.abs(v ?? 0) < 1);
+        const priceFormat = {
+            type: 'price' as const,
+            precision: small ? 4 : 2,
+            minMove: small ? 0.0001 : 0.01,
+        };
         const histogram = chart.addSeries(
             HistogramSeries,
-            { priceLineVisible: false, lastValueVisible: false },
+            { priceLineVisible: false, lastValueVisible: false, priceFormat },
             2,
         );
         oscillatorRef.current = {
             rsi,
             histogram,
-            macd: oscillator(2, '#60a5fa'),
-            signal: oscillator(2, '#fb923c', { lastValueVisible: false }),
+            macd: oscillator(2, '#60a5fa', { priceFormat }),
+            signal: oscillator(2, '#fb923c', { priceFormat, lastValueVisible: false }),
         };
         for (const series of [rsi, histogram]) {
             series.priceScale().applyOptions({ scaleMargins: { top: 0.1, bottom: 0.1 } });

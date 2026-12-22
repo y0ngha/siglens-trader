@@ -38,7 +38,7 @@ const ANALYSIS_MAX_AGE_MS: Record<string, number> = {
 const roundTo = (scale: number) => (n: number | null | undefined) =>
     typeof n === 'number' && Number.isFinite(n) ? Math.round(n * scale) / scale : null;
 const round = roundTo(100);
-/** MACD는 싼 종목에서 소수 셋째 자리 아래로 움직인다. */
+/** 싼 종목의 MACD와 이동평균. 두 자리로 자르면 0만 남거나 선이 계단이 된다. */
 const fine = roundTo(10_000);
 
 const BASIC_LEVELS_DRAWN = 2;
@@ -191,7 +191,7 @@ async function handler(req: Request): Promise<Response> {
             volume: b.volume,
         })),
         ma: Object.fromEntries(
-            MA_PERIODS.map((p) => [p, (indicators.ma[p] ?? []).slice(start).map(round)]),
+            MA_PERIODS.map((p) => [p, (indicators.ma[p] ?? []).slice(start).map(fine)]),
         ),
         // 차트 아래 창에 그리는 지표. 봉과 같은 길이다.
         oscillators: {
