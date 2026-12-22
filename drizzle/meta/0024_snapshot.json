@@ -1,5 +1,5 @@
 {
-  "id": "bd737529-858d-4702-b644-66b71d84bf08",
+  "id": "52022526-5a62-40d8-9e06-d1a96440196b",
   "prevId": "6856d6e2-9315-4f54-9afc-6d16a4318e91",
   "version": "7",
   "dialect": "postgresql",
@@ -720,6 +720,13 @@
           "primaryKey": false,
           "notNull": true,
           "default": 0
+        },
+        "fills": {
+          "name": "fills",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'[]'::jsonb"
         },
         "filled_price": {
           "name": "filled_price",

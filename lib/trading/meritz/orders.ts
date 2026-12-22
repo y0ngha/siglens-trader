@@ -9,6 +9,7 @@ import {
     positiveOrNull,
     validateOrderInputs,
 } from '../_util.js';
+import { UnknownOutcomeError } from '../types.js';
 import type {
     BrokerOrderSummary,
     Orderbook,
@@ -318,6 +319,14 @@ async function findNearby(mine: (o: OrderRow) => boolean): Promise<OrderRow | un
 }
 
 /**
+ * 서버가 요청을 읽고 거절한 것이 확실한가. 업무 코드(rsp_cd가 숫자 계열: 잔고 부족·장 종료 등)와 호출 한도(EGW00200,
+ * 처리되지 않은 요청)다. 그 밖은 접수 여부를 모른다: rsp_cd 없는 실패(5xx·타임아웃)와, 주문을 넘긴 뒤에 났을 수 있는
+ * 게이트웨이 코드(EGW·IGW).
+ */
+const isRefusal = (err: unknown): err is MeritzApiError =>
+    err instanceof MeritzApiError && (err.code === RATE_LIMIT || !/^(http-|[EI]GW)/.test(err.code));
+
+/**
  * 미체결 지정가 주문의 가격을 바꾼다. 수량은 늘 남은 전량을 보낸다: 스펙이 `odqt`가 "바꿀 수량"인지 "새 주문
  * 수량"인지 말하지 않아서, 전량이면 어느 쪽으로 읽어도 같은 주문이 된다.
  */
@@ -327,20 +336,22 @@ export async function modifyOrder(id: string, limitPrice: number): Promise<{ ord
     if (!(remaining > 0) || (row.status !== 'PENDING' && row.status !== 'PARTIAL_FILLED')) {
         throw new Error(`Meritz: order ${id} is not open (${row.status})`);
     }
+    const body = {
+        oder_date: row.date,
+        orgl_oder_no: row.no,
+        oder_cls_code: ORDER_CLS_LIMIT,
+        odqt: remaining,
+        ovrs_stck_oder_prc: limitPriceText(limitPrice),
+        oder_cond_cls_code: '0',
+    };
     const { data: ack, rsp_msg } = await meritzFetch<OrderAck>(
         'POST',
         '/trading/v1/overseas/orders/modify',
-        {
-            body: {
-                oder_date: row.date,
-                orgl_oder_no: row.no,
-                oder_cls_code: ORDER_CLS_LIMIT,
-                odqt: remaining,
-                ovrs_stck_oder_prc: limitPriceText(limitPrice),
-                oder_cond_cls_code: '0',
-            },
-        },
-    );
+        { body },
+    ).catch((err) => {
+        if (isRefusal(err)) throw err;
+        throw new UnknownOutcomeError(err instanceof Error ? err.message : String(err));
+    });
     if (typeof ack?.warn_cls_code === 'string' && ack.warn_cls_code !== '0') {
         throw new Error(`Meritz: modify not accepted (${ack.warn_msg || rsp_msg || '?'})`);
     }
@@ -434,15 +445,8 @@ async function executeOrder(
             },
         ));
     } catch (err) {
-        // 업무 코드(rsp_cd가 숫자 계열)는 서버가 주문을 읽고 거절한 것이다(잔고 부족·장 종료 등) → 'rejected'.
-        // 호출 한도(EGW00200)도 처리되지 않은 요청이라 같다. 그 밖은 접수 여부를 모른다 → rethrow, reconcile이
-        // 주문 목록에서 찾는다: rsp_cd 없는 실패(5xx·타임아웃)와, 주문을 넘긴 뒤에 났을 수 있는 게이트웨이 코드(EGW·IGW).
-        if (
-            err instanceof MeritzApiError &&
-            (err.code === RATE_LIMIT || !/^(http-|[EI]GW)/.test(err.code))
-        ) {
-            return rejected(`${err.code}: ${err.message}`);
-        }
+        // 접수 여부를 모르면 rethrow, reconcile이 주문 목록에서 찾는다.
+        if (isRefusal(err)) return rejected(`${err.code}: ${err.message}`);
         throw err;
     }
     // warn_cls_code가 "0"이 아닌 값이면 접수되지 않은 것이다(경고·보류·PTP 과세 확인). **못 읽은 것은 거절이 아니다** —

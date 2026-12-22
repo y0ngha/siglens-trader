@@ -47,8 +47,9 @@ The bot sends market orders only. The 매매 screen (`api/orders.ts`) also uses:
   order is the normal outcome, so the facade looks once and returns `pending` instead of polling for 4.5 s.
 - **`modifyOrder(orderId, limitPrice)`** — price only, on every broker. The broker closes the original (`REPLACED`) and
   opens a new order **with a new id** for the remaining quantity; the returned id is the new one (`''` when the amend
-  was accepted but the id could not be read — never a guess). Not accepted → throw. A quantity change is
-  cancel + new order, done in `api/orders.ts`.
+  was accepted but the id could not be read — never a guess). Known not to be applied → throw; sent but the outcome is
+  unknown (timeout, 5xx, gateway code) → throw `UnknownOutcomeError`, which the caller must not report as a refusal. A
+  quantity change is cancel + new order, done in `api/orders.ts`.
 - **`getOrderbook(symbol)`** — nearest price first on both sides; `null` when this account has no book.
 
 ## Authentication

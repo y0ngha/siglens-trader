@@ -1189,6 +1189,21 @@ describe('meritz orders', () => {
             await expect(modifyOrder(`20261222-${o.no}`, 151)).rejects.toThrow('정정 불가');
         });
 
+        it.each([
+            ['업무 코드', { rsp_cd: '3177', rsp_msg: '정정 불가' }, false],
+            ['게이트웨이 코드', { rsp_cd: 'IGW50002', rsp_msg: 'x' }, true],
+            ['코드 없는 5xx', {}, true],
+        ])('worst: %s: 거절과 "됐는지 모른다"를 가른다', async (_name, answer, unknown) => {
+            const { UnknownOutcomeError } = await import('../../types');
+            const o = seedOrder({ limit: 150 });
+            const { modifyOrder } = await orders();
+            server.use(
+                http.post(`${BASE}${MODIFY}`, () => HttpResponse.json(answer, { status: 500 })),
+            );
+            const thrown = await modifyOrder(`20261222-${o.no}`, 151).catch((e: unknown) => e);
+            expect(thrown instanceof UnknownOutcomeError).toBe(unknown);
+        });
+
         it('worst: 접수됐는데 새 번호를 모르면 id를 비운다 (날짜를 추측하지 않는다)', async () => {
             const o = seedOrder({ limit: 150 });
             const { modifyOrder } = await orders();

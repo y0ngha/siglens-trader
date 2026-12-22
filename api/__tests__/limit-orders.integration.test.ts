@@ -20,12 +20,12 @@ import {
     resolveConditionalOrder,
 } from '../../lib/db/conditional-orders';
 import {
-    getLiveManualBuys,
+    getLiveManualOrders,
     getManualNetBySymbol,
     getUnresolvedManualOrders,
     hasReplacement,
     insertManualOrder,
-    replacementPrefix,
+    replacementKey,
     updateManualOrder,
     type ManualOrder,
 } from '../../lib/db/manual-orders';
@@ -377,11 +377,56 @@ describe('장부 쿼리 (실제 DB)', () => {
         )[0]!;
     const daysAgo = (n: number) => new Date(Date.now() - n * 86_400_000);
 
-    it('수동 몫은 낸 순서가 아니라 체결된 순서로 센다. 늦게 체결된 지정가 매수가 앞선 매도에 지워지지 않는다', async () => {
-        // 앱 밖에서 산 10주가 있다. 지정가 매수(1번)를 걸고, 그 10주를 팔고(2번), 나중에 1번이 체결됐다.
-        await add({ resolvedAt: daysAgo(1) });
-        await add({ side: 'sell', resolvedAt: daysAgo(2) });
-        expect((await getManualNetBySymbol(db)).get('AAPL')).toBe(10);
+    describe('수동 몫은 체결 하나하나를 체결된 순서로 센다', () => {
+        const waiting = { status: 'pending', filledQuantity: 0 };
+        const net = async () => (await getManualNetBySymbol(db)).get('AAPL');
+        let clock = 0;
+        /** 브로커에 다시 물어 이만큼 체결됐다고 알게 됐다. 부를 때마다 1분이 지난다. */
+        const learn = async (id: number, filledQuantity: number, status = 'partial') => {
+            const now = vi.spyOn(Date, 'now').mockReturnValue((clock += 60_000));
+            await updateManualOrder(db, id, {
+                status,
+                filledQuantity,
+                resolvedAt: status === 'partial' ? undefined : new Date(),
+            });
+            now.mockRestore();
+        };
+
+        it('늦게 체결된 지정가 매수가 앞선 매도에 지워지지 않는다', async () => {
+            // 앱 밖에서 산 10주가 있다. 지정가 매수를 걸고, 그 10주를 팔고, 나중에 매수가 체결됐다.
+            const buy = await add(waiting);
+            const sell = await add({ ...waiting, side: 'sell' });
+            await learn(sell.id, 10, 'filled');
+            await learn(buy.id, 10, 'filled');
+            expect(await net()).toBe(10);
+        });
+
+        it('worst: 일부 체결된 매수를 팔고 나머지를 취소하면 0이다. 끝난 시각으로 세면 없는 5주가 남는다', async () => {
+            const buy = await add(waiting);
+            const sell = await add({ ...waiting, side: 'sell', quantity: 5 });
+            await learn(buy.id, 5);
+            await learn(sell.id, 5, 'filled');
+            await learn(buy.id, 5, 'canceled');
+            expect(await net()).toBeUndefined();
+            expect((await row(buy.id)).fills).toEqual([{ at: expect.any(Number), quantity: 5 }]);
+        });
+
+        it('나눠 체결되면 늘어난 만큼씩 적는다. 늦게 온 옛 조회는 적지 않는다', async () => {
+            const buy = await add(waiting);
+            await learn(buy.id, 3);
+            await learn(buy.id, 1);
+            await learn(buy.id, 10, 'filled');
+            const { fills, filledQuantity } = await row(buy.id);
+            expect(fills.map((f) => f.quantity)).toEqual([3, 7]);
+            expect(filledQuantity).toBe(10);
+        });
+
+        it('체결 이력이 생기기 전의 행은 끝난 시각에 다 체결된 것으로 본다', async () => {
+            await add({ side: 'sell', resolvedAt: daysAgo(2) });
+            await add({ resolvedAt: daysAgo(1) });
+            await add({ side: 'sell', filledQuantity: 4, resolvedAt: null, createdAt: new Date() });
+            expect(await net()).toBe(6);
+        });
     });
 
     it('며칠 만에 다시 열어도 살아 있던 주문을 다시 묻는다. 결말을 모르는 것은 이틀까지만', async () => {
@@ -394,27 +439,83 @@ describe('장부 쿼리 (실제 DB)', () => {
         );
     });
 
-    it('봇의 매도를 막을 수 있는 주문: 이 계좌에 살아 있는 매수만', async () => {
+    it('걸려 있는 주문: 이 계좌에 살아 있고 브로커에 물을 수 있는 것만', async () => {
         const live = { status: 'pending', filledQuantity: 0, brokerOrderId: 'b-1' };
         const mine = await add(live);
         await add({ ...live, broker: 'meritz' });
-        await add({ ...live, side: 'sell' });
+        const sell = await add({ ...live, side: 'sell' });
         await add({ ...live, symbol: 'MSFT' });
         await add({ ...live, brokerOrderId: null });
         await add({ ...live, resolvedAt: new Date() });
-        const found = await runWithBroker('paper', () => getLiveManualBuys(db, 'AAPL'));
-        expect(found.map((o) => o.id)).toEqual([mine.id]);
+        const found = await runWithBroker('paper', () => getLiveManualOrders(db, 'AAPL'));
+        expect(found.map((o) => o.id)).toEqual([mine.id, sell.id]);
     });
 
     it('정정을 잇는 주문이 있는지: 거절된 정정은 잇지 못한 것이다', async () => {
         const original = await add({ status: 'pending' });
         expect(await hasReplacement(db, original.id)).toBe(false);
-        await add({ clientOrderId: `${replacementPrefix(original.id)}1`, status: 'rejected' });
+        await add({ clientOrderId: replacementKey(original.id), status: 'rejected' });
         expect(await hasReplacement(db, original.id)).toBe(false);
-        await add({ clientOrderId: `${replacementPrefix(original.id)}2`, status: 'pending' });
+        await add({ clientOrderId: replacementKey(original.id), status: 'pending' });
         expect(await hasReplacement(db, original.id)).toBe(true);
         // 번호가 앞부분만 같은 다른 주문의 것과 섞이지 않는다.
         expect(await hasReplacement(db, original.id * 10)).toBe(false);
+    });
+
+    describe('증권사 앱에서 정정한 주문', () => {
+        const replaced = { status: 'replaced', filledQuantity: 4, resolvedAt: new Date() };
+        const others = async (id: number) =>
+            (await db.select().from(schema.manualOrders).orderBy(schema.manualOrders.id)).filter(
+                (o) => o.id !== id,
+            );
+
+        it('원주문을 닫고 남은 수량의 "확인 필요" 한 줄을 적는다. 두 조회가 겹쳐도 한 줄이다', async () => {
+            const original = await add({
+                broker: 'meritz',
+                status: 'pending',
+                filledQuantity: 0,
+                limitPrice: '95',
+            });
+            const both = await Promise.all([
+                updateManualOrder(db, original.id, replaced),
+                updateManualOrder(db, original.id, replaced),
+            ]);
+            expect(both.map((o) => o?.status)).toEqual(['replaced', 'replaced']);
+            expect(await others(original.id)).toEqual([
+                expect.objectContaining({
+                    broker: 'meritz',
+                    symbol: 'AAPL',
+                    side: 'buy',
+                    quantity: 6,
+                    limitPrice: '95',
+                    status: 'error',
+                    rejectReason: 'replacement-unknown',
+                    resolvedAt: null,
+                }),
+            ]);
+        });
+
+        it('앱에서 정정한 것이면(잇는 행이 이미 있으면) 적지 않는다. 다 체결된 뒤의 정정도 이을 것이 없다', async () => {
+            const original = await add({ status: 'pending', filledQuantity: 0 });
+            await add({ clientOrderId: replacementKey(original.id), status: 'submitted' });
+            await updateManualOrder(db, original.id, replaced);
+            expect((await others(original.id)).map((o) => o.status)).toEqual(['submitted']);
+            const full = await add({ status: 'pending', filledQuantity: 0 });
+            await updateManualOrder(db, full.id, { ...replaced, filledQuantity: 10 });
+            expect(await others(full.id)).toHaveLength(2);
+        });
+
+        it('worst: 새 줄을 적지 못하면 원주문도 닫지 않는다. 닫힌 주문은 다시 묻지 않아 영영 모른다', async () => {
+            const original = await add({ status: 'pending', filledQuantity: 0 });
+            const uuid = '00000000-0000-4000-8000-000000000000';
+            const spy = vi.spyOn(crypto, 'randomUUID').mockReturnValue(uuid);
+            await add({ clientOrderId: replacementKey(original.id), status: 'rejected' });
+            await expect(updateManualOrder(db, original.id, replaced)).rejects.toThrow();
+            spy.mockRestore();
+            expect(await row(original.id)).toMatchObject({ status: 'pending', resolvedAt: null });
+            await updateManualOrder(db, original.id, replaced);
+            expect((await others(original.id)).map((o) => o.status)).toEqual(['rejected', 'error']);
+        });
     });
 
     it('감시하는 사이 고친 예약은 옛 조건으로 나가지 않는다', async () => {
@@ -522,6 +623,37 @@ describe('지정가 주문 (메리츠 실제 클라이언트)', () => {
         meritz.orders[1]!.fills.push({ qty: 6, price: 96 });
         await list();
         expect((await getManualNetBySymbol(db)).get('AAPL')).toBe(10);
+    });
+
+    it('worst: 정정이 진행되는 사이 목록이 원주문을 "정정됨"으로 읽어도 없는 주문을 지어내지 않는다', async () => {
+        const { body } = await limitOrder('meritz');
+        let polled: Promise<unknown> = Promise.resolve();
+        meritz.onAmend = () => {
+            polled = list();
+        };
+        await post({ action: 'amend', id: body.order.id, limitPrice: 96 });
+        await polled;
+        expect((await list()).map((o) => [o.status, o.limitPrice])).toEqual([
+            ['pending', '96'],
+            ['replaced', '95'],
+        ]);
+    });
+
+    it('worst: 일부 체결된 매수가 걸린 채 그 주식을 팔고 나머지를 취소하면 수동 몫은 0이다', async () => {
+        const buy = await limitOrder('meritz');
+        // 화면이 닫혀 있는 사이 5주가 체결됐다. 장부는 아직 모른다.
+        meritz.orders.at(-1)!.fills.push({ qty: 5, price: 95 });
+        meritz.holdings = [{ symbol: 'AAPL', exch: 'OQ', qty: '5', sellable: '5' }];
+        meritz.onOrder = (o) => o.fills.push({ qty: o.qty, price: 100 });
+        const sold = await post({ broker: 'meritz', symbol: 'AAPL', side: 'sell', quantity: 5 });
+        expect(sold.body.order.status).toBe('filled');
+        await post({ action: 'cancel', id: buy.body.order.id });
+        expect(await row(buy.body.order.id)).toMatchObject({
+            status: 'partial',
+            filledQuantity: 5,
+        });
+        // 매도 전에 매수의 체결을 먼저 적지 않으면 없는 5주가 남아, 봇의 장부 오류를 가린다.
+        expect((await getManualNetBySymbol(db)).size).toBe(0);
     });
 
     it('worst: 정정을 거절당했는데 살아 있으면 502, 주문은 그대로 남는다', async () => {

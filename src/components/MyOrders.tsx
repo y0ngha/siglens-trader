@@ -186,14 +186,14 @@ function Waiting({
         mutationFn: async (change: {
             order?: ManualOrder;
             reservation?: ConditionalOrder;
+            /** 바꾸지 않은 것은 null이다. */
             value: number | null;
-            /** 바꾸지 않았으면 null. */
             quantity: QuantityChange | null;
         }) => {
             const { order, reservation, value, quantity } = change;
             if (order) {
                 await api.amendOrder(order.id, {
-                    limitPrice: value!,
+                    limitPrice: value ?? Number(order.limitPrice),
                     ...(quantity && { quantity: quantity.to, remaining: quantity.from }),
                 });
             } else if (reservation) {
@@ -484,7 +484,7 @@ function EditForm({
                 disabled={!valid || busy}
                 onClick={() =>
                     onSubmit(
-                        field ? value : null,
+                        field && value !== Number(field.value) ? value : null,
                         nextQuantity === from ? null : { from, to: nextQuantity },
                     )
                 }

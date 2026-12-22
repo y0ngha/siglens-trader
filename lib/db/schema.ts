@@ -416,6 +416,11 @@ export const notificationQueue = pgTable(
     ],
 );
 
+export interface ManualFill {
+    at: number;
+    quantity: number;
+}
+
 /**
  * 수동 주문 장부 — 운영자가 매매 화면에서 직접 낸 주문. **봇의 장부(`positions`·`trades`·`order_tracking`)와 섞지 않는다**:
  * 수동 체결이 `trades`에 들어가면 봇의 일일 거래 한도와 손실 차단기를 먹고, `positions`에 들어가면 봇이 그 주식을
@@ -440,6 +445,11 @@ export const manualOrders = pgTable(
          */
         status: text('status').notNull(),
         filledQuantity: integer('filled_quantity').default(0).notNull(),
+        /**
+         * 체결을 알게 된 시각(epoch ms)과 그때 늘어난 수량. 합이 `filled_quantity`다. 지정가는 며칠에 걸쳐 나눠 체결될 수 있어,
+         * 종목별 수동 몫(`getManualNetBySymbol`)이 다른 주문의 체결과 시간순으로 맞추려면 한 번 한 번이 필요하다.
+         */
+        fills: jsonb('fills').$type<ManualFill[]>().default([]).notNull(),
         filledPrice: numeric('filled_price'),
         brokerOrderId: text('broker_order_id'),
         clientOrderId: text('client_order_id').notNull().unique(),

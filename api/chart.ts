@@ -40,8 +40,10 @@ const round = (n: number | null | undefined) =>
 const plain = (text: string) =>
     text
         .replace(/\*\*/g, '')
+        // 숫자 바로 앞의 짧은 줄표는 음수 기호다("후 –3.5%"). 지우면 손실이 이익으로 읽힌다.
+        .replace(/(?<![\d%])–(?=\$?\d)/g, '-')
         .replace(/^[ \t]*[·—–][ \t]*/gm, '')
-        .replace(/(\d)[ \t]*[—–][ \t]*(?=\$?\d)/g, '$1 ~ ')
+        .replace(/([\d%])[ \t]*[—–][ \t]*(?=\$?\d)/g, '$1 ~ ')
         .replace(/[ \t]*[·—–][ \t]*/g, ', ');
 
 /** 저장된 AI 분석 한 건에서 화면이 쓰는 것만 — 원문 JSON은 크다. */

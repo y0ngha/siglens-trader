@@ -147,6 +147,7 @@ async function amend(id: number, body: Record<string, unknown>): Promise<Respons
     }
     const row = await getConditionalOrder(db, id);
     if (!row) return json({ error: '없는 예약입니다.' }, 404);
+    if (row.status !== 'active') return tooLate();
     if (triggerPrice !== undefined && (row.triggerPrice == null || !validPrice(triggerPrice))) {
         return json({ error: '조건 가격을 확인하세요.' }, 400);
     }

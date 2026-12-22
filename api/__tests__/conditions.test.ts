@@ -338,6 +338,14 @@ describe('/api/conditions', () => {
             expect((await amend({ quantity: 1 })).status).toBe(200);
         });
 
+        it('worst: 이미 나간 예약이면 시세를 보기 전에 그렇게 말한다. "시장가를 쓰라"고 하면 두 번 산다', async () => {
+            m.getOne.mockResolvedValue(row({ status: 'triggered' }));
+            const res = await amend({ triggerPrice: 170 });
+            expect(res.status).toBe(409);
+            expect((await res.json()).error).toBe('이미 주문이 나갔거나 끝난 예약입니다.');
+            expect(m.quote).not.toHaveBeenCalled();
+        });
+
         it('없는 예약은 404, 고치는 사이 나갔으면 409', async () => {
             m.getOne.mockResolvedValueOnce(undefined);
             expect((await amend({ quantity: 1 })).status).toBe(404);

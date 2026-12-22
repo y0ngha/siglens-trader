@@ -8,22 +8,25 @@ import {
     getOpenPositionBySymbol,
 } from '../lib/db/queries.js';
 import {
+    getLiveManualOrders,
     getManualOrder,
     getRecentManualOrders,
     insertManualOrder,
     isLiveManualOrder,
+    replacementKey,
     updateManualOrder,
     type ManualOrder,
 } from '../lib/db/manual-orders.js';
 import {
     cancelManualOrder,
+    inOrderQueue,
     refreshManualOrders,
-    replacementKey,
     syncManualOrder,
 } from './_lib/manual-orders.js';
-import { configuredBrokers, runWithBroker } from '../lib/broker-context.js';
+import { configuredBrokers } from '../lib/broker-context.js';
 import { executeBuyOrder, executeSellOrder, modifyOrder } from '../lib/trading/orders.js';
 import { getSellableQuantity } from '../lib/trading/account.js';
+import { UnknownOutcomeError } from '../lib/trading/types.js';
 
 /**
  * 수동 주문 — 운영자가 매매 화면에서 직접 내는 시장가 · 지정가 주문과 그 취소 · 정정.
@@ -44,21 +47,6 @@ const MAX_LIST = 200;
 const BOT_CLAIM_LOOKBACK_MS = 7 * 24 * 60 * 60 * 1000;
 const CHECK_APP = '다시 누르지 말고 증권사 앱에서 체결 여부를 확인하세요.';
 
-const queues = new Map<string, Promise<unknown>>();
-/**
- * 같은 계좌·종목의 수동 주문을 한 줄로 세운다 — 매도 가능 수량 확인과 주문 사이에 다른 매도가 끼면(두 탭, 두 기기)
- * 둘 다 같은 수량을 보고 나가 봇의 주식까지 판다.
- * shortcut: 프로세스 안에서만 줄 세운다, 서버가 여러 대가 되면 Redis 락으로 올린다.
- */
-function serialized<T>(key: string, fn: () => Promise<T>): Promise<T> {
-    const run = (queues.get(key) ?? Promise.resolve()).then(fn, fn);
-    const tail = run.catch(() => undefined);
-    queues.set(key, tail);
-    void tail.then(() => {
-        if (queues.get(key) === tail) queues.delete(key);
-    });
-    return run;
-}
 type Db = ReturnType<typeof getDb>;
 
 const json = (body: unknown, status = 200) => Response.json(body, { status });
@@ -114,10 +102,8 @@ export function submitManualOrder(
             ),
         );
     }
-    return serialized(`${order.broker}:${order.symbol}`, () =>
-        runWithBroker(order.broker, () =>
-            send(db, order.symbol, order.side, order.quantity, order.limitPrice),
-        ),
+    return inOrderQueue(order.broker, order.symbol, () =>
+        send(db, order.symbol, order.side, order.quantity, order.limitPrice),
     );
 }
 
@@ -161,6 +147,11 @@ async function send(
     quantity: number,
     limitPrice?: number,
 ): Promise<Response> {
+    // 이 종목에 걸어 둔 주문이 그사이 체결됐으면 먼저 적는다. 수동 몫은 체결된 순서로 세므로(`getManualNetBySymbol`) 이
+    // 주문의 체결이 앞선 체결보다 먼저 적히면 셈이 틀어진다. 못 물어도 주문은 낸다.
+    for (const resting of await getLiveManualOrders(db, symbol)) {
+        await syncManualOrder(db, resting).catch(() => undefined);
+    }
     if (side === 'sell') {
         let sellable: Awaited<ReturnType<typeof manualSellable>>;
         try {
@@ -271,20 +262,15 @@ async function withLiveOrder(
     }
     const found = await getManualOrder(db, id);
     if (!found) return json({ error: '없는 주문입니다.' }, 404);
-    return serialized(`${found.broker}:${found.symbol}`, () =>
-        runWithBroker(found.broker, async () => {
-            // 줄을 서는 동안 끝났을 수 있다 — 다시 읽는다.
-            const order = (await getManualOrder(db, id)) ?? found;
-            if (!isLiveManualOrder(order)) return alreadyDone(order);
-            if (!order.brokerOrderId) {
-                return json(
-                    { error: `주문 번호를 받지 못한 주문입니다. ${CHECK_APP}`, order },
-                    409,
-                );
-            }
-            return fn(order);
-        }),
-    );
+    return inOrderQueue(found.broker, found.symbol, async () => {
+        // 줄을 서는 동안 끝났을 수 있다 — 다시 읽는다.
+        const order = (await getManualOrder(db, id)) ?? found;
+        if (!isLiveManualOrder(order)) return alreadyDone(order);
+        if (!order.brokerOrderId) {
+            return json({ error: `주문 번호를 받지 못한 주문입니다. ${CHECK_APP}`, order }, 409);
+        }
+        return fn(order);
+    });
 }
 
 /** 브로커가 취소·정정을 거절했다. 대부분 그사이 체결된 것이라 지금 상태를 다시 읽어 사실대로 답한다. */
@@ -293,16 +279,8 @@ async function refused(
     order: ManualOrder,
     what: '취소' | '정정',
     err: unknown,
-    amendedTo?: number,
 ): Promise<Response> {
-    const latest = await syncManualOrder(db, order, { amendedTo }).catch(() => order);
-    if (amendedTo !== undefined && latest.status === 'replaced') {
-        // 응답은 못 받았지만 정정은 됐다. 새 주문의 번호를 모른다.
-        return json(
-            { error: `정정은 됐지만 새 주문 번호를 받지 못했습니다. ${CHECK_APP}`, order: latest },
-            502,
-        );
-    }
+    const latest = await syncManualOrder(db, order).catch(() => order);
     if (!isLiveManualOrder(latest)) return alreadyDone(latest);
     return json({ error: `${what}하지 못했습니다: ${message(err)}`, order: latest }, 502);
 }
@@ -355,44 +333,83 @@ const amend = (db: Db, body: Record<string, unknown>) => {
     });
 };
 
+/**
+ * 증권사의 가격 정정. 원주문은 닫히고 새 번호의 주문이 남은 수량을 잇는다 — 장부에도 새 행이다. 그 행을 정정을 내기 **전에**
+ * 적는다(주문과 같다): 서버가 멈추거나 응답을 못 받아도 바꾸려던 가격의 주문이 장부에 남고, 그사이 목록 조회가 원주문을
+ * "정정됨"으로 읽어도 잇는 주문이 이미 있다.
+ */
 async function modifyPrice(
     db: Db,
     order: ManualOrder,
     remaining: number,
     limitPrice: number,
 ): Promise<Response> {
+    const row = await insertManualOrder(db, {
+        symbol: order.symbol,
+        side: order.side as 'buy' | 'sell',
+        quantity: remaining,
+        clientOrderId: replacementKey(order.id),
+        limitPrice,
+    });
     let next: { orderId: string };
     try {
         next = await modifyOrder(order.brokerOrderId!, limitPrice);
     } catch (err) {
-        return refused(db, order, '정정', err, limitPrice);
+        const settle = (update: Parameters<typeof updateManualOrder>[2]) =>
+            updateManualOrder(db, row.id, update).catch((e) =>
+                console.error('[orders] 정정 기록 실패', { id: row.id, error: String(e) }),
+            );
+        const notAmended = {
+            status: 'rejected',
+            rejectReason: message(err),
+            resolvedAt: new Date(),
+        };
+        if (!(err instanceof UnknownOutcomeError)) {
+            // 이 행부터 닫는다. 원주문이 증권사 앱에서 이미 정정된 것이라면 그래야 "잇는 주문이 없다"가 드러난다.
+            await settle(notAmended);
+            return refused(db, order, '정정', err);
+        }
+        const latest = await syncManualOrder(db, order).catch(() => order);
+        if (latest.resolvedAt != null && latest.status !== 'replaced') {
+            // 원주문이 정정되지 않은 채로 끝났다(체결, 취소). 정정은 되지 않은 것이다.
+            await settle(notAmended);
+            return alreadyDone(latest);
+        }
+        await settle({ status: 'error', rejectReason: 'amend-unknown' });
+        return json(
+            {
+                error: `정정됐는지 확인하지 못했습니다: ${message(err)}. ${CHECK_APP}`,
+                order: latest,
+            },
+            502,
+        );
     }
-    // 정정은 나갔다. 원주문은 닫히고 새 번호의 주문이 남은 수량을 잇는다 — 장부에도 새 행으로 적는다.
     try {
-        const replacement = await insertManualOrder(db, {
-            symbol: order.symbol,
-            side: order.side as 'buy' | 'sell',
-            quantity: remaining,
-            clientOrderId: replacementKey(order.id),
-            limitPrice,
-            ...(next.orderId
-                ? { status: 'pending', brokerOrderId: next.orderId }
-                : { status: 'error', rejectReason: 'no-order-id' }),
-        });
+        const replacement =
+            (await updateManualOrder(
+                db,
+                row.id,
+                next.orderId
+                    ? { status: 'pending', brokerOrderId: next.orderId }
+                    : { status: 'error', rejectReason: 'no-order-id' },
+            )) ?? row;
+        const latest = next.orderId
+            ? await syncManualOrder(db, replacement).catch(() => replacement)
+            : replacement;
         // 원주문의 마지막 체결 수량을 읽어 닫는다. 아직 정정 대기면 다음 조회가 닫는다.
         const original = await syncManualOrder(db, order).catch(() => order);
         if (!next.orderId) {
             return json(
                 {
                     error: `정정은 접수됐지만 새 주문 번호를 받지 못했습니다. ${CHECK_APP}`,
-                    order: replacement,
+                    order: latest,
                 },
                 502,
             );
         }
-        const latest = await syncManualOrder(db, replacement).catch(() => replacement);
         if (latest.status === 'rejected') {
-            // 정정이 접수된 뒤 거절됐다. 원주문은 원래 가격으로 살아 있다.
+            // 접수된 뒤 거절됐다. 원주문은 원래 가격으로 살아 있거나, 그사이 체결됐다.
+            if (!isLiveManualOrder(original)) return alreadyDone(original);
             return json(
                 {
                     error: '정정이 거절됐습니다. 기존 주문은 그대로 걸려 있습니다.',
@@ -468,13 +485,13 @@ async function replaceOrder(
 
 /** 목록을 주기 전에 브로커의 답을 기다려 주는 시간. */
 const REFRESH_WAIT_MS = 3000;
-let refreshing: Promise<void> | null = null;
+let refreshing: Promise<unknown> | null = null;
 /**
  * 결말이 안 난 주문을 다시 묻되 오래 기다리지 않는다 — 한 증권사가 멈춰도 목록은 나가야 다른 계좌의 주문을 취소할 수
  * 있다. 다 못 물었으면 뒤에서 이어 가고, 화면의 다음 조회가 그 결과를 본다. 여러 탭이 물어도 한 번에 하나만 돈다.
  */
-function refreshSoon(db: Db): Promise<void> {
-    refreshing ??= refreshManualOrders(db)
+function refreshSoon(db: Db): Promise<unknown> {
+    refreshing ??= refreshManualOrders(db, true)
         .catch((err) => console.warn('[orders] refresh failed', err))
         .finally(() => {
             refreshing = null;

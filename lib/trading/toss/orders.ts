@@ -1,6 +1,7 @@
 import { tossFetch, TossApiError } from './client.js';
 import { parseDecimal } from '../../validation.js';
 import { delay, limitPriceText, mapStatus, positiveOrNull, validateOrderInputs } from '../_util.js';
+import { UnknownOutcomeError } from '../types.js';
 import type {
     IssueOrderRequest,
     Orderbook,
@@ -152,11 +153,25 @@ export async function modifyOrder(
     orderId: string,
     limitPrice: number,
 ): Promise<{ orderId: string }> {
-    const res = await tossFetch<{ orderId?: string }>('POST', `/api/v1/orders/${orderId}/modify`, {
-        account: true,
-        body: { orderType: 'LIMIT', price: limitPriceText(limitPrice) },
-    });
-    return { orderId: res.orderId ?? '' };
+    const body = { orderType: 'LIMIT', price: limitPriceText(limitPrice) };
+    try {
+        const res = await tossFetch<{ orderId?: string }>(
+            'POST',
+            `/api/v1/orders/${orderId}/modify`,
+            { account: true, body },
+        );
+        return { orderId: res.orderId ?? '' };
+    } catch (err) {
+        // 4xx는 읽고 거절한 것이다. 408과 `request-in-progress`는 처리 중이거나 시간이 넘은 것이라 적용됐을 수 있다.
+        const refused =
+            err instanceof TossApiError &&
+            err.status >= 400 &&
+            err.status < 500 &&
+            err.status !== 408 &&
+            err.code !== 'request-in-progress';
+        if (refused) throw err;
+        throw new UnknownOutcomeError(err instanceof Error ? err.message : String(err));
+    }
 }
 
 interface OrderbookRaw {

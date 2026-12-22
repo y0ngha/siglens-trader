@@ -336,6 +336,25 @@ describe('orders', () => {
             );
             await expect(modifyOrder('o1', 10)).rejects.toThrow('이미 체결된 주문입니다.');
         });
+
+        it.each([
+            ['409 정정 거절', () => new FakeTossApiError('already-modified', 'x', 409), false],
+            ['429 호출 한도', () => new FakeTossApiError('rate-limited', 'x', 429), false],
+            ['500', () => new FakeTossApiError('http-500', 'x', 500), true],
+            ['408', () => new FakeTossApiError('timeout', 'x', 408), true],
+            ['처리 중', () => new FakeTossApiError('request-in-progress', 'x', 409), true],
+            ['시간 초과', () => new DOMException('timed out', 'TimeoutError'), true],
+            ['읽을 수 없는 응답', () => 'bad json', true],
+        ])(
+            'worst: %s: 거절과 "됐는지 모른다"를 가른다. 모르는 것을 거절이라 하면 두 주문이 된다',
+            async (_name, error, unknown) => {
+                const { modifyOrder } = await import('../orders');
+                const { UnknownOutcomeError } = await import('../../types');
+                mockTossFetch.mockRejectedValueOnce(error());
+                const thrown = await modifyOrder('o1', 10).catch((e: unknown) => e);
+                expect(thrown instanceof UnknownOutcomeError).toBe(unknown);
+            },
+        );
     });
 
     describe('getOrderbook', () => {

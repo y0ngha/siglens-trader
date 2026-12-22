@@ -88,6 +88,14 @@ export interface Orderbook {
 }
 
 /**
+ * 요청은 보냈는데 브로커가 받았는지 모른다(시간 초과, 5xx, 읽을 수 없는 응답). 거절로 다루면 안 된다 — 이미 적용됐을 수
+ * 있다.
+ */
+export class UnknownOutcomeError extends Error {
+    override name = 'UnknownOutcomeError';
+}
+
+/**
  * 브로커 추상체. 구현체는 `toss/`·`meritz/`이고 `broker.ts`가 `BROKER` env로 고른다.
  * 계약(값을 못 읽을 때 throw / null / 0 중 무엇인지)은 `toss/`의 각 함수 주석이 기준이다.
  */
@@ -107,7 +115,8 @@ export interface Broker {
     ): Promise<OrderOutcome>;
     /**
      * 미체결 지정가 주문의 **가격만** 바꾼다. 브로커는 원주문을 닫고 남은 수량으로 새 주문을 만든다: 돌려주는 id는
-     * 새 주문의 것이다. 정정은 접수됐는데 새 id를 알 수 없으면 빈 문자열이다(추측하지 않는다). 접수되지 않았으면 throw.
+     * 새 주문의 것이다. 정정은 접수됐는데 새 id를 알 수 없으면 빈 문자열이다(추측하지 않는다). 접수되지 않은 것이
+     * 확실하면 throw, 접수됐는지 모르면 `UnknownOutcomeError`를 throw한다.
      */
     modifyOrder(orderId: string, limitPrice: number): Promise<{ orderId: string }>;
     /** 호가창. 이 계좌로 볼 수 없으면(가상 계좌, 시세 권한 없음) `null`. */

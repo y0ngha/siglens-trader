@@ -252,6 +252,28 @@ describe('MyOrders', () => {
             expect(mocked.amendCondition).toHaveBeenCalledWith(1, { triggerPrice: 148 });
         });
 
+        it('worst: 가격 예약에서 수량만 고치면 수량만 보낸다. 시세를 못 읽는 동안에도 줄일 수 있어야 한다', async () => {
+            mocked.getConditions.mockResolvedValue([reservation()]);
+            const user = renderList();
+            await user.click(await screen.findByRole('button', { name: 'AAPL 매도 3주 수정' }));
+            field('바꿀 수량', '1');
+            await user.click(screen.getByRole('button', { name: '수정하기' }));
+            expect(mocked.amendCondition).toHaveBeenCalledWith(1, { quantity: 1 });
+        });
+
+        it('주문의 수량만 고치면 지금 가격 그대로 보낸다', async () => {
+            mocked.getManualOrders.mockResolvedValue([order()]);
+            const user = renderList();
+            await user.click(await screen.findByRole('button', { name: 'NVDA 매수 5주 정정' }));
+            field('바꿀 수량', '2');
+            await user.click(screen.getByRole('button', { name: '정정하기' }));
+            expect(mocked.amendOrder).toHaveBeenCalledWith(1, {
+                limitPrice: 190,
+                quantity: 2,
+                remaining: 5,
+            });
+        });
+
         it('% 예약: 크기만 고친다. 방향(내리면)은 그대로다', async () => {
             mocked.getConditions.mockResolvedValue([
                 reservation({ triggerPrice: null, triggerBasis: 'open', triggerPct: '-3' }),
