@@ -276,8 +276,10 @@ describe('GET /api/chart', () => {
             { analysisType: 'entry_review', result: null, analyzedAt: null },
         ]);
         const { analysis } = await (await get()).json();
+        const none = { events: [], upcoming: [], market: null, details: [] };
         expect(analysis).toEqual([
             {
+                ...none,
                 type: 'technical',
                 signal: 'bullish',
                 summary: '상승 추세 유지',
@@ -306,11 +308,103 @@ describe('GET /api/chart', () => {
                     },
                 ],
             },
-            { type: 'news', signal: 'neutral', summary: null, analyzedAt: null, details: [] },
-            { type: 'fundamental', signal: null, summary: null, analyzedAt: null, details: [] },
-            { type: 'entry_review', signal: null, summary: null, analyzedAt: null, details: [] },
+            { ...none, type: 'news', signal: 'neutral', summary: null, analyzedAt: null },
+            { ...none, type: 'fundamental', signal: null, summary: null, analyzedAt: null },
+            { ...none, type: 'entry_review', signal: null, summary: null, analyzedAt: null },
         ]);
     });
+
+    it('뉴스 분석은 주가를 움직이는 것, 주요 소식, 예정된 일을 준다. 모양이 다르면 그 칸만 비운다', async () => {
+        m.analysis.mockResolvedValue([
+            {
+                analysisType: 'news',
+                result: {
+                    overallSentiment: 'bullish',
+                    currentDriverKo: '신제품 수요가 주가를 끌어올렸다.',
+                    keyEventsKo: ['신제품 발표', '', 7, 'a', 'b', 'c', 'd', 'e'],
+                    upcomingEventsKo: '다음 주 실적',
+                },
+                analyzedAt: '2026-12-22T15:00:00Z',
+            },
+        ]);
+        expect((await (await get()).json()).analysis).toEqual([
+            {
+                type: 'news',
+                signal: 'bullish',
+                summary: '신제품 수요가 주가를 끌어올렸다.',
+                events: ['신제품 발표', 'a', 'b', 'c', 'd'],
+                upcoming: [],
+                market: null,
+                details: [],
+                analyzedAt: '2026-12-22T15:00:00Z',
+            },
+        ]);
+    });
+
+    it.each([
+        ['추세 — 하락, 지지·저항 확인', '추세, 하락, 지지, 저항 확인'],
+        ['목표 $130–$140, 5—6월', '목표 $130 ~ $140, 5 ~ 6월'],
+        ['· 첫째\n— 둘째\n셋째', '첫째\n둘째\n셋째'],
+        ['**강세** 전환', '강세 전환'],
+        ['-3.5% 하락, 하이-로우', '-3.5% 하락, 하이-로우'],
+        // 숫자 바로 앞의 짧은 줄표는 음수다. 지우면 손실이 이익으로 읽힌다.
+        ['실적 발표 후 –3.5% 하락, 순이익 –$2억', '실적 발표 후 -3.5% 하락, 순이익 -$2억'],
+        ['–3.5%로 마감', '-3.5%로 마감'],
+        ['S&P 500 –1.2%, 나스닥(–2%)', 'S&P 500 -1.2%, 나스닥(-2%)'],
+        ['3%–5% 조정, 190 – 195달러', '3% ~ 5% 조정, 190 ~ 195달러'],
+    ])('AI가 쓴 글의 줄표, 가운뎃점, 굵게 표시를 걷어낸다: %j', async (written, shown) => {
+        m.analysis.mockResolvedValue([
+            {
+                analysisType: 'news',
+                result: { currentDriverKo: written, keyEventsKo: [written] },
+                analyzedAt: null,
+            },
+        ]);
+        expect((await (await get()).json()).analysis[0]).toMatchObject({
+            summary: shown,
+            events: [shown],
+        });
+    });
+
+    it.each([
+        [
+            '온전한 값',
+            {
+                label: 'S&P 500 (SPY)',
+                trend: 'bullish',
+                relative: [
+                    { sessions: 20, symbolPct: 3.1, benchmarkPct: 1.2 },
+                    { sessions: 60, symbolPct: null, benchmarkPct: 4 },
+                ],
+            },
+            {
+                label: 'S&P 500 (SPY)',
+                trend: 'bullish',
+                relative: [{ sessions: 20, symbolPct: 3.1, benchmarkPct: 1.2 }],
+            },
+        ],
+        [
+            '추세를 못 잰 지수',
+            { label: 'SPY', trend: null, relative: [null] },
+            { label: 'SPY', trend: null, relative: [] },
+        ],
+        ['이름 없음', { relative: [] }, null],
+        ['목록이 아님', { label: 'SPY', relative: 'x' }, null],
+        ['글자', 'SPY', null],
+    ])(
+        '시장 대비 등락(siglens-core가 계산해 붙인 값): %s',
+        async (_name, marketBackdrop, expected) => {
+            m.analysis.mockResolvedValue([
+                {
+                    analysisType: 'technical',
+                    timeframe: '1Day',
+                    result: { trend: 'bullish', marketBackdrop },
+                    analyzedAt: null,
+                },
+            ]);
+            expect((await (await get()).json()).analysis[0].market).toEqual(expected);
+        },
+    );
 
     it.each([
         ['조회가 던짐', () => m.getBars.mockRejectedValue(new Error('FMP 429')), 'FMP 429'],
@@ -398,7 +492,7 @@ describe('GET /api/chart', () => {
             expect(levels.length).toBeLessThanOrEqual(4);
             for (const l of levels) {
                 expect(l.layer).toBe('기본 지지 / 저항');
-                expect(l.label).toMatch(/^(지지|저항) \S/);
+                expect(l.label).toMatch(/^(지지|저항)$/);
                 if (l.kind === 'support') expect(l.price).toBeLessThan(last);
                 else expect(l.price).toBeGreaterThan(last);
             }

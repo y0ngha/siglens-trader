@@ -23,6 +23,7 @@ import { GET as positionsSyncGET, POST as positionsSyncPOST } from '../api/posit
 import { GET as searchGET } from '../api/search.js';
 import { configuredBrokers } from '../lib/broker-context.js';
 import { GET as quoteGET } from '../api/quote.js';
+import { GET as orderbookGET } from '../api/orderbook.js';
 import { GET as chartGET } from '../api/chart.js';
 import { GET as newsGET } from '../api/news.js';
 import { GET as accountsGET } from '../api/accounts.js';
@@ -104,6 +105,7 @@ app.get('/api/positions/sync', fwd(positionsSyncGET));
 app.post('/api/positions/sync', fwd(positionsSyncPOST));
 app.get('/api/search', fwd(searchGET));
 app.get('/api/quote', fwd(quoteGET));
+app.get('/api/orderbook', fwd(orderbookGET));
 app.get('/api/chart', fwd(chartGET));
 app.get('/api/news', fwd(newsGET));
 app.get('/api/accounts', fwd(accountsGET));

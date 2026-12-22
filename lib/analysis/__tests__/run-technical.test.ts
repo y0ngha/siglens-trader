@@ -38,7 +38,9 @@ describe('runTechnicalAnalysis', () => {
 
     describe('실적 이벤트 (core 1.17.2 눌림 판정 뉴스 게이트)', () => {
         const optionsOf = () =>
-            mockedRun.mock.calls.at(-1)?.[5] as { marketEvents?: unknown[] } | undefined;
+            mockedRun.mock.calls.at(-1)?.[5] as
+                | { marketEvents?: unknown[]; earningsDates?: string[] }
+                | undefined;
 
         it('일봉에서 최근 실적 발표일이 있으면 marketEvents로 넘긴다', async () => {
             const today = new Date().toISOString().slice(0, 10);
@@ -54,6 +56,8 @@ describe('runTechnicalAnalysis', () => {
                     impact: 'high',
                 }),
             ]);
+            // 발표일을 모르면 core 3.x는 이 이벤트를 회사 본인의 실적으로 쓰지 않는다.
+            expect(optionsOf()?.earningsDates).toEqual([today]);
         });
 
         it('최근 실적이 없으면 marketEvents를 생략한다(프롬프트 바이트 불변)', async () => {
@@ -84,6 +88,7 @@ describe('runTechnicalAnalysis', () => {
 
             expect(mockGetEarningsReports).not.toHaveBeenCalled();
             expect(optionsOf()?.marketEvents).toBeUndefined();
+            expect(optionsOf()?.earningsDates).toBeUndefined();
         });
     });
 
@@ -191,6 +196,7 @@ describe('runTechnicalAnalysis', () => {
             signal: undefined,
             // priorAnalysisStore를 안 넘긴 호출(baseOptions)은 priorAnalyses도 생략한다.
             priorAnalyses: undefined,
+            benchmark: { symbol: 'SPY', label: 'S&P 500 (SPY)' },
         });
     });
 });

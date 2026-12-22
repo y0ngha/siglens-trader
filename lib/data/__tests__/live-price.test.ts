@@ -25,6 +25,37 @@ describe('fetchLivePrice', () => {
         expect(mockFmpGet).toHaveBeenCalledWith('quote', { symbol: 'AAPL' });
     });
 
+    it('carries the session open/high/low and quote time only when readable', async () => {
+        mockFmpGet.mockResolvedValueOnce([
+            {
+                symbol: 'NVDA',
+                price: 100,
+                previousClose: 98.5,
+                open: 99,
+                dayHigh: 101,
+                dayLow: 97,
+                timestamp: 1_797_956_337,
+            },
+        ]);
+        expect(await fetchLivePriceDetail('NVDA')).toEqual({
+            source: 'fmp_quote',
+            price: 100,
+            previousClose: 98.5,
+            open: 99,
+            dayHigh: 101,
+            dayLow: 97,
+            at: 1_797_956_337_000,
+        });
+        mockFmpGet.mockResolvedValueOnce([
+            { symbol: 'NVDA', price: 100, open: 0, dayHigh: null, dayLow: 'x', timestamp: -1 },
+        ]);
+        expect(await fetchLivePriceDetail('NVDA')).toEqual({
+            source: 'fmp_quote',
+            price: 100,
+            previousClose: null,
+        });
+    });
+
     it('carries previousClose when finite positive, null otherwise', async () => {
         mockFmpGet.mockResolvedValueOnce([{ symbol: 'NVDA', price: 100, previousClose: 98.5 }]);
         expect((await fetchLivePriceDetail('NVDA')).previousClose).toBe(98.5);

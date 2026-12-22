@@ -4,12 +4,16 @@ import { parseDecimal } from '../../validation.js';
 import {
     delay,
     getTradingRedis,
+    limitPriceText,
     mapStatus,
     positiveOrNull,
     validateOrderInputs,
 } from '../_util.js';
+import { UnknownOutcomeError } from '../types.js';
 import type {
     BrokerOrderSummary,
+    Orderbook,
+    OrderbookLevel,
     OrderDetail,
     OrderOutcome,
     OrderSide,
@@ -18,8 +22,11 @@ import type {
 
 const POLL_ATTEMPTS = 3;
 const POLL_INTERVAL_MS = 1500;
-/** 주문구분코드 — 시장가. 본 시스템은 시장가 정수 수량만 낸다. */
+/** 주문구분코드. 봇은 시장가만 내고, 지정가는 매매 화면의 수동 주문만 쓴다. */
 const ORDER_CLS_MARKET = '05';
+const ORDER_CLS_LIMIT = '01';
+/** 호가유형코드(주문 목록 행) — 지정가. */
+const ASPR_LIMIT = '2';
 const EXCHANGE_CACHE_TTL_S = 30 * 86_400;
 const DAY_MS = 86_400_000;
 const ymd = (ms: number) => new Date(ms).toISOString().slice(0, 10).replaceAll('-', '');
@@ -104,6 +111,7 @@ interface OrderRowRaw {
     cntg_crnc_prc?: string;
     cntg_camt?: string;
     cncl_cnfr_qty?: number | string; // today 전용 — 취소가 확정된 수량
+    aspr_type_code?: string; // "1" 시장가 · "2" 지정가 · …
     ovrs_stck_oder_stat_cls_code?: string; // "0" 정상 · "1" 거부 · "2" 자동거부 · "3" 자동취소(체결후) · "4" 미접수
     oder_rctf_cncl_cls_code?: string; // "0" 원주문 · "1" 정정 · "2" 취소
     oder_exec_ymdh?: string; // "YYYY-MM-DD HH:MM:SS"
@@ -121,24 +129,58 @@ interface OrderRow {
     status: TossOrderStatus;
     orderedAt: Date;
     rejectReason?: string;
+    /** 정정으로 생긴 주문(원주문이 아니다). */
+    amended: boolean;
+    limit: boolean;
 }
 
 const orderId = (date: string, no: number) => `${date}-${no}`;
+/** `YYYYMMDD`의 `days`일 뒤. */
+const shiftDate = (date: string, days: number) =>
+    ymd(Date.parse(`${date.slice(0, 4)}-${date.slice(4, 6)}-${date.slice(6)}`) + days * DAY_MS);
+/** history의 iscd는 거래소 접미어가 붙는다("PLTR.OQ"). */
+const symbolOf = (r: OrderRowRaw) =>
+    (r.ovrs_stck_symb_iscd ?? (r.iscd ?? '').replace(/\.[^.]*$/, '')).toUpperCase();
 
-/** 원주문 행만 정규화한다. 정정·취소 행은 원주문의 취소 여부를 정하는 데만 쓴다. */
+/**
+ * 원주문과 정정 주문 행을 정규화한다. 정정하면 새 번호의 행이 생기고 그 행이 실제로 체결되는 주문이다. 취소 행은
+ * 주문이 아니라, 가리키는 주문의 취소 여부를 정하는 데만 쓴다.
+ */
 function toOrderRows(raws: OrderRowRaw[]): OrderRow[] {
-    // history에는 취소확인수량이 없다 — 접수된 취소 행이 가리키는 주문을 취소된 것으로 본다.
-    const cancelTargets = new Set(
+    // 주문 번호 → 종목 · 방향. 번호는 날마다 다시 매겨져 종목까지 봐야 같은 주문인지 안다.
+    const what = (r: OrderRowRaw) => `${symbolOf(r)}:${r.seln_byov_clcd}`;
+    const orders = new Map(
         raws
-            .filter(
-                (r) => r.oder_rctf_cncl_cls_code === '2' && r.ovrs_stck_oder_stat_cls_code === '0',
-            )
-            .map((r) => orderId(String(r.oder_date), Number(r.orgl_oder_no))),
+            .filter((r) => r.oder_rctf_cncl_cls_code !== '2')
+            .map((r) => [orderId(String(r.oder_date), Number(r.oder_no)), what(r)]),
     );
+    // 접수된 취소·정정 행이 가리키는 주문. `orgl_oder_no`는 최초 주문이 아니라 바로 앞 주문이다(스펙).
+    const targetsOf = (kind: '1' | '2') =>
+        new Set(
+            raws
+                .filter(
+                    (r) =>
+                        r.oder_rctf_cncl_cls_code === kind &&
+                        r.ovrs_stck_oder_stat_cls_code === '0' &&
+                        r.oder_date,
+                )
+                .map((r) => {
+                    const no = Number(r.orgl_oder_no);
+                    const sameDay = orderId(r.oder_date!, no);
+                    // 행에 원주문의 날짜는 없다. 한국 자정을 넘겨 정정하면 정정 행의 날짜가 원주문의 다음 날일 수
+                    // 있다(스펙이 말하지 않는다) — 같은 날짜에 그 종목의 그 번호가 없으면 전날의 주문이다.
+                    return orders.get(sameDay) === what(r)
+                        ? sameDay
+                        : orderId(shiftDate(r.oder_date!, -1), no);
+                }),
+        );
+    const cancelTargets = targetsOf('2');
+    const amendTargets = targetsOf('1');
     const out: OrderRow[] = [];
     for (const r of raws) {
         const no = Number(r.oder_no);
-        if (r.oder_rctf_cncl_cls_code !== '0' || !r.oder_date || !Number.isInteger(no)) continue;
+        const kind = r.oder_rctf_cncl_cls_code;
+        if ((kind !== '0' && kind !== '1') || !r.oder_date || !Number.isInteger(no)) continue;
         const quantity = parseDecimal(r.odqt ?? r.oder_dqty, NaN);
         const filled = parseDecimal(r.cntg_qty ?? r.cntg_dqty, NaN);
         // 수량을 못 읽는 행은 버린다 — 0으로 읽으면 부분 체결 뒤 취소가 "체결 없는 취소"가 돼 체결분이 장부에서
@@ -146,22 +188,26 @@ function toOrderRows(raws: OrderRowRaw[]): OrderRow[] {
         if (!(quantity > 0) || !(filled >= 0)) continue;
         const amount = parseDecimal(r.cntg_camt, 0);
         const stat = r.ovrs_stck_oder_stat_cls_code;
+        // 당일 목록은 취소가 확정된 수량을 준다. 기간 내역에는 없어서 취소 행이 가리키는지로 본다.
         const canceled =
             stat === '3' ||
             (r.cncl_cnfr_qty != null
                 ? parseDecimal(r.cncl_cnfr_qty, 0) > 0
                 : cancelTargets.has(orderId(r.oder_date, no)));
+        // 정정 여부는 정정 행이 가리키는지로만 본다. 당일 목록의 정정확인수량은 원주문과 정정 주문 중 어느 행에
+        // 채워지는지 스펙이 말하지 않는다 — 살아 있는 정정 주문을 "대체됨"으로 닫으면 안 된다.
+        const replaced = amendTargets.has(orderId(r.oder_date, no));
         let status: TossOrderStatus;
         if (stat === '1' || stat === '2') status = 'REJECTED';
         else if (filled >= quantity - 1e-9) status = 'FILLED';
+        else if (replaced) status = 'REPLACED';
         else if (canceled) status = 'CANCELED';
         else if (filled > 0) status = 'PARTIAL_FILLED';
         else status = 'PENDING';
         out.push({
             date: r.oder_date,
             no,
-            // history의 iscd는 거래소 접미어가 붙는다("PLTR.OQ")
-            symbol: (r.ovrs_stck_symb_iscd ?? (r.iscd ?? '').replace(/\.[^.]*$/, '')).toUpperCase(),
+            symbol: symbolOf(r),
             side: r.seln_byov_clcd === '1' ? 'SELL' : 'BUY',
             quantity,
             filled,
@@ -175,6 +221,8 @@ function toOrderRows(raws: OrderRowRaw[]): OrderRow[] {
             // 스펙은 시간대를 말하지 않는다. 한국 증권사 주문 시각이라 KST로 읽는다.
             orderedAt: new Date(`${(r.oder_exec_ymdh ?? '').replace(' ', 'T')}+09:00`),
             rejectReason: r.ovrs_stck_rfus_reas || undefined,
+            amended: kind === '1',
+            limit: r.aspr_type_code === ASPR_LIMIT,
         });
     }
     return out;
@@ -208,11 +256,16 @@ function parseOrderId(id: string): { date: string; no: number } {
     return { date: m[1]!, no: Number(m[2]) };
 }
 
-/** 당일 목록(취소확인수량이 있다)에서 먼저 찾고, 없으면 그 날짜의 기간 내역에서 찾는다. */
+/**
+ * 당일 목록(취소확인수량이 있다)에서 먼저 찾고, 없으면 그 날짜의 기간 내역에서 찾는다. 내역은 다음 날까지 읽는다 —
+ * 자정을 넘겨 취소 · 정정한 행이 거기 있다.
+ */
 async function findOrder(id: string): Promise<OrderRow> {
     const { date, no } = parseOrderId(id);
     const match = (o: OrderRow) => o.date === date && o.no === no;
-    const row = (await todayOrders()).find(match) ?? (await historyOrders(date, date)).find(match);
+    const row =
+        (await todayOrders()).find(match) ??
+        (await historyOrders(date, shiftDate(date, 1))).find(match);
     if (!row) throw new Error(`Meritz: order ${id} not found`);
     return row;
 }
@@ -242,7 +295,7 @@ export async function cancelOrder(id: string): Promise<void> {
         body: {
             oder_date: row.date,
             orgl_oder_no: row.no,
-            oder_cls_code: ORDER_CLS_MARKET,
+            oder_cls_code: row.limit ? ORDER_CLS_LIMIT : ORDER_CLS_MARKET,
             odqt: remaining,
         },
     });
@@ -253,13 +306,111 @@ export async function cancelOrder(id: string): Promise<void> {
     }
 }
 
+/**
+ * 앞뒤 하루의 기간 내역에서 조건에 맞는 주문이 **딱 한 건**일 때만 돌려준다 — 번호는 날마다 다시 매겨진다.
+ */
+async function findNearby(mine: (o: OrderRow) => boolean): Promise<OrderRow | undefined> {
+    const kstNow = Date.now() + 9 * 3_600_000;
+    const near = await historyOrders(ymd(kstNow - DAY_MS), ymd(kstNow + DAY_MS)).then(
+        (rows) => rows.filter(mine),
+        () => [],
+    );
+    return near.length === 1 ? near[0] : undefined;
+}
+
+/**
+ * 서버가 요청을 읽고 거절한 것이 확실한가. 업무 코드(rsp_cd가 숫자 계열: 잔고 부족·장 종료 등)와 호출 한도(EGW00200,
+ * 처리되지 않은 요청)다. 그 밖은 접수 여부를 모른다: rsp_cd 없는 실패(5xx·타임아웃)와, 주문을 넘긴 뒤에 났을 수 있는
+ * 게이트웨이 코드(EGW·IGW).
+ */
+const isRefusal = (err: unknown): err is MeritzApiError =>
+    err instanceof MeritzApiError && (err.code === RATE_LIMIT || !/^(http-|[EI]GW)/.test(err.code));
+
+/**
+ * 미체결 지정가 주문의 가격을 바꾼다. 수량은 늘 남은 전량을 보낸다: 스펙이 `odqt`가 "바꿀 수량"인지 "새 주문
+ * 수량"인지 말하지 않아서, 전량이면 어느 쪽으로 읽어도 같은 주문이 된다.
+ */
+export async function modifyOrder(id: string, limitPrice: number): Promise<{ orderId: string }> {
+    const row = await findOrder(id);
+    const remaining = row.quantity - row.filled;
+    if (!(remaining > 0) || (row.status !== 'PENDING' && row.status !== 'PARTIAL_FILLED')) {
+        throw new Error(`Meritz: order ${id} is not open (${row.status})`);
+    }
+    const body = {
+        oder_date: row.date,
+        orgl_oder_no: row.no,
+        oder_cls_code: ORDER_CLS_LIMIT,
+        odqt: remaining,
+        ovrs_stck_oder_prc: limitPriceText(limitPrice),
+        oder_cond_cls_code: '0',
+    };
+    const { data: ack, rsp_msg } = await meritzFetch<OrderAck>(
+        'POST',
+        '/trading/v1/overseas/orders/modify',
+        { body },
+    ).catch((err) => {
+        if (isRefusal(err)) throw err;
+        throw new UnknownOutcomeError(err instanceof Error ? err.message : String(err));
+    });
+    if (typeof ack?.warn_cls_code === 'string' && ack.warn_cls_code !== '0') {
+        throw new Error(`Meritz: modify not accepted (${ack.warn_msg || rsp_msg || '?'})`);
+    }
+    // 새 번호를 못 읽었거나 목록에서 못 찾으면 id를 비운다. 날짜를 추측하면 다른 날의 같은 번호를 가리킬 수 있다.
+    const no = Number(ack?.oder_no);
+    if (!Number.isInteger(no) || no <= 0) return { orderId: '' };
+    const mine = (o: OrderRow) => o.no === no && o.side === row.side && o.symbol === row.symbol;
+    for (let i = 0; i < POLL_ATTEMPTS; i++) {
+        const hit = await todayOrders().then(
+            (rows) => rows.find(mine),
+            () => undefined,
+        );
+        if (hit) return { orderId: orderId(hit.date, no) };
+        if (i < POLL_ATTEMPTS - 1) await delay(POLL_INTERVAL_MS);
+    }
+    const near = await findNearby(mine);
+    return { orderId: near ? orderId(near.date, no) : '' };
+}
+
+const BOOK_DEPTH = 10;
+
+/** 호가 10단계. 전부 0이면(시세 권한이 없거나 호가가 없는 시간) `null` — 0달러 호가로 답하지 않는다. */
+export async function getOrderbook(symbol: string): Promise<Orderbook | null> {
+    const vendor = await resolveExchange(symbol, 'BUY');
+    const quoteCode = US_EXCHANGES.find(([, code]) => code === vendor)?.[0];
+    if (!quoteCode) return null;
+    const { data } = await meritzFetch<Record<string, string | number | undefined>>(
+        'GET',
+        '/market/v1/overseas/orderbook',
+        {
+            query: {
+                mrkt_div_code: 'OV',
+                mrkt_cls_code: quoteCode,
+                iscd: symbol.toUpperCase(),
+                dely_rltm_cls_code: '0',
+            },
+        },
+    );
+    const side = (prefix: 'askp' | 'bidp'): OrderbookLevel[] =>
+        Array.from({ length: BOOK_DEPTH }, (_, i) => i + 1).flatMap((n) => {
+            const price = positiveOrNull(data?.[`${prefix}${n}`]);
+            return price == null
+                ? []
+                : [{ price, quantity: parseDecimal(data?.[`${prefix}_rsqn${n}`], 0) }];
+        });
+    const asks = side('askp').sort((a, b) => a.price - b.price);
+    const bids = side('bidp').sort((a, b) => b.price - a.price);
+    return asks.length || bids.length ? { asks, bids } : null;
+}
+
 async function executeOrder(
     side: OrderSide,
     symbol: string,
     quantity: number,
     clientOrderId?: string,
+    limitPrice?: number,
 ): Promise<OrderOutcome> {
     validateOrderInputs(symbol, quantity);
+    const priceText = limitPrice == null ? '0' : limitPriceText(limitPrice); // 시장가 계열은 0
     // 메리츠 주문에는 멱등 키가 없다. clientOrderId는 브로커로 가지 않고 장부(order_tracking)용으로만 돌려준다.
     const coid = clientOrderId ?? crypto.randomUUID();
     const rejected = (rejectReason: string): OrderOutcome => ({
@@ -286,23 +437,16 @@ async function executeOrder(
                 body: {
                     ovrs_stck_symb_iscd: symbol.toUpperCase(),
                     ovrs_exch_vndr_idno: exchange,
-                    oder_cls_code: ORDER_CLS_MARKET,
+                    oder_cls_code: limitPrice == null ? ORDER_CLS_MARKET : ORDER_CLS_LIMIT,
                     oder_cond_cls_code: '0',
                     odqt: quantity,
-                    ovrs_stck_oder_prc: '0', // 시장가 계열은 0
+                    ovrs_stck_oder_prc: priceText,
                 },
             },
         ));
     } catch (err) {
-        // 업무 코드(rsp_cd가 숫자 계열)는 서버가 주문을 읽고 거절한 것이다(잔고 부족·장 종료 등) → 'rejected'.
-        // 호출 한도(EGW00200)도 처리되지 않은 요청이라 같다. 그 밖은 접수 여부를 모른다 → rethrow, reconcile이
-        // 주문 목록에서 찾는다: rsp_cd 없는 실패(5xx·타임아웃)와, 주문을 넘긴 뒤에 났을 수 있는 게이트웨이 코드(EGW·IGW).
-        if (
-            err instanceof MeritzApiError &&
-            (err.code === RATE_LIMIT || !/^(http-|[EI]GW)/.test(err.code))
-        ) {
-            return rejected(`${err.code}: ${err.message}`);
-        }
+        // 접수 여부를 모르면 rethrow, reconcile이 주문 목록에서 찾는다.
+        if (isRefusal(err)) return rejected(`${err.code}: ${err.message}`);
         throw err;
     }
     // warn_cls_code가 "0"이 아닌 값이면 접수되지 않은 것이다(경고·보류·PTP 과세 확인). **못 읽은 것은 거절이 아니다** —
@@ -339,19 +483,13 @@ async function executeOrder(
                 rejectReason: mapped === 'rejected' ? last.rejectReason : undefined,
             };
         }
+        // 지정가는 대기하는 것이 보통이다. 목록에서 찾았으면(일자를 알았으면) 더 기다리지 않는다.
+        if (last && limitPrice != null) break;
         if (i < POLL_ATTEMPTS - 1) await delay(POLL_INTERVAL_MS);
     }
 
-    // 당일 목록에서 못 찾았다. 받은 주문번호를 버리기 전에 앞뒤 하루의 기간 내역에서 한 번 더 찾는다 —
-    // 번호·종목·방향·수량이 맞는 주문이 **딱 한 건**일 때만 믿는다(번호는 날마다 다시 매겨진다).
-    if (!last) {
-        const kstNow = Date.now() + 9 * 3_600_000;
-        const near = await historyOrders(ymd(kstNow - DAY_MS), ymd(kstNow + DAY_MS)).then(
-            (rows) => rows.filter(mine),
-            () => [],
-        );
-        if (near.length === 1) last = near[0];
-    }
+    // 당일 목록에서 못 찾았다. 받은 주문번호를 버리기 전에 기간 내역에서 번호·종목·방향·수량으로 한 번 더 찾는다.
+    if (!last) last = await findNearby(mine);
 
     // 미확정. 일자를 못 얻었으면 id를 비운다 — 추측한 날짜로 id를 만들면 다른 날의 같은 번호 주문을 가리킬 수 있다.
     return {
@@ -363,12 +501,22 @@ async function executeOrder(
     };
 }
 
-export function executeBuyOrder(symbol: string, quantity: number, clientOrderId?: string) {
-    return executeOrder('BUY', symbol, quantity, clientOrderId);
+export function executeBuyOrder(
+    symbol: string,
+    quantity: number,
+    clientOrderId?: string,
+    limitPrice?: number,
+) {
+    return executeOrder('BUY', symbol, quantity, clientOrderId, limitPrice);
 }
 
-export function executeSellOrder(symbol: string, quantity: number, clientOrderId?: string) {
-    return executeOrder('SELL', symbol, quantity, clientOrderId);
+export function executeSellOrder(
+    symbol: string,
+    quantity: number,
+    clientOrderId?: string,
+    limitPrice?: number,
+) {
+    return executeOrder('SELL', symbol, quantity, clientOrderId, limitPrice);
 }
 
 /**
@@ -380,9 +528,9 @@ export async function listBrokerOrders(
     fromKst: string,
     toKst: string,
 ): Promise<BrokerOrderSummary[]> {
-    const rows = (
-        await historyOrders(ymd(Date.parse(fromKst) - DAY_MS), ymd(Date.parse(toKst)))
-    ).filter((o) => o.symbol === symbol.toUpperCase());
+    const rows = (await historyOrders(ymd(Date.parse(fromKst) - DAY_MS), ymd(Date.parse(toKst))))
+        // 정정으로 생긴 주문은 뺀다. 봇은 정정하지 않으므로 봇의 주문일 수 없다.
+        .filter((o) => o.symbol === symbol.toUpperCase() && !o.amended);
     // 시각을 못 읽는 행을 빼고 답하면 호출부가 "맞는 주문 없음"으로 종료 처리한다 — 조회 실패로 돌린다.
     if (rows.some((o) => Number.isNaN(o.orderedAt.getTime()))) {
         throw new Error('Meritz order history: unreadable oder_exec_ymdh');

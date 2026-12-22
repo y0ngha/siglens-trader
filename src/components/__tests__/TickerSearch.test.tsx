@@ -174,6 +174,27 @@ describe('TickerSearch', () => {
         });
     });
 
+    it('검색어가 비어 있을 때 누르면 최근 본 종목을 보여준다. 고르면 닫힌다', async () => {
+        const user = userEvent.setup();
+        const onSelect = vi.fn();
+        renderWithQuery(<TickerSearch onSelect={onSelect} recent={['NVDA', 'AAPL']} />);
+        expect(screen.queryByRole('listbox')).not.toBeInTheDocument();
+        await user.click(screen.getByRole('combobox'));
+        expect(screen.getAllByRole('option').map((o) => o.textContent)).toEqual(['NVDA', 'AAPL']);
+        await user.click(screen.getByRole('option', { name: 'AAPL' }));
+        expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({ symbol: 'AAPL' }));
+        expect(screen.queryByRole('listbox')).not.toBeInTheDocument();
+    });
+
+    it('검색을 시작하면 최근 본 종목은 물러난다. 최근 본 것이 없으면 아무것도 띄우지 않는다', async () => {
+        const user = userEvent.setup();
+        renderWithQuery(<TickerSearch onSelect={vi.fn()} recent={['NVDA']} />);
+        await user.type(screen.getByRole('combobox'), 'a');
+        expect(screen.queryByRole('listbox', { name: '최근 본 종목' })).not.toBeInTheDocument();
+        await user.clear(screen.getByRole('combobox'));
+        expect(screen.getByRole('listbox', { name: '최근 본 종목' })).toBeInTheDocument();
+    });
+
     it('uses custom placeholder when provided', () => {
         const onSelect = vi.fn();
         renderWithQuery(<TickerSearch onSelect={onSelect} placeholder="검색..." />);

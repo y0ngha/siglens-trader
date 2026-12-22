@@ -50,6 +50,8 @@ const HISTORY = '/trading/v1/overseas/orders/history';
 const BUY = '/trading/v1/overseas/orders/buy';
 const SELL = '/trading/v1/overseas/orders/sell';
 const CANCEL = '/trading/v1/overseas/orders/cancel';
+const MODIFY = '/trading/v1/overseas/orders/modify';
+const BOOK = '/market/v1/overseas/orderbook';
 const PRICES = '/market/v1/overseas/prices';
 const HOLDINGS = '/accounts/v1/me/overseas/holdings';
 const ESTIMATE = '/trading/v1/overseas/orders/estimate';
@@ -881,7 +883,8 @@ describe('meritz orders', () => {
             avgFilledPrice: 10,
         });
         expect(callsTo(HISTORY)[0]!.query).toBe(
-            '?oder_sta_date=20261218&oder_fin_date=20261218&seln_byov_clcd=0&cntg_cls_code=0',
+            // 다음 날까지 읽는다: 한국 자정을 넘겨 취소 · 정정한 행이 거기 있다.
+            '?oder_sta_date=20261218&oder_fin_date=20261219&seln_byov_clcd=0&cntg_cls_code=0',
         );
     });
 
@@ -1035,6 +1038,254 @@ describe('meritz orders', () => {
         await expect(cancelOrder(`${o.date}-${o.no}`)).rejects.toThrow('(응답 이상)');
         server.use(http.post(`${BASE}${CANCEL}`, () => HttpResponse.json({})));
         await expect(cancelOrder(`${o.date}-${o.no}`)).rejects.toThrow('(?)');
+    });
+
+    describe('지정가', () => {
+        it('구분 01과 가격 문자열로 낸다. 대기하면 한 번만 보고 pending으로 돌아온다', async () => {
+            state.onOrder = () => {};
+            const { executeBuyOrder } = await orders();
+            const out = await executeBuyOrder('AAPL', 3, 'c1', 150.129);
+            expect(callsTo(BUY)[0]!.body).toMatchObject({
+                oder_cls_code: '01',
+                ovrs_stck_oder_prc: '150.13',
+                odqt: 3,
+            });
+            expect(out).toEqual({
+                orderId: '20261222-100',
+                clientOrderId: 'c1',
+                status: 'pending',
+                filledQuantity: 0,
+                avgFilledPrice: undefined,
+            });
+            expect(util.delay).not.toHaveBeenCalled();
+        });
+
+        it('바로 체결되면 filled. $1 아래는 넷째 자리까지', async () => {
+            const { executeSellOrder } = await orders();
+            state.holdings = [{ symbol: 'AAPL', exch: 'OQ', qty: '5' }];
+            const out = await executeSellOrder('AAPL', 1, 'c1', 0.51239);
+            expect(callsTo(SELL)[0]!.body).toMatchObject({ ovrs_stck_oder_prc: '0.5124' });
+            expect(out).toMatchObject({ status: 'filled', avgFilledPrice: 100.5 });
+        });
+
+        it.each([0, -1, Number.NaN, Infinity])(
+            'worst: 가격이 %s이면 주문을 내기 전에 throw',
+            async (price) => {
+                const { executeBuyOrder } = await orders();
+                await expect(executeBuyOrder('AAPL', 1, 'c1', price)).rejects.toThrow('positive');
+                expect(callsTo(BUY)).toHaveLength(0);
+            },
+        );
+
+        it('취소는 원주문의 구분(지정가 01)을 그대로 보낸다', async () => {
+            const o = seedOrder({ limit: 150 });
+            const { cancelOrder, getOrder } = await orders();
+            await cancelOrder(`20261222-${o.no}`);
+            expect(callsTo(CANCEL)[0]!.body).toMatchObject({ oder_cls_code: '01', odqt: 3 });
+            expect((await getOrder(`20261222-${o.no}`)).status).toBe('CANCELED');
+        });
+    });
+
+    describe('정정 (modifyOrder)', () => {
+        it('남은 수량 전부를 새 가격으로 보내고 새 주문의 id를 준다. 원주문은 REPLACED, 새 주문은 살아 있다', async () => {
+            const o = seedOrder({ limit: 150, qty: 5, fills: [{ qty: 2, price: 149.5 }] });
+            const { modifyOrder, getOrder } = await orders();
+            const next = await modifyOrder(`20261222-${o.no}`, 151);
+            expect(callsTo(MODIFY)[0]!.body).toEqual({
+                oder_date: '20261222',
+                orgl_oder_no: o.no,
+                oder_cls_code: '01',
+                odqt: 3,
+                ovrs_stck_oder_prc: '151.00',
+                oder_cond_cls_code: '0',
+            });
+            expect(next.orderId).toBe(`20261222-${o.no + 1}`);
+            expect(await getOrder(`20261222-${o.no}`)).toMatchObject({
+                status: 'REPLACED',
+                filledQuantity: 2,
+                avgFilledPrice: 149.5,
+            });
+            expect(await getOrder(next.orderId)).toMatchObject({
+                status: 'PENDING',
+                filledQuantity: 0,
+            });
+        });
+
+        it('정정한 주문을 다시 정정하고 취소할 수 있다 (번호가 바로 앞 주문을 가리킨다)', async () => {
+            const o = seedOrder({ limit: 150 });
+            const { modifyOrder, cancelOrder, getOrder } = await orders();
+            const a = await modifyOrder(`20261222-${o.no}`, 151);
+            const b = await modifyOrder(a.orderId, 152);
+            expect((await getOrder(a.orderId)).status).toBe('REPLACED');
+            await cancelOrder(b.orderId);
+            expect((await getOrder(b.orderId)).status).toBe('CANCELED');
+        });
+
+        it('기간 내역에서도 정정 행이 가리키는 주문은 REPLACED, 정정 주문은 제 상태로 읽는다', async () => {
+            const o = seedOrder({ limit: 150, date: '20261221' });
+            seedOrder({
+                limit: 151,
+                date: '20261221',
+                amendOf: o.no,
+                fills: [{ qty: 3, price: 151 }],
+            });
+            const { getOrder } = await orders();
+            expect((await getOrder(`20261221-${o.no}`)).status).toBe('REPLACED');
+            expect((await getOrder(`20261221-${o.no + 1}`)).status).toBe('FILLED');
+        });
+
+        it('한국 자정을 넘겨 정정하면(정정 행의 날짜가 다음 날) 원주문은 그래도 REPLACED다', async () => {
+            const o = seedOrder({ date: '20261221', limit: 150, amendedQty: 1 });
+            const next = seedOrder({ date: '20261222', limit: 151, amendOf: o.no });
+            const { getOrder } = await orders();
+            expect((await getOrder(`20261221-${o.no}`)).status).toBe('REPLACED');
+            expect((await getOrder(`20261222-${next.no}`)).status).toBe('PENDING');
+        });
+
+        it('worst: 다음 날의 같은 번호가 이 종목의 주문이면 그쪽이 정정된 것이다. 전날 주문을 닫지 않는다', async () => {
+            const old = seedOrder({ date: '20261221', limit: 150 });
+            const same = seedOrder({ date: '20261222', limit: 150, no: old.no, amendedQty: 1 });
+            seedOrder({ date: '20261222', limit: 151, amendOf: same.no });
+            const { getOrder } = await orders();
+            expect((await getOrder(`20261221-${old.no}`)).status).toBe('PENDING');
+            expect((await getOrder(`20261222-${same.no}`)).status).toBe('REPLACED');
+        });
+
+        it('worst: 거절된 정정은 원주문을 닫지 않는다', async () => {
+            const o = seedOrder({ limit: 150 });
+            seedOrder({ limit: 151, amendOf: o.no, stat: '1' });
+            const { getOrder } = await orders();
+            expect((await getOrder(`20261222-${o.no}`)).status).toBe('PENDING');
+        });
+
+        it.each([
+            ['체결된', { fills: [{ qty: 3, price: 150 }] }],
+            ['취소된', { cancelQty: 3 }],
+            ['거부된', { stat: '1' as const }],
+        ])('worst: 이미 %s 주문은 정정 요청을 보내지 않고 throw', async (_label, over) => {
+            const o = seedOrder({ limit: 150, ...over });
+            const { modifyOrder } = await orders();
+            await expect(modifyOrder(`20261222-${o.no}`, 151)).rejects.toThrow('not open');
+            expect(callsTo(MODIFY)).toHaveLength(0);
+        });
+
+        it('worst: 접수되지 않은 정정(경고, 업무 오류)은 throw', async () => {
+            const o = seedOrder({ limit: 150 });
+            const { modifyOrder } = await orders();
+            server.use(
+                http.post(`${BASE}${MODIFY}`, () =>
+                    HttpResponse.json({
+                        data: { oder_no: 0, warn_cls_code: '2', warn_msg: '보류' },
+                        rsp_cd: '0001',
+                    }),
+                ),
+            );
+            await expect(modifyOrder(`20261222-${o.no}`, 151)).rejects.toThrow('보류');
+            server.use(
+                http.post(`${BASE}${MODIFY}`, () =>
+                    HttpResponse.json({ rsp_cd: '3177', rsp_msg: '정정 불가' }, { status: 500 }),
+                ),
+            );
+            await expect(modifyOrder(`20261222-${o.no}`, 151)).rejects.toThrow('정정 불가');
+        });
+
+        it.each([
+            ['업무 코드', { rsp_cd: '3177', rsp_msg: '정정 불가' }, false],
+            ['게이트웨이 코드', { rsp_cd: 'IGW50002', rsp_msg: 'x' }, true],
+            ['코드 없는 5xx', {}, true],
+        ])('worst: %s: 거절과 "됐는지 모른다"를 가른다', async (_name, answer, unknown) => {
+            const { UnknownOutcomeError } = await import('../../types');
+            const o = seedOrder({ limit: 150 });
+            const { modifyOrder } = await orders();
+            server.use(
+                http.post(`${BASE}${MODIFY}`, () => HttpResponse.json(answer, { status: 500 })),
+            );
+            const thrown = await modifyOrder(`20261222-${o.no}`, 151).catch((e: unknown) => e);
+            expect(thrown instanceof UnknownOutcomeError).toBe(unknown);
+        });
+
+        it('worst: 접수됐는데 새 번호를 모르면 id를 비운다 (날짜를 추측하지 않는다)', async () => {
+            const o = seedOrder({ limit: 150 });
+            const { modifyOrder } = await orders();
+            const answer = (oder_no: unknown) =>
+                server.use(
+                    http.post(`${BASE}${MODIFY}`, () =>
+                        HttpResponse.json({
+                            data: { oder_no, warn_cls_code: '0' },
+                            rsp_cd: '0001',
+                        }),
+                    ),
+                );
+            answer(undefined);
+            expect(await modifyOrder(`20261222-${o.no}`, 151)).toEqual({ orderId: '' });
+            // 번호는 왔는데 어느 목록에도 없다.
+            answer(9999);
+            expect(await modifyOrder(`20261222-${o.no}`, 151)).toEqual({ orderId: '' });
+        });
+
+        it('새 주문이 당일 목록에 늦게 보이면 기간 내역에서 찾는다', async () => {
+            const o = seedOrder({ limit: 150 });
+            state.onAmend = (n) => {
+                n.date = '20261223';
+            };
+            const { modifyOrder } = await orders();
+            expect(await modifyOrder(`20261222-${o.no}`, 151)).toEqual({
+                orderId: `20261223-${o.no + 1}`,
+            });
+        });
+    });
+
+    describe('호가 (getOrderbook)', () => {
+        it('거래소 코드를 바꿔 실시간으로 묻고, 가까운 가격부터 정렬한다. 빈 단계는 뺀다', async () => {
+            state.book = {
+                askp1: '326.6000',
+                askp_rsqn1: 120,
+                askp2: '326.7000',
+                askp_rsqn2: 80,
+                bidp1: '326.5000',
+                bidp_rsqn1: 200,
+                bidp2: '326.4000',
+                bidp_rsqn2: 0,
+            };
+            const { getOrderbook } = await orders();
+            expect(await getOrderbook('AAPL')).toEqual({
+                asks: [
+                    { price: 326.6, quantity: 120 },
+                    { price: 326.7, quantity: 80 },
+                ],
+                bids: [
+                    { price: 326.5, quantity: 200 },
+                    { price: 326.4, quantity: 0 },
+                ],
+            });
+            const q = new URLSearchParams(callsTo(BOOK)[0]!.query);
+            expect(q.get('mrkt_cls_code')).toBe('OQ');
+            expect(q.get('dely_rltm_cls_code')).toBe('0');
+        });
+
+        it('worst: 전부 0이면(시세 권한 없음) null. 0달러 호가로 답하지 않는다', async () => {
+            const { getOrderbook } = await orders();
+            expect(await getOrderbook('IBM')).toBeNull();
+        });
+
+        it('worst: 없는 종목, 조회 실패는 throw', async () => {
+            const { getOrderbook } = await orders();
+            await expect(getOrderbook('NOPE')).rejects.toThrow('exchange not found');
+            server.use(
+                http.get(`${BASE}${BOOK}`, () =>
+                    HttpResponse.json({ rsp_cd: '9999', rsp_msg: '점검' }, { status: 500 }),
+                ),
+            );
+            await expect(getOrderbook('AAPL')).rejects.toThrow('점검');
+        });
+    });
+
+    it('listBrokerOrders: 정정으로 생긴 주문은 뺀다 (봇은 정정하지 않으므로 봇의 주문일 수 없다)', async () => {
+        const o = seedOrder({ limit: 150 });
+        seedOrder({ limit: 151, amendOf: o.no });
+        const { listBrokerOrders } = await orders();
+        const rows = await listBrokerOrders('AAPL', '2026-12-22', '2026-12-22');
+        expect(rows.map((r) => r.orderId)).toEqual([`20261222-${o.no}`]);
     });
 
     it('listBrokerOrders: 시작일을 하루 앞당겨 조회하고 종목, 방향, 수량, KST 시각을 정규화한다', async () => {

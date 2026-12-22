@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { api, ApiError } from '@/lib/api';
-import { usd } from '@/lib/conditions';
+import { api } from '@/lib/api';
+import { Choices } from '@/components/Stepper';
+import { decimalInput, errorText, integerInput, usd } from '@/lib/trade';
 
 const STOP_PRESETS = [3, 5, 10];
 const TARGET_PRESETS = [5, 10, 20];
@@ -13,9 +14,8 @@ const parse = (text: string): number | null =>
 /**
  * 보유 종목에 손절, 익절을 한 번에 건다: 내 평단에서 몇 % 또는 가격을 직접 정한다.
  *
- * 새 주문 종류가 아니라 조건 주문 둘이다(가격이 손절가 이하가 되면 매도, 익절가 이상이 되면 매도). 둘을 같이 걸면
- * 한 짝으로 묶여, 하나가 발동해 주문이 나가면 서버가 나머지를 취소한다. 조건은 30일 동안 유효하고, 발동하면 시장가로
- * 나가므로 체결가는 조건 가격과 다를 수 있다.
+ * 새 주문 종류가 아니라 매도 예약 둘이다(가격이 손절가 이하가 되면, 익절가 이상이 되면). 둘을 같이 걸면 한 짝으로
+ * 묶여, 하나가 나가면 서버가 나머지를 취소한다. 30일 동안 유효하고, 시장가로 나가므로 체결가는 정한 가격과 다를 수 있다.
  */
 export function StopTargetForm({
     broker,
@@ -62,22 +62,24 @@ export function StopTargetForm({
 
     const problem =
         price == null
-            ? '현재가를 읽지 못해 걸 수 없습니다.'
+            ? '시세를 읽지 못해 걸 수 없습니다.'
             : stop == null && target == null
               ? null
               : Number.isNaN(stop) || Number.isNaN(target) || (stop != null && stop <= 0)
-                ? '숫자를 확인하세요.'
-                : !Number.isInteger(quantity) || quantity < 1 || quantity > maxQuantity
-                  ? `수량은 1 ~ ${maxQuantity}주입니다.`
-                  : stop != null && stop >= price
-                    ? `손절가 ${usd(stop)}가 현재가 ${usd(price)} 이상입니다. 걸면 곧바로 팔립니다.`
-                    : target != null && target <= price
-                      ? `익절가 ${usd(target)}가 현재가 ${usd(price)} 이하입니다. 걸면 곧바로 팔립니다.`
-                      : null;
+                ? '가격을 확인하세요.'
+                : !(quantity >= 1)
+                  ? '수량을 입력하세요.'
+                  : quantity > maxQuantity
+                    ? `${maxQuantity}주까지 걸 수 있습니다.`
+                    : stop != null && stop >= price
+                      ? `손절 가격은 현재가(${usd(price)})보다 낮아야 합니다.`
+                      : target != null && target <= price
+                        ? `익절 가격은 현재가(${usd(price)})보다 높아야 합니다.`
+                        : null;
     const ready = problem == null && (stop != null || target != null);
     const summary = [
-        stop != null && !Number.isNaN(stop) && `${usd(stop)} 이하 손절`,
-        target != null && !Number.isNaN(target) && `${usd(target)} 이상 익절`,
+        stop != null && !Number.isNaN(stop) && `손절 ${usd(stop)}`,
+        target != null && !Number.isNaN(target) && `익절 ${usd(target)}`,
     ]
         .filter(Boolean)
         .join(', ');
@@ -113,26 +115,24 @@ export function StopTargetForm({
                     done.push('익절');
                 }
             } catch (err) {
-                const reason = err instanceof ApiError ? err.displayMessage : String(err);
+                const reason = errorText(err);
                 // 하나만 걸린 채 끝났으면 그렇게 말한다. 걸린 쪽은 아래 목록에 있다.
                 throw new Error(
                     done.length
-                        ? `${done.join(', ')}만 걸렸습니다. 나머지 실패: ${reason}`
+                        ? `${done.join(', ')}만 걸렸습니다. 나머지는 실패했습니다: ${reason}`
                         : reason,
                 );
             }
-            return done;
         },
-        onSuccess: (done) => {
+        onSuccess: () => {
             setNotice({
                 ok: true,
-                text: `${done.join(', ')} 조건을 걸었습니다: ${symbol} ${quantity}주, ${summary}. 30일 동안 유효합니다.`,
+                text: `걸었습니다. ${symbol} ${quantity}주, ${summary}. 30일 동안 유효합니다.`,
             });
             setStopText('');
             setTargetText('');
         },
-        onError: (err) =>
-            setNotice({ ok: false, text: err instanceof Error ? err.message : String(err) }),
+        onError: (err) => setNotice({ ok: false, text: errorText(err) }),
         onSettled: () => {
             setArmed(false);
             void queryClient.invalidateQueries({ queryKey: ['conditions'] });
@@ -153,8 +153,9 @@ export function StopTargetForm({
                 <input
                     inputMode="decimal"
                     value={text}
-                    onChange={(e) => setText(e.target.value.replace(/[^0-9.]/g, ''))}
-                    placeholder={mode === 'pct' ? '안 검' : '가격'}
+                    onFocus={(e) => e.target.select()}
+                    onChange={(e) => setText(decimalInput(e.target.value))}
+                    placeholder="없음"
                     aria-label={`${label} ${mode === 'pct' ? '퍼센트' : '가격'}`}
                     className="min-h-11 w-24 rounded border border-[#262626] bg-[#0a0a0a] px-3 font-mono text-neutral-100"
                 />
@@ -182,39 +183,28 @@ export function StopTargetForm({
     );
 
     return (
-        <section className="rounded-lg border border-[#262626] bg-[#141414] p-4">
-            <h2 className="text-sm font-semibold">{symbol} 손절, 익절 걸기</h2>
-            <p className="mt-1 text-xs text-neutral-500">
-                내 평단 {usd(avgPrice)} 기준. 가격이 닿으면 서버가 시장가로 팝니다(체결가는 다를 수
-                있습니다). 둘을 같이 걸면 하나가 나갈 때 나머지는 취소됩니다.
+        <details className="mt-3 border-t border-[#262626]">
+            <summary className="flex min-h-11 cursor-pointer items-center text-sm font-medium">
+                손절, 익절 걸기
+            </summary>
+            <p className="text-xs text-neutral-500">
+                평단 {usd(avgPrice)}. 가격에 닿으면 시장가로 매도합니다. 둘 다 걸면 한쪽이 주문될 때
+                다른 쪽은 취소됩니다.
             </p>
-            <div className="mt-3 grid grid-cols-2 gap-2" role="radiogroup" aria-label="기준">
-                {(
-                    [
-                        ['pct', '평단 대비 %'],
-                        ['price', '가격 직접'],
-                    ] as const
-                ).map(([value, label]) => (
-                    <button
-                        key={value}
-                        type="button"
-                        role="radio"
-                        aria-checked={mode === value}
-                        onClick={() => {
-                            setMode(value);
-                            setStopText('');
-                            setTargetText('');
-                        }}
-                        className={`min-h-11 rounded text-xs ${
-                            mode === value
-                                ? 'bg-[#262626] text-neutral-100'
-                                : 'bg-[#1a1a1a] text-neutral-500'
-                        }`}
-                    >
-                        {label}
-                    </button>
-                ))}
-            </div>
+            <Choices
+                label="기준"
+                options={[
+                    ['pct', '평단 대비 %'],
+                    ['price', '가격'],
+                ]}
+                value={mode}
+                onChange={(next) => {
+                    setMode(next);
+                    setStopText('');
+                    setTargetText('');
+                }}
+                className="mt-2"
+            />
             {row('손절', stopText, setStopText, STOP_PRESETS, stop, '-')}
             {row('익절', targetText, setTargetText, TARGET_PRESETS, target, '+')}
             <label className="mt-3 flex items-center gap-2 text-xs text-neutral-400">
@@ -222,7 +212,8 @@ export function StopTargetForm({
                 <input
                     inputMode="numeric"
                     value={qtyText}
-                    onChange={(e) => setQtyText(e.target.value.replace(/\D/g, ''))}
+                    onFocus={(e) => e.target.select()}
+                    onChange={(e) => setQtyText(integerInput(e.target.value))}
                     aria-label="손절, 익절 수량"
                     className="min-h-11 w-24 rounded border border-[#262626] bg-[#0a0a0a] px-3 font-mono text-neutral-100"
                 />
@@ -243,11 +234,9 @@ export function StopTargetForm({
             >
                 {submit.isPending
                     ? '거는 중…'
-                    : armed
-                      ? `한 번 더 누르면 걸기: ${summary}, ${quantity}주 매도`
-                      : ready
-                        ? `${summary} 걸기`
-                        : '손절이나 익절을 정하세요'}
+                    : ready
+                      ? `${armed ? '한 번 더 누르면 ' : ''}${summary} 걸기`
+                      : '손절이나 익절을 정하세요'}
             </button>
             {notice && (
                 <p
@@ -257,6 +246,6 @@ export function StopTargetForm({
                     {notice.text}
                 </p>
             )}
-        </section>
+        </details>
     );
 }

@@ -21,8 +21,10 @@ export type TossOrderStatus =
 export interface IssueOrderRequest {
     symbol: string;
     side: OrderSide;
-    orderType: 'MARKET'; // 본 시스템은 시장가 정수 수량만 사용
+    orderType: OrderType; // 봇은 시장가만, 지정가는 매매 화면의 수동 주문만 쓴다
     quantity: number;
+    /** 지정가(`LIMIT`)일 때만. */
+    price?: number;
     clientOrderId: string;
 }
 
@@ -73,21 +75,52 @@ export interface BrokerOrderSummary {
     orderedAt: Date;
 }
 
+/** 호가 한 줄. */
+export interface OrderbookLevel {
+    price: number;
+    quantity: number;
+}
+
+/** 호가창. 두 목록 모두 지금 가격에 가까운 쪽이 먼저다(매도는 싼 순, 매수는 비싼 순). */
+export interface Orderbook {
+    asks: OrderbookLevel[];
+    bids: OrderbookLevel[];
+}
+
+/**
+ * 요청은 보냈는데 브로커가 받았는지 모른다(시간 초과, 5xx, 읽을 수 없는 응답). 거절로 다루면 안 된다 — 이미 적용됐을 수
+ * 있다.
+ */
+export class UnknownOutcomeError extends Error {
+    override name = 'UnknownOutcomeError';
+}
+
 /**
  * 브로커 추상체. 구현체는 `toss/`·`meritz/`이고 `broker.ts`가 `BROKER` env로 고른다.
  * 계약(값을 못 읽을 때 throw / null / 0 중 무엇인지)은 `toss/`의 각 함수 주석이 기준이다.
  */
 export interface Broker {
+    /** `limitPrice`가 있으면 지정가(당일 유효), 없으면 시장가. 지정가는 바로 체결되지 않으면 `pending`으로 돌아온다. */
     executeBuyOrder(
         symbol: string,
         quantity: number,
         clientOrderId?: string,
+        limitPrice?: number,
     ): Promise<OrderOutcome>;
     executeSellOrder(
         symbol: string,
         quantity: number,
         clientOrderId?: string,
+        limitPrice?: number,
     ): Promise<OrderOutcome>;
+    /**
+     * 미체결 지정가 주문의 **가격만** 바꾼다. 브로커는 원주문을 닫고 남은 수량으로 새 주문을 만든다: 돌려주는 id는
+     * 새 주문의 것이다. 정정은 접수됐는데 새 id를 알 수 없으면 빈 문자열이다(추측하지 않는다). 접수되지 않은 것이
+     * 확실하면 throw, 접수됐는지 모르면 `UnknownOutcomeError`를 throw한다.
+     */
+    modifyOrder(orderId: string, limitPrice: number): Promise<{ orderId: string }>;
+    /** 호가창. 이 계좌로 볼 수 없으면(가상 계좌, 시세 권한 없음) `null`. */
+    getOrderbook(symbol: string): Promise<Orderbook | null>;
     getOrder(orderId: string): Promise<OrderDetail>;
     listBrokerOrders(symbol: string, fromKst: string, toKst: string): Promise<BrokerOrderSummary[]>;
     cancelOrder(orderId: string): Promise<void>;

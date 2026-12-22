@@ -416,6 +416,11 @@ export const notificationQueue = pgTable(
     ],
 );
 
+export interface ManualFill {
+    at: number;
+    quantity: number;
+}
+
 /**
  * 수동 주문 장부 — 운영자가 매매 화면에서 직접 낸 주문. **봇의 장부(`positions`·`trades`·`order_tracking`)와 섞지 않는다**:
  * 수동 체결이 `trades`에 들어가면 봇의 일일 거래 한도와 손실 차단기를 먹고, `positions`에 들어가면 봇이 그 주식을
@@ -432,9 +437,19 @@ export const manualOrders = pgTable(
         symbol: text('symbol').notNull(),
         side: text('side').notNull(), // buy | sell
         quantity: integer('quantity').notNull(),
-        /** submitted → filled | partial | pending | rejected | canceled | error(결말 미확정) */
+        /** 지정가. null이면 시장가 주문이다. */
+        limitPrice: numeric('limit_price'),
+        /**
+         * submitted → filled | partial | pending | rejected | canceled | error(결말 미확정)
+         * 지정가는 여기에 더해 replaced(정정으로 새 주문이 대신한다 — 새 주문은 따로 한 행) | expired(당일 주문이 체결 없이 끝났다).
+         */
         status: text('status').notNull(),
         filledQuantity: integer('filled_quantity').default(0).notNull(),
+        /**
+         * 체결을 알게 된 시각(epoch ms)과 그때 늘어난 수량. 합이 `filled_quantity`다. 지정가는 며칠에 걸쳐 나눠 체결될 수 있어,
+         * 종목별 수동 몫(`getManualNetBySymbol`)이 다른 주문의 체결과 시간순으로 맞추려면 한 번 한 번이 필요하다.
+         */
+        fills: jsonb('fills').$type<ManualFill[]>().default([]).notNull(),
         filledPrice: numeric('filled_price'),
         brokerOrderId: text('broker_order_id'),
         clientOrderId: text('client_order_id').notNull().unique(),
@@ -449,7 +464,9 @@ export const manualOrders = pgTable(
 /**
  * 조건 주문 — 운영자가 건 조건이 맞으면 서버가 **수동 주문**(`manual_orders`)을 낸다. 봇의 장부와 무관하다.
  *
- * `condition`: `price_gte`(가격 ≥ `trigger_price`) · `price_lte`(가격 ≤) · `at_close`(장 마감 직전).
+ * `condition`: `price_gte`(가격 ≥ 기준) · `price_lte`(가격 ≤) · `at_open`(다음 장 시작 직후) · `at_close`(장 마감 직전).
+ * 가격 조건의 기준은 `trigger_price`(고정 가격)이거나 `trigger_basis` × (1 + `trigger_pct`%)다. 뒤의 것은 날마다 그날의
+ * 시가 · 전일 종가로 다시 계산한다.
  * `status`: active → triggered(주문을 냈다, `manual_order_id`) | failed(조건은 맞았는데 주문이 거부·실패) |
  * canceled | expired. active에서 벗어나는 전이는 `WHERE status = 'active'`로 원자적이다 — 한 조건이 두 번 나가지 않는다.
  */
@@ -463,6 +480,9 @@ export const conditionalOrders = pgTable(
         quantity: integer('quantity').notNull(),
         condition: text('condition').notNull(),
         triggerPrice: numeric('trigger_price'),
+        /** open(그날 시가) | prev_close(전일 종가). null이면 고정 가격 조건이거나 시각 조건이다. */
+        triggerBasis: text('trigger_basis'),
+        triggerPct: numeric('trigger_pct'),
         status: text('status').default('active').notNull(),
         expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
         /** 조건이 맞았을 때 본 가격(가격 조건만). */

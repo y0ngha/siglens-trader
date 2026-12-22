@@ -1,7 +1,7 @@
 import {
     analysisHistoryQuery,
     runAnalysis,
-    type MarketEvent,
+    type MarketBenchmark,
     type PriorAnalysis,
     type Timeframe,
 } from '@y0ngha/siglens-core';
@@ -22,6 +22,9 @@ const fundamentalClient = new FmpFundamentalClient();
 
 /** 전략이 일봉 규칙이라 기술 분석도 일봉이 기본이다(리뷰 크론은 명시적으로 넘긴다). */
 const DEFAULT_TECHNICAL_TIMEFRAME: Timeframe = '1Day';
+
+/** 종목을 견줄 시장. siglens의 미국 주식과 같은 지수다. 결과의 `marketBackdrop`(시장 추세와 시장 대비 등락)이 여기서 나온다. */
+const BENCHMARK: MarketBenchmark = { symbol: 'SPY', label: 'S&P 500 (SPY)' };
 
 /**
  * Fetches + maps prior-analysis history for `runAnalysis`'s `priorAnalyses` option.
@@ -58,20 +61,18 @@ async function fetchPriorAnalyses(
 }
 
 /**
- * 최근 실적 발표일을 core `marketEvents`로 — 일봉에서만. 실적 창의 눌림이면 core가 룰 엔진
- * `enter` 판정을 보류한다({@link earningsToMarketEvents}).
+ * 이 회사의 실적 발표일 — 일봉에서만. 최근 발표일은 core `marketEvents`가 되어, 실적 창의 눌림이면 core가 룰 엔진
+ * `enter` 판정을 보류한다({@link earningsToMarketEvents}). 날짜 자체도 넘긴다: core 3.x는 발표일을 모르면 그 이벤트를
+ * 회사 본인의 실적으로 쓰지 않는다.
  *
  * **Never fails the analysis.** `fetchPriorAnalyses`와 같은 이유 — 부가 맥락이지 전제가 아니다.
  * 실패하면 이벤트 없이(1.17.1과 같은 판정으로) 진행한다.
  */
-async function fetchEarningsEvents(symbol: string, timeframe: Timeframe): Promise<MarketEvent[]> {
+async function fetchEarningsDates(symbol: string, timeframe: Timeframe): Promise<string[]> {
     if (timeframe !== '1Day') return [];
     try {
         const reports = await fundamentalClient.getEarningsReports(symbol);
-        return earningsToMarketEvents(
-            reports.map((r) => r.earningsDate),
-            new Date(),
-        );
+        return reports.map((r) => r.earningsDate);
     } catch (err) {
         console.warn(
             '[run-technical] earnings fetch failed, proceeding without market events',
@@ -90,10 +91,11 @@ export async function runTechnicalAnalysis(
     try {
         // 미지정 시 일봉 — 전략이 일봉 규칙이다(리뷰 크론은 명시적으로 넘긴다).
         const timeframe = options.timeframe ?? DEFAULT_TECHNICAL_TIMEFRAME;
-        const [priorAnalyses, marketEvents] = await Promise.all([
+        const [priorAnalyses, earningsDates] = await Promise.all([
             fetchPriorAnalyses(options, timeframe),
-            fetchEarningsEvents(options.symbol, timeframe),
+            fetchEarningsDates(options.symbol, timeframe),
         ]);
+        const marketEvents = earningsToMarketEvents(earningsDates, new Date());
         // `force = true` — core의 Redis 분석 캐시를 우회한다. 리뷰는 신호가 난 그 순간의 판단을
         // 남기는 것이라(docs/specs/2026-09-24-daily-mean-reversion-design.md §5), 캐시된 분석을 받으면
         // 리뷰 근거가 신호보다 최대 TTL만큼 앞선다. 호출은 신호가 난 종목에만 하루 한 번이라
@@ -118,6 +120,8 @@ export async function runTechnicalAnalysis(
                 // force=true라 캐시 키는 무관하지만, 프롬프트 바이트는 여전히 동일해야 한다).
                 priorAnalyses: priorAnalyses.length > 0 ? priorAnalyses : undefined,
                 marketEvents: marketEvents.length > 0 ? marketEvents : undefined,
+                earningsDates: earningsDates.length > 0 ? earningsDates : undefined,
+                benchmark: BENCHMARK,
             },
         );
 

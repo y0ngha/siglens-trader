@@ -36,6 +36,10 @@ const mockManualNet = vi.fn();
 vi.mock('../../../lib/db/manual-orders', () => ({
     getManualNetBySymbol: () => mockManualNet() ?? Promise.resolve(new Map()),
 }));
+const mockRefresh = vi.fn();
+vi.mock('../../_lib/manual-orders', () => ({
+    refreshManualOrders: (...a: unknown[]) => mockRefresh(...a) ?? Promise.resolve(new Set()),
+}));
 
 const mockGetHoldings = vi.fn();
 vi.mock('../../../lib/trading/account', () => ({ getHoldings: () => mockGetHoldings() }));
@@ -121,6 +125,22 @@ describe('GET /api/positions/sync', () => {
         );
         const body = await (await GET(req('GET'))).json();
         expect(body.items.filter((i: { symbol: string }) => i.symbol === 'AAPL')).toEqual([]);
+    });
+
+    it('worst: 수동 주문의 체결 여부를 모르는 종목은 고치지 않는다. 그 차이가 수동으로 산 주식일 수 있다', async () => {
+        const hash = await previewHash();
+        mockRefresh.mockResolvedValue(new Set(['AAPL']));
+        const res = await GET(req('GET'));
+        expect(res.status).toBe(502);
+        expect((await res.json()).error).toContain('AAPL 수동 주문의 체결 여부');
+        expect((await POST(req('POST', { hash }))).status).toBe(502);
+        expect(mockApply).not.toHaveBeenCalled();
+        // 크론 락(120초)을 잡고 있는 동안 도는 일이라 시간을 정해 둔다.
+        expect(mockRefresh.mock.lastCall?.[1].budgetMs).toBeLessThan(120_000);
+        // 차이가 없는 종목이면 막지 않는다.
+        mockRefresh.mockResolvedValue(new Set(['TSLA']));
+        expect((await GET(req('GET'))).status).toBe(200);
+        mockRefresh.mockReset();
     });
 
     it('does not call the broker in dry_run', async () => {

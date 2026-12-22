@@ -4,6 +4,7 @@ import {
     getCandlePatternLabel,
     getMultiCandlePatternLabel,
     type CandlePattern,
+    type MarketBackdropReading,
     type MultiCandlePattern,
     type Timeframe,
 } from '@y0ngha/siglens-core';
@@ -35,6 +36,16 @@ const DETAIL_SUMMARY_CHARS = 600;
 const round = (n: number | null | undefined) =>
     typeof n === 'number' && Number.isFinite(n) ? Math.round(n * 100) / 100 : null;
 
+/** AI가 쓴 글에서 굵게 표시, 줄표, 가운뎃점을 걷어낸다. 화면의 문구와 같은 규칙이다. */
+const plain = (text: string) =>
+    text
+        .replace(/\*\*/g, '')
+        // 숫자 바로 앞의 짧은 줄표는 음수 기호다("후 –3.5%"). 지우면 손실이 이익으로 읽힌다.
+        .replace(/(?<![\d%])–(?=\$?\d)/g, '-')
+        .replace(/^[ \t]*[·—–][ \t]*/gm, '')
+        .replace(/([\d%])[ \t]*[—–][ \t]*(?=\$?\d)/g, '$1 ~ ')
+        .replace(/[ \t]*[·—–][ \t]*/g, ', ');
+
 /** 저장된 AI 분석 한 건에서 화면이 쓰는 것만 — 원문 JSON은 크다. */
 function summarize(row: { analysisType: string; result: unknown; analyzedAt: Date | null }) {
     let obj: Record<string, unknown> = {};
@@ -46,12 +57,39 @@ function summarize(row: { analysisType: string; result: unknown; analyzedAt: Dat
         // 손상된 행 — 신호·요약 없이 시각만 보여준다.
     }
     const signal = obj.trend ?? obj.overallSentiment ?? obj.signal;
+    // 뉴스 분석의 요약은 "지금 주가를 움직이는 것"이다.
+    const summary = obj.summary ?? obj.currentDriverKo;
     return {
         type: row.analysisType,
         details: analysisDetails(obj),
         signal: typeof signal === 'string' ? signal : null,
-        summary: typeof obj.summary === 'string' ? obj.summary : null,
+        summary: typeof summary === 'string' ? plain(summary) : null,
+        events: textList(obj.keyEventsKo),
+        upcoming: textList(obj.upcomingEventsKo),
+        market: marketReading(obj.marketBackdrop),
         analyzedAt: row.analyzedAt,
+    };
+}
+
+const MAX_NEWS_EVENTS = 5;
+const textList = (value: unknown): string[] =>
+    (Array.isArray(value) ? value : [])
+        .filter((v): v is string => typeof v === 'string' && v.trim() !== '')
+        .slice(0, MAX_NEWS_EVENTS)
+        .map(plain);
+
+/** 시장(S&P 500)의 추세와 시장 대비 등락. siglens-core가 봉에서 계산해 분석에 붙인 값이다. 모양이 다르면 null. */
+function marketReading(value: unknown) {
+    const m = value && typeof value === 'object' ? (value as Partial<MarketBackdropReading>) : {};
+    if (typeof m.label !== 'string' || !Array.isArray(m.relative)) return null;
+    return {
+        label: m.label,
+        trend: typeof m.trend === 'string' ? m.trend : null,
+        relative: m.relative.flatMap((r) =>
+            typeof r?.symbolPct === 'number' && typeof r?.benchmarkPct === 'number'
+                ? [{ sessions: r.sessions, symbolPct: r.symbolPct, benchmarkPct: r.benchmarkPct }]
+                : [],
+        ),
     };
 }
 
@@ -61,7 +99,8 @@ function basicLevels(basic: BasicAnalysis | null): ChartLevel[] {
     return (['support', 'resistance'] as const).flatMap((kind) =>
         basic.levels[kind].slice(0, BASIC_LEVELS_DRAWN).map((l) => ({
             price: Math.round(l.price * 100) / 100,
-            label: `${kind === 'support' ? '지지' : '저항'} ${l.label}`,
+            // 출처(전고점, 피벗 등)까지 적으면 폰에서 최근 봉을 다 가린다. 출처는 분석 탭의 목록에 있다.
+            label: kind === 'support' ? '지지' : '저항',
             kind,
             layer: LAYER_BASIC_LEVELS,
         })),
@@ -91,7 +130,7 @@ function analysisDetails(obj: Record<string, unknown>) {
                     kind,
                     name: kind === 'candle' ? candleName(name) : name,
                     trend: typeof item.trend === 'string' ? item.trend : null,
-                    summary: summary.replace(/\*\*/g, '').slice(0, DETAIL_SUMMARY_CHARS),
+                    summary: plain(summary).slice(0, DETAIL_SUMMARY_CHARS),
                 },
             ];
         });

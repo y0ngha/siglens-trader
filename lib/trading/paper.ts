@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
+import { isEtRegularSessionOpen } from '@y0ngha/siglens-core';
 import { fetchLivePrice } from '../data/live-price.js';
-import { getTradingRedis, validateOrderInputs } from './_util.js';
+import { getTradingRedis, limitPriceText, validateOrderInputs } from './_util.js';
 import type {
     Broker,
     BrokerOrderSummary,
@@ -8,6 +9,7 @@ import type {
     OrderOutcome,
     OrderSide,
     TossHolding,
+    TossOrderStatus,
 } from './types.js';
 
 /**
@@ -17,7 +19,9 @@ import type {
  * 가상 계좌는 `auto`·`semi_auto`의 **실주문 경로를 그대로** 태운다 — 돈만 가짜다. 실계좌 옆에 나란히 둘 수도 있다
  * (`BROKER=toss,paper`).
  *
- * 주문은 FMP 실시간 가격에 **즉시 전량 체결**된다. 가격을 못 읽으면 체결가를 지어내지 않고 거절한다.
+ * 시장가 주문은 FMP 실시간 가격에 **즉시 전량 체결**된다. 가격을 못 읽으면 체결가를 지어내지 않고 거절한다.
+ * 지정가 주문은 정규장에서 가격이 닿으면 전량 체결되고, 그때까지 현금(매수)이나 주식(매도)을 묶는다. 대기 중인 주문은
+ * 장부를 읽을 때마다 시세와 맞춰 본다(`settle`) — 따로 도는 체결 엔진은 없다. 하루가 지나면 취소된다.
  * 장부(현금·보유·주문)는 Redis `paper:account` 한 키에 둔다(Redis가 없으면 프로세스 메모리 — 재시작하면 초기화).
  * 시작 현금은 `PAPER_CASH_USD`(기본 $10,000).
  *
@@ -26,6 +30,7 @@ import type {
 const KEY = 'paper:account';
 const DEFAULT_CASH_USD = 10_000;
 const MAX_ORDERS_KEPT = 500;
+const DAY_ORDER_MS = 86_400_000;
 
 interface PaperOrder {
     orderId: string;
@@ -33,8 +38,13 @@ interface PaperOrder {
     symbol: string;
     side: OrderSide;
     quantity: number;
-    price: number;
+    /** 체결가. 지정가 주문이 대기 중이면 null. */
+    price: number | null;
     orderedAt: string;
+    /** 지정가 주문만. */
+    limitPrice?: number;
+    /** 없으면 체결된 주문이다(지정가가 생기기 전에 저장된 장부). */
+    status?: TossOrderStatus;
 }
 
 interface PaperAccount {
@@ -67,13 +77,77 @@ async function save(account: PaperAccount): Promise<void> {
     else memo = account;
 }
 
-const filled = (order: PaperOrder): OrderOutcome => ({
+const statusOf = (o: PaperOrder): TossOrderStatus => o.status ?? 'FILLED';
+const isOpen = (o: PaperOrder) => statusOf(o) === 'PENDING';
+const filledQuantity = (o: PaperOrder) => (statusOf(o) === 'FILLED' ? o.quantity : 0);
+
+const outcomeOf = (order: PaperOrder): OrderOutcome => ({
     orderId: order.orderId,
     clientOrderId: order.clientOrderId,
-    status: 'filled',
-    filledQuantity: order.quantity,
-    avgFilledPrice: order.price,
+    status: isOpen(order) ? 'pending' : statusOf(order) === 'FILLED' ? 'filled' : 'canceled',
+    filledQuantity: filledQuantity(order),
+    avgFilledPrice: order.price ?? undefined,
 });
+
+/** 대기 중인 지정가 매수가 묶은 현금, 매도가 묶은 주식. */
+const reservedCash = (a: PaperAccount) =>
+    a.orders
+        .filter((o) => isOpen(o) && o.side === 'BUY')
+        .reduce((sum, o) => sum + o.quantity * o.limitPrice!, 0);
+const reservedShares = (a: PaperAccount, symbol: string) =>
+    a.orders
+        .filter((o) => isOpen(o) && o.side === 'SELL' && o.symbol === symbol)
+        .reduce((sum, o) => sum + o.quantity, 0);
+
+/** 체결 한 건을 현금과 보유에 옮긴다. */
+function book(account: PaperAccount, order: PaperOrder, price: number): void {
+    const { symbol, quantity } = order;
+    const held = account.holdings[symbol];
+    if (order.side === 'BUY') {
+        const cost = price * quantity;
+        const prevQty = held?.quantity ?? 0;
+        account.cash -= cost;
+        account.holdings[symbol] = {
+            quantity: prevQty + quantity,
+            avgPrice: (prevQty * (held?.avgPrice ?? 0) + cost) / (prevQty + quantity),
+        };
+    } else {
+        account.cash += price * quantity;
+        if (held!.quantity === quantity) delete account.holdings[symbol];
+        else held!.quantity -= quantity;
+    }
+    order.price = price;
+    order.status = 'FILLED';
+}
+
+const crosses = (order: PaperOrder, price: number) =>
+    order.side === 'BUY' ? price <= order.limitPrice! : price >= order.limitPrice!;
+
+/** 장부를 읽고, 대기 중인 지정가 주문을 지금 시세로 체결하거나 하루가 지났으면 취소한다. */
+async function settle(): Promise<PaperAccount> {
+    const account = await load();
+    const open = account.orders.filter(isOpen);
+    if (open.length === 0) return account;
+    const now = Date.now();
+    const expired = open.filter((o) => now - Date.parse(o.orderedAt) >= DAY_ORDER_MS);
+    for (const o of expired) o.status = 'CANCELED';
+    let changed = expired.length > 0;
+    if (isEtRegularSessionOpen(new Date(now))) {
+        const prices = new Map<string, number | null>();
+        for (const o of open.filter(isOpen)) {
+            if (!prices.has(o.symbol)) {
+                prices.set(o.symbol, await fetchLivePrice(o.symbol).catch(() => null));
+            }
+            const price = prices.get(o.symbol) ?? null;
+            if (price == null || !(price > 0) || !crosses(o, price)) continue;
+            // 대기하던 주문은 걸어 둔 가격에 체결된 것으로 본다.
+            book(account, o, o.limitPrice!);
+            changed = true;
+        }
+    }
+    if (changed) await save(account);
+    return account;
+}
 
 // 크론과 수동 주문이 같은 장부를 동시에 읽고-고쳐-쓰면 한쪽 체결이 사라진다 — 주문을 한 줄로 세운다.
 let queue: Promise<unknown> = Promise.resolve();
@@ -88,12 +162,14 @@ async function execute(
     symbol: string,
     quantity: number,
     clientOrderId: string = crypto.randomUUID(),
+    limitPrice?: number,
 ): Promise<OrderOutcome> {
     validateOrderInputs(symbol, quantity);
-    const account = await load();
+    const limit = limitPrice == null ? undefined : Number(limitPriceText(limitPrice));
+    const account = await settle();
     // 같은 멱등키는 같은 주문이다(승인 경로의 `approve-{id}`) — 두 번 체결하지 않는다.
     const seen = account.orders.find((o) => o.clientOrderId === clientOrderId);
-    if (seen) return filled(seen);
+    if (seen) return outcomeOf(seen);
 
     const reject = (rejectReason: string): OrderOutcome => ({
         orderId: '',
@@ -102,24 +178,13 @@ async function execute(
         rejectReason,
     });
     const price = await fetchLivePrice(symbol).catch(() => null);
-    if (price == null || !(price > 0)) return reject('no-price');
+    const live = price != null && price > 0 ? price : null;
+    if (limit == null && live == null) return reject('no-price');
 
-    const held = account.holdings[symbol];
-    if (side === 'BUY') {
-        const cost = price * quantity;
-        if (cost > account.cash) return reject('insufficient-cash');
-        account.cash -= cost;
-        const prevQty = held?.quantity ?? 0;
-        account.holdings[symbol] = {
-            quantity: prevQty + quantity,
-            avgPrice: (prevQty * (held?.avgPrice ?? 0) + cost) / (prevQty + quantity),
-        };
-    } else {
-        if (!held || held.quantity < quantity) return reject('insufficient-holdings');
-        account.cash += price * quantity;
-        if (held.quantity === quantity) delete account.holdings[symbol];
-        else held.quantity -= quantity;
-    }
+    const cash = account.cash - reservedCash(account);
+    const shares = (account.holdings[symbol]?.quantity ?? 0) - reservedShares(account, symbol);
+    if (side === 'BUY' && (limit ?? live!) * quantity > cash) return reject('insufficient-cash');
+    if (side === 'SELL' && shares < quantity) return reject('insufficient-holdings');
 
     const order: PaperOrder = {
         orderId: `paper-${crypto.randomUUID()}`,
@@ -127,76 +192,135 @@ async function execute(
         symbol,
         side,
         quantity,
-        price,
+        price: null,
         orderedAt: new Date().toISOString(),
+        ...(limit == null ? {} : { limitPrice: limit, status: 'PENDING' }),
     };
+    // 지금 살(팔) 수 있는 지정가는 시장 가격에 바로 체결된다. 시장가는 장 시간을 보지 않는다(호출부가 본다).
+    if (
+        limit == null ||
+        (live != null && crosses(order, live) && isEtRegularSessionOpen(new Date()))
+    ) {
+        book(account, order, live!);
+    }
     account.orders.push(order);
     await save(account);
-    return filled(order);
+    return outcomeOf(order);
+}
+
+/** 대기 중인 지정가 주문을 찾는다. 이미 끝났으면 throw — 조용히 성공하면 호출부가 취소·정정된 것으로 읽는다. */
+async function openOrder(orderId: string): Promise<{ account: PaperAccount; order: PaperOrder }> {
+    const account = await settle();
+    const order = account.orders.find((o) => o.orderId === orderId);
+    if (!order) throw new Error(`paper: order not found: ${orderId}`);
+    if (!isOpen(order))
+        throw new Error(`paper: order is not open (${statusOf(order)}): ${orderId}`);
+    return { account, order };
 }
 
 const kstDate = (iso: string): string =>
     new Date(new Date(iso).getTime() + 9 * 3_600_000).toISOString().slice(0, 10);
 
 export const paperBroker: Broker = {
-    executeBuyOrder: (symbol, quantity, clientOrderId) =>
-        serialized(() => execute('BUY', symbol, quantity, clientOrderId)),
-    executeSellOrder: (symbol, quantity, clientOrderId) =>
-        serialized(() => execute('SELL', symbol, quantity, clientOrderId)),
+    executeBuyOrder: (symbol, quantity, clientOrderId, limitPrice) =>
+        serialized(() => execute('BUY', symbol, quantity, clientOrderId, limitPrice)),
+    executeSellOrder: (symbol, quantity, clientOrderId, limitPrice) =>
+        serialized(() => execute('SELL', symbol, quantity, clientOrderId, limitPrice)),
 
-    async getOrder(orderId): Promise<OrderDetail> {
-        const order = (await load()).orders.find((o) => o.orderId === orderId);
-        if (!order) throw new Error(`paper: order not found: ${orderId}`);
-        return {
-            orderId,
-            status: 'FILLED',
-            filledQuantity: order.quantity,
-            avgFilledPrice: order.price,
-            canceledAt: null,
-        };
+    // 장부를 읽는 것도 줄을 세운다 — 읽으면서 대기 주문을 체결하고 쓰기 때문이다.
+    getOrder: (orderId) =>
+        serialized(async (): Promise<OrderDetail> => {
+            const order = (await settle()).orders.find((o) => o.orderId === orderId);
+            if (!order) throw new Error(`paper: order not found: ${orderId}`);
+            return {
+                orderId,
+                status: statusOf(order),
+                filledQuantity: filledQuantity(order),
+                avgFilledPrice: order.price,
+                canceledAt: null,
+            };
+        }),
+
+    listBrokerOrders: (symbol, fromKst, toKst) =>
+        serialized(
+            async (): Promise<BrokerOrderSummary[]> =>
+                (await settle()).orders
+                    .filter((o) => {
+                        const day = kstDate(o.orderedAt);
+                        return o.symbol === symbol && day >= fromKst && day <= toKst;
+                    })
+                    .map((o) => ({
+                        orderId: o.orderId,
+                        symbol: o.symbol,
+                        side: o.side,
+                        quantity: o.quantity,
+                        status: statusOf(o),
+                        orderedAt: new Date(o.orderedAt),
+                    })),
+        ),
+
+    cancelOrder: (orderId) =>
+        serialized(async () => {
+            const { account, order } = await openOrder(orderId);
+            order.status = 'CANCELED';
+            await save(account);
+        }),
+
+    /** 실제 증권사처럼 원주문을 닫고 새 주문을 만든다. */
+    modifyOrder: (orderId, limitPrice) =>
+        serialized(async () => {
+            const { account, order } = await openOrder(orderId);
+            const limit = Number(limitPriceText(limitPrice));
+            const cash = account.cash - reservedCash(account) + order.quantity * order.limitPrice!;
+            if (order.side === 'BUY' && limit * order.quantity > cash) {
+                throw new Error('paper: insufficient-cash');
+            }
+            order.status = 'REPLACED';
+            const next: PaperOrder = {
+                ...order,
+                orderId: `paper-${crypto.randomUUID()}`,
+                clientOrderId: crypto.randomUUID(),
+                limitPrice: limit,
+                status: 'PENDING',
+                orderedAt: new Date().toISOString(),
+            };
+            account.orders.push(next);
+            await save(account);
+            return { orderId: next.orderId };
+        }),
+
+    // 가상 계좌에는 호가가 없다. 잔량을 지어내지 않는다.
+    async getOrderbook() {
+        return null;
     },
 
-    async listBrokerOrders(symbol, fromKst, toKst): Promise<BrokerOrderSummary[]> {
-        return (await load()).orders
-            .filter((o) => {
-                const day = kstDate(o.orderedAt);
-                return o.symbol === symbol && day >= fromKst && day <= toKst;
-            })
-            .map((o) => ({
-                orderId: o.orderId,
-                symbol: o.symbol,
-                side: o.side,
-                quantity: o.quantity,
-                status: 'FILLED',
-                orderedAt: new Date(o.orderedAt),
-            }));
-    },
+    getHoldings: () =>
+        serialized(
+            async (): Promise<TossHolding[]> =>
+                // 평가는 하지 않는다 — 호출부(reconcile·동기화)는 수량과 평단만 본다.
+                Object.entries((await settle()).holdings).map(([symbol, h]) => ({
+                    symbol,
+                    quantity: h.quantity,
+                    avgPrice: h.avgPrice,
+                    currentPrice: h.avgPrice,
+                    pnl: 0,
+                    marketCountry: 'US',
+                    currency: 'USD',
+                })),
+        ),
 
-    async cancelOrder(orderId): Promise<void> {
-        // 접수 즉시 체결되므로 취소할 미체결 주문이 없다. 조용히 성공하면 reconcile이 "취소됨"으로 읽는다.
-        throw new Error(`paper: nothing to cancel (orders fill at once): ${orderId}`);
-    },
+    getBuyingPower: (currency) =>
+        serialized(async () => {
+            if (currency !== 'USD') return 0;
+            const account = await settle();
+            return account.cash - reservedCash(account);
+        }),
 
-    async getHoldings(): Promise<TossHolding[]> {
-        // 평가는 하지 않는다 — 호출부(reconcile·동기화)는 수량과 평단만 본다.
-        return Object.entries((await load()).holdings).map(([symbol, h]) => ({
-            symbol,
-            quantity: h.quantity,
-            avgPrice: h.avgPrice,
-            currentPrice: h.avgPrice,
-            pnl: 0,
-            marketCountry: 'US',
-            currency: 'USD',
-        }));
-    },
-
-    async getBuyingPower(currency): Promise<number> {
-        return currency === 'USD' ? (await load()).cash : 0;
-    },
-
-    async getSellableQuantity(symbol): Promise<number | null> {
-        return (await load()).holdings[symbol]?.quantity ?? 0;
-    },
+    getSellableQuantity: (symbol) =>
+        serialized(async () => {
+            const account = await settle();
+            return (account.holdings[symbol]?.quantity ?? 0) - reservedShares(account, symbol);
+        }),
 
     // 임시 휴장을 알 방법이 없다. 정규장 달력은 execute의 세션 게이트가 먼저 본다.
     async isUsMarketOpen(): Promise<boolean> {

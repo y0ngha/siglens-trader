@@ -1,0 +1,1 @@
+ALTER TABLE "manual_orders" ADD COLUMN "fills" jsonb DEFAULT '[]'::jsonb NOT NULL;

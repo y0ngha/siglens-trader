@@ -1,9 +1,15 @@
 import { fmpGet } from './fmp-http.js';
+import { isFinitePositive } from '../validation.js';
 
 interface FmpQuote {
     price: number;
     symbol: string;
     previousClose?: number;
+    open?: number;
+    dayHigh?: number;
+    dayLow?: number;
+    /** 마지막 갱신 시각(초). */
+    timestamp?: number;
 }
 
 export interface LivePriceDetail {
@@ -15,6 +21,14 @@ export interface LivePriceDetail {
      * 가격 조회 자체가 실패한 응답에는 없다.
      */
     previousClose?: number | null;
+    /**
+     * 그날의 시가 · 고가 · 저가와 시세의 시각(epoch ms). 읽을 수 있을 때만 있다. 개장 직후의 `open`은 아직 어제 값일 수
+     * 있다 — 주문의 기준으로 쓰려면 `sessionOpen`(`api/_lib/session.ts`)을 거친다.
+     */
+    open?: number;
+    dayHigh?: number;
+    dayLow?: number;
+    at?: number;
     reason?:
         | 'empty_response'
         | 'malformed_response'
@@ -96,7 +110,17 @@ export async function fetchLivePriceDetail(
             quote.previousClose > 0
                 ? quote.previousClose
                 : null;
-        return { source: 'fmp_quote', price: quote.price, previousClose };
+        const positive = (key: 'open' | 'dayHigh' | 'dayLow') =>
+            isFinitePositive(quote[key]) ? { [key]: quote[key] } : {};
+        return {
+            source: 'fmp_quote',
+            price: quote.price,
+            previousClose,
+            ...positive('open'),
+            ...positive('dayHigh'),
+            ...positive('dayLow'),
+            ...(isFinitePositive(quote.timestamp) ? { at: quote.timestamp * 1000 } : {}),
+        };
     } catch (err) {
         return unavailable(
             symbol,

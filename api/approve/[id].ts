@@ -23,7 +23,8 @@ import {
     getTodayTradeCount,
     getLatestSizing,
 } from '../../lib/db/queries.js';
-import { executeBuyOrder, executeSellOrder } from '../../lib/trading/orders.js';
+import { executeBuyOrder } from '../../lib/trading/orders.js';
+import { sellForBot } from '../_lib/bot-sell.js';
 import { getSellableQuantity } from '../../lib/trading/account.js';
 import { makeEmailGate } from '../../lib/notification/gate.js';
 import { createEmailDispatcher } from '../../lib/notification/dispatch.js';
@@ -192,8 +193,9 @@ async function approveOrder(
                 status: 'submitted',
             });
 
-            const orderFn = order.side === 'buy' ? executeBuyOrder : executeSellOrder;
-            const result = await orderFn(order.symbol, actualQuantity, idempotencyKey);
+            const result = await (order.side === 'buy'
+                ? executeBuyOrder(order.symbol, actualQuantity, idempotencyKey)
+                : sellForBot(db, order.symbol, actualQuantity, idempotencyKey));
 
             if (result.status === 'rejected' || result.status === 'canceled') {
                 await updateOrderTracking(db, idempotencyKey, {

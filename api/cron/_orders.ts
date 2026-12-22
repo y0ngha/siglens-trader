@@ -12,7 +12,8 @@ import {
     reducePositionQuantity,
     updateOrderTracking,
 } from '../../lib/db/queries.js';
-import { executeBuyOrder, executeSellOrder } from '../../lib/trading/orders.js';
+import { executeBuyOrder } from '../../lib/trading/orders.js';
+import { sellForBot } from '../_lib/bot-sell.js';
 import { getSellableQuantity } from '../../lib/trading/account.js';
 import { realizedPnlForSell } from '../../lib/strategy/pnl.js';
 import { isFinitePositive, safeNumber } from '../../lib/validation.js';
@@ -221,7 +222,7 @@ export async function executeExit(
             });
             let orderResult;
             try {
-                orderResult = await executeSellOrder(position.symbol, sellQty, clientOrderId);
+                orderResult = await sellForBot(db, position.symbol, sellQty, clientOrderId);
             } catch (apiErr) {
                 await updateOrderTracking(db, idempotencyKey, {
                     status: 'error',

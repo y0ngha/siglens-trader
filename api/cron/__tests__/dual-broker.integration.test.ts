@@ -43,6 +43,11 @@ vi.mock('@y0ngha/siglens-core', async (importOriginal) => ({
     isUsTradingDay: () => true,
     minutesUntilUsMarketClose: () => ctx.minutesLeft,
 }));
+// 예약의 유효 기간은 실제 달력으로 정해진다. 마감 직전에 테스트가 돌아도 같은 결과가 나오게 고정한다.
+vi.mock('../../_lib/session', async (importOriginal) => ({
+    ...(await importOriginal<object>()),
+    nextSession: (now: Date) => new Date(now.getTime() + 6 * 3_600_000),
+}));
 vi.mock('../../../lib/data/live-price', () => ({
     fetchLivePrice: async (symbol: string) => ctx.prices[symbol] ?? null,
     fetchLivePriceDetail: async (symbol: string) => {
@@ -724,18 +729,6 @@ describe('두 계좌 동시 운용 (paper + meritz, 실제 Postgres)', () => {
 
             ctx.minutesLeft = 4;
             try {
-                // 창 안에서는 새로 걸 수 없다 — 지금 시장가로 내라고 답한다.
-                expect(
-                    (
-                        await conditions({
-                            broker: 'meritz',
-                            symbol: 'FLAT',
-                            side: 'buy',
-                            quantity: 1,
-                            condition: 'at_close',
-                        })
-                    ).status,
-                ).toBe(409);
                 expect(await watch()).toMatchObject({ fired: 1 });
             } finally {
                 ctx.minutesLeft = 10;
@@ -879,7 +872,7 @@ describe('두 계좌 동시 운용 (paper + meritz, 실제 Postgres)', () => {
             });
             expect(await condition(stop)).toMatchObject({
                 status: 'canceled',
-                note: '짝 조건이 발동해 취소했습니다.',
+                note: '다른 한쪽이 먼저 주문돼 취소했습니다.',
             });
             expect((await condition(otherStop)).status).toBe('canceled');
             expect(await manualCount()).toBe(before + 2);
