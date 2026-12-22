@@ -143,6 +143,14 @@ export const analysisResults = pgTable(
     ],
 );
 
+/**
+ * 이 행이 속한 증권 계좌(`lib/broker-context.ts`의 `BrokerName`).
+ *
+ * 봇은 계좌마다 따로 돈다 — 포지션·체결·주문·승인 대기·크론 런 모두 계좌별 장부다. DEFAULT `toss`는
+ * 이 컬럼이 생기기 전 행(전부 토스 계좌)을 채우기 위한 것이고, 쿼리 헬퍼는 항상 값을 명시해 넣는다.
+ */
+const brokerColumn = () => text('broker').default('toss').notNull();
+
 export const positions = pgTable(
     'positions',
     {
@@ -164,11 +172,13 @@ export const positions = pgTable(
          */
         stopPrice: numeric('stop_price'),
         status: text('status').default('open').notNull(),
+        broker: brokerColumn(),
         userId: ownerUserId(),
     },
     (table) => [
-        uniqueIndex('idx_positions_symbol_open')
-            .on(table.symbol)
+        // 한 계좌 한 종목 한 포지션. 같은 종목을 두 계좌가 각자 들 수 있다.
+        uniqueIndex('idx_positions_broker_symbol_open')
+            .on(table.broker, table.symbol)
             .where(sql`status = 'open'`),
         index('idx_positions_symbol_status').on(table.symbol, table.status),
     ],
@@ -190,6 +200,7 @@ export const trades = pgTable(
         clientOrderId: text('client_order_id'),
         realizedPnl: numeric('realized_pnl'),
         dismissedAt: timestamp('dismissed_at', { withTimezone: true }),
+        broker: brokerColumn(),
         userId: ownerUserId(),
         createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     },
@@ -225,6 +236,7 @@ export const pendingOrders = pgTable(
         createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
         expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
         status: text('status').default('pending').notNull(),
+        broker: brokerColumn(),
         userId: ownerUserId(),
     },
     (table) => [index('idx_pending_orders_status').on(table.status, table.expiresAt)],
@@ -250,6 +262,7 @@ export const orderTracking = pgTable('order_tracking', {
     submittedAt: timestamp('submitted_at', { withTimezone: true }).defaultNow().notNull(),
     resolvedAt: timestamp('resolved_at', { withTimezone: true }),
     cronRunId: text('cron_run_id'),
+    broker: brokerColumn(),
     userId: ownerUserId(),
 });
 
@@ -269,6 +282,8 @@ export const cronRuns = pgTable(
         id: serial('id').primaryKey(),
         runId: text('run_id').notNull().unique(),
         cronType: text('cron_type').notNull(), // technical|news|options|fundamental|congress|execute|reconcile|digest
+        /** 계좌별로 도는 크론(execute·reconcile·holdings_sync)의 계좌. 나머지 크론은 DEFAULT 그대로다. */
+        broker: brokerColumn(),
         status: text('status').notNull(), // running|completed|skipped|error
         outcome: text('outcome'),
         startedAt: timestamp('started_at', { withTimezone: true }).notNull(),
@@ -399,4 +414,34 @@ export const notificationQueue = pgTable(
         // Pending-lookup index: most queries filter on sentAt IS NULL.
         index('idx_notification_queue_sent_at').on(table.sentAt),
     ],
+);
+
+/**
+ * 수동 주문 장부 — 운영자가 매매 화면에서 직접 낸 주문. **봇의 장부(`positions`·`trades`·`order_tracking`)와 섞지 않는다**:
+ * 수동 체결이 `trades`에 들어가면 봇의 일일 거래 한도와 손실 차단기를 먹고, `positions`에 들어가면 봇이 그 주식을
+ * 제 규칙으로 판다.
+ *
+ * 체결된 수량의 종목별 순합(매수 − 매도)이 "앱에서 수동으로 산 주식"이고, reconcile·보유 동기화는 브로커 보유에서
+ * 그만큼을 빼고 봇 포지션과 대조한다(`lib/db/holdings-sync.ts`의 `excludeManualHoldings`).
+ */
+export const manualOrders = pgTable(
+    'manual_orders',
+    {
+        id: serial('id').primaryKey(),
+        broker: brokerColumn(),
+        symbol: text('symbol').notNull(),
+        side: text('side').notNull(), // buy | sell
+        quantity: integer('quantity').notNull(),
+        /** submitted → filled | partial | pending | rejected | canceled | error(결말 미확정) */
+        status: text('status').notNull(),
+        filledQuantity: integer('filled_quantity').default(0).notNull(),
+        filledPrice: numeric('filled_price'),
+        brokerOrderId: text('broker_order_id'),
+        clientOrderId: text('client_order_id').notNull().unique(),
+        rejectReason: text('reject_reason'),
+        createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+        resolvedAt: timestamp('resolved_at', { withTimezone: true }),
+        userId: ownerUserId(),
+    },
+    (table) => [index('idx_manual_orders_broker_created').on(table.broker, table.createdAt)],
 );

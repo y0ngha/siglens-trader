@@ -82,6 +82,8 @@ import { acquireLockDetailed, claimOnce, releaseLock } from '../../lib/lock.js';
 import { safeNumber } from '../../lib/validation.js';
 import { executeEntry, executeExit, type OrderOutcome, type TradingMode } from './_orders.js';
 import { runIndexDipTrack } from './_index-dip.js';
+import { brokerKey, perBroker } from '../_lib/brokers.js';
+import { activeBroker, configuredBrokers } from '../../lib/broker-context.js';
 import {
     INDEX_DIP_GROUPS,
     INDEX_DIP_HOLD_DAYS,
@@ -239,7 +241,9 @@ async function handler(req: Request): Promise<Response> {
 
         // 락 TTL은 한 실행의 최대 시간보다 커야 한다 — 만료되면 다음 틱이 락을 잡아 두 실행이 각자의
         // 노출·현금 스냅샷으로 같은 종목에 주문을 낸다. 실행 자체도 `RUN_DEADLINE_MS`에서 멈춘다.
-        const lock = await acquireLockDetailed(LOCK_KEY, LOCK_TTL_SEC);
+        // 락은 계좌별이다 — 두 계좌의 런은 서로의 장부를 건드리지 않는다.
+        const lockKey = brokerKey(LOCK_KEY);
+        const lock = await acquireLockDetailed(lockKey, LOCK_TTL_SEC);
         const lockToken = lock.token;
         if (!lockToken) {
             // Redis 장애는 경합이 아니다 — `skipped`로 남기면 침묵 감시가 경보를 내지 않는다.
@@ -267,7 +271,7 @@ async function handler(req: Request): Promise<Response> {
                 dispatcher.notifyError(subject, body).catch((e) => console.error('[email]', e));
             /** 같은 날 같은 경보는 한 번만. */
             const notifyOncePerDay = async (key: string, subject: string, body: string) => {
-                if (await claimOnce(`mail:${key}:${todayEt}`, DAILY_MAIL_TTL_SEC)) {
+                if (await claimOnce(brokerKey(`mail:${key}:${todayEt}`), DAILY_MAIL_TTL_SEC)) {
                     await notifyError(subject, body);
                 }
             };
@@ -1709,7 +1713,8 @@ async function handler(req: Request): Promise<Response> {
             }
 
             // 두 번째 트랙 — 실주문이 모두 끝난 뒤에 돈다. 실패해도 이 런의 결과와 재시도 판정은 그대로다.
-            if (decisionTick && !deadlineHit) {
+            // 가상 장부는 계좌와 무관한 하나의 기록이라 첫 번째 계좌의 런만 쓴다 — 계좌마다 쓰면 같은 신호가 두 번 접힌다.
+            if (decisionTick && !deadlineHit && activeBroker() === configuredBrokers()[0]) {
                 try {
                     if ((await getConfigValue<unknown>(db, 'idx_track_enabled')) !== false) {
                         indexDipRows = await runIndexDipTrack(db, startedAt);
@@ -1786,7 +1791,7 @@ async function handler(req: Request): Promise<Response> {
                 })),
             });
         } finally {
-            await releaseLock(LOCK_KEY, lockToken).catch((e) => console.error('[lock-release]', e));
+            await releaseLock(lockKey, lockToken).catch((e) => console.error('[lock-release]', e));
         }
     } catch (e) {
         finishState = {
@@ -1816,4 +1821,4 @@ async function handler(req: Request): Promise<Response> {
 }
 
 // Named HTTP-method export — `server/app.ts` mounts it and node-cron calls it in-process.
-export const GET = handler;
+export const GET = perBroker(handler);

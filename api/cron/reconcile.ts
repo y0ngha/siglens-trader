@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { verifyCronSecret } from '../_lib/cron-auth.js';
 import { getDb } from '../_lib/db.js';
 import { acquireLockDetailed, claimOnce, releaseLock } from '../../lib/lock.js';
+import { brokerKey, perBroker } from '../_lib/brokers.js';
 import { etDateOf } from '../../lib/analysis/daily-bars.js';
 import {
     getPendingSubmittedOrders,
@@ -22,7 +23,14 @@ import { makeEmailGate } from '../../lib/notification/gate.js';
 import { createEmailDispatcher } from '../../lib/notification/dispatch.js';
 import { readDigestHour } from '../_lib/digest-hour.js';
 import { checkConsistency, autoRecoverFilledOrders } from '../../lib/db/recovery.js';
-import { diffHoldings, quantityMismatchMessages } from '../../lib/db/holdings-sync.js';
+import {
+    diffHoldings,
+    excludeManualHoldings,
+    manualShortfallMessages,
+    quantityMismatchMessages,
+} from '../../lib/db/holdings-sync.js';
+import { getManualBrokerOrderIds, getManualNetBySymbol } from '../../lib/db/manual-orders.js';
+import { refreshManualOrders } from '../_lib/manual-orders.js';
 import { getOrder, listBrokerOrders } from '../../lib/trading/orders.js';
 import { cancelOrder, getHoldings } from '../../lib/trading/account.js';
 import { isFinitePositive } from '../../lib/validation.js';
@@ -80,7 +88,7 @@ async function handler(req: Request): Promise<Response> {
         detail?: unknown;
     }> = [];
 
-    const LOCK_KEY = 'cron:reconcile:lock';
+    const LOCK_KEY = brokerKey('cron:reconcile:lock');
     // TTL < maxDuration(800s): a hung run holds the lock for its whole life (no mid-run expiry/overlap), and a killed fn's lock can't outlive it.
     const lock = await acquireLockDetailed(LOCK_KEY, 780);
     const lockToken = lock.token;
@@ -401,11 +409,15 @@ async function handler(req: Request): Promise<Response> {
                     );
                     // 다른 행(예: 이 주문이 실패한 뒤 다음 틱이 다시 낸 매도)에 이미 붙은 브로커 주문은
                     // 이 행의 것이 아니다 — 붙이면 같은 체결이 두 번 장부에 오른다.
-                    const tracked = await getTrackedTossOrderIds(
-                        db,
-                        candidates.map((b) => b.orderId),
+                    // 운영자가 매매 화면에서 낸 수동 주문도 이 행의 것이 아니다.
+                    const candidateIds = candidates.map((b) => b.orderId);
+                    const [tracked, manual] = await Promise.all([
+                        getTrackedTossOrderIds(db, candidateIds),
+                        getManualBrokerOrderIds(db, candidateIds),
+                    ]);
+                    matches = candidates.filter(
+                        (b) => !tracked.has(b.orderId) && !manual.has(b.orderId),
                     );
-                    matches = candidates.filter((b) => !tracked.has(b.orderId));
                 } catch (err) {
                     lookupError = err instanceof Error ? err.message : String(err);
                 }
@@ -566,15 +578,25 @@ async function handler(req: Request): Promise<Response> {
                 return null;
             });
             if (holdings) {
-                const [openPositions, managedSymbols] = await Promise.all([
+                // 체결됐는데 `pending`으로 남은 수동 주문은 수동 몫에서 빠진다 — 대조 전에 브로커에 다시 묻는다.
+                await refreshManualOrders(db).catch(() => undefined);
+                const [openPositions, managedSymbols, manualNet] = await Promise.all([
                     getOpenPositions(db),
                     getBotManagedSymbols(db),
+                    getManualNetBySymbol(db),
                 ]);
                 // 비교는 대시보드 "Toss 보유 동기화"와 같은 함수다. 경보는 수량 불일치만 —
                 // 평단 차이는 동기화로 고치되 10분마다 메일을 보낼 일은 아니다.
                 const mismatches = quantityMismatchMessages(
-                    diffHoldings(openPositions, holdings, managedSymbols),
+                    // 앱에서 수동으로 산 주식은 봇의 것이 아니다 — 덜어내고 대조한다.
+                    diffHoldings(
+                        openPositions,
+                        excludeManualHoldings(holdings, openPositions, manualNet),
+                        managedSymbols,
+                    ),
                 );
+                // 수동 몫이 가릴 수 있는 봇 장부 오류 — 덜어낸 비교에는 안 잡히므로 따로 알린다.
+                mismatches.push(...manualShortfallMessages(holdings, openPositions, manualNet));
 
                 holdingsMismatchCount = mismatches.length;
                 // 같은 불일치는 하루 한 번만 메일로 보낸다. 사람이 고칠 때까지 10분마다 같은 경보가
@@ -582,7 +604,7 @@ async function handler(req: Request): Promise<Response> {
                 // 발송이 실패하면 키를 풀어 다음 런이 다시 보낸다 — 그러지 않으면 메일 장애 한 번이
                 // 그날 하루의 불일치 경보를 전부 지운다. (`claimOnce`는 값 '1'로 잡으므로 같은 값으로 지운다.)
                 if (mismatches.length > 0) {
-                    const mailKey = `mail:holdings-mismatch:${etDateOf(startedAt)}:${crypto
+                    const mailKey = `${brokerKey('mail:holdings-mismatch')}:${etDateOf(startedAt)}:${crypto
                         .createHash('sha256')
                         .update([...mismatches].sort().join('\n'))
                         .digest('hex')
@@ -672,4 +694,4 @@ async function handler(req: Request): Promise<Response> {
 
 // Vercel Node runtime: expose Web `Request`/`Response` handlers via named HTTP-method
 // exports. A bare `export default` would be treated as the legacy `(req, res)` handler.
-export const GET = handler;
+export const GET = perBroker(handler);

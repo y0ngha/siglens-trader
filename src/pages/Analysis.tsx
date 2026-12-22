@@ -4,6 +4,7 @@ import { Badge } from '@/components/Badge';
 import { EmptyState } from '@/components/EmptyState';
 import { ErrorMessage } from '@/components/ErrorMessage';
 import { LoadingSkeleton } from '@/components/LoadingSkeleton';
+import { signalLabel, signalVariant, typeLabel } from '@/lib/analysis-labels';
 
 interface AnalysisEntry {
     id: number;
@@ -18,39 +19,6 @@ interface AnalysisEntry {
 // 분석은 이제 신호가 난 날 하루 한 번만 생긴다(§1, §6) — execute 틱마다 갱신되던 시절의
 // 타임프레임별 신선도 게이트는 더 이상 의미가 없다. 모든 타입에 24시간 하나로 통일한다.
 const STALE_THRESHOLD_MS = 24 * 60 * 60 * 1000;
-
-function typeLabel(type: string): string {
-    switch (type) {
-        case 'technical':
-            return '기술적 (일봉)';
-        case 'news':
-            return '뉴스';
-        case 'fundamental':
-            return '펀더멘털';
-        default:
-            // 구 타입(options·congress·trade_gate 등)은 원문 그대로 보여준다.
-            return type;
-    }
-}
-
-function signalVariant(signal: string): 'green' | 'red' | 'neutral' {
-    if (signal === 'bullish') return 'green';
-    if (signal === 'bearish') return 'red';
-    return 'neutral';
-}
-
-function signalLabel(signal: string): string {
-    switch (signal) {
-        case 'bullish':
-            return '강세';
-        case 'bearish':
-            return '약세';
-        case 'neutral':
-            return '중립';
-        default:
-            return signal;
-    }
-}
 
 function extractSignal(result: unknown): string {
     try {

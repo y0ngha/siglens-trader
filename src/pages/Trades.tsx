@@ -1,6 +1,7 @@
 import { useState, useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { api } from '@/lib/api';
+import { api, brokerLabel } from '@/lib/api';
+import { Badge } from '@/components/Badge';
 import type { Trade } from '@/lib/api';
 import { EmptyState } from '@/components/EmptyState';
 import { ErrorMessage } from '@/components/ErrorMessage';
@@ -137,6 +138,12 @@ export function TradesPage() {
                                             <span className="text-sm font-semibold">
                                                 {trade.symbol}
                                             </span>
+                                            {trade.broker && (
+                                                <Badge
+                                                    label={brokerLabel(trade.broker)}
+                                                    variant="neutral"
+                                                />
+                                            )}
                                             <span
                                                 className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
                                                     trade.side === 'buy'

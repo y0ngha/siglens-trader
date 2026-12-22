@@ -37,7 +37,9 @@ body {
     }
 }
 
-@media (max-width: 640px) {
+/* iOS Safari는 글자 크기 16px 미만인 입력칸에 포커스하면 화면을 확대한다. 좁은 화면뿐 아니라 터치 기기
+   전체(가로로 든 폰·태블릿)에서 16px로 올린다 — 핀치 줌은 막지 않는다. */
+@media (max-width: 640px), (pointer: coarse) {
     input,
     select,
     textarea {

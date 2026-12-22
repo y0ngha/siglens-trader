@@ -34,6 +34,8 @@ async function fetchJson<T>(path: string, options?: RequestInit): Promise<T> {
     return res.json() as Promise<T>;
 }
 
+const syncQuery = (broker?: string) => (broker ? `?broker=${encodeURIComponent(broker)}` : '');
+
 export interface SessionUser {
     id: string;
     email: string;
@@ -71,6 +73,20 @@ export interface IndexDipSnapshot {
     '3x': IndexDipStats;
 }
 
+/** 증권 계좌 이름(`BROKER` env) → 화면 표기. 모르는 이름은 그대로 보여 준다. */
+const BROKER_LABELS: Record<string, string> = { toss: 'Toss', meritz: '메리츠', paper: '가상계좌' };
+export const brokerLabel = (broker: string): string => BROKER_LABELS[broker] ?? broker;
+
+/** 계좌 하나의 숫자 — 봇은 계좌마다 따로 돈다. */
+export interface AccountStatus {
+    broker: string;
+    /** 조회 실패는 null(0이 아니다). */
+    cashBalance: number | null;
+    activePositions: number;
+    todayTrades: number;
+    sizing: SizingSnapshot | null;
+}
+
 export interface StatusResponse {
     running: boolean;
     tradingMode: string;
@@ -81,6 +97,7 @@ export interface StatusResponse {
     maxTradesPerDay?: number;
     sizing?: SizingSnapshot | null;
     indexDip?: IndexDipSnapshot | null;
+    accounts?: AccountStatus[];
 }
 
 export interface Position {
@@ -96,6 +113,8 @@ export interface Position {
     targetPrice?: string | null;
     openedAt: string;
     status: string;
+    /** 이 포지션이 있는 증권 계좌. */
+    broker?: string;
 }
 
 export interface Trade {
@@ -111,6 +130,7 @@ export interface Trade {
     /** 매도 체결의 실현 손익(USD). 매수·skipped 행은 null. */
     realizedPnl?: string | null;
     dismissedAt: string | null;
+    broker?: string;
 }
 
 export interface PendingOrder {
@@ -124,6 +144,112 @@ export interface PendingOrder {
     createdAt: string;
     expiresAt: string;
     status: string;
+    broker?: string;
+}
+
+/** 현재가와 전일 대비. 가격을 못 읽으면 null(0이 아니다). */
+export interface Quote {
+    symbol: string;
+    price: number | null;
+    previousClose: number | null;
+    change: number | null;
+    changePct: number | null;
+}
+
+export interface ChartBar {
+    /** 그 거래일의 UTC 자정(초). */
+    time: number;
+    open: number;
+    high: number;
+    low: number;
+    close: number;
+    volume: number;
+}
+
+/** 차트 작도 — 캔들 패턴 표식(siglens-core)과 저장된 AI 기술적 분석의 선·가격선. */
+export interface ChartDrawings {
+    markers: Array<{
+        time: number;
+        label: string;
+        position: 'above' | 'below';
+        tone: 'bullish' | 'bearish' | 'neutral';
+    }>;
+    /** 차트 패턴·추세선·피보나치 등의 선분. 같은 작도의 선은 `group`이 같다. */
+    lines: Array<{
+        from: { time: number; value: number };
+        to: { time: number; value: number };
+        dashed: boolean;
+        group: number;
+    }>;
+    levels: Array<{
+        price: number;
+        label: string;
+        kind: 'support' | 'resistance' | 'entry' | 'stop' | 'target' | 'pattern';
+    }>;
+    /** 선·가격선이 나온 AI 분석의 시각. 저장된 분석이 없으면 null. */
+    analyzedAt: string | null;
+}
+
+/** 일봉 차트 + siglens-core 지표 + 봇 규칙의 판독 + 저장된 AI 분석 + 작도. */
+export interface ChartData {
+    symbol: string;
+    bars: ChartBar[];
+    /** 봉과 같은 길이. 기간이 모자란 앞쪽은 null. */
+    ma: Record<string, (number | null)[]>;
+    indicators: {
+        rsi14: number | null;
+        macdHistogram: number | null;
+        bollingerUpper: number | null;
+        bollingerLower: number | null;
+    };
+    /** 봉이 200개 미만이면 null. */
+    rule: {
+        rsi2: number | null;
+        rsiEntry: number;
+        sma5: number | null;
+        sma200: number | null;
+        aboveTrend: boolean;
+        entrySignal: boolean;
+    } | null;
+    analysis: Array<{
+        type: string;
+        signal: string | null;
+        summary: string | null;
+        analyzedAt: string | null;
+    }>;
+    drawings: ChartDrawings;
+}
+
+/** 증권 계좌가 실제로 들고 있는 주식 한 종목 — 봇 몫과 수동 몫으로 갈린다. */
+export interface AccountHolding {
+    symbol: string;
+    quantity: number;
+    avgPrice: number;
+    currentPrice: number;
+    botQuantity: number;
+    /** 수동으로 팔 수 있는 수량(봇 몫 제외). */
+    manualQuantity: number;
+}
+
+export interface Account {
+    broker: string;
+    cash: number | null;
+    holdings: AccountHolding[] | null;
+    error: string | null;
+}
+
+/** 매매 화면에서 직접 낸 주문 — 봇의 거래 내역과 별개다. */
+export interface ManualOrder {
+    id: number;
+    broker: string;
+    symbol: string;
+    side: 'buy' | 'sell';
+    quantity: number;
+    status: string;
+    filledQuantity: number;
+    filledPrice: string | null;
+    rejectReason: string | null;
+    createdAt: string;
 }
 
 export interface TickerSearchResult {
@@ -227,11 +353,32 @@ export const api = {
             method: 'POST',
             body: JSON.stringify(price ? { price } : {}),
         }),
-    previewHoldingsSync: () => fetchJson<HoldingsSyncPreview>('/positions/sync'),
-    applyHoldingsSync: (hash: string) =>
-        fetchJson<{ applied: number; items: HoldingsSyncItem[] }>('/positions/sync', {
+    /** `broker`를 생략하면 서버가 첫 번째 계좌를 쓴다. */
+    previewHoldingsSync: (broker?: string) =>
+        fetchJson<HoldingsSyncPreview>(`/positions/sync${syncQuery(broker)}`),
+    applyHoldingsSync: (hash: string, broker?: string) =>
+        fetchJson<{ applied: number; items: HoldingsSyncItem[] }>(
+            `/positions/sync${syncQuery(broker)}`,
+            {
+                method: 'POST',
+                body: JSON.stringify({ hash }),
+            },
+        ),
+    getQuote: (symbol: string, signal?: AbortSignal) =>
+        fetchJson<Quote>(`/quote?symbol=${encodeURIComponent(symbol)}`, { signal }),
+    getChart: (symbol: string, signal?: AbortSignal) =>
+        fetchJson<ChartData>(`/chart?symbol=${encodeURIComponent(symbol)}`, { signal }),
+    getAccounts: (signal?: AbortSignal) => fetchJson<Account[]>('/accounts', { signal }),
+    getManualOrders: (signal?: AbortSignal) => fetchJson<ManualOrder[]>('/orders', { signal }),
+    placeOrder: (order: {
+        broker: string;
+        symbol: string;
+        side: 'buy' | 'sell';
+        quantity: number;
+    }) =>
+        fetchJson<{ order: ManualOrder }>('/orders', {
             method: 'POST',
-            body: JSON.stringify({ hash }),
+            body: JSON.stringify(order),
         }),
     triggerAnalysis: (symbol: string) =>
         fetchJson('/analysis/trigger', { method: 'POST', body: JSON.stringify({ symbol }) }),

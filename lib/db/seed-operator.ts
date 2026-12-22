@@ -30,6 +30,7 @@ const OWNED_TABLES = [
     'config',
     'order_tracking',
     'notification_config',
+    'manual_orders',
 ] as const;
 
 /** Create the account if absent, otherwise rotate its password. Returns the user id. */

@@ -1,4 +1,4 @@
-import { sql, type SQL } from 'drizzle-orm';
+import { and, sql, type SQL } from 'drizzle-orm';
 import type { Db } from './index.js';
 import { orderTracking, trades } from './schema.js';
 import {
@@ -10,6 +10,7 @@ import {
     getOpenPositionBySymbol,
     updateOrderTracking,
 } from './queries.js';
+import { brokerScope } from './broker-scope.js';
 
 export interface RecoveryReport {
     filledOrdersWithoutTrades: number;
@@ -39,11 +40,13 @@ function matchingTradeWhere(order: {
     side: string;
     submittedAt: Date | null;
     clientOrderId: string | null;
+    broker: string;
 }): SQL {
     if (order.clientOrderId) {
         return sql`${trades.clientOrderId} = ${order.clientOrderId}`;
     }
-    return sql`${trades.symbol} = ${order.symbol} AND ${trades.side} = ${order.side} AND ${trades.executedAt} > ${order.submittedAt}`;
+    // 느슨한 조건은 계좌까지 맞춘다 — 다른 계좌의 같은 종목 체결이 이 주문의 trade로 읽히면 복구가 건너뛰어진다.
+    return sql`${trades.symbol} = ${order.symbol} AND ${trades.side} = ${order.side} AND ${trades.executedAt} > ${order.submittedAt} AND ${trades.broker} = ${order.broker}`;
 }
 
 /**
@@ -61,7 +64,10 @@ export async function checkConsistency(db: Db): Promise<RecoveryReport> {
         .select()
         .from(orderTracking)
         .where(
-            sql`${orderTracking.status} = 'filled' AND ${orderTracking.resolvedAt} > now() - interval '24 hours'`,
+            and(
+                sql`${orderTracking.status} = 'filled' AND ${orderTracking.resolvedAt} > now() - interval '24 hours'`,
+                brokerScope(orderTracking.broker),
+            ),
         );
 
     let filledOrdersWithoutTrades = 0;
@@ -123,7 +129,10 @@ export async function autoRecoverFilledOrders(db: Db): Promise<AutoRecoveryResul
         .select()
         .from(orderTracking)
         .where(
-            sql`${orderTracking.status} = 'filled' AND ${orderTracking.resolvedAt} > now() - interval '24 hours'`,
+            and(
+                sql`${orderTracking.status} = 'filled' AND ${orderTracking.resolvedAt} > now() - interval '24 hours'`,
+                brokerScope(orderTracking.broker),
+            ),
         );
 
     for (const order of filledOrders) {

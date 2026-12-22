@@ -24,7 +24,12 @@ const mockReducePositionQuantity = vi.fn();
 vi.mock('../../../lib/db/queries', () => ({
     closePosition: (...args: unknown[]) => mockClosePosition(...args),
     reducePositionQuantity: (...args: unknown[]) => mockReducePositionQuantity(...args),
-    getOpenPositions: (...args: unknown[]) => mockGetOpenPositions(...args),
+    // 실제 행은 계좌(`broker`, NOT NULL)를 항상 갖는다 — 픽스처마다 쓰지 않고 여기서 채운다.
+    getOpenPositions: async (...args: unknown[]) =>
+        ((await mockGetOpenPositions(...args)) as object[] | undefined)?.map((p) => ({
+            broker: 'toss',
+            ...p,
+        })),
     getPendingSubmittedOrders: (...args: unknown[]) => mockGetPendingSubmittedOrders(...args),
     insertTrade: (...args: unknown[]) => mockInsertTrade(...args),
     getConfigValue: (...args: unknown[]) => mockGetConfigValue(...args),

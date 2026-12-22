@@ -58,6 +58,19 @@ vi.mock('../../../lib/db/queries', () => ({
 }));
 const mockGetTrackedTossOrderIds = vi.fn();
 
+const mockManualNet = vi.fn();
+const mockManualBrokerIds = vi.fn();
+const mockRefreshManualOrders = vi.fn();
+vi.mock('../../../lib/db/manual-orders', () => ({
+    getManualNetBySymbol: () => mockManualNet() ?? Promise.resolve(new Map()),
+    getManualBrokerOrderIds: (...args: unknown[]) =>
+        mockManualBrokerIds(...args) ?? Promise.resolve(new Set()),
+}));
+vi.mock('../../_lib/manual-orders', () => ({
+    refreshManualOrders: (...args: unknown[]) =>
+        mockRefreshManualOrders(...args) ?? Promise.resolve(),
+}));
+
 const mockGetOrder = vi.fn();
 const mockListBrokerOrders = vi.fn();
 vi.mock('../../../lib/trading/orders', () => ({
@@ -229,13 +242,16 @@ describe('reconcile cron handler', () => {
         it('acquires lock with 780s TTL (< maxDuration 800s)', async () => {
             await handler(makeRequest(true));
 
-            expect(mockAcquireLock).toHaveBeenCalledWith('cron:reconcile:lock', 780);
+            expect(mockAcquireLock).toHaveBeenCalledWith('cron:reconcile:lock:toss', 780);
         });
 
         it('releases lock after successful execution', async () => {
             await handler(makeRequest(true));
 
-            expect(mockReleaseLock).toHaveBeenCalledWith('cron:reconcile:lock', 'test-lock-token');
+            expect(mockReleaseLock).toHaveBeenCalledWith(
+                'cron:reconcile:lock:toss',
+                'test-lock-token',
+            );
         });
 
         it('releases lock even when handler throws', async () => {
@@ -243,7 +259,10 @@ describe('reconcile cron handler', () => {
 
             await expect(handler(makeRequest(true))).rejects.toThrow('DB error');
 
-            expect(mockReleaseLock).toHaveBeenCalledWith('cron:reconcile:lock', 'test-lock-token');
+            expect(mockReleaseLock).toHaveBeenCalledWith(
+                'cron:reconcile:lock:toss',
+                'test-lock-token',
+            );
         });
     });
 
@@ -462,6 +481,14 @@ describe('reconcile cron handler', () => {
             mockGetPendingSubmittedOrders.mockResolvedValue([sellNoId()]);
             mockListBrokerOrders.mockResolvedValue([brokerOrder()]);
             mockGetTrackedTossOrderIds.mockResolvedValue(new Set(['toss-found']));
+            const body = await (await handler(makeRequest(true))).json();
+            expect(body.results[0]).toMatchObject({ action: 'timeout' });
+        });
+
+        it('운영자의 수동 주문은 봇 주문에 붙이지 않는다 → timeout', async () => {
+            mockGetPendingSubmittedOrders.mockResolvedValue([sellNoId()]);
+            mockListBrokerOrders.mockResolvedValue([brokerOrder()]);
+            mockManualBrokerIds.mockResolvedValueOnce(new Set(['toss-found']));
             const body = await (await handler(makeRequest(true))).json();
             expect(body.results[0]).toMatchObject({ action: 'timeout' });
         });
@@ -1031,6 +1058,54 @@ describe('reconcile cron handler', () => {
     // -----------------------------------------------------------------------
 
     describe('holdings reconciliation', () => {
+        const usHolding = (symbol: string, quantity: number) => ({
+            symbol,
+            quantity,
+            avgPrice: 180,
+            currentPrice: 190,
+            pnl: 0,
+            marketCountry: 'US',
+            currency: 'USD',
+        });
+
+        it('앱에서 수동으로 산 주식은 불일치가 아니다 — 대조 전에 수동 주문을 다시 묻는다', async () => {
+            mockGetOpenPositions.mockResolvedValue([{ symbol: 'AAPL', quantity: '10' }]);
+            mockGetHoldings.mockResolvedValue([usHolding('AAPL', 13)]);
+            mockManualNet.mockResolvedValueOnce(new Map([['AAPL', 3]]));
+
+            const body = await (await handler(makeRequest(true))).json();
+
+            expect(body.holdings).toEqual({ mismatchCount: 0 });
+            expect(mockRefreshManualOrders).toHaveBeenCalled();
+            expect(mockSendErrorEmail).not.toHaveBeenCalled();
+        });
+
+        it('수동 몫을 넘는 차이는 그대로 불일치다 — 수동 주문 재조회가 실패해도 대조한다', async () => {
+            mockGetOpenPositions.mockResolvedValue([{ symbol: 'AAPL', quantity: '10' }]);
+            mockGetHoldings.mockResolvedValue([usHolding('AAPL', 15)]);
+            mockManualNet.mockResolvedValueOnce(new Map([['AAPL', 3]]));
+            mockRefreshManualOrders.mockRejectedValueOnce(new Error('db down'));
+
+            const body = await (await handler(makeRequest(true))).json();
+
+            expect(body.holdings).toEqual({ mismatchCount: 1 });
+        });
+
+        it('worst: 수동 몫이 가리는 차이도 알린다 — 브로커 11주 < 봇 10주 + 수동 5주(봇 매도 미기장일 수 있다)', async () => {
+            mockGetOpenPositions.mockResolvedValue([{ symbol: 'AAPL', quantity: '10' }]);
+            mockGetHoldings.mockResolvedValue([usHolding('AAPL', 11)]);
+            mockManualNet.mockResolvedValueOnce(new Map([['AAPL', 5]]));
+
+            const body = await (await handler(makeRequest(true))).json();
+
+            expect(body.holdings).toEqual({ mismatchCount: 1 });
+            expect(mockSendErrorEmail).toHaveBeenCalledWith(
+                expect.anything(),
+                expect.stringContaining('브로커 11주 < 봇 10주 + 앱에서 산 5주'),
+                expect.anything(),
+            );
+        });
+
         it('alerts when DB position quantity differs from broker quantity', async () => {
             mockGetOpenPositions.mockResolvedValue([{ symbol: 'AAPL', quantity: '10' }]);
             mockGetHoldings.mockResolvedValue([
@@ -1125,7 +1200,9 @@ describe('reconcile cron handler', () => {
             const body = await res.json();
 
             expect(mockClaimOnce).toHaveBeenCalledWith(
-                expect.stringMatching(/^mail:holdings-mismatch:\d{4}-\d{2}-\d{2}:[0-9a-f]{16}$/),
+                expect.stringMatching(
+                    /^mail:holdings-mismatch:toss:\d{4}-\d{2}-\d{2}:[0-9a-f]{16}$/,
+                ),
                 86_400,
             );
             expect(mockSendErrorEmail).not.toHaveBeenCalledWith(
@@ -1174,7 +1251,7 @@ describe('reconcile cron handler', () => {
                 mockGetHoldings.mockResolvedValue(holdings);
                 await handler(makeRequest(true));
                 const call = mockClaimOnce.mock.calls.find((c) =>
-                    String(c[0]).startsWith('mail:holdings-mismatch:'),
+                    String(c[0]).startsWith('mail:holdings-mismatch:toss:'),
                 );
                 return call?.[0];
             };
@@ -1204,7 +1281,7 @@ describe('reconcile cron handler', () => {
             await handler(makeRequest(true));
 
             const key = mockClaimOnce.mock.calls.find((c) =>
-                String(c[0]).startsWith('mail:holdings-mismatch:'),
+                String(c[0]).startsWith('mail:holdings-mismatch:toss:'),
             )?.[0];
             expect(key).toBeDefined();
             expect(mockReleaseLock).toHaveBeenCalledWith(key, '1');

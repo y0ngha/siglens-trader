@@ -21,6 +21,11 @@ import { GET as positionsGET } from '../api/positions.js';
 import { POST as positionClosePOST } from '../api/positions/[id]/close.js';
 import { GET as positionsSyncGET, POST as positionsSyncPOST } from '../api/positions/sync.js';
 import { GET as searchGET } from '../api/search.js';
+import { configuredBrokers } from '../lib/broker-context.js';
+import { GET as quoteGET } from '../api/quote.js';
+import { GET as chartGET } from '../api/chart.js';
+import { GET as accountsGET } from '../api/accounts.js';
+import { GET as ordersGET, POST as ordersPOST } from '../api/orders.js';
 import { GET as statusGET } from '../api/status.js';
 import { GET as tradesGET, POST as tradesPOST } from '../api/trades.js';
 import { GET as cronExecute } from '../api/cron/execute.js';
@@ -41,12 +46,23 @@ const fwd = (h: WebHandler) => (c: { req: { raw: Request } }) => h(c.req.raw);
  * 일봉 규칙이 되면서 AI 분석은 신호가 난 종목에만 `review`가 부른다
  * (docs/specs/2026-09-24-daily-mean-reversion-design.md §5).
  */
-export const CRON_JOBS: ReadonlyArray<{ name: string; schedule: string; handler: WebHandler }> = [
+export const CRON_JOBS: ReadonlyArray<{
+    name: string;
+    schedule: string;
+    handler: WebHandler;
+    /** 계좌마다 따로 틱을 건다(`?broker=`) — `noOverlap`이 계좌별로 걸려야 느린 계좌가 다른 계좌의 틱을 버리지 않는다. */
+    perAccount?: true;
+}> = [
     // 5분마다 호출하고, 실제 실행 여부는 핸들러 안의 `execute_interval_min` 게이트(5·10분)가
     // 정한다. `2-59/5`는 게이트가 인정하는 모든 분(:02 :07 :12 …)을 덮는다. 판단 단계는 마감
     // 20분 전 창의 첫 틱에서 하루 1회 돈다 — 13~21시 UTC가 EDT·EST 양쪽의 창을 모두 덮는다.
-    { name: 'execute', schedule: '2-59/5 13-21 * * 1-5', handler: cronExecute },
-    { name: 'reconcile', schedule: '*/10 13-21 * * 1-5', handler: cronReconcile },
+    { name: 'execute', schedule: '2-59/5 13-21 * * 1-5', handler: cronExecute, perAccount: true },
+    {
+        name: 'reconcile',
+        schedule: '*/10 13-21 * * 1-5',
+        handler: cronReconcile,
+        perAccount: true,
+    },
     // 매시 정각, 매일(주말 포함 — 금요일 밤 이벤트가 토요일 아침에 와야 한다). 발송 시각은
     // 운영자 설정 `digest_hour_kst`(기본 10시 KST)라 고정 cron 식으로 쓸 수 없다. 그 시각 전의
     // 호출과 이미 끝난 날의 호출은 핸들러가 감사 행 없이 돌려보낸다.
@@ -80,6 +96,11 @@ app.post('/api/positions/:id/close', fwd(positionClosePOST));
 app.get('/api/positions/sync', fwd(positionsSyncGET));
 app.post('/api/positions/sync', fwd(positionsSyncPOST));
 app.get('/api/search', fwd(searchGET));
+app.get('/api/quote', fwd(quoteGET));
+app.get('/api/chart', fwd(chartGET));
+app.get('/api/accounts', fwd(accountsGET));
+app.get('/api/orders', fwd(ordersGET));
+app.post('/api/orders', fwd(ordersPOST));
 app.get('/api/status', fwd(statusGET));
 app.get('/api/trades', fwd(tradesGET));
 app.post('/api/trades', fwd(tradesPOST));
@@ -184,19 +205,28 @@ export function startCron(): ScheduledTask[] {
         console.warn('[cron] CRON_SECRET unset — scheduler disabled');
         return [];
     }
-    return CRON_JOBS.map(({ name, schedule, handler }) =>
+    const jobs = CRON_JOBS.flatMap((job) =>
+        job.perAccount
+            ? configuredBrokers().map((broker) => ({
+                  ...job,
+                  label: `${job.name}:${broker}`,
+                  path: `${job.name}?broker=${broker}`,
+              }))
+            : [{ ...job, label: job.name, path: job.name }],
+    );
+    return jobs.map(({ label, path, schedule, handler }) =>
         cron.schedule(
             schedule,
             async () => {
                 const work = (async () => {
                     try {
-                        const req = new Request(`http://localhost/api/cron/${name}`, {
+                        const req = new Request(`http://localhost/api/cron/${path}`, {
                             headers: { authorization: `Bearer ${secret}` },
                         });
                         const res = await handler(req);
-                        console.log(`[cron:${name}] ${res.status}`);
+                        console.log(`[cron:${label}] ${res.status}`);
                     } catch (err) {
-                        console.error(`[cron:${name}] failed`, err);
+                        console.error(`[cron:${label}] failed`, err);
                     }
                 })();
                 inFlightCronTicks.add(work);

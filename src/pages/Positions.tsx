@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { useState, useRef, useEffect } from 'react';
-import { api } from '@/lib/api';
+import { api, brokerLabel } from '@/lib/api';
+import { Badge } from '@/components/Badge';
 import { useOptimisticMutation } from '@/lib/useOptimisticMutation';
 import { EmptyState } from '@/components/EmptyState';
 import { ErrorMessage } from '@/components/ErrorMessage';
@@ -94,6 +95,12 @@ export function PositionsPage() {
                             <div className="flex items-center justify-between">
                                 <div className="flex items-center gap-2">
                                     <span className="text-sm font-semibold">{position.symbol}</span>
+                                    {position.broker && (
+                                        <Badge
+                                            label={brokerLabel(position.broker)}
+                                            variant="neutral"
+                                        />
+                                    )}
                                     <span
                                         className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
                                             position.side === 'long'

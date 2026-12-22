@@ -22,7 +22,7 @@ src/ → API calls only (NEVER import lib/ directly)
 lib/strategy/ → No external deps (pure functions only). Exceptions: safe-extract.ts and trade-plan.ts
                 import lib/validation.
 lib/analysis/ → @y0ngha/siglens-core, lib/data, lib/strategy (types + pure helpers only — the arrow never points back)
-lib/trading/ → External HTTP (Toss API 또는 Meritz API — `BROKER` env가 구현체를 고른다)
+lib/trading/ → External HTTP (Toss API · Meritz API), lib/data (가상 계좌 `paper`의 체결가 — FMP 시세). `BROKER` env가 계좌를 정한다
 lib/data/ → External HTTP (FMP, Yahoo), @y0ngha/siglens-core (types only). live-price.ts → FMP quote API.
 lib/notification/ → External HTTP (Resend)
 lib/auth/ → lib/db (Db type + schema) only. cookie.ts and throttle.ts are pure.
@@ -30,6 +30,7 @@ lib/db/ → pg (node-postgres), drizzle-orm. recovery.ts → DB consistency chec
 lib/lock.ts → @upstash/redis (SETNX distributed lock)
 lib/validation.ts → No external deps (pure guards)
 lib/sleep.ts → No external deps (one place so tests can skip waits)
+lib/broker-context.ts → No external deps. "지금 어느 증권 계좌의 일인가"(AsyncLocalStorage) — lib/trading과 lib/db가 같은 값을 읽는다
 ```
 
 ### Prohibited
@@ -176,6 +177,43 @@ accepted. Details: [`api/CLAUDE.md`](api/CLAUDE.md) §Authentication, [`lib/auth
   고른 것이다. 원칙 13대로라면 옵션이어야 할 근거 수준이고, 실주문은 운영자가 정했다(2026-12-18). 청산 30건이 쌓이면
   백테스트(승률 60%, 거래당 1배 +0.65%·3배 +1.61%)와 맞는지 본다.
 - 설정: `mr_enabled`(RSI(2) 트랙, OFF면 신규 진입만 멈추고 청산은 계속 — 원칙 7). 행이 없으면 ON.
+
+## 여러 계좌 (`BROKER=toss,meritz`)
+
+`BROKER`에 계좌를 쉼표로 여럿 적으면 **봇은 계좌마다 같은 규칙을 따로 돌린다** — 계좌별 총자산으로 사이징하고,
+포지션·체결·주문·승인 대기·일일 한도·하루 1회 판단 기록(`cron_runs.broker`)이 모두 계좌별 장부다. 같은 종목을 두 계좌가
+각자 들 수 있다. `execute`·`reconcile` 크론은 계좌마다 **따로 건 틱**으로, 서로 격리되어 돈다(`server/app.ts`의 `perAccount`,
+`api/_lib/brokers.ts`의 `perBroker`) — 한 계좌의 브로커 장애나 느린 런이 다른 계좌의 청산을 막지 않는다(원칙 7). 설정(`trading_mode`·킬 스위치·`mr_*`)과 감시 종목은 공용이다.
+
+- "지금 계좌"는 인자가 아니라 비동기 컨텍스트다(`lib/broker-context.ts`의 `runWithBroker`). 컨텍스트 안에서는
+  `lib/trading`의 디스패처가 그 계좌의 구현체를 부르고 `lib/db/queries.ts`가 그 계좌의 행만 읽고 쓴다. 컨텍스트 밖(대시보드
+  조회)은 전 계좌를 읽는다. **계좌를 건드리는 새 경로는 반드시 컨텍스트 안에서 돌린다** — 수동 청산·승인은 행의 `broker`로 들어간다.
+- 지수 트랙의 가상 장부와 AI 리뷰는 계좌와 무관한 하나의 기록이다(가상 장부는 첫 번째 계좌의 런만 쓴다).
+- 가상 계좌 `paper`(`lib/trading/paper.ts`)는 실주문 경로를 그대로 타는 모의 증권사다 — `BROKER=toss,paper`처럼 실계좌 옆에 둘 수 있다.
+- 통합 테스트: `api/cron/__tests__/dual-broker.integration.test.ts` — 실제 Postgres(PGlite)에 마이그레이션을 올리고 두 계좌로 크론을 돌린다.
+
+## 수동 매매 (매매 화면)
+
+운영자가 `매매` 화면에서 계좌를 골라 직접 내는 시장가 주문(`api/orders.ts`). **봇과 장부가 다르다** — 수동 주문은
+`manual_orders`에만 적고 `positions`·`trades`·`order_tracking`에는 쓰지 않는다. 그래서 봇의 일일 거래 한도·손실 차단기·
+사이징·청산 규칙 어디에도 닿지 않는다.
+
+- 수동 매도는 그 계좌의 **봇 몫을 뺀 만큼만** 받는다 — 봇의 주식을 팔면 봇의 청산이 깨진다. 봇 몫 = 열린 포지션 + 아직 포지션이
+  되지 않은 봇 매수(미체결, 최근 7일의 `needs_review`)의 주문 수량. 같은 계좌·종목의 수동 주문은 한 줄로 세운다.
+- reconcile·보유 동기화는 브로커 보유에서 수동 몫(수동 주문의 순 체결 수량)을 덜어내고 봇 포지션과 대조한다
+  (`lib/db/holdings-sync.ts`의 `excludeManualHoldings`) — 봇 관리 종목을 수동으로 사도 불일치 경보가 나지 않고, 동기화가 그 주식을
+  봇 포지션으로 흡수하지 않는다. 수동 몫은 체결을 시간순으로 더하되 0 아래로 내려가지 않는다(앱 밖에서 산 주식을 앱에서 판 기록이 나중에
+  산 주식을 지우지 않게). 봇 포지션이 있는 종목에서 `브로커 보유 < 봇 포지션 + 수동 몫`이면 따로 알린다(`manualShortfallMessages`) —
+  수동 주식을 앱 밖에서 판 것일 수도, 봇 매도가 장부에 안 오른 것일 수도 있고 장부만으로는 구분할 수 없다.
+  **알려진 한계**: 앱에서 산 주식을 앱 밖에서 팔면 수동 몫이 실제보다 크게 남는다. 그 종목에 봇 포지션이 없는 동안은 경보가 없고,
+  그 크기만큼 나중의 "장부에 없는 봇 보유"를 가린다 — 앱에서 산 주식은 앱에서 판다.
+- `trading_mode`·킬 스위치와 무관하다. 그 둘은 봇의 설정이고, 수동 주문은 `dry_run`에서도 그 계좌의 **실제 주문**이다
+  (가상 계좌 `paper`만 가짜 돈). 시장가뿐이라 미국 정규장에서만 받는다.
+- 봇의 총자산은 계좌 현금 + 봇 포지션이다 — 수동으로 사면 현금이 줄어 봇의 칸이 그만큼 작아진다.
+- 종목을 고르면 일봉 차트와 분석(siglens-core 지표 · 봇 규칙의 판독 · 저장된 AI 분석)을 같이 보여준다(`api/chart.ts`). 차트에는 작도가 얹힌다 —
+  캔들 패턴 표식(siglens-core, 모든 종목)과 저장된 AI 기술적 분석의 패턴·추세선·가격선(봇의 진입 신호가 났던 종목만 있다),
+  고른 계좌에서 그 종목을 들고 있으면 평단 점선. AI 분석을 새로 돌리지는 않는다.
+- 아직 없는 것: 지정가·정정·취소, 호가창, 조건 주문, 분봉·지표 pane·즉석 AI 분석.
 
 ## AI Entry Review (기록 전용)
 

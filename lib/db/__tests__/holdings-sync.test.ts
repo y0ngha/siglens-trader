@@ -3,11 +3,13 @@ import {
     actionableItems,
     applyHoldingsSync,
     diffHoldings,
+    excludeManualHoldings,
     hashSyncItems,
     HoldingsSyncConflictError,
     quantityMismatchMessages,
     type BrokerHoldingLike,
     type HoldingsSyncItem,
+    manualShortfallMessages,
 } from '../holdings-sync';
 import { openPosition } from '../queries';
 import type { Db } from '../index';
@@ -250,5 +252,107 @@ describe('applyHoldingsSync', () => {
     it('rethrows other open errors', async () => {
         mockOpenPosition.mockRejectedValueOnce(new Error('boom'));
         await expect(applyHoldingsSync(db, [open])).rejects.toThrow('boom');
+    });
+});
+
+describe('manualShortfallMessages — 수동 몫이 가리는 불일치', () => {
+    const h = (symbol: string, quantity: number) => ({
+        symbol,
+        quantity,
+        avgPrice: 100,
+        currency: 'USD',
+        marketCountry: 'US',
+    });
+    const pos = (symbol: string, quantity: number) => ({
+        id: 1,
+        symbol,
+        quantity,
+        avgPrice: '100',
+    });
+
+    it('브로커 보유 < 봇 포지션 + 수동 몫이면 알린다 — 봇 매도가 장부에 안 올랐을 수 있다', () => {
+        // 봇 10 · 수동 5인데 브로커 11주: excludeManualHoldings는 10주로 맞춰 불일치 0건을 낸다.
+        const out = manualShortfallMessages(
+            [h('NVDA', 11)],
+            [pos('NVDA', 10)],
+            new Map([['NVDA', 5]]),
+        );
+        expect(out).toHaveLength(1);
+        expect(out[0]).toContain('NVDA: 브로커 11주 < 봇 10주 + 앱에서 산 5주');
+    });
+
+    it.each([
+        ['딱 맞음', 15, 10, 5],
+        ['브로커가 더 많음(앱 밖에서 산 주식)', 20, 10, 5],
+        ['봇 포지션 없음 — 가릴 봇 수량이 없다', 2, 0, 5],
+        ['수동 몫 없음 — 일반 대조가 잡는다', 6, 10, 0],
+    ])('edge: %s → 알리지 않는다', (_name, held, bot, manual) => {
+        expect(
+            manualShortfallMessages(
+                [h('NVDA', held)],
+                bot > 0 ? [pos('NVDA', bot)] : [],
+                new Map(manual > 0 ? [['NVDA', manual]] : []),
+            ),
+        ).toEqual([]);
+    });
+});
+
+describe('excludeManualHoldings — 앱에서 수동으로 산 주식을 덜어낸다', () => {
+    const net = (entries: Array<[string, number]>) => new Map(entries);
+
+    it('수동 몫이 없으면 그대로(같은 객체)', () => {
+        const h = us('AAPL', 10, 180);
+        expect(excludeManualHoldings([h], [pos(1, 'AAPL', 10, '180')], net([]))[0]).toBe(h);
+    });
+
+    it('봇 포지션 위에 얹힌 수동 몫을 뺀다 — 섞인 평단은 쓰지 않는다(0 → DB 평단 유지)', () => {
+        const out = excludeManualHoldings(
+            [us('AAPL', 13, 175)],
+            [pos(1, 'AAPL', 10, '180')],
+            net([['AAPL', 3]]),
+        );
+        expect(out).toEqual([{ ...us('AAPL', 13, 175), quantity: 10, avgPrice: 0 }]);
+        expect(diffHoldings([pos(1, 'AAPL', 10, '180')], out, new Set(['AAPL']))).toEqual([]);
+    });
+
+    it('봇 포지션이 없는 종목은 수동 몫만큼 빼고 평단을 남긴다 — 남은 수량은 고아 체결로 잡힌다', () => {
+        const out = excludeManualHoldings([us('AMD', 5, 100)], [], net([['AMD', 3]]));
+        expect(out[0]).toMatchObject({ quantity: 2, avgPrice: 100 });
+        expect(diffHoldings([], out, new Set(['AMD']))).toMatchObject([
+            { action: 'open', symbol: 'AMD', broker: { quantity: 2 } },
+        ]);
+        // 전부 수동 몫이면 열 것이 없다.
+        const all = excludeManualHoldings([us('AMD', 3, 100)], [], net([['AMD', 3]]));
+        expect(diffHoldings([], all, new Set(['AMD']))).toEqual([]);
+    });
+
+    it('worst: 수동으로 산 주식을 앱 밖에서 팔았으면 장부의 수동 몫을 그대로 빼지 않는다 — 봇 포지션이 줄어든 것처럼 보이면 안 된다', () => {
+        // 장부상 수동 3주, 계좌에는 봇의 10주뿐.
+        const out = excludeManualHoldings(
+            [us('AAPL', 10, 180)],
+            [pos(1, 'AAPL', 10, '180')],
+            net([['AAPL', 3]]),
+        );
+        expect(out[0]).toMatchObject({ quantity: 10, avgPrice: 180 });
+        // 계좌가 봇 포지션보다 적으면(봇 몫이 실제로 모자람) 불일치는 그대로 드러난다.
+        const short = excludeManualHoldings(
+            [us('AAPL', 8, 180)],
+            [pos(1, 'AAPL', 10, '180')],
+            net([['AAPL', 3]]),
+        );
+        expect(
+            quantityMismatchMessages(
+                diffHoldings([pos(1, 'AAPL', 10, '180')], short, new Set(['AAPL'])),
+            ),
+        ).toHaveLength(1);
+    });
+
+    it('edge: 수동 몫이 초과분보다 작으면 나머지 차이는 불일치로 남는다', () => {
+        const out = excludeManualHoldings(
+            [us('AAPL', 15, 180)],
+            [pos(1, 'AAPL', 10, '180')],
+            net([['AAPL', 3]]),
+        );
+        expect(out[0].quantity).toBe(12);
     });
 });

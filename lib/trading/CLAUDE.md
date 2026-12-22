@@ -1,23 +1,33 @@
 # lib/trading/ — Infrastructure (Broker Open APIs)
 
-Order execution and account layer. One abstraction (`Broker` in `types.ts`), two implementations:
-Toss Securities (`toss/`, `https://openapi.tossinvest.com`) and Meritz Securities (`meritz/`).
+Order execution and account layer. One abstraction (`Broker` in `types.ts`), three implementations:
+Toss Securities (`toss/`, `https://openapi.tossinvest.com`), Meritz Securities (`meritz/`) and a virtual
+account (`paper.ts`).
 
 ## Broker selection
 
-`BROKER` env — `toss` (default) or `meritz`, read on every call by `getBroker()` (`broker.ts`). An unknown
-value throws; it never falls back to Toss. Callers import only `orders.ts` / `account.ts` (thin dispatchers) and
-never an implementation directory.
+`BROKER` env — a comma-separated list of accounts out of `toss` (default) / `meritz` / `paper`, e.g.
+`BROKER=toss,meritz`. An unknown name throws; it never falls back to Toss. Callers import only `orders.ts` /
+`account.ts` (thin dispatchers) and never an implementation directory.
 
-**Switch brokers only with no open positions and no in-flight orders.** `order_tracking.toss_order_id` holds the
-id of whichever broker issued the order; the other broker cannot resolve it, and its holdings are a different account.
+**Which account a call goes to is decided by the async context**, not by an argument: `getBroker()` returns the
+implementation for `activeBroker()` (`lib/broker-context.ts`) — the account set by `runWithBroker(name, fn)`, or the
+first configured account outside any context. The crons enter that context once per account (`perBroker`), and the
+dashboard's close / approve / sync paths enter it with the account stored on the row (`positions.broker`,
+`pending_orders.broker`). `lib/db/queries.ts` reads the same context, so an order and its ledger rows cannot end up
+on different accounts.
+
+Every ledger row carries its account (`broker` column), so `order_tracking.toss_order_id` is always resolved by the
+broker that issued it. **Removing an account from `BROKER` while it still has open positions or in-flight orders
+orphans them** — no cron runs for that account any more, so nothing exits or reconciles them.
 
 ## Files
 
 | File | Responsibility |
 |------|---------------|
 | `types.ts` | `Broker` interface + the normalized vocabulary every implementation returns: `OrderOutcome`, `OrderDetail`, `BrokerOrderSummary`, `TossOrderStatus` (the status vocabulary — Meritz maps onto it), `TossHolding` |
-| `broker.ts` | `getBroker()` — picks the implementation from `BROKER` |
+| `broker.ts` | `getBroker()` — the implementation for the account in context (`activeBroker()`) |
+| `paper.ts` | Virtual account — see §Paper |
 | `orders.ts` / `account.ts` | Dispatchers: the nine functions callers use, each forwarding to `getBroker()` |
 | `oauth-token.ts` | `createTokenManager(cfg)` — OAuth2 `client_credentials` lifecycle shared by both brokers: Redis cache (`{prefix}:oauth:token`) + distributed refresh lock (`{prefix}:oauth:refresh`) |
 | `_util.ts` | `delay`, `getTradingRedis`, and order helpers shared by both brokers (`validateOrderInputs`, `positiveOrNull`, `mapStatus`) |
@@ -140,11 +150,27 @@ the timezone of `oder_exec_ymdh` (read as KST; reconcile's adoption window depen
 KST date (`listBrokerOrders` starts one day early), how an expired token is actually reported, whether order status
 `4` (미접수) is terminal (read as `PENDING`), and whether a cancel row's `oder_date` is the original order's date.
 
+## Paper (virtual account)
+
+`BROKER=paper` (or next to a real account: `BROKER=toss,paper`). It implements the whole `Broker` contract with
+fake money, so `auto` / `semi_auto` run their **real order path** against it — `order_tracking`, reconcile, the
+holdings comparison and manual close all work, which `dry_run` (that never calls this layer) cannot exercise.
+
+- Orders fill **at once, in full, at the FMP live price** (`lib/data/live-price.ts`). No price → `rejected`
+  (`no-price`); a fill price is never invented. Not enough cash / shares → `rejected`.
+- The book (cash, holdings, the last 500 orders) is one Redis key, `paper:account`; without Redis it lives in
+  process memory and resets on restart. Starting cash: `PAPER_CASH_USD` (default 10,000).
+- A repeated `clientOrderId` returns the first fill (the approve path's `approve-{id}`).
+- `cancelOrder` throws (nothing is ever open); `isUsMarketOpen` is always true — unscheduled closures are unknown to it.
+- Orders are serialized **in-process** (`serialized`) — the cron, an approval and a manual order can hit the one
+  book at the same moment, and an unserialized read-modify-write loses a fill. Several server processes would need
+  a Redis lock instead.
+
 ## Rules
 
-- Only called when `trading_mode === 'auto'`.
-- `dry_run` mode bypasses this layer entirely.
-- `semi_auto` mode calls this layer only after user approval.
+- The bot calls it only when `trading_mode === 'auto'`; `semi_auto` only after user approval; `dry_run` never.
+- Manual orders (`api/orders.ts`, the 매매 screen) call it in **every** mode — they are the operator's own orders,
+  not the bot's, and are booked in `manual_orders` only.
 - The selected broker's credentials must be set (`TOSS_*` or `MERITZ_*`); token issuance throws if missing.
 - Order input: symbol must be a non-empty string; quantity must be a positive integer.
 
@@ -152,4 +178,5 @@ KST date (`listBrokerOrders` starts one day early), how an expired token is actu
 
 Toss: mocked `fetch` / mocked client in `toss/__tests__/`. Meritz: an in-memory fake of the Meritz API on MSW
 (`meritz/__tests__/mock-server.ts`) — the tests run the real client, token manager and order flow against it.
-Dispatch: `__tests__/broker.test.ts`.
+Dispatch: `__tests__/broker.test.ts`. Paper: `__tests__/paper.test.ts`. Both accounts end to end against a real
+Postgres: `api/cron/__tests__/dual-broker.integration.test.ts`.

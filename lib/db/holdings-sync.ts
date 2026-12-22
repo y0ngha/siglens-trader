@@ -66,6 +66,54 @@ export function isUsHolding(h: Pick<BrokerHoldingLike, 'currency' | 'marketCount
 }
 
 /**
+ * 브로커 보유에서 **앱에서 수동으로 산 주식**을 덜어낸다 — 남는 것이 봇 포지션과 대조할 수량이다.
+ *
+ * 수동 몫은 `manualNet`(수동 주문 장부의 순 체결 수량)이되, 실제로 봇 몫 위에 얹혀 있는 만큼만 인정한다:
+ * `min(manualNet, 보유 − 봇 포지션)`. 수동으로 산 주식을 앱 밖에서 팔았으면 장부에는 남아 있어도 계좌에는 없다 —
+ * 그만큼을 그대로 빼면 봇 포지션이 모자란 것처럼 보이고, 동기화가 봇 포지션을 줄여 버린다.
+ *
+ * 봇 포지션과 수동 몫이 섞인 종목은 브로커 평단이 두 몫의 평균이라 봇 포지션의 평단으로 쓸 수 없다 → 평단을 0으로
+ * 내려 `diffHoldings`가 DB 평단을 유지하게 한다.
+ */
+export function excludeManualHoldings<H extends BrokerHoldingLike>(
+    holdings: readonly H[],
+    openPositions: readonly OpenPositionLike[],
+    manualNet: ReadonlyMap<string, number>,
+): H[] {
+    const botQty = new Map(openPositions.map((p) => [p.symbol, Number(p.quantity)]));
+    return holdings.map((h) => {
+        const bot = botQty.get(h.symbol) ?? 0;
+        const manual = Math.min(manualNet.get(h.symbol) ?? 0, Math.max(0, h.quantity - bot));
+        if (manual <= 0) return h;
+        // 봇 포지션이 없는 종목은 평단을 남긴다 — 남은 수량이 있으면 고아 체결로 보고돼야 한다.
+        return { ...h, quantity: h.quantity - manual, avgPrice: bot > 0 ? 0 : h.avgPrice };
+    });
+}
+
+/**
+ * 수동 몫이 **가리는** 불일치 — 봇 포지션이 있는 종목에서 `브로커 보유 < 봇 포지션 + 앱에서 산 주식`인 경우.
+ *
+ * `excludeManualHoldings`는 그 차이를 "수동 주식을 앱 밖에서 팔았다"로 읽고 봇 수량을 그대로 둔다. 그런데 같은 숫자는
+ * **장부에 오르지 않은 봇 매도**로도 나온다(봇 10주 · 수동 5주인데 브로커 11주: 봇 매도 4주가 빠졌을 수 있다) — 그대로 두면
+ * 봇의 다음 청산이 운영자의 주식을 판다. 어느 쪽인지 장부만으로는 알 수 없으므로 알린다. 봇 포지션이 닫히면 사라진다.
+ */
+export function manualShortfallMessages(
+    holdings: readonly BrokerHoldingLike[],
+    openPositions: readonly OpenPositionLike[],
+    manualNet: ReadonlyMap<string, number>,
+): string[] {
+    const botQty = new Map(openPositions.map((p) => [p.symbol, Number(p.quantity)]));
+    return holdings.flatMap((h) => {
+        const bot = botQty.get(h.symbol) ?? 0;
+        const manual = manualNet.get(h.symbol) ?? 0;
+        if (bot <= 0 || manual <= 0 || h.quantity + 1e-9 >= bot + manual) return [];
+        return [
+            `${h.symbol}: 브로커 ${h.quantity}주 < 봇 ${bot}주 + 앱에서 산 ${manual}주 — 수동 주식을 앱 밖에서 팔았거나 봇 매도가 장부에 오르지 않았습니다`,
+        ];
+    });
+}
+
+/**
  * DB 열린 포지션과 브로커 보유의 차이. 순수 함수.
  *
  * - 열린 포지션은 **모두** 본다(봇 장부에 있으면 봇 소관).

@@ -8,6 +8,7 @@ import {
     getLatestSizing,
     getIndexDipRows,
 } from '../lib/db/queries.js';
+import { configuredBrokers, runWithBroker } from '../lib/broker-context.js';
 import { INDEX_DIP_SYMBOLS, foldIndexDip, indexDipStats } from '../lib/strategy/index-dip.js';
 
 async function handler(req: Request): Promise<Response> {
@@ -31,10 +32,29 @@ async function handler(req: Request): Promise<Response> {
     // 조회 실패는 `null`이고 UI는 그걸 `—`로 그린다. 0으로 떨어뜨리지 않는 이유:
     // "브로커를 못 읽었다"와 "현금이 없다"는 다른 상태이고, 후자로 표시하면 운영자가
     // 있지도 않은 잔고 소진을 믿게 된다.
-    const cashBalance = await getAvailableCashUsd(db, mode).catch(() => null);
+    //
     // 칸 수·한도는 설정이 아니라 execute가 총자산에서 도출한 값이다 — 마지막 런이 쓴 값을 그대로 보여 준다.
     // 대시보드가 따로 계산하면 감시 종목 시세가 없어 칸 수가 실제와 갈라진다.
-    const latestSizing = await getLatestSizing(db).catch(() => null);
+    //
+    // 둘 다 **계좌마다 따로 도는 값**이라 계좌별로 낸다(`accounts`).
+    const accounts = await Promise.all(
+        configuredBrokers().map((broker) =>
+            runWithBroker(broker, async () => {
+                const sizing = await getLatestSizing(db).catch(() => null);
+                return {
+                    broker,
+                    cashBalance: await getAvailableCashUsd(db, mode).catch(() => null),
+                    activePositions: (await getOpenPositions(db)).length,
+                    todayTrades: await getTodayTradeCount(db),
+                    sizing: sizing ? { ...sizing.sizing, at: sizing.at.toISOString() } : null,
+                };
+            }),
+        ),
+    );
+    // 합계는 현금만 낸다. 한 계좌라도 못 읽으면 합계는 모른다 — 읽지 못한 값은 0이 아니다.
+    const cashBalance = accounts.every((a) => a.cashBalance != null)
+        ? accounts.reduce((sum, a) => sum + (a.cashBalance as number), 0)
+        : null;
 
     // 지수 저가 마감 트랙의 가상 장부. 조회 실패는 null — "기록 없음"과 구분한다.
     const indexDip = await getIndexDipRows(db, INDEX_DIP_SYMBOLS)
@@ -56,7 +76,8 @@ async function handler(req: Request): Promise<Response> {
         tradingEnabled: tradingEnabled ?? true,
         maxTradesPerDay: maxTradesPerDay ?? 20,
         cashBalance,
-        sizing: latestSizing ? { ...latestSizing.sizing, at: latestSizing.at.toISOString() } : null,
+        sizing: accounts[0].sizing,
+        accounts,
         indexDip,
     });
 }

@@ -73,9 +73,28 @@ describe('HoldingsSync', () => {
         expect(screen.getByText('열기')).toBeInTheDocument();
 
         await userEvent.click(screen.getByRole('button', { name: '전체 적용 (3건)' }));
-        await waitFor(() => expect(mockedApi.applyHoldingsSync).toHaveBeenCalledWith('h1'));
+        await waitFor(() =>
+            expect(mockedApi.applyHoldingsSync).toHaveBeenCalledWith('h1', undefined),
+        );
         expect(await screen.findByRole('status')).toHaveTextContent('3건 동기화했습니다.');
         expect(screen.queryByText('AAPL')).toBeNull();
+    });
+
+    it('broker를 주면 그 계좌 이름으로 그리고 그 계좌를 대조·적용한다', async () => {
+        mockedApi.previewHoldingsSync.mockResolvedValue(preview);
+        mockedApi.applyHoldingsSync.mockResolvedValue({ applied: 3, items: [] });
+        render(
+            <QueryClientProvider client={new QueryClient()}>
+                <HoldingsSync broker="meritz" />
+            </QueryClientProvider>,
+        );
+        expect(screen.getByRole('heading', { name: '메리츠 보유 동기화' })).toBeInTheDocument();
+        await userEvent.click(screen.getByRole('button', { name: '메리츠와 비교' }));
+        expect(mockedApi.previewHoldingsSync).toHaveBeenCalledWith('meritz');
+        await userEvent.click(await screen.findByRole('button', { name: '전체 적용 (3건)' }));
+        await waitFor(() =>
+            expect(mockedApi.applyHoldingsSync).toHaveBeenCalledWith('h1', 'meritz'),
+        );
     });
 
     it('says when everything matches', async () => {

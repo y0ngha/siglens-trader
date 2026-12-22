@@ -337,7 +337,7 @@ describe('risk phase — every tick', () => {
         setQuotes({});
         await run(RISK_NOW);
         expect(actions()).toEqual(['NVDA:skipped_no_price']);
-        expect(mockClaimOnce).toHaveBeenCalledWith('mail:no-price-NVDA:2026-01-05', 86_400);
+        expect(mockClaimOnce).toHaveBeenCalledWith('mail:no-price-NVDA:2026-01-05:toss', 86_400);
     });
 
     it('kill switch stops everything, exits included', async () => {
@@ -762,7 +762,7 @@ describe('daily loss breaker — today’s change (§4.5)', () => {
         await run(DECISION_NOW);
         expect(mockExecuteEntry).not.toHaveBeenCalled();
         expect(actions()).toContain('TSLA:mr_skip_breaker');
-        expect(mockClaimOnce).toHaveBeenCalledWith('mail:daily-loss:2026-01-05', 86_400);
+        expect(mockClaimOnce).toHaveBeenCalledWith('mail:daily-loss:2026-01-05:toss', 86_400);
         expect(summary()).toMatchObject({ exitOnly: true, entriesBlockedBy: 'daily_loss_limit' });
     });
 
@@ -797,7 +797,7 @@ describe('daily loss breaker — today’s change (§4.5)', () => {
         setQuotes({ NVDA: 80 }, { NVDA: 100 });
         mockClaimOnce.mockResolvedValue(false);
         await run(RISK_NOW);
-        expect(mockClaimOnce).toHaveBeenCalledWith('mail:daily-loss:2026-01-05', 86_400);
+        expect(mockClaimOnce).toHaveBeenCalledWith('mail:daily-loss:2026-01-05:toss', 86_400);
         expect(mockSendError).not.toHaveBeenCalled();
         expect(summary()).toMatchObject({ exitOnly: true, entriesBlockedBy: 'daily_loss_limit' });
     });
@@ -808,7 +808,7 @@ describe('daily loss breaker — today’s change (§4.5)', () => {
         await run(RISK_NOW);
         expect(summary().entriesBlockedBy).toBeUndefined();
         expect(summary().exitOnly).toBeUndefined();
-        expect(mockClaimOnce).toHaveBeenCalledWith('mail:quote-divergence:2026-01-05', 86_400);
+        expect(mockClaimOnce).toHaveBeenCalledWith('mail:quote-divergence:2026-01-05:toss', 86_400);
     });
 
     it('a >25% quote drop still counts as a loss — a corrupt-looking spike must not mask a real crash (A8)', async () => {
@@ -816,8 +816,8 @@ describe('daily loss breaker — today’s change (§4.5)', () => {
         setQuotes({ NVDA: 40 }, { NVDA: 100 });
         await run(RISK_NOW);
         expect(summary()).toMatchObject({ exitOnly: true, entriesBlockedBy: 'daily_loss_limit' });
-        expect(mockClaimOnce).toHaveBeenCalledWith('mail:quote-divergence:2026-01-05', 86_400);
-        expect(mockClaimOnce).toHaveBeenCalledWith('mail:daily-loss:2026-01-05', 86_400);
+        expect(mockClaimOnce).toHaveBeenCalledWith('mail:quote-divergence:2026-01-05:toss', 86_400);
+        expect(mockClaimOnce).toHaveBeenCalledWith('mail:daily-loss:2026-01-05:toss', 86_400);
     });
 });
 
@@ -1152,7 +1152,10 @@ describe('A6 — silent stop backfill failure', () => {
         setQuotes({ NVDA: 95 });
         await run(RISK_NOW);
         expect(actions()).toContain('NVDA:stop_backfill_failed');
-        expect(mockClaimOnce).toHaveBeenCalledWith('mail:stop-backfill-NVDA:2026-01-05', 86_400);
+        expect(mockClaimOnce).toHaveBeenCalledWith(
+            'mail:stop-backfill-NVDA:2026-01-05:toss',
+            86_400,
+        );
     });
 });
 

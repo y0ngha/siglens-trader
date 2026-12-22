@@ -166,6 +166,7 @@ describe('checkConsistency', () => {
                 symbol: 'TSLA',
                 side: 'sell',
                 clientOrderId: null,
+                broker: 'toss',
                 submittedAt: new Date('2026-05-24T11:00:00Z'),
             },
         ];

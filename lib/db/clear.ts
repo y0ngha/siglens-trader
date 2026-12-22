@@ -13,6 +13,7 @@ import {
     notificationConfig,
     config,
     orderTracking,
+    manualOrders,
     cronRuns,
     cronDecisions,
 } from './schema.js';
@@ -63,6 +64,7 @@ async function deleteAll(db: NodePgDatabase) {
         { table: trades, name: 'trades' },
         { table: pendingOrders, name: 'pending_orders' },
         { table: orderTracking, name: 'order_tracking' },
+        { table: manualOrders, name: 'manual_orders' },
         { table: positions, name: 'positions' },
         { table: watchlist, name: 'watchlist' },
         { table: analysisModelConfig, name: 'analysis_model_config' },
