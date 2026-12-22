@@ -173,6 +173,8 @@ export interface ChartDrawings {
         label: string;
         position: 'above' | 'below';
         tone: 'bullish' | 'bearish' | 'neutral';
+        /** 따로 켜고 끄는 묶음의 이름(패턴 이름, 피보나치, 캔들 패턴, 지지 / 저항 등). */
+        layer?: string;
     }>;
     /** 차트 패턴·추세선·피보나치 등의 선분. 같은 작도의 선은 `group`이 같다. */
     lines: Array<{
@@ -180,11 +182,13 @@ export interface ChartDrawings {
         to: { time: number; value: number };
         dashed: boolean;
         group: number;
+        layer?: string;
     }>;
     levels: Array<{
         price: number;
         label: string;
         kind: 'support' | 'resistance' | 'entry' | 'stop' | 'target' | 'pattern';
+        layer?: string;
     }>;
     /** 차트에 그려진 작도의 이름(헤드앤숄더, 엘리어트 파동, 피보나치 등). */
     patterns: string[];
@@ -231,9 +235,20 @@ export interface ChartData {
         /** 5, 20, 60, 120일선의 마지막 값. */
         ma: Record<string, number | null>;
         /** 5 > 20 > 60 > 120이면 정배열(bullish). */
-        maAlignment: 'bullish' | 'bearish' | 'mixed' | null;
-        /** 마지막으로 끝난 봉의 거래량 ÷ 그 앞 20봉 평균. */
-        volumeRatio: number | null;
+        maStack: 'bullish' | 'bearish' | 'mixed' | null;
+        /** siglens-core의 추세 구조(중기 구간). */
+        structure: {
+            swingStructure: 'HH_HL' | 'LH_LL' | 'mixed';
+            regime: 'trending' | 'ranging';
+            adx: number | null;
+        };
+        /** `ratio`: 마지막으로 끝난 봉 ÷ 앞 20봉 평균. MFI(0 ~ 100), CMF(−1 ~ 1)는 siglens-core 지표. */
+        volume: { ratio: number | null; mfi: number | null; cmf: number | null };
+        /** 지금 가격에서 가까운 지지 / 저항(각 3개까지). `label`은 core가 붙인 출처(MA200, POC 등). */
+        levels: {
+            support: Array<{ price: number; label: string }>;
+            resistance: Array<{ price: number; label: string }>;
+        };
         signals: Array<{
             type: string;
             label: string;

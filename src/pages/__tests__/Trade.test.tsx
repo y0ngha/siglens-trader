@@ -430,6 +430,169 @@ describe('TradePage', () => {
     describe('조건 주문, 장마감 주문', () => {
         const submitButton = (name: RegExp) => screen.getByRole('button', { name });
 
+        describe('분할 주문', () => {
+            async function openSplit(user: ReturnType<typeof userEvent.setup>) {
+                renderPage();
+                await pickSymbol(user);
+                await waitFor(() =>
+                    expect(screen.getByTestId('quote-price')).toHaveTextContent('$200.00'),
+                );
+                await user.click(screen.getByRole('radio', { name: '가격 도달 시' }));
+            }
+
+            it('분할 매수: 첫 가격에서 끝 가격까지 여러 조건으로 나눠 건다. 회차와 합계 금액을 미리 보여준다', async () => {
+                const user = userEvent.setup();
+                await openSplit(user);
+                expect(screen.getByRole('radio', { name: '한 번에' })).toBeChecked();
+                expect(
+                    screen.queryByRole('textbox', { name: '분할 끝 가격' }),
+                ).not.toBeInTheDocument();
+
+                await user.click(screen.getByRole('radio', { name: '3분할' }));
+                await user.click(screen.getByRole('radio', { name: '30일' }));
+                await user.type(screen.getByRole('textbox', { name: '조건 가격' }), '190');
+                await user.type(screen.getByRole('textbox', { name: '분할 끝 가격' }), '17x0');
+                await user.clear(screen.getByRole('textbox', { name: '수량' }));
+                await user.type(screen.getByRole('textbox', { name: '수량' }), '10');
+                expect(
+                    screen.getByText('분할 매수: $190.00에 4주, $180.00에 3주, $170.00에 3주'),
+                ).toBeInTheDocument();
+                // 4 × 190 + 3 × 180 + 3 × 170 = 1,810.
+                expect(screen.getByText(/\$1,810\.00/)).toBeInTheDocument();
+
+                await user.click(submitButton(/3번에 나눠 매수 10주/));
+                expect(mockedApi.createCondition).not.toHaveBeenCalled();
+                await user.click(submitButton(/한 번 더 누르면 3번에 나눠 걸기: NVDA 10주 매수/));
+
+                await waitFor(() => expect(mockedApi.createCondition).toHaveBeenCalledTimes(3));
+                expect(mockedApi.createCondition.mock.calls.map((c) => c[0])).toEqual(
+                    [
+                        [4, 190],
+                        [3, 180],
+                        [3, 170],
+                    ].map(([quantity, triggerPrice]) => ({
+                        broker: 'toss',
+                        symbol: 'NVDA',
+                        side: 'buy',
+                        condition: 'price_lte',
+                        quantity,
+                        triggerPrice,
+                        validDays: 30,
+                    })),
+                );
+                expect(await screen.findByRole('status')).toHaveTextContent(
+                    '3번에 나눠 조건을 걸었습니다: NVDA 매수, $190.00에 4주, $180.00에 3주, $170.00에 3주.',
+                );
+                // 걸고 나면 분할도 풀린다.
+                await user.click(screen.getByRole('radio', { name: '가격 도달 시' }));
+                expect(screen.getByRole('radio', { name: '한 번에' })).toBeChecked();
+            });
+
+            it('분할 매도: 수동 몫을 나눠 올라가는 가격에 건다("이상이 되면")', async () => {
+                mockedApi.getQuote.mockResolvedValue({
+                    symbol: 'AAPL',
+                    price: 110,
+                    previousClose: 110,
+                    change: 0,
+                    changePct: 0,
+                });
+                const user = userEvent.setup();
+                renderPage();
+                await user.click(await screen.findByRole('button', { name: /AAPL 선택/ }));
+                await waitFor(() =>
+                    expect(screen.getByTestId('quote-price')).toHaveTextContent('$110.00'),
+                );
+                await user.click(screen.getByRole('radio', { name: '가격 도달 시' }));
+                await user.click(screen.getByRole('radio', { name: '2분할' }));
+                await user.type(screen.getByRole('textbox', { name: '조건 가격' }), '115');
+                await user.type(screen.getByRole('textbox', { name: '분할 끝 가격' }), '120');
+                await user.clear(screen.getByRole('textbox', { name: '수량' }));
+                await user.type(screen.getByRole('textbox', { name: '수량' }), '3');
+                await user.click(submitButton(/2번에 나눠 매도 3주/));
+                await user.click(submitButton(/한 번 더 누르면/));
+                await waitFor(() => expect(mockedApi.createCondition).toHaveBeenCalledTimes(2));
+                expect(mockedApi.createCondition.mock.calls.map((c) => c[0])).toMatchObject([
+                    { side: 'sell', condition: 'price_gte', quantity: 2, triggerPrice: 115 },
+                    { side: 'sell', condition: 'price_gte', quantity: 1, triggerPrice: 120 },
+                ]);
+            });
+
+            it('worst: 끝 가격이 없거나, 수량이 횟수보다 적거나, 가격이 현재가를 사이에 두면 걸 수 없다', async () => {
+                const user = userEvent.setup();
+                await openSplit(user);
+                await user.click(screen.getByRole('radio', { name: '3분할' }));
+                await user.type(screen.getByRole('textbox', { name: '조건 가격' }), '190');
+                expect(screen.getByRole('alert')).toHaveTextContent(
+                    '분할의 첫 가격과 끝 가격을 입력하세요.',
+                );
+                expect(submitButton(/분할 가격을 확인하세요/)).toBeDisabled();
+
+                await user.type(screen.getByRole('textbox', { name: '분할 끝 가격' }), '170');
+                expect(screen.getByRole('alert')).toHaveTextContent(
+                    '3번에 나누려면 3주 이상이어야 합니다.',
+                );
+                await user.clear(screen.getByRole('textbox', { name: '수량' }));
+                await user.type(screen.getByRole('textbox', { name: '수량' }), '3');
+                expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+
+                // 190 → 210: 현재가 200을 사이에 둔다. 일부는 걸자마자 나간다.
+                await user.clear(screen.getByRole('textbox', { name: '분할 끝 가격' }));
+                await user.type(screen.getByRole('textbox', { name: '분할 끝 가격' }), '210');
+                expect(screen.getByRole('alert')).toHaveTextContent(
+                    '분할 가격이 현재가 $200.00를 사이에 두고 있습니다.',
+                );
+                expect(submitButton(/분할 가격을 확인하세요/)).toBeDisabled();
+                expect(mockedApi.createCondition).not.toHaveBeenCalled();
+            });
+
+            it('확인 단계에서 분할 횟수나 끝 가격을 바꾸면 확인이 풀린다', async () => {
+                const user = userEvent.setup();
+                await openSplit(user);
+                await user.click(screen.getByRole('radio', { name: '2분할' }));
+                await user.type(screen.getByRole('textbox', { name: '조건 가격' }), '190');
+                await user.type(screen.getByRole('textbox', { name: '분할 끝 가격' }), '180');
+                await user.clear(screen.getByRole('textbox', { name: '수량' }));
+                await user.type(screen.getByRole('textbox', { name: '수량' }), '4');
+                await user.click(submitButton(/2번에 나눠 매수 4주/));
+                expect(submitButton(/한 번 더 누르면 2번에 나눠 걸기/)).toBeInTheDocument();
+                await user.click(screen.getByRole('radio', { name: '4분할' }));
+                expect(submitButton(/^4번에 나눠 매수 4주/)).toBeInTheDocument();
+                expect(mockedApi.createCondition).not.toHaveBeenCalled();
+            });
+
+            it('worst: 일부 회차만 걸리고 실패하면 그렇게 말한다. 하나도 못 걸었으면 사유만', async () => {
+                mockedApi.createCondition
+                    .mockResolvedValueOnce({ order: {} as never })
+                    .mockRejectedValueOnce(
+                        new ApiError(409, '조건 주문은 20개까지 걸 수 있습니다.'),
+                    );
+                const user = userEvent.setup();
+                await openSplit(user);
+                await user.click(screen.getByRole('radio', { name: '3분할' }));
+                await user.click(screen.getByRole('radio', { name: '30일' }));
+                await user.type(screen.getByRole('textbox', { name: '조건 가격' }), '190');
+                await user.type(screen.getByRole('textbox', { name: '분할 끝 가격' }), '170');
+                await user.clear(screen.getByRole('textbox', { name: '수량' }));
+                await user.type(screen.getByRole('textbox', { name: '수량' }), '3');
+                await user.click(submitButton(/3번에 나눠 매수 3주/));
+                await user.click(submitButton(/한 번 더 누르면/));
+                expect(await screen.findByRole('alert')).toHaveTextContent(
+                    '3번 중 1번만 걸렸습니다. 나머지 실패: 조건 주문은 20개까지 걸 수 있습니다.',
+                );
+                expect(mockedApi.createCondition).toHaveBeenCalledTimes(2);
+
+                mockedApi.createCondition.mockRejectedValueOnce(
+                    new ApiError(409, '장이 닫혀 있습니다'),
+                );
+                await user.click(submitButton(/3번에 나눠 매수 3주/));
+                await user.click(submitButton(/한 번 더 누르면/));
+                await waitFor(() =>
+                    expect(screen.getByRole('alert')).toHaveTextContent('장이 닫혀 있습니다'),
+                );
+                expect(screen.getByRole('alert')).not.toHaveTextContent('번만 걸렸습니다');
+            });
+        });
+
         it('가격 도달 시: 조건 가격이 지금보다 낮으면 "이하가 되면": 두 번 눌러 조건을 건다(주문은 나가지 않는다)', async () => {
             const user = userEvent.setup();
             renderPage();

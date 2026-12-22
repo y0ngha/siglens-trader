@@ -10,12 +10,13 @@ import {
     type AccountHolding,
     type ChartTimeframe,
     type ManualOrder,
+    type OrderCondition,
 } from '@/lib/api';
 import { TickerSearch } from '@/components/TickerSearch';
 import { StopTargetForm } from '@/components/StopTargetForm';
 import { SymbolAnalysis, SymbolChart, SymbolNews } from '@/components/SymbolInsight';
 import { ConditionalOrders } from '@/components/ConditionalOrders';
-import { describeCondition } from '@/lib/conditions';
+import { describeCondition, MAX_SPLITS, splitPlan } from '@/lib/conditions';
 
 /** 주소의 종목은 운영자가 고친 글자일 수 있다 — 서버와 같은 모양만 받는다. */
 const SYMBOL = /^[A-Z][A-Z0-9.-]{0,9}$/;
@@ -83,6 +84,9 @@ export function TradePage() {
     const [timing, setTiming] = useState<Timing>('now');
     const [triggerText, setTriggerText] = useState('');
     const [validDays, setValidDays] = useState(1);
+    // 분할 주문: 조건 가격에서 끝 가격까지 여러 번에 나눠 건다(1 = 나누지 않는다).
+    const [splits, setSplits] = useState(1);
+    const [splitEndText, setSplitEndText] = useState('');
     const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
 
     const accounts = useQuery({
@@ -117,29 +121,62 @@ export function TradePage() {
     const triggerPrice = Number(triggerText);
     const triggerOk = timing !== 'price' || (Number.isFinite(triggerPrice) && triggerPrice > 0);
     // 방향은 지금 가격에서 정한다: 조건 가격이 지금보다 높으면 "이상이 되면", 낮으면 "이하가 되면".
-    const condition =
+    const condition: OrderCondition =
         timing === 'close'
             ? 'at_close'
             : price != null && triggerPrice >= price
               ? 'price_gte'
               : 'price_lte';
     const conditionText = describeCondition(condition, timing === 'price' ? triggerPrice : null);
+    const splitting = timing === 'price' && splits > 1;
+    const tranches = splitting
+        ? splitPlan(quantity, triggerPrice, Number(splitEndText), splits)
+        : null;
+    // 모든 회차가 지금 가격의 같은 쪽에 있어야 한다: 섞이면 일부는 걸자마자 나간다.
+    const splitProblem = !splitting
+        ? null
+        : !triggerOk || !(Number(splitEndText) > 0)
+          ? '분할의 첫 가격과 끝 가격을 입력하세요.'
+          : quantity < splits
+            ? `${splits}번에 나누려면 ${splits}주 이상이어야 합니다.`
+            : price != null && tranches?.some((t) => t.price >= price !== triggerPrice >= price)
+              ? `분할 가격이 현재가 ${usd(price)}를 사이에 두고 있습니다. 모두 현재가보다 높거나 모두 낮아야 합니다.`
+              : null;
+    const splitText = tranches
+        ? tranches.map((t) => `${usd(t.price)}에 ${t.quantity}주`).join(', ')
+        : '';
     // 가격 조건이면 예상 금액은 조건 가격으로 센다 — 그 가격 근처에서 나갈 주문이다.
     const amountPrice = timing === 'price' && triggerOk ? triggerPrice : price;
-    const amount = amountPrice != null ? amountPrice * quantity : null;
+    const amount = tranches
+        ? tranches.reduce((sum, t) => sum + t.price * t.quantity, 0)
+        : amountPrice != null
+          ? amountPrice * quantity
+          : null;
     const canOrder =
         account != null &&
         symbol != null &&
         price != null &&
         quantity >= 1 &&
         !overMax &&
-        triggerOk;
+        triggerOk &&
+        (!splitting || (tranches != null && splitProblem == null));
 
     // 주문 내용이 바뀌면 확인 단계를 푼다 — 확인한 것과 다른 주문이 나가면 안 된다.
     useEffect(
         () => setArmed(false),
         // condition: 확인하는 사이 가격이 조건 가격을 넘나들면 "이하"가 "이상"으로 바뀐다 — 다시 확인받는다.
-        [account?.broker, symbol, side, quantity, timing, triggerText, validDays, condition],
+        [
+            account?.broker,
+            symbol,
+            side,
+            quantity,
+            timing,
+            triggerText,
+            validDays,
+            condition,
+            splits,
+            splitEndText,
+        ],
     );
     useEffect(() => {
         if (!armed) return;
@@ -164,23 +201,49 @@ export function TradePage() {
     });
 
     const reserve = useMutation({
-        mutationFn: () =>
-            api.createCondition({
-                broker: account!.broker,
-                symbol: symbol!,
-                side,
-                quantity,
-                condition,
-                ...(timing === 'price' ? { triggerPrice, validDays } : {}),
-            }),
+        mutationFn: async () => {
+            const base = { broker: account!.broker, symbol: symbol!, side, condition };
+            if (!tranches) {
+                await api.createCondition({
+                    ...base,
+                    quantity,
+                    ...(timing === 'price' ? { triggerPrice, validDays } : {}),
+                });
+                return;
+            }
+            // 분할: 회차마다 조건 하나. 서로 묶지 않는다(각자 닿을 때 나간다).
+            let done = 0;
+            try {
+                for (const t of tranches) {
+                    await api.createCondition({
+                        ...base,
+                        quantity: t.quantity,
+                        triggerPrice: t.price,
+                        validDays,
+                    });
+                    done++;
+                }
+            } catch (err) {
+                // 일부만 걸린 채 끝났으면 그렇게 말한다. 걸린 회차는 아래 목록에 있다.
+                throw done
+                    ? new Error(
+                          `${tranches.length}번 중 ${done}번만 걸렸습니다. 나머지 실패: ${errorText(err)}`,
+                      )
+                    : err;
+            }
+        },
         onMutate: () => setNotice(null),
         onSuccess: () => {
             setNotice({
                 ok: true,
-                text: `조건을 걸었습니다: ${symbol} ${quantity}주 ${side === 'buy' ? '매수' : '매도'}, ${conditionText}. 화면을 닫아도 서버가 봅니다.`,
+                text: tranches
+                    ? `${tranches.length}번에 나눠 조건을 걸었습니다: ${symbol} ${side === 'buy' ? '매수' : '매도'}, ${splitText}. 화면을 닫아도 서버가 봅니다.`
+                    : `조건을 걸었습니다: ${symbol} ${quantity}주 ${side === 'buy' ? '매수' : '매도'}, ${conditionText}. 화면을 닫아도 서버가 봅니다.`,
             });
             setTiming('now');
             setTriggerText('');
+            setSplits(1);
+            setSplitEndText('');
         },
         onError: (err) => setNotice({ ok: false, text: errorText(err) }),
         onSettled: () => {
@@ -394,13 +457,66 @@ export function TradePage() {
                             </div>
                         </div>
                     )}
+                    {timing === 'price' && (
+                        <div className="mt-2 flex items-center gap-2">
+                            <div
+                                className="flex shrink-0 gap-1"
+                                role="radiogroup"
+                                aria-label="분할 횟수"
+                            >
+                                {Array.from({ length: MAX_SPLITS }, (_, i) => i + 1).map((n) => (
+                                    <button
+                                        key={n}
+                                        type="button"
+                                        role="radio"
+                                        aria-checked={splits === n}
+                                        onClick={() => setSplits(n)}
+                                        className={`min-h-[44px] min-w-[44px] rounded px-2 text-xs ${
+                                            splits === n
+                                                ? 'bg-[#2a2a2a] text-neutral-100'
+                                                : 'bg-[#1f1f1f] text-neutral-400'
+                                        }`}
+                                    >
+                                        {n === 1 ? '한 번에' : `${n}분할`}
+                                    </button>
+                                ))}
+                            </div>
+                            {splitting && (
+                                <input
+                                    aria-label="분할 끝 가격"
+                                    inputMode="decimal"
+                                    placeholder="끝 가격"
+                                    value={splitEndText}
+                                    onChange={(e) =>
+                                        setSplitEndText(
+                                            e.target.value
+                                                .replace(/[^\d.]/g, '')
+                                                .replace(/(\..*)\./g, '$1')
+                                                .slice(0, 10),
+                                        )
+                                    }
+                                    className="min-h-[44px] w-full min-w-0 rounded border border-[#262626] bg-[#0a0a0a] px-3 font-mono"
+                                />
+                            )}
+                        </div>
+                    )}
+                    {splitting && (
+                        <p
+                            role={splitProblem ? 'alert' : undefined}
+                            className={`mt-2 text-[11px] ${splitProblem ? 'text-yellow-500' : 'text-neutral-400'}`}
+                        >
+                            {splitProblem ?? `분할 ${sideLabel}: ${splitText}`}
+                        </p>
+                    )}
                     {timing !== 'now' && (
                         <p className="mt-2 text-[11px] text-neutral-500">
-                            {timing === 'price' && triggerOk && triggerText
-                                ? `${conditionText} 시장가로 ${sideLabel}합니다. `
-                                : timing === 'close'
-                                  ? '마감 5분 전에 시장가로 냅니다(오늘만). '
-                                  : ''}
+                            {splitting
+                                ? '회차마다 그 가격에 닿으면 시장가로 냅니다. '
+                                : timing === 'price' && triggerOk && triggerText
+                                  ? `${conditionText} 시장가로 ${sideLabel}합니다. `
+                                  : timing === 'close'
+                                    ? '마감 5분 전에 시장가로 냅니다(오늘만). '
+                                    : ''}
                             조건은 서버가 1분마다 봅니다. 체결가는 조건 가격과 다를 수 있습니다.
                         </p>
                     )}
@@ -497,9 +613,15 @@ export function TradePage() {
                                   ? armed
                                       ? `한 번 더 누르면 주문: ${symbol} ${quantity}주 시장가 ${sideLabel}`
                                       : `${sideLabel} ${quantity}주`
-                                  : armed
-                                    ? `한 번 더 누르면 조건 걸기: ${conditionText} ${symbol} ${quantity}주 ${sideLabel}`
-                                    : `${conditionText} ${sideLabel} ${quantity}주`}
+                                  : splitting
+                                    ? splitProblem || !tranches
+                                        ? '분할 가격을 확인하세요'
+                                        : armed
+                                          ? `한 번 더 누르면 ${splits}번에 나눠 걸기: ${symbol} ${quantity}주 ${sideLabel}`
+                                          : `${splits}번에 나눠 ${sideLabel} ${quantity}주`
+                                    : armed
+                                      ? `한 번 더 누르면 조건 걸기: ${conditionText} ${symbol} ${quantity}주 ${sideLabel}`
+                                      : `${conditionText} ${sideLabel} ${quantity}주`}
                     </button>
 
                     {notice && (

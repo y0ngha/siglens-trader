@@ -1,12 +1,24 @@
 import { describe, expect, it } from 'vitest';
 import { filterAnalysisResult, type AnalysisResponse } from '@y0ngha/siglens-core';
-import { analysisDrawings, candlePatternMarkers } from '../chart-drawings';
+import {
+    analysisDrawings as withLayers,
+    candlePatternMarkers,
+    LAYER_KEY_LEVELS,
+    LAYER_TRADE_PLAN,
+} from '../chart-drawings';
 import { ANALYSIS_TIER } from '../../../lib/analysis/types';
 
 const DAY = 86_400;
 const T0 = 1_700_000_000;
 const t = (i: number) => T0 + i * DAY;
 const times = new Set(Array.from({ length: 30 }, (_, i) => t(i)));
+/** 선과 가격 자체를 보는 테스트는 묶음 이름(`layer`)을 떼고 본다. 묶음은 아래 '켜고 끄는 묶음'이 따로 본다. */
+const plain = <T extends { layer?: string }>(rows: T[]) =>
+    rows.map(({ layer: _layer, ...rest }) => rest);
+const analysisDrawings = (...args: Parameters<typeof withLayers>) => {
+    const d = withLayers(...args);
+    return { ...d, markers: plain(d.markers), lines: plain(d.lines), levels: plain(d.levels) };
+};
 
 describe('candlePatternMarkers (siglens-core 캔들 패턴)', () => {
     /** 내리던 종목의 마지막 두 봉: 작은 음봉을 큰 양봉이 감싼다(상승 장악형). */
@@ -276,6 +288,49 @@ describe('analysisDrawings (저장된 AI 기술적 분석 → 선, 가격선)', 
                 .levels.filter((l) => l.kind === 'pattern')
                 .map((l) => l.price),
         ).toEqual([160.4, 153.5, 148, 142.4]);
+    });
+
+    it('켜고 끄는 묶음: 작도는 제 이름으로, 이름 없는 작도는 기타로, 지지 / 저항과 매매 가격은 따로 묶는다', () => {
+        const seg = (a: number, b: number) => ({
+            pane: 'price',
+            from: { time: t(a), price: 100 },
+            to: { time: t(b), price: 110 },
+        });
+        const d = withLayers(
+            {
+                patternSummaries: [{ candidateId: 'p1', patternName: '이중 바닥' }],
+                chartOverlays: [
+                    {
+                        id: 'p1',
+                        kind: 'pattern',
+                        segments: [seg(1, 5)],
+                        levels: [
+                            { price: 120, label: 'breakout' },
+                            { price: 90, label: 'target' },
+                        ],
+                        labels: [{ at: { time: t(3), price: 100 }, text: 'B1' }],
+                    },
+                    { id: 'f1', kind: 'fibonacci', levels: [{ price: 105, label: '50%' }] },
+                    { id: 'x1', kind: 'unknown', segments: [seg(2, 6)] },
+                ],
+                keyLevels: { support: [{ price: 95 }], resistance: [{ price: 125 }] },
+                actionRecommendation: { entryPrices: [101], stopLoss: 93, takeProfitPrices: [118] },
+            },
+            times,
+            100,
+        );
+        expect(d.lines.map((l) => l.layer)).toEqual(['이중 바닥', '기타 작도']);
+        expect(d.markers.map((m) => m.layer)).toEqual(['이중 바닥']);
+        expect(Object.fromEntries(d.levels.map((l) => [l.label, l.layer]))).toEqual({
+            돌파선: '이중 바닥',
+            target: '이중 바닥',
+            '50%': '피보나치',
+            지지: LAYER_KEY_LEVELS,
+            저항: LAYER_KEY_LEVELS,
+            진입: LAYER_TRADE_PLAN,
+            손절: LAYER_TRADE_PLAN,
+            목표: LAYER_TRADE_PLAN,
+        });
     });
 
     it('패턴의 돌파선(이중 바닥, 삼중 천장, 컵앤핸들의 넥라인)은 상한 밖에서 늘 긋는다', () => {

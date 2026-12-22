@@ -1317,8 +1317,13 @@ export const handlers = [
             basic: {
                 trend: 'uptrend',
                 ma: { 5: base * 0.99, 20: base * 0.97, 60: base * 0.93, 120: base * 0.9 },
-                maAlignment: 'bullish',
-                volumeRatio: 1.4,
+                maStack: 'bullish',
+                structure: { swingStructure: 'HH_HL', regime: 'trending', adx: 28 },
+                volume: { ratio: 1.4, mfi: 61, cmf: 0.08 },
+                levels: {
+                    support: [{ price: base * 0.97, label: 'MA20' }],
+                    resistance: [{ price: base * 1.04, label: 'Pivot R1' }],
+                },
                 signals: [
                     {
                         type: 'golden_cross',

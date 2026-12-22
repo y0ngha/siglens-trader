@@ -148,10 +148,15 @@ describe('GET /api/chart', () => {
             ]);
             const hour = await (await tf('1Hour')).json();
             expect(hour.analysis).toMatchObject([{ type: 'technical', signal: 'bearish' }]);
-            expect(hour.drawings.levels).toEqual([{ price: 150, label: '지지', kind: 'support' }]);
+            expect(hour.drawings.levels).toEqual([
+                { price: 150, label: '지지', kind: 'support', layer: '지지 / 저항' },
+            ]);
             const min = await (await tf('5Min')).json();
             expect(min.analysis).toEqual([]);
-            expect(min.drawings.levels).toEqual([]);
+            // AI 분석이 없는 시간축에는 AI의 150이 없다. core의 참고 가격대만 긋는다.
+            expect(
+                min.drawings.levels.every((l: { layer: string }) => l.layer === '기본 지지 / 저항'),
+            ).toBe(true);
         });
     });
 
@@ -159,13 +164,15 @@ describe('GET /api/chart', () => {
         it('추세, 이동평균 넷, 배열, 거래량 비율, 신호를 싣는다. 차트 선은 다섯(200일선 포함)', async () => {
             const body = await (await get()).json();
             expect(Object.keys(body.ma)).toEqual(['5', '20', '60', '120', '200']);
-            expect(body.basic.maAlignment).toBe('bullish');
+            expect(body.basic.maStack).toBe('bullish');
+            expect(body.basic.structure).toMatchObject({ regime: expect.any(String) });
             expect(['uptrend', 'downtrend', 'sideways']).toContain(body.basic.trend);
             expect(Object.keys(body.basic.ma)).toEqual(['5', '20', '60', '120']);
             // 소수 둘째 자리까지.
             expect(body.basic.ma['5']).toBeCloseTo(100 + 257 * 0.2, 2);
             expect(String(body.basic.ma['120']).split('.')[1]?.length ?? 0).toBeLessThanOrEqual(2);
-            expect(body.basic.volumeRatio).toBeGreaterThan(1);
+            expect(body.basic.volume.ratio).toBeGreaterThan(1);
+            expect(body.basic.volume.mfi).toBeGreaterThanOrEqual(0);
             expect(Array.isArray(body.basic.signals)).toBe(true);
         });
 
@@ -174,7 +181,10 @@ describe('GET /api/chart', () => {
             const { basic } = await (await get()).json();
             expect(basic.ma['120']).toBeNull();
             expect(basic.ma['5']).not.toBeNull();
-            expect(basic.maAlignment).toBeNull();
+            // 5, 20일선 둘만으로도 순서는 읽는다. 하나도 없으면 null.
+            expect(basic.maStack).toBe('bullish');
+            m.getBars.mockResolvedValue(series(3));
+            expect((await (await get()).json()).basic.maStack).toBeNull();
         });
     });
 
@@ -344,11 +354,13 @@ describe('GET /api/chart', () => {
                     to: { time: at(250), value: 150 },
                     dashed: false,
                     group: 0,
+                    layer: '기타 작도',
                 },
             ]);
+            // AI가 지지를 냈으므로 core의 기본 가격대는 긋지 않는다.
             expect(drawings.levels).toEqual([
-                { price: 140, label: '지지', kind: 'support' },
-                { price: 135, label: '손절', kind: 'stop' },
+                { price: 140, label: '지지', kind: 'support', layer: '지지 / 저항' },
+                { price: 135, label: '손절', kind: 'stop', layer: '진입 / 손절 / 목표' },
             ]);
             expect(drawings.analyzedAt).toBe('2026-12-21T20:45:00.000Z');
         });
@@ -356,7 +368,31 @@ describe('GET /api/chart', () => {
         it('다른 시간축의 분석은 쓰지 않는다. 그 선과 가격은 이 차트의 것이 아니다', async () => {
             m.analysis.mockResolvedValue([technical({ timeframe: '1Hour' })]);
             const { drawings } = await (await get()).json();
-            expect(drawings).toMatchObject({ lines: [], levels: [], analyzedAt: null });
+            expect(drawings).toMatchObject({ lines: [], analyzedAt: null });
+            expect(drawings.levels.some((l: { price: number }) => l.price === 140)).toBe(false);
+        });
+
+        it('AI 분석이 없으면 core의 참고 가격대를 긋는다: 지지는 가격 아래, 저항은 위, 둘씩까지. 캔들과 신호 표식은 제 묶음', async () => {
+            m.getBars.mockResolvedValue(series(260, 3));
+            const body = await (await get()).json();
+            const last = body.bars.at(-1).close;
+            const levels = body.drawings.levels as Array<{
+                price: number;
+                label: string;
+                kind: string;
+                layer: string;
+            }>;
+            expect(levels.length).toBeGreaterThan(0);
+            expect(levels.length).toBeLessThanOrEqual(4);
+            for (const l of levels) {
+                expect(l.layer).toBe('기본 지지 / 저항');
+                expect(l.label).toMatch(/^(지지|저항) \S/);
+                if (l.kind === 'support') expect(l.price).toBeLessThan(last);
+                else expect(l.price).toBeGreaterThan(last);
+            }
+            for (const mk of body.drawings.markers as Array<{ layer: string }>) {
+                expect(['캔들 패턴', '신호']).toContain(mk.layer);
+            }
         });
 
         it('기본 분석의 크로스 표식을 보이는 봉에만 얹는다', async () => {
@@ -390,6 +426,7 @@ describe('GET /api/chart', () => {
                         label: '골든',
                         position: 'below',
                         tone: 'bullish',
+                        layer: '신호',
                     })),
             );
         });

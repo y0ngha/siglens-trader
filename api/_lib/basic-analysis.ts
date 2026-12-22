@@ -1,13 +1,17 @@
 import {
     classifyTrend,
+    computeMarketReference,
     detectSignals,
     isEtRegularSessionOpen,
     type Bar,
     type IndicatorResult,
+    type ReferenceLevel,
     type SignalDirection,
     type SignalPhase,
     type SignalType,
+    type Timeframe,
     type TrendState,
+    type TrendStructure,
 } from '@y0ngha/siglens-core';
 import { etDateOf } from '../../lib/analysis/daily-bars.js';
 import type { ChartMarker } from './chart-drawings.js';
@@ -72,7 +76,6 @@ const MARKER_LABELS: Partial<Record<SignalType, string>> = {
 
 /** 단기, 중기, 중장기, 장기 이동평균. */
 export const BASIC_MA_PERIODS = [5, 20, 60, 120] as const;
-const VOLUME_AVG_BARS = 20;
 
 export interface BasicSignal {
     type: SignalType;
@@ -84,31 +87,58 @@ export interface BasicSignal {
     time: number;
 }
 
+/** 가까운 가격대 한 줄(siglens-core의 참고 레벨: 이동평균, 피벗, 매물대, 피보나치 등). */
+export interface BasicLevel {
+    price: number;
+    /** core가 붙인 출처 이름(`MA200`, `POC`, `Fib 61.8%` 등). */
+    label: string;
+}
+
+/**
+ * AI 없이 봉만으로 읽는 기본 분석. **계산은 siglens-core다**: 추세 `classifyTrend`, 구조와 가격대
+ * `computeMarketReference`, 지표 `calculateIndicators`, 신호 `detectSignals`. 예외는 둘뿐이고 둘 다 core와 같은
+ * 정의의 임시 사본이다(`maStack`, `volumeRatio` — 각 함수의 shortcut 주석). 새 판독이 필요하면 core에 더한다.
+ */
 export interface BasicAnalysis {
     trend: TrendState;
     /** 기간별 마지막 값. 봉이 모자라면 null. */
     ma: Record<string, number | null>;
-    /** 5 > 20 > 60 > 120이면 정배열(`bullish`), 반대면 역배열. 값이 하나라도 없으면 null. */
-    maAlignment: 'bullish' | 'bearish' | 'mixed' | null;
-    /** 마지막으로 **끝난** 봉의 거래량 ÷ 그 앞 20봉 평균. 장중에 차고 있는 봉은 덜 찬 값이라 쓰지 않는다. */
-    volumeRatio: number | null;
+    /** 5 > 20 > 60 > 120이면 정배열(`bullish`), 반대면 역배열, 그 밖은 혼조. 값이 둘 미만이면 null. */
+    maStack: 'bullish' | 'bearish' | 'mixed' | null;
+    /** core의 추세 구조(중기 구간): 고점 / 저점 흐름, 추세장인지 횡보장인지, ADX(봉이 모자라면 null). */
+    structure: Pick<TrendStructure, 'swingStructure' | 'regime' | 'adx'>;
+    /**
+     * 거래량. `ratio`: 마지막으로 **끝난** 봉 ÷ 그 앞 20봉 평균(장중에 차고 있는 봉은 덜 찬 값이라 쓰지 않는다).
+     * `mfi`(0 ~ 100), `cmf`(−1 ~ 1)는 core 지표의 마지막 값.
+     */
+    volume: { ratio: number | null; mfi: number | null; cmf: number | null };
+    /** 지금 가격에서 가까운 지지 / 저항(중기 구간, 각 3개까지). 가격에 붙어 있는 레벨은 뺀다. */
+    levels: { support: BasicLevel[]; resistance: BasicLevel[] };
     signals: BasicSignal[];
 }
 
-const finite = (n: number | null | undefined): n is number =>
-    typeof n === 'number' && Number.isFinite(n);
+const MAX_BASIC_LEVELS = 3;
+const VOLUME_AVG_BARS = 20;
 
-function alignment(values: (number | null)[]): BasicAnalysis['maAlignment'] {
-    if (!values.every(finite)) return null;
-    const v = values as number[];
-    if (v.every((x, i) => i === 0 || v[i - 1] > x)) return 'bullish';
-    if (v.every((x, i) => i === 0 || v[i - 1] < x)) return 'bearish';
+/**
+ * shortcut: siglens-core 3.x의 `classifyMaStack`과 같은 정의다(마지막 값이 기간순으로 엄격히 줄면 정배열).
+ * 이 앱이 쓰는 core 2.0.1에는 없다. core를 3.x로 올리면 이 함수를 지우고 core 것을 쓴다.
+ */
+function maStack(values: (number | null)[]): BasicAnalysis['maStack'] {
+    const v = values.filter((x): x is number => typeof x === 'number' && Number.isFinite(x));
+    if (v.length < 2) return null;
+    if (v.every((x, i) => i === 0 || x < v[i - 1])) return 'bullish';
+    if (v.every((x, i) => i === 0 || x > v[i - 1])) return 'bearish';
     return 'mixed';
 }
 
+/**
+ * shortcut: 비율 자체는 core가 AI 프롬프트에 쓰는 것과 같다(마지막 봉 ÷ 앞 20봉 평균, `indicatorState`의
+ * Volume 줄). core는 그 값을 글자로만 내고 숫자로 내보내지 않는다. 여기서 더한 것은 하나다: 장중에 아직 차고 있는
+ * 봉을 건너뛴다(덜 찬 봉은 늘 평균보다 작게 읽힌다). core에 숫자 export가 생기면 이 함수를 지운다.
+ */
 function volumeRatio(bars: Bar[], daily: boolean, now: Date): number | null {
     let last = bars.length - 1;
-    // 장중이면 마지막 봉은 아직 차는 중이다(일봉은 오늘 봉일 때만). 그 앞의 끝난 봉으로 본다.
     if (
         last >= 0 &&
         isEtRegularSessionOpen(now) &&
@@ -122,12 +152,17 @@ function volumeRatio(bars: Bar[], daily: boolean, now: Date): number | null {
     const avg = window.reduce((sum, b) => sum + b.volume, 0) / VOLUME_AVG_BARS;
     return avg > 0 && finite(bars[last].volume) ? bars[last].volume / avg : null;
 }
+const finite = (n: number | null | undefined): n is number =>
+    typeof n === 'number' && Number.isFinite(n);
+const lastOf = (series: (number | null)[] | undefined) => {
+    const value = series?.at(-1);
+    return finite(value) ? value : null;
+};
 
 export function basicAnalysis(
     bars: Bar[],
     indicators: IndicatorResult,
-    /** 일봉인가. 분봉은 장중이면 마지막 봉이 늘 차는 중이다. */
-    daily = true,
+    timeframe: Timeframe = '1Day',
     now = new Date(),
 ): BasicAnalysis {
     const last = bars.length - 1;
@@ -137,11 +172,30 @@ export function basicAnalysis(
             return [String(p), finite(value) ? value : null];
         }),
     );
+    const reference = computeMarketReference(bars, indicators, timeframe).medium;
+    const near = (levels: ReferenceLevel[] | undefined): BasicLevel[] =>
+        (levels ?? [])
+            .filter((l) => !l.atPrice && finite(l.price))
+            .slice(0, MAX_BASIC_LEVELS)
+            .map((l) => ({ price: l.price, label: l.label }));
     return {
         trend: classifyTrend(bars, indicators),
         ma,
-        maAlignment: alignment(BASIC_MA_PERIODS.map((p) => ma[String(p)])),
-        volumeRatio: volumeRatio(bars, daily, now),
+        maStack: maStack(BASIC_MA_PERIODS.map((p) => ma[String(p)])),
+        structure: {
+            swingStructure: reference.structure.swingStructure,
+            regime: reference.structure.regime,
+            adx: finite(reference.structure.adx) ? reference.structure.adx : null,
+        },
+        volume: {
+            ratio: volumeRatio(bars, timeframe === '1Day', now),
+            mfi: lastOf(indicators.mfi),
+            cmf: lastOf(indicators.cmf),
+        },
+        levels: {
+            support: near(reference.levels.support),
+            resistance: near(reference.levels.resistance),
+        },
         signals: detectSignals(bars, indicators)
             .filter((s) => bars[s.detectedAt] !== undefined)
             .map((s) => ({

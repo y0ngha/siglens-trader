@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, ApiError, CHART_TIMEFRAMES, type ChartData, type ChartTimeframe } from '@/lib/api';
 import { Badge } from '@/components/Badge';
@@ -6,6 +6,7 @@ import { AVG_PRICE_COLOR, LEVEL_LEGEND, MA_LEGEND, PriceChart } from '@/componen
 import { signalLabel, signalVariant, typeLabel } from '@/lib/analysis-labels';
 
 const CHART_REFRESH_MS = 60_000;
+const layerOf = (d: { layer?: string }) => d.layer ?? '기타';
 const num = (n: number | null) => (n == null ? '-' : n.toFixed(2));
 
 /** 일봉 차트(이동평균선·작도·내 평단 포함). 마지막 봉은 실시간 가격을 따라 움직인다. */
@@ -25,6 +26,27 @@ export function SymbolChart({
 }) {
     const chart = useChart(symbol, timeframe);
     const [showDrawings, setShowDrawings] = useState(true);
+    // 따로 끈 작도(패턴 이름, 캔들 패턴, 지지 / 저항 등). 종목을 바꿔도 같은 이름이면 꺼진 채다.
+    const [hidden, setHidden] = useState<ReadonlySet<string>>(new Set());
+    const all = chart.data?.drawings;
+    const layers = useMemo(
+        () => [
+            ...new Set(
+                all ? [...all.lines, ...all.levels, ...all.markers].map((d) => layerOf(d)) : [],
+            ),
+        ],
+        [all],
+    );
+    const shown = useMemo(() => {
+        if (!all || hidden.size === 0) return all ?? null;
+        const keep = (d: { layer?: string }) => !hidden.has(layerOf(d));
+        return {
+            ...all,
+            lines: all.lines.filter(keep),
+            levels: all.levels.filter(keep),
+            markers: all.markers.filter(keep),
+        };
+    }, [all, hidden]);
     const picker = (
         <div className="mt-3 flex gap-1" role="radiogroup" aria-label="시간축">
             {CHART_TIMEFRAMES.map(([value, label]) => (
@@ -67,7 +89,7 @@ export function SymbolChart({
     const { drawings } = chart.data;
     const hasDrawings =
         drawings.markers.length + drawings.lines.length + drawings.levels.length > 0;
-    const drawnKinds = new Set<string>(drawings.levels.map((l) => l.kind));
+    const drawnKinds = new Set<string>((shown ?? drawings).levels.map((l) => l.kind));
     return (
         <div>
             {picker}
@@ -78,7 +100,7 @@ export function SymbolChart({
                 intraday={timeframe !== '1Day'}
                 // 실시간 가격은 오늘의 일봉에만 넣는다. 분봉의 마지막 봉은 그 봉의 시간이 지났을 수 있다.
                 livePrice={timeframe === '1Day' ? livePrice : null}
-                drawings={showDrawings ? drawings : null}
+                drawings={showDrawings ? shown : null}
                 avgPrice={avgPrice}
             />
             <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-neutral-500">
@@ -113,14 +135,35 @@ export function SymbolChart({
                     </button>
                 )}
             </div>
-            {showDrawings && hasDrawings && (
-                <p className="text-[10px] text-neutral-500">
-                    {drawings.analyzedAt
-                        ? `선, 가격선은 ${new Date(drawings.analyzedAt).toLocaleDateString('ko-KR')} AI 분석의 것입니다. `
-                        : ''}
-                    ▲▼●는 최근 캔들 패턴입니다.
-                    {drawings.patterns.length > 0 &&
-                        ` 그려진 작도: ${drawings.patterns.join(', ')}.`}
+            {showDrawings && layers.length > 0 && (
+                <div className="mt-1 flex flex-wrap gap-1.5" role="group" aria-label="작도 고르기">
+                    {layers.map((layer) => (
+                        <button
+                            key={layer}
+                            type="button"
+                            aria-pressed={!hidden.has(layer)}
+                            onClick={() =>
+                                setHidden((prev) => {
+                                    const next = new Set(prev);
+                                    if (!next.delete(layer)) next.add(layer);
+                                    return next;
+                                })
+                            }
+                            className={`min-h-11 rounded px-3 text-xs ${
+                                hidden.has(layer)
+                                    ? 'bg-[#141414] text-neutral-600 line-through'
+                                    : 'bg-[#1f1f1f] text-neutral-200'
+                            }`}
+                        >
+                            {layer}
+                        </button>
+                    ))}
+                </div>
+            )}
+            {showDrawings && hasDrawings && drawings.analyzedAt && (
+                <p className="mt-1 text-[10px] text-neutral-500">
+                    패턴과 가격선은 {new Date(drawings.analyzedAt).toLocaleDateString('ko-KR')} AI
+                    분석 기준입니다.
                 </p>
             )}
         </div>
@@ -226,11 +269,9 @@ export function SymbolAnalysis({
 
 const DETAIL_KIND = { pattern: '패턴', candle: '캔들', strategy: '전략' } as const;
 const TREND_LABEL = { uptrend: '상승', downtrend: '하락', sideways: '횡보' } as const;
-const ALIGNMENT_LABEL = {
-    bullish: '정배열 (5 > 20 > 60 > 120)',
-    bearish: '역배열 (5 < 20 < 60 < 120)',
-    mixed: '혼조',
-} as const;
+const STACK_LABEL = { bullish: '정배열', bearish: '역배열', mixed: '혼조' } as const;
+const SWING_LABEL = { HH_HL: '높아지는 중', LH_LL: '낮아지는 중', mixed: '뚜렷하지 않음' } as const;
+const REGIME_LABEL = { trending: '추세장', ranging: '박스권' } as const;
 const MA_NAMES = [
     ['5', '단기 MA5'],
     ['20', '중기 MA20'],
@@ -245,26 +286,47 @@ const shortDate = (time: number) =>
  * 계산은 서버의 siglens-core다. AI 분석은 이 위에 패턴 해석과 가격 레벨을 더한다.
  */
 function BasicReading({ basic }: { basic: NonNullable<ChartData['basic']> }) {
+    const { structure, volume, levels } = basic;
+    const levelText = (rows: typeof levels.support) =>
+        rows.length === 0 ? '-' : rows.map((l) => `$${l.price.toFixed(2)} (${l.label})`).join(', ');
     return (
         <>
             <h3 className="mt-4 text-xs font-medium text-neutral-400">기본 분석</h3>
             <dl className="mt-1 grid grid-cols-2 gap-x-4 gap-y-1 text-xs sm:grid-cols-4">
                 <Stat label="추세" value={TREND_LABEL[basic.trend]} />
                 <Stat
-                    label="거래량 (20봉 평균 대비)"
-                    value={basic.volumeRatio == null ? '-' : `${basic.volumeRatio.toFixed(1)}배`}
+                    label="이동평균 배열"
+                    value={basic.maStack ? STACK_LABEL[basic.maStack] : '-'}
+                />
+                <Stat label="고점, 저점" value={SWING_LABEL[structure.swingStructure]} />
+                <Stat
+                    label="장세"
+                    value={`${REGIME_LABEL[structure.regime]}${
+                        structure.adx == null ? '' : ` (ADX ${structure.adx.toFixed(0)})`
+                    }`}
                 />
                 {MA_NAMES.map(([period, name]) => (
                     <Stat key={period} label={name} value={num(basic.ma[period] ?? null)} />
                 ))}
+                <Stat
+                    label="거래량 (20봉 평균 대비)"
+                    value={volume.ratio == null ? '-' : `${volume.ratio.toFixed(1)}배`}
+                />
+                <Stat label="자금 흐름 MFI" value={num(volume.mfi)} />
+                <Stat label="매집 / 분산 CMF" value={num(volume.cmf)} />
             </dl>
-            {basic.maAlignment && (
-                <p className="mt-1 text-xs text-neutral-300">
-                    이동평균 배열: {ALIGNMENT_LABEL[basic.maAlignment]}
-                </p>
-            )}
+            <dl className="mt-2 space-y-1 text-xs">
+                <div className="flex gap-2">
+                    <dt className="shrink-0 text-neutral-500">가까운 지지</dt>
+                    <dd className="text-neutral-300">{levelText(levels.support)}</dd>
+                </div>
+                <div className="flex gap-2">
+                    <dt className="shrink-0 text-neutral-500">가까운 저항</dt>
+                    <dd className="text-neutral-300">{levelText(levels.resistance)}</dd>
+                </div>
+            </dl>
             {basic.signals.length === 0 ? (
-                <p className="mt-1 text-xs text-neutral-500">최근 봉에서 잡힌 신호가 없습니다.</p>
+                <p className="mt-2 text-xs text-neutral-500">최근 신호가 없습니다.</p>
             ) : (
                 <ul className="mt-2 flex flex-wrap gap-1.5" aria-label="최근 신호">
                     {basic.signals.map((s) => (

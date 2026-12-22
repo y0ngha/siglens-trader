@@ -213,9 +213,27 @@ describe('SymbolChart', () => {
         const drawings: ChartData['drawings'] = {
             patterns: ['헤드앤숄더', '엘리어트 파동'],
             markers: [
-                { time: bar(1).time, label: '망치형', position: 'below', tone: 'bullish' },
-                { time: bar(2).time, label: '하락 장악형', position: 'above', tone: 'bearish' },
-                { time: bar(2).time, label: 'N', position: 'above', tone: 'neutral' },
+                {
+                    time: bar(1).time,
+                    label: '망치형',
+                    position: 'below',
+                    tone: 'bullish',
+                    layer: '캔들 패턴',
+                },
+                {
+                    time: bar(2).time,
+                    label: '하락 장악형',
+                    position: 'above',
+                    tone: 'bearish',
+                    layer: '캔들 패턴',
+                },
+                {
+                    time: bar(2).time,
+                    label: 'N',
+                    position: 'above',
+                    tone: 'neutral',
+                    layer: '헤드앤숄더',
+                },
             ],
             lines: [
                 {
@@ -223,11 +241,12 @@ describe('SymbolChart', () => {
                     to: { time: bar(2).time, value: 104 },
                     dashed: true,
                     group: 7,
+                    layer: '헤드앤숄더',
                 },
             ],
             levels: [
-                { price: 95, label: '지지', kind: 'support' },
-                { price: 93, label: '손절', kind: 'stop' },
+                { price: 95, label: '지지', kind: 'support', layer: '지지 / 저항' },
+                { price: 93, label: '손절', kind: 'stop', layer: '진입 / 손절 / 목표' },
             ],
             analyzedAt: '2026-12-21T20:45:00.000Z',
         };
@@ -263,11 +282,64 @@ describe('SymbolChart', () => {
             expect(screen.getByText('지지')).toBeInTheDocument();
             expect(screen.getByText('손절')).toBeInTheDocument();
             expect(screen.queryByText('목표')).not.toBeInTheDocument();
-            expect(screen.getByText(/AI 분석의 것입니다/)).toBeInTheDocument();
-            // 선만 보고는 무슨 패턴인지 알 수 없어 이름을 같이 적는다.
-            expect(
-                screen.getByText(/그려진 작도: 헤드앤숄더, 엘리어트 파동\./),
-            ).toBeInTheDocument();
+            expect(screen.getByText(/AI 분석 기준입니다/)).toBeInTheDocument();
+            // 선만 보고는 무슨 패턴인지 알 수 없어 이름을 단추로 적는다(그린 순서대로).
+            const chips = screen.getByRole('group', { name: '작도 고르기' });
+            expect(Array.from(chips.querySelectorAll('button')).map((b) => b.textContent)).toEqual([
+                '헤드앤숄더',
+                '지지 / 저항',
+                '진입 / 손절 / 목표',
+                '캔들 패턴',
+            ]);
+        });
+
+        it('작도를 하나씩 끄고 켠다: 끈 것만 지우고 나머지는 남긴다. 차트는 다시 만들지 않는다', async () => {
+            mockedApi.getChart.mockResolvedValue(chartData({ drawings }));
+            renderIn(<SymbolChart symbol="NVDA" livePrice={null} />);
+            const user = userEvent.setup();
+            const chip = await screen.findByRole('button', { name: '헤드앤숄더' });
+            expect(chip).toHaveAttribute('aria-pressed', 'true');
+            const candles = lw.state.added[0]!.api;
+            const lineSeries = () => lw.state.added.slice(7);
+
+            await user.click(chip);
+            expect(chip).toHaveAttribute('aria-pressed', 'false');
+            // 패턴의 선과 글자(N)가 사라지고 캔들 패턴 표식 둘과 가격선은 남는다.
+            expect(lw.chart.removeSeries).toHaveBeenCalledWith(lineSeries()[0]!.api);
+            expect(lineSeries()).toHaveLength(1);
+            expect(lw.createSeriesMarkers.mock.calls.at(-1)![1]).toHaveLength(2);
+            expect(candles.createPriceLine).toHaveBeenLastCalledWith(
+                expect.objectContaining({ price: 93 }),
+            );
+
+            // 가격선 묶음만 끄면 그 선만 빠진다. 범례도 그린 것만.
+            await user.click(screen.getByRole('button', { name: '진입 / 손절 / 목표' }));
+            expect(screen.queryByText('손절')).not.toBeInTheDocument();
+            expect(screen.getByText('지지')).toBeInTheDocument();
+
+            await user.click(chip);
+            expect(chip).toHaveAttribute('aria-pressed', 'true');
+            expect(lineSeries()).toHaveLength(2);
+            expect(lw.createSeriesMarkers.mock.calls.at(-1)![1]).toHaveLength(3);
+            expect(lw.createChart).toHaveBeenCalledTimes(1);
+        });
+
+        it('전체를 끄면 고르는 단추도 숨긴다. 묶음 이름이 없는 작도는 기타', async () => {
+            mockedApi.getChart.mockResolvedValue(
+                chartData({
+                    drawings: {
+                        ...drawings,
+                        levels: [{ price: 95, label: '지지', kind: 'support' }],
+                        markers: [],
+                        lines: [],
+                    },
+                }),
+            );
+            renderIn(<SymbolChart symbol="NVDA" livePrice={null} />);
+            const user = userEvent.setup();
+            expect(await screen.findByRole('button', { name: '기타' })).toBeInTheDocument();
+            await user.click(screen.getByRole('button', { name: '작도 끄기' }));
+            expect(screen.queryByRole('group', { name: '작도 고르기' })).not.toBeInTheDocument();
         });
 
         it('끄면 작도만 지운다. 차트는 다시 만들지 않는다(보던 위치 유지). 다시 켜면 다시 그린다', async () => {
@@ -494,8 +566,20 @@ describe('SymbolAnalysis', () => {
         const basic = (over: Partial<NonNullable<ChartData['basic']>> = {}) => ({
             trend: 'uptrend' as const,
             ma: { '5': 151.2, '20': 148, '60': 140.5, '120': null },
-            maAlignment: 'bullish' as const,
-            volumeRatio: 1.84,
+            maStack: 'bullish' as const,
+            structure: {
+                swingStructure: 'HH_HL' as const,
+                regime: 'trending' as const,
+                adx: 31.4,
+            },
+            volume: { ratio: 1.84, mfi: 62.5, cmf: 0.12 },
+            levels: {
+                support: [
+                    { price: 148, label: 'MA20' },
+                    { price: 140.5, label: 'POC' },
+                ],
+                resistance: [{ price: 155.25, label: 'Pivot R1' }],
+            },
             signals: [
                 {
                     type: 'golden_cross',
@@ -515,7 +599,7 @@ describe('SymbolAnalysis', () => {
             ...over,
         });
 
-        it('추세, 거래량, 이동평균 넷, 배열, 최근 신호를 보여준다. 확정 전 신호는 "조짐"', async () => {
+        it('추세, 배열, 고점과 저점, 장세, 이동평균 넷, 거래량, 가까운 지지와 저항, 최근 신호를 보여준다. 확정 전 신호는 "조짐"', async () => {
             mockedApi.getChart.mockResolvedValue(chartData({ basic: basic() }));
             renderIn(<SymbolAnalysis symbol="NVDA" />);
             expect(await screen.findByText('기본 분석')).toBeInTheDocument();
@@ -525,28 +609,39 @@ describe('SymbolAnalysis', () => {
                 expect(screen.getByText(name)).toBeInTheDocument();
             }
             expect(screen.getByText('151.20')).toBeInTheDocument();
-            expect(screen.getByText(/정배열/)).toBeInTheDocument();
+            expect(screen.getByText('정배열')).toBeInTheDocument();
+            expect(screen.getByText('높아지는 중')).toBeInTheDocument();
+            expect(screen.getByText('추세장 (ADX 31)')).toBeInTheDocument();
+            expect(screen.getByText('62.50')).toBeInTheDocument();
+            expect(screen.getByText('0.12')).toBeInTheDocument();
+            expect(screen.getByText('$148.00 (MA20), $140.50 (POC)')).toBeInTheDocument();
+            expect(screen.getByText('$155.25 (Pivot R1)')).toBeInTheDocument();
             const signals = screen.getByRole('list', { name: '최근 신호' });
             expect(signals).toHaveTextContent('골든크로스(20/50)');
             expect(signals).toHaveTextContent('RSI 하락 다이버전스 조짐');
             expect(signals).toHaveTextContent('12. 18.');
         });
 
-        it('edge: 신호가 없고 값을 모르면 그렇게 말한다. 배열은 적지 않는다', async () => {
+        it('edge: 신호가 없고 값을 모르면 빈칸(-)으로 둔다', async () => {
             mockedApi.getChart.mockResolvedValue(
                 chartData({
                     basic: basic({
                         trend: 'sideways',
-                        maAlignment: null,
-                        volumeRatio: null,
+                        maStack: null,
+                        structure: { swingStructure: 'mixed', regime: 'ranging', adx: null },
+                        volume: { ratio: null, mfi: null, cmf: null },
+                        levels: { support: [], resistance: [] },
                         signals: [],
                     }),
                 }),
             );
             renderIn(<SymbolAnalysis symbol="NVDA" />);
             expect(await screen.findByText('횡보')).toBeInTheDocument();
-            expect(screen.getByText('최근 봉에서 잡힌 신호가 없습니다.')).toBeInTheDocument();
-            expect(screen.queryByText(/이동평균 배열/)).not.toBeInTheDocument();
+            expect(screen.getByText('최근 신호가 없습니다.')).toBeInTheDocument();
+            expect(screen.getByText('박스권')).toBeInTheDocument();
+            expect(screen.getByText('뚜렷하지 않음')).toBeInTheDocument();
+            const support = screen.getByText('가까운 지지').parentElement!;
+            expect(support).toHaveTextContent('가까운 지지-');
         });
 
         it('기본 분석이 없으면(계산 실패) 그 칸만 뺀다', async () => {

@@ -19,6 +19,12 @@
 
 html {
     -webkit-tap-highlight-color: transparent;
+    /*
+     * 화면 확대(핀치, 두 번 탭)를 끈다: 주문 화면이 확대된 채 밀리면 잘못 누른다. iOS Safari는 viewport의
+     * user-scalable=no를 무시하므로 이 규칙이 실제로 막는다. 스크롤(pan)은 그대로다. 차트의 핀치 확대는
+     * 차트가 직접 처리하는 것이라 그대로 된다.
+     */
+    touch-action: pan-x pan-y;
 }
 
 body {

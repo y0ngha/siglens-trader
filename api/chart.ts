@@ -6,6 +6,10 @@ import {
     analysisDrawings,
     candlePatternMarkers,
     type ChartDrawings,
+    LAYER_BASIC_LEVELS,
+    LAYER_CANDLE,
+    LAYER_SIGNAL,
+    type ChartLevel,
 } from './_lib/chart-drawings.js';
 import { readMrParams } from './_lib/mr-config.js';
 import { CHART_TIMEFRAMES } from './_lib/timeframes.js';
@@ -41,6 +45,19 @@ function summarize(row: { analysisType: string; result: unknown; analyzedAt: Dat
         summary: typeof obj.summary === 'string' ? obj.summary : null,
         analyzedAt: row.analyzedAt,
     };
+}
+
+const BASIC_LEVELS_DRAWN = 2;
+function basicLevels(basic: BasicAnalysis | null): ChartLevel[] {
+    if (!basic) return [];
+    return (['support', 'resistance'] as const).flatMap((kind) =>
+        basic.levels[kind].slice(0, BASIC_LEVELS_DRAWN).map((l) => ({
+            price: Math.round(l.price * 100) / 100,
+            label: `${kind === 'support' ? '지지' : '저항'} ${l.label}`,
+            kind,
+            layer: LAYER_BASIC_LEVELS,
+        })),
+    );
 }
 
 /**
@@ -116,7 +133,7 @@ async function handler(req: Request): Promise<Response> {
     // AI 없이 봉만으로 읽는 기본 분석. 계산이 던져도 차트는 나간다.
     let basic: BasicAnalysis | null = null;
     try {
-        basic = basicAnalysis(bars, indicators, daily);
+        basic = basicAnalysis(bars, indicators, timeframe);
     } catch (err) {
         console.warn('[chart] 기본 분석 계산 실패: 기본 분석 없이 보낸다', symbol, err);
     }
@@ -162,14 +179,17 @@ async function handler(req: Request): Promise<Response> {
         const fromAi = analysisDrawings(technical?.result, visibleTimes, bars.at(-1)?.close);
         drawings = {
             markers: [
-                ...candlePatternMarkers(bars),
-                ...signalMarkers(basic?.signals ?? []),
+                ...candlePatternMarkers(bars).map((m) => ({ ...m, layer: LAYER_CANDLE })),
+                ...signalMarkers(basic?.signals ?? []).map((m) => ({ ...m, layer: LAYER_SIGNAL })),
                 ...fromAi.markers,
             ]
                 .filter((m) => visibleTimes.has(m.time))
                 .sort((a, b) => a.time - b.time),
             lines: fromAi.lines,
-            levels: fromAi.levels,
+            // AI가 지지, 저항을 내지 않았으면 core의 참고 가격대를 긋는다(가까운 둘씩). AI 것이 있으면 그쪽만.
+            levels: fromAi.levels.some((l) => l.kind === 'support' || l.kind === 'resistance')
+                ? fromAi.levels
+                : [...fromAi.levels, ...basicLevels(basic)],
             patterns: fromAi.patterns,
             analyzedAt: technical?.analyzedAt ?? null,
         };
@@ -212,7 +232,16 @@ async function handler(req: Request): Promise<Response> {
         basic: basic && {
             ...basic,
             ma: Object.fromEntries(Object.entries(basic.ma).map(([p, v]) => [p, round(v)])),
-            volumeRatio: round(basic.volumeRatio),
+            structure: { ...basic.structure, adx: round(basic.structure.adx) },
+            levels: {
+                support: basic.levels.support.map((l) => ({ ...l, price: round(l.price) })),
+                resistance: basic.levels.resistance.map((l) => ({ ...l, price: round(l.price) })),
+            },
+            volume: {
+                ratio: round(basic.volume.ratio),
+                mfi: round(basic.volume.mfi),
+                cmf: round(basic.volume.cmf),
+            },
         },
         analysis,
         drawings,
