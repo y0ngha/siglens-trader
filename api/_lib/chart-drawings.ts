@@ -5,6 +5,7 @@ import {
     getMultiCandlePatternLabel,
     getMultiPatternTrend,
     getSinglePatternTrend,
+    OVERLAY_LEVEL_LABELS,
     selectLastCandlePatternEntries,
     type Bar,
 } from '@y0ngha/siglens-core';
@@ -103,6 +104,17 @@ export function candlePatternMarkers(bars: Bar[]): ChartMarker[] {
     });
 }
 
+/** core가 작도의 가격선에 붙이는 이름 → 화면 말. 그 밖(피보나치 비율 등)은 그대로 쓴다. */
+function levelLabel(label: string): string {
+    if (label === OVERLAY_LEVEL_LABELS.breakout) return '돌파선';
+    if (label === OVERLAY_LEVEL_LABELS.invalidation) return '무효화';
+    if (label === OVERLAY_LEVEL_LABELS.wave5Cap) return '5파 상한';
+    // 엘리어트의 목표에는 비율이 붙는다: "target 161.8%".
+    return label.replace(/^target\b/, '목표가');
+}
+
+const roundPrice = (price: number) => Number(price.toFixed(price >= 1 ? 2 : 4));
+
 /**
  * 저장된 AI 기술적 분석 한 건 → 작도. AI가 낸 JSON이라 모양을 믿지 않는다: 숫자가 아니거나 0 이하인 가격,
  * 차트에 없는 봉을 가리키는 점은 버린다(선 하나가 틀리면 그 선만 빠진다).
@@ -158,16 +170,14 @@ export function analysisDrawings(
         for (const level of list(o.levels)) {
             const l = record(level);
             if (!isFinitePositive(l.price)) continue;
-            if (text(l.label) === 'breakout') {
-                breakoutLevels.push({ price: l.price, label: '돌파선', kind: 'pattern', layer });
-            } else {
-                patternLevels.push({
-                    price: l.price,
-                    label: text(l.label),
+            (text(l.label) === OVERLAY_LEVEL_LABELS.breakout ? breakoutLevels : patternLevels).push(
+                {
+                    price: roundPrice(l.price),
+                    label: levelLabel(text(l.label)),
                     kind: 'pattern',
                     layer,
-                });
-            }
+                },
+            );
         }
         for (const label of list(o.labels)) {
             const l = record(label);

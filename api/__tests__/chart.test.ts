@@ -244,7 +244,12 @@ describe('GET /api/chart', () => {
                         { patternName: '삼각형', detected: false, summary: '없음' },
                         { detected: true, summary: '이름 없음' },
                     ],
-                    candlePatterns: [{ patternName: '망치형', summary: '반전 조짐' }],
+                    candlePatterns: [
+                        { patternName: '망치형', summary: '반전 조짐' },
+                        // AI가 이름 대신 core의 식별자를 적어 낸 경우.
+                        { patternName: 'three_outside_up', summary: '상승 전환' },
+                        { patternName: 'hammer', summary: '반등' },
+                    ],
                     strategyResults: [
                         {
                             strategyName: '엘리어트 파동',
@@ -286,6 +291,13 @@ describe('GET /api/chart', () => {
                         summary: '넥라인 돌파',
                     },
                     { kind: 'candle', name: '망치형', trend: null, summary: '반전 조짐' },
+                    {
+                        kind: 'candle',
+                        name: '쓰리 아웃사이드 업',
+                        trend: null,
+                        summary: '상승 전환',
+                    },
+                    { kind: 'candle', name: '망치형', trend: null, summary: '반등' },
                     {
                         kind: 'strategy',
                         name: '엘리어트 파동',

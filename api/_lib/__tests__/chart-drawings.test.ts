@@ -323,7 +323,7 @@ describe('analysisDrawings (저장된 AI 기술적 분석 → 선, 가격선)', 
         expect(d.markers.map((m) => m.layer)).toEqual(['이중 바닥']);
         expect(Object.fromEntries(d.levels.map((l) => [l.label, l.layer]))).toEqual({
             돌파선: '이중 바닥',
-            target: '이중 바닥',
+            목표가: '이중 바닥',
             '50%': '피보나치',
             지지: LAYER_KEY_LEVELS,
             저항: LAYER_KEY_LEVELS,
@@ -331,6 +331,36 @@ describe('analysisDrawings (저장된 AI 기술적 분석 → 선, 가격선)', 
             손절: LAYER_TRADE_PLAN,
             목표: LAYER_TRADE_PLAN,
         });
+    });
+
+    it.each([
+        ['breakout', '돌파선'],
+        ['invalidation', '무효화'],
+        ['wave5_cap', '5파 상한'],
+        ['target', '목표가'],
+        ['target 161.8%', '목표가 161.8%'],
+        ['61.8%', '61.8%'],
+    ])('가격선의 이름 %s → %s, 가격은 호가 단위로 맞춘다', (from, to) => {
+        const d = analysisDrawings(
+            {
+                chartOverlays: [
+                    {
+                        id: 'x',
+                        kind: 'elliott',
+                        levels: [
+                            { price: 135.47353999999999, label: from },
+                            { price: 0.123456, label: from },
+                        ],
+                    },
+                ],
+            },
+            times,
+            100,
+        );
+        expect(d.levels.map((l) => [l.label, l.price])).toEqual([
+            [to, 135.47],
+            [to, 0.1235],
+        ]);
     });
 
     it('패턴의 돌파선(이중 바닥, 삼중 천장, 컵앤핸들의 넥라인)은 상한 밖에서 늘 긋는다', () => {
