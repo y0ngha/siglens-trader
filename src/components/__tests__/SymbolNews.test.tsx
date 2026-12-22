@@ -43,7 +43,7 @@ const analysis = {
     details: [],
 };
 const moves = (...days: MoveDay[]) => ({ symbol: 'NVDA', complete: true, days });
-const news = (over: object = {}) => ({ symbol: 'NVDA', items: [], analysis: null, ...over });
+const news = (over: object = {}) => ({ symbol: 'NVDA', items: [], analyses: [], ...over });
 
 const renderNews = () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -158,7 +158,7 @@ describe('AI 요약과 최근 뉴스', () => {
     });
 
     it('AI 요약: 주가를 움직이는 것, 주요 내용, 예정된 일정. 없는 칸은 뺀다', async () => {
-        mocked.getNews.mockResolvedValue(news({ analysis }));
+        mocked.getNews.mockResolvedValue(news({ analyses: [analysis] }));
         renderNews();
         expect(await screen.findByText('신제품 수요가 주가를 끌어올렸다.')).toBeInTheDocument();
         expect(screen.getByText('강세')).toBeInTheDocument();
@@ -173,7 +173,7 @@ describe('AI 요약과 최근 뉴스', () => {
         mocked.getAnalysisStatus.mockResolvedValue({ status: 'idle', error: null });
         const user = renderNews();
         await screen.findByText('최근 7일 동안 뉴스가 없습니다.');
-        mocked.getNews.mockResolvedValue(news({ analysis }));
+        mocked.getNews.mockResolvedValue(news({ analyses: [analysis] }));
         mocked.getMoves.mockResolvedValue(
             moves(day({ items: [headline('d1', '엔비디아 4% 하락')] })),
         );
@@ -197,7 +197,7 @@ describe('AI 요약과 최근 뉴스', () => {
         mocked.getAnalysisStatus.mockResolvedValue({ status: 'idle', error: null });
         await user.click(screen.getByRole('radio', { name: '시장' }));
         expect(await screen.findByRole('button', { name: '분석 받기' })).toBeEnabled();
-        mocked.getNews.mockResolvedValue(news({ analysis }));
+        mocked.getNews.mockResolvedValue(news({ analyses: [analysis] }));
         await user.click(screen.getByRole('radio', { name: 'NVDA' }));
         expect(await screen.findByText('신제품 수요가 주가를 끌어올렸다.')).toBeInTheDocument();
     });
@@ -214,10 +214,24 @@ describe('AI 요약과 최근 뉴스', () => {
     });
 
     it('worst: 머리기사를 못 읽어도(items가 null) 저장된 요약은 보여준다', async () => {
-        mocked.getNews.mockResolvedValue(news({ items: null, analysis }));
+        mocked.getNews.mockResolvedValue(news({ items: null, analyses: [analysis] }));
         renderNews();
         expect(await screen.findByText('신제품 수요가 주가를 끌어올렸다.')).toBeInTheDocument();
         expect(screen.getByRole('alert')).toHaveTextContent('뉴스를 불러오지 못했습니다.');
+    });
+
+    it('worst: 저장된 요약을 못 읽었으면(null) 요약이 없는 것처럼 말하지 않는다. 돌아오면 다시 읽는다', async () => {
+        mocked.getNews.mockResolvedValue(news({ items: [headline('1')], analyses: null }));
+        const user = renderNews();
+        expect(await screen.findByRole('alert')).toHaveTextContent(
+            '저장된 요약을 불러오지 못했습니다.',
+        );
+        expect(screen.queryByText(/움직인 이유를/)).not.toBeInTheDocument();
+        expect(screen.getByRole('link', { name: /headline 1/ })).toBeInTheDocument();
+        mocked.getNews.mockResolvedValue(news({ analyses: [analysis] }));
+        await user.click(screen.getByRole('radio', { name: '시장' }));
+        await user.click(screen.getByRole('radio', { name: 'NVDA' }));
+        expect(await screen.findByText('신제품 수요가 주가를 끌어올렸다.')).toBeInTheDocument();
     });
 
     it('worst: 조회 자체가 실패하면 한 줄로 알린다', async () => {

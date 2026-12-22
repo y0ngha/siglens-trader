@@ -61,7 +61,7 @@ describe('GET /api/news', () => {
         expect(m.fetchNews).toHaveBeenCalledWith('NVDA', '7d');
         expect(await res.json()).toEqual({
             symbol: 'NVDA',
-            analysis: null,
+            analyses: [],
             items: [
                 {
                     id: 'id-1',
@@ -149,7 +149,7 @@ describe('GET /api/news', () => {
 
     it('edge: 뉴스가 없으면 빈 목록', async () => {
         m.fetchNews.mockResolvedValue([]);
-        expect(await (await get()).json()).toEqual({ symbol: 'NVDA', items: [], analysis: null });
+        expect(await (await get()).json()).toEqual({ symbol: 'NVDA', items: [], analyses: [] });
     });
 
     it.each([
@@ -166,7 +166,8 @@ describe('GET /api/news', () => {
                 },
             ]);
             const body = await (await get(`?symbol=${query}`)).json();
-            expect(body.analysis).toMatchObject({
+            expect(body.analyses).toHaveLength(1);
+            expect(body.analyses[0]).toMatchObject({
                 type: 'news',
                 signal: 'bearish',
                 summary: '칩 규제, 하락',
@@ -184,11 +185,11 @@ describe('GET /api/news', () => {
         m.analyses.mockResolvedValue([{ analysisType: 'news', result: {}, analyzedAt: null }]);
         const res = await get();
         expect(res.status).toBe(200);
-        expect(await res.json()).toMatchObject({ items: null, analysis: { type: 'news' } });
+        expect(await res.json()).toMatchObject({ items: null, analyses: [{ type: 'news' }] });
         m.fetchNews.mockResolvedValue([item(1)]);
         m.analyses.mockRejectedValue(new Error('db down'));
         const body = await (await get()).json();
         expect(body.items).toHaveLength(1);
-        expect(body.analysis).toBeNull();
+        expect(body.analyses).toBeNull();
     });
 });

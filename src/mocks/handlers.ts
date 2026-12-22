@@ -1426,7 +1426,7 @@ export const handlers = [
         return HttpResponse.json({
             symbol,
             items: [mockHeadline('1', `${symbol} shares rise after analyst upgrade`)],
-            analysis: mockNewsAnalyzed.has(symbol) ? mockNewsAnalysis() : null,
+            analyses: mockNewsAnalyzed.has(symbol) ? [mockNewsAnalysis()] : [],
         });
     }),
     http.get('/api/moves', ({ request }) => {

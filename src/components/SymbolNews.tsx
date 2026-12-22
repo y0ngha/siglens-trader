@@ -138,8 +138,13 @@ function MoveRow({ day, isMarket, open }: { day: MoveDay; isMarket: boolean; ope
 
 /** AI가 정리한 "지금 주가를 움직이는 것"과 최근 머리기사. */
 function LatestNews({ symbol }: { symbol: string }) {
-    const { data, isLoading } = useNewsQuery('news', symbol, api.getNews, (d) => !d.items);
-    const analysis = data?.analysis;
+    const { data, isLoading } = useNewsQuery(
+        'news',
+        symbol,
+        api.getNews,
+        (d) => !d.items || !d.analyses,
+    );
+    const analysis = data?.analyses?.[0];
     return (
         <>
             <SectionHeader title="AI 뉴스 요약">
@@ -154,6 +159,10 @@ function LatestNews({ symbol }: { symbol: string }) {
                     <Bullets title="주요 내용" items={analysis.events} />
                     <Bullets title="예정된 일정" items={analysis.upcoming} />
                 </div>
+            ) : data?.analyses === null ? (
+                <p role="alert" className="text-xs text-yellow-500">
+                    저장된 요약을 불러오지 못했습니다.
+                </p>
             ) : (
                 <p className="text-xs text-neutral-500">
                     최근 뉴스에서 {symbol === MARKET_SYMBOL ? '시장이' : '주가가'} 움직인 이유를

@@ -516,10 +516,10 @@ export const api = {
     getNews: (symbol: string, signal?: AbortSignal) =>
         fetchJson<{
             symbol: string;
-            /** null이면 머리기사를 못 읽은 것이다. */
+            /** 머리기사. null이면 못 읽은 것이다. */
             items: NewsHeadline[] | null;
-            /** 저장된 AI 뉴스 요약. */
-            analysis: ChartData['analysis'][number] | null;
+            /** 저장된 AI 뉴스 요약(최신 한 건까지). null이면 못 읽은 것이다. */
+            analyses: ChartData['analysis'] | null;
         }>(`/news?symbol=${encodeURIComponent(symbol)}`, { signal }),
     getMoves: (symbol: string, signal?: AbortSignal) =>
         /** `complete`가 false면 일부를 못 읽은 답이다. */
