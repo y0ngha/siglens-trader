@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.47.1](https://github.com/y0ngha/siglens-trader/compare/v0.47.0...v0.47.1) (2026-12-22)
+
+
+### Bug Fixes
+
+* 토스를 골라도 깊은 호가를 보여주고, 오래된 AI 분석은 쓰지 않는다 ([#118](https://github.com/y0ngha/siglens-trader/issues/118)) ([e24ec3c](https://github.com/y0ngha/siglens-trader/commit/e24ec3c2d291e43327b33483c6409ab7cf0c3489))
+
 # [0.47.0](https://github.com/y0ngha/siglens-trader/compare/v0.46.0...v0.47.0) (2026-12-22)
 
 
