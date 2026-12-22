@@ -4,6 +4,7 @@ import {
     getCandlePatternLabel,
     getMultiCandlePatternLabel,
     type CandlePattern,
+    type MarketBackdropReading,
     type MultiCandlePattern,
     type Timeframe,
 } from '@y0ngha/siglens-core';
@@ -46,12 +47,38 @@ function summarize(row: { analysisType: string; result: unknown; analyzedAt: Dat
         // 손상된 행 — 신호·요약 없이 시각만 보여준다.
     }
     const signal = obj.trend ?? obj.overallSentiment ?? obj.signal;
+    // 뉴스 분석의 요약은 "지금 주가를 움직이는 것"이다.
+    const summary = obj.summary ?? obj.currentDriverKo;
     return {
         type: row.analysisType,
         details: analysisDetails(obj),
         signal: typeof signal === 'string' ? signal : null,
-        summary: typeof obj.summary === 'string' ? obj.summary : null,
+        summary: typeof summary === 'string' ? summary : null,
+        events: textList(obj.keyEventsKo),
+        upcoming: textList(obj.upcomingEventsKo),
+        market: marketReading(obj.marketBackdrop),
         analyzedAt: row.analyzedAt,
+    };
+}
+
+const MAX_NEWS_EVENTS = 5;
+const textList = (value: unknown): string[] =>
+    (Array.isArray(value) ? value : [])
+        .filter((v): v is string => typeof v === 'string' && v.trim() !== '')
+        .slice(0, MAX_NEWS_EVENTS);
+
+/** 시장(S&P 500)의 추세와 시장 대비 등락. siglens-core가 봉에서 계산해 분석에 붙인 값이다. 모양이 다르면 null. */
+function marketReading(value: unknown) {
+    const m = value && typeof value === 'object' ? (value as Partial<MarketBackdropReading>) : {};
+    if (typeof m.label !== 'string' || !Array.isArray(m.relative)) return null;
+    return {
+        label: m.label,
+        trend: typeof m.trend === 'string' ? m.trend : null,
+        relative: m.relative.flatMap((r) =>
+            typeof r?.symbolPct === 'number' && typeof r?.benchmarkPct === 'number'
+                ? [{ sessions: r.sessions, symbolPct: r.symbolPct, benchmarkPct: r.benchmarkPct }]
+                : [],
+        ),
     };
 }
 
