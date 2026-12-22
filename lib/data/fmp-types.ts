@@ -161,9 +161,12 @@ export interface RawFmpEarningsReport {
 
 /** Raw FMP news article from `/stable/news/stock`. */
 export interface RawFmpNews {
-    symbol: string;
+    /** 시장 뉴스(`news/general-latest`)에는 없다. */
+    symbol: string | null;
     publishedDate: string;
     title: string;
+    /** 매체 이름. 없으면 `site`(도메인)를 쓴다. */
+    publisher?: string | null;
     site: string;
     text: string | null;
     url: string;

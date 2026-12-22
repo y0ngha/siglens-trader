@@ -76,6 +76,8 @@ async function run(
             // 분석을 요청한 회원으로 낸다(세션이 없는 Access·개발 우회 로그인이면 익명).
             userId,
             timeframe,
+            // 누른 것은 지금 돌리라는 뜻이다. core가 돌려쓰는 지난 결과를 새 분석이라고 적지 않는다.
+            force: true,
             ...(type === 'news'
                 ? { cardStore: newsCardStore(db) }
                 : { priorAnalysisStore: priorAnalysisStore(db) }),

@@ -183,6 +183,8 @@ export interface RunAnalysisOptions {
      */
     userId?: string | null;
     timeframe?: Timeframe;
+    /** core가 저장해 둔 같은 기사 묶음의 결과를 쓰지 않고 새로 돌린다. news만 본다(technical은 늘 새로 돌린다). */
+    force?: boolean;
     /** news enrich에 필요. factory가 항상 주입. */
     cardStore?: NewsCardStore;
     /** prior-analysis 이력 조회 Port (see {@link PriorAnalysisStore}). technical만 사용. */

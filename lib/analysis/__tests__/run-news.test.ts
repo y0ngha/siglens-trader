@@ -6,9 +6,11 @@ const mockGetEarningsReports = vi.fn();
 
 vi.mock('@y0ngha/siglens-core', () => ({
     runNewsAnalysis: vi.fn(),
+    runMarketNewsDigest: vi.fn(),
 }));
 
 vi.mock('@lib/data/fmp-news', () => ({
+    MARKET_SYMBOL: 'MARKET',
     FmpNewsClient: vi.fn().mockImplementation(function () {
         return { fetchNews: mockFetchNews };
     }),
@@ -25,12 +27,13 @@ vi.mock('../enrich-news-cards', () => ({
 }));
 
 // 'runNewsAnalysis' from core — aliased to avoid collision with the local function under test.
-const { runNewsAnalysis: coreRun } = await import('@y0ngha/siglens-core');
+const { runNewsAnalysis: coreRun, runMarketNewsDigest } = await import('@y0ngha/siglens-core');
 const { enrichNewsCards } = await import('../enrich-news-cards');
 const { runNewsAnalysis } = await import('../run-news');
 
 const mockedCore = vi.mocked(coreRun);
 const mockedEnrich = vi.mocked(enrichNewsCards);
+const mockedDigest = vi.mocked(runMarketNewsDigest);
 
 const enrichedFixture = [
     {
@@ -227,5 +230,68 @@ describe('runNewsAnalysis', () => {
         expect(result).toEqual({ status: 'skipped' });
         expect(mockGetEarningsReports).not.toHaveBeenCalled();
         expect(mockedCore).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        ['TSLA', undefined],
+        ['TSLA', true],
+        ['MARKET', undefined],
+        ['MARKET', true],
+    ])('%s: 새로 돌리라는 말(force: %s)을 core에 그대로 넘긴다', async (symbol, force) => {
+        mockFetchNews.mockResolvedValue([{ id: 'n1', titleEn: 't' }]);
+        mockedEnrich.mockResolvedValue(enrichedFixture);
+        mockGetEarningsReports.mockResolvedValue([]);
+        mockedCore.mockResolvedValue({ status: 'done', result: {} } as never);
+        mockedDigest.mockResolvedValue({ status: 'done', result: {} } as never);
+        await runNewsAnalysis({ ...baseOptions, symbol, force });
+        const called = symbol === 'MARKET' ? mockedDigest : mockedCore;
+        expect(called.mock.calls[0][0].force).toBe(force);
+    });
+
+    describe('시장 전체 (MARKET)', () => {
+        const market = { ...baseOptions, symbol: 'MARKET' };
+        beforeEach(() => {
+            mockFetchNews.mockResolvedValue([{ id: 'n1' }]);
+            mockedEnrich.mockResolvedValue(enrichedFixture);
+        });
+
+        it('하루치 시장 뉴스에서 시장 전체를 말하는 기사부터 넓게 읽고 core의 시장 요약을 돌린다. 실적 일정은 묻지 않는다', async () => {
+            const digest = { currentDriverKo: '칩 수출 규제', keyEventsKo: [] };
+            mockFetchNews.mockResolvedValue([
+                { id: 'n1', titleEn: 'Acme opens a store' },
+                { id: 'n2', titleEn: 'Stocks fall as yields climb' },
+            ]);
+            mockedDigest.mockResolvedValue({ status: 'done', result: digest } as never);
+            expect(await runNewsAnalysis(market)).toEqual({ status: 'done', result: digest });
+            expect(mockFetchNews).toHaveBeenCalledWith('MARKET', '24h');
+            const [, symbol, news, options] = mockedEnrich.mock.calls[0];
+            expect(symbol).toBe('MARKET');
+            expect(news.map((n) => n.id)).toEqual(['n2', 'n1']);
+            expect(options).toMatchObject({ limit: 20 });
+            expect(mockedDigest).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    category: 'general',
+                    news: enrichedFixture,
+                    modelId: baseOptions.modelId,
+                    tier: 'pro',
+                    reasoning: false,
+                }),
+            );
+            expect(mockedCore).not.toHaveBeenCalled();
+            expect(mockGetEarningsReports).not.toHaveBeenCalled();
+        });
+
+        it.each(['no_news', 'miss_no_trigger'])('core가 %s면 건너뛴다', async (status) => {
+            mockedDigest.mockResolvedValue({ status } as never);
+            expect(await runNewsAnalysis(market)).toEqual({ status: 'skipped' });
+        });
+
+        it('worst: core가 던지면 오류로 돌려준다', async () => {
+            mockedDigest.mockRejectedValue(new Error('AI_SERVER_UNSTABLE'));
+            expect(await runNewsAnalysis(market)).toEqual({
+                status: 'error',
+                error: 'Error: AI_SERVER_UNSTABLE',
+            });
+        });
     });
 });

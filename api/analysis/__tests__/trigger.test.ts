@@ -298,6 +298,8 @@ describe('/api/analysis/trigger', () => {
             expect(m.runNews.mock.calls[0][0]).toMatchObject({
                 symbol: 'AAPL',
                 cardStore: expect.any(Object),
+                // core가 저장해 둔 같은 기사 묶음의 결과를 새 분석이라고 적지 않는다.
+                force: true,
             });
             expect(m.save.mock.calls[0][1]).toMatchObject({
                 analysisType: 'news',

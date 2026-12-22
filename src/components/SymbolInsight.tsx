@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
     api,
@@ -16,7 +16,17 @@ import {
     PriceChart,
 } from '@/components/PriceChart';
 import { signalLabel, signalVariant } from '@/lib/analysis-labels';
-import { errorText, signed, usd, type Side } from '@/lib/trade';
+import {
+    errorText,
+    PANE_NAMES,
+    readPanes,
+    rememberPanes,
+    shortDateTime,
+    signed,
+    usd,
+    type PaneName,
+    type Side,
+} from '@/lib/trade';
 
 const CHART_REFRESH_MS = 60_000;
 const layerOf = (d: { layer?: string }) => d.layer ?? '기타';
@@ -80,6 +90,12 @@ export function SymbolChart({
     const [showDrawings, setShowDrawings] = useState(true);
     // 따로 끈 작도(패턴 이름, 캔들 패턴, 지지 / 저항 등). 종목을 바꿔도 같은 이름이면 꺼진 채다.
     const [hidden, setHidden] = useState<ReadonlySet<string>>(new Set());
+    const [panes, setPanes] = useState(readPanes);
+    const togglePane = (name: PaneName) => {
+        const next = PANE_NAMES.filter((n) => panes.includes(n) !== (n === name));
+        rememberPanes(next);
+        setPanes(next);
+    };
     const all = chart.data?.drawings;
     const layers = useMemo(
         () => [
@@ -144,6 +160,8 @@ export function SymbolChart({
                 key={`${symbol}:${timeframe}`}
                 bars={chart.data.bars}
                 ma={chart.data.ma}
+                oscillators={chart.data.oscillators}
+                panes={panes}
                 intraday={timeframe !== '1Day' && timeframe !== '1Week'}
                 // 실시간 가격은 오늘의 일봉에만 넣는다. 분봉의 마지막 봉은 그 봉의 시간이 지났을 수 있다.
                 livePrice={timeframe === '1Day' ? livePrice : null}
@@ -185,18 +203,22 @@ export function SymbolChart({
                     </button>
                 )}
             </div>
-            {showDrawings && layers.length > 0 && (
-                // 종류가 많으면 옆으로 넘긴다. 여러 줄이 되면 차트가 화면 밖으로 밀린다.
-                <div
-                    className="scrollbar-hide mt-1 flex gap-1.5 overflow-x-auto"
-                    role="group"
-                    aria-label="작도 고르기"
-                >
-                    {layers.map((layer) => (
-                        <button
+            {/* 종류가 많으면 옆으로 넘긴다. 여러 줄이 되면 차트가 화면 밖으로 밀린다. */}
+            <div
+                className="scrollbar-hide mt-1 flex gap-1.5 overflow-x-auto"
+                role="group"
+                aria-label="지표와 작도 고르기"
+            >
+                {PANE_NAMES.map((name) => (
+                    <Toggle key={name} on={panes.includes(name)} onClick={() => togglePane(name)}>
+                        {name}
+                    </Toggle>
+                ))}
+                {showDrawings &&
+                    layers.map((layer) => (
+                        <Toggle
                             key={layer}
-                            type="button"
-                            aria-pressed={!hidden.has(layer)}
+                            on={!hidden.has(layer)}
                             onClick={() =>
                                 setHidden((prev) => {
                                     const next = new Set(prev);
@@ -204,17 +226,11 @@ export function SymbolChart({
                                     return next;
                                 })
                             }
-                            className={`min-h-11 shrink-0 rounded px-3 text-xs ${
-                                hidden.has(layer)
-                                    ? 'bg-[#141414] text-neutral-600 line-through'
-                                    : 'bg-[#1f1f1f] text-neutral-200'
-                            }`}
                         >
                             {layer}
-                        </button>
+                        </Toggle>
                     ))}
-                </div>
-            )}
+            </div>
             {showDrawings && hasDrawings && drawings.analyzedAt && (
                 <p className="mt-1 text-[10px] text-neutral-500">
                     패턴과 가격선은 {shortDateTime(drawings.analyzedAt)} AI 분석 기준입니다.
@@ -224,14 +240,28 @@ export function SymbolChart({
     );
 }
 
-const shortDateTime = (iso: string) =>
-    new Date(iso).toLocaleString('ko-KR', {
-        month: 'numeric',
-        day: 'numeric',
-        hour: '2-digit',
-        minute: '2-digit',
-        hour12: false,
-    });
+function Toggle({
+    on,
+    onClick,
+    children,
+}: {
+    on: boolean;
+    onClick: () => void;
+    children: React.ReactNode;
+}) {
+    return (
+        <button
+            type="button"
+            aria-pressed={on}
+            onClick={onClick}
+            className={`min-h-11 shrink-0 rounded px-3 text-xs ${
+                on ? 'bg-[#1f1f1f] text-neutral-200' : 'bg-[#141414] text-neutral-600 line-through'
+            }`}
+        >
+            {children}
+        </button>
+    );
+}
 
 type Analysis = ChartData['analysis'][number];
 
@@ -299,7 +329,7 @@ export function SymbolAnalysis({
     );
 }
 
-function SectionHeader({ title, children }: { title: string; children: React.ReactNode }) {
+export function SectionHeader({ title, children }: { title: string; children: React.ReactNode }) {
     return (
         <div className="mt-2 flex items-start justify-between gap-2">
             <h3 className="shrink-0 pt-3 text-sm font-medium">{title}</h3>
@@ -309,7 +339,7 @@ function SectionHeader({ title, children }: { title: string; children: React.Rea
 }
 
 /** 분석의 이름, 방향, 받은 시각. */
-function AnalysisHead({ title, of }: { title?: string; of: Analysis }) {
+export function AnalysisHead({ title, of }: { title?: string; of: Analysis }) {
     return (
         <p className="flex items-center gap-2 text-xs">
             {title && <span className="text-neutral-400">{title}</span>}
@@ -453,97 +483,13 @@ function BasicReading({ basic }: { basic: NonNullable<ChartData['basic']> }) {
     );
 }
 
-const NEWS_STALE_MS = 5 * 60_000;
-
-/**
- * 종목의 뉴스: AI가 정리한 "지금 주가를 움직이는 것"과 최근 머리기사. 못 읽으면 한 줄로 알리고 끝낸다(주문과 무관).
- * 저장된 뉴스 분석은 차트 응답에 실려 온다 — 보고 있는 시간축의 캐시를 그대로 쓴다.
- */
-export function SymbolNews({
-    symbol,
-    timeframe = '1Day',
-}: {
-    symbol: string;
-    timeframe?: ChartTimeframe;
-}) {
-    const summary = useChart(symbol, timeframe).data?.analysis.find((a) => a.type === 'news');
-    const news = useQuery({
-        queryKey: ['news', symbol] as const,
-        queryFn: ({ queryKey: [, qSymbol], signal }) => api.getNews(qSymbol, signal),
-        staleTime: NEWS_STALE_MS,
-        refetchInterval: NEWS_STALE_MS,
-        retry: false,
-    });
-    return (
-        <div>
-            <SectionHeader title="AI 뉴스 요약">
-                <AnalyzeButton symbol={symbol} kind="news" timeframe={timeframe} />
-            </SectionHeader>
-            {summary ? (
-                <div className="text-xs">
-                    <AnalysisHead of={summary} />
-                    {summary.summary && <p className="mt-1 text-neutral-300">{summary.summary}</p>}
-                    <Bullets title="주요 내용" items={summary.events} />
-                    <Bullets title="예정된 일정" items={summary.upcoming} />
-                </div>
-            ) : (
-                <p className="text-xs text-neutral-500">
-                    최근 뉴스에서 주가가 움직인 이유를 정리합니다.
-                </p>
-            )}
-            <h3 className="mt-4 text-sm font-medium">최근 뉴스</h3>
-            {news.isLoading ? (
-                <p className="mt-2 text-xs text-neutral-500">뉴스를 불러오는 중…</p>
-            ) : news.error || !news.data ? (
-                <p role="alert" className="mt-2 text-xs text-yellow-500">
-                    뉴스를 불러오지 못했습니다.
-                </p>
-            ) : news.data.items.length === 0 ? (
-                <p className="mt-2 text-xs text-neutral-500">최근 7일 동안 뉴스가 없습니다.</p>
-            ) : (
-                <ul className="mt-1 divide-y divide-[#262626]">
-                    {news.data.items.map((n) => (
-                        <li key={n.id} className="text-xs">
-                            <a
-                                href={n.url}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="flex min-h-11 flex-col justify-center py-2 text-neutral-200 underline-offset-2 hover:underline"
-                            >
-                                {n.title}
-                                <span className="text-[11px] text-neutral-500">
-                                    {n.source}, {shortDateTime(n.publishedAt)}
-                                </span>
-                            </a>
-                        </li>
-                    ))}
-                </ul>
-            )}
-        </div>
-    );
-}
-
-function Bullets({ title, items }: { title: string; items: string[] }) {
-    if (items.length === 0) return null;
-    return (
-        <>
-            <p className="mt-2 text-neutral-500">{title}</p>
-            <ul className="mt-0.5 list-disc space-y-0.5 pl-4 text-neutral-300">
-                {items.map((item) => (
-                    <li key={item}>{item}</li>
-                ))}
-            </ul>
-        </>
-    );
-}
-
 const ANALYSIS_POLL_MS = 3000;
 
 /**
  * 즉석 AI 분석 — 서버가 siglens-core 분석(회원 등급)을 돌려 저장하고, 끝나면 차트를 다시 읽는다(작도와 요약이 얹힌다).
  * 분석은 수십 초가 걸려 시작만 하고 끝났는지 묻는다.
  */
-function AnalyzeButton({
+export function AnalyzeButton({
     symbol,
     kind,
     timeframe,
@@ -563,6 +509,12 @@ function AnalyzeButton({
         setFresh(false);
     }, [symbol, kind, timeframe]);
 
+    // 분석은 차트(작도와 요약)와 뉴스(뉴스 요약, 한국어 제목)에 실려 온다.
+    const reload = useCallback(() => {
+        for (const key of ['chart', 'news', 'moves']) {
+            void queryClient.invalidateQueries({ queryKey: [key, symbol] });
+        }
+    }, [queryClient, symbol]);
     const start = useMutation({
         mutationFn: () => api.triggerAnalysis({ symbol, type: kind, timeframe, force: fresh }),
         onMutate: () => setMessage(null),
@@ -577,7 +529,7 @@ function AnalyzeButton({
             }
             setFresh(true);
             setMessage('30분 안에 받은 분석이 있습니다. 새로 받으려면 한 번 더 누르세요.');
-            void queryClient.invalidateQueries({ queryKey: ['chart', symbol] });
+            reload();
         },
         onError: (err) => setMessage(errorText(err)),
     });
@@ -585,17 +537,19 @@ function AnalyzeButton({
         queryKey: ['analysis-status', symbol, kind, timeframe] as const,
         queryFn: ({ queryKey: [, qSymbol, qKind, qTimeframe], signal }) =>
             api.getAnalysisStatus(qSymbol, qKind, qTimeframe, signal),
-        enabled: waiting,
-        refetchInterval: ANALYSIS_POLL_MS,
+        refetchInterval: waiting && ANALYSIS_POLL_MS,
         staleTime: 0,
         gcTime: 0,
     });
     useEffect(() => {
-        if (!waiting || status.data?.status !== 'idle') return;
+        // 다른 탭을 보고 돌아왔는데 아직 돌고 있으면 이어서 기다린다.
+        if (status.data?.status === 'running') return setWaiting(true);
+        if (!waiting || !status.data) return;
         setWaiting(false);
         setMessage(status.data.error ? `분석하지 못했습니다: ${status.data.error}` : null);
-        void queryClient.invalidateQueries({ queryKey: ['chart', symbol] });
-    }, [waiting, status.data, queryClient, symbol]);
+    }, [waiting, status.data]);
+    // 분석이 끝나면 결과를 다시 읽는다. 기다리다 화면을 떠나도 그렇다: 그사이 끝난 분석이 돌아왔을 때 바로 보인다.
+    useEffect(() => (waiting ? reload : undefined), [waiting, reload]);
 
     const busy = waiting || start.isPending;
     return (

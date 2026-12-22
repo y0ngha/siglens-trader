@@ -1,14 +1,23 @@
 import { isAuthenticated } from './_lib/auth.js';
-import { FmpNewsClient } from '../lib/data/fmp-news.js';
+import { NEWS_ANALYSIS_MAX_AGE_MS, summarizeAnalysis } from './_lib/analysis-summary.js';
+import { getDb } from './_lib/db.js';
+import { koreanTitles, toHeadlines } from './_lib/headlines.js';
+import { tellingFirst } from '../lib/analysis/telling-news.js';
+import { FmpNewsClient, MARKET_SYMBOL } from '../lib/data/fmp-news.js';
+import { getRecentAnalysisResults } from '../lib/db/queries.js';
 
 const SYMBOL = /^[A-Z][A-Z0-9.-]{0,9}$/;
 /** 매매 화면에 보이는 머리기사 수. */
 const MAX_ITEMS = 8;
+/** 시장 요약은 하루가 지나면 어제 이야기다. */
+const MARKET_ANALYSIS_MAX_AGE_MS = 24 * 3_600_000;
 const client = new FmpNewsClient();
 
 /**
- * 종목의 최근 7일 뉴스 머리기사(원문 언어 그대로, AI 요약 없음). 매매 화면이 종목을 고르면 부른다.
- * 뉴스는 부가 정보다: 못 읽으면 502로 알리고, 화면은 주문을 막지 않는다.
+ * 최근 뉴스 머리기사와 저장된 AI 뉴스 요약. 종목 자리에 `MARKET`을 넣으면 시장 전체의 것이다.
+ *
+ * 뉴스는 부가 정보다: 둘 중 하나를 못 읽어도 나머지를 준다. 못 읽은 것은 null이고, 없는 것은 빈 배열이다. 요약
+ * (`analyses`)은 최신 한 건까지다.
  */
 async function handler(req: Request): Promise<Response> {
     if (!(await isAuthenticated(req))) return new Response('Forbidden', { status: 403 });
@@ -19,28 +28,30 @@ async function handler(req: Request): Promise<Response> {
         .toUpperCase();
     if (!SYMBOL.test(symbol)) return Response.json({ error: 'Invalid symbol' }, { status: 400 });
 
-    try {
-        const items = await client.fetchNews(symbol, '7d');
-        return Response.json({
+    const maxAge = symbol === MARKET_SYMBOL ? MARKET_ANALYSIS_MAX_AGE_MS : NEWS_ANALYSIS_MAX_AGE_MS;
+    const warn = (what: string) => (err: unknown) => {
+        console.warn(`[news] ${what} 조회 실패`, symbol, String(err));
+        return null;
+    };
+    const [news, analyses] = await Promise.all([
+        client.fetchNews(symbol, '7d').catch(warn('머리기사')),
+        getRecentAnalysisResults(getDb(), {
             symbol,
-            items: items
-                // 화면이 링크로 건다: http(s)가 아닌 주소는 버린다.
-                .filter((n) => /^https?:\/\//i.test(n.url))
-                .slice(0, MAX_ITEMS)
-                .map((n) => ({
-                    id: n.id,
-                    title: n.titleEn,
-                    source: n.source,
-                    url: n.url,
-                    publishedAt: n.publishedAt,
-                })),
-        });
-    } catch (err) {
-        return Response.json(
-            { error: `뉴스 조회 실패: ${err instanceof Error ? err.message : String(err)}` },
-            { status: 502 },
-        );
-    }
+            type: 'news',
+            timeframe: '1Day',
+            limit: 1,
+            since: new Date(Date.now() - maxAge),
+        }).catch(warn('AI 요약')),
+    ]);
+    const items =
+        news &&
+        toHeadlines(symbol === MARKET_SYMBOL ? tellingFirst(symbol, news) : news, MAX_ITEMS);
+    const inKorean = await koreanTitles(items ?? []);
+    return Response.json({
+        symbol,
+        items: items && items.map(inKorean),
+        analyses: analyses && analyses.map(summarizeAnalysis),
+    });
 }
 
 export const GET = handler;

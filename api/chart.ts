@@ -2,15 +2,11 @@ import {
     aggregateBarsToWeekly,
     analysisHistoryQuery,
     calculateIndicators,
-    getCandlePatternLabel,
-    getMultiCandlePatternLabel,
-    type CandlePattern,
-    type MarketBackdropReading,
-    type MultiCandlePattern,
     type Timeframe,
 } from '@y0ngha/siglens-core';
 import { getDb } from './_lib/db.js';
 import { isAuthenticated } from './_lib/auth.js';
+import { NEWS_ANALYSIS_MAX_AGE_MS, summarizeAnalysis } from './_lib/analysis-summary.js';
 import { basicAnalysis, signalMarkers, type BasicAnalysis } from './_lib/basic-analysis.js';
 import {
     analysisDrawings,
@@ -31,72 +27,19 @@ const SYMBOL = /^[A-Z][A-Z0-9.-]{0,9}$/;
 const VISIBLE_BARS = 130;
 /** 단기, 중기, 중장기, 장기 + 봇 규칙의 추세선(200일). */
 const MA_PERIODS = [5, 20, 60, 120, 200] as const;
-/** AI 분석의 패턴, 캔들, 전략 해석 한 줄. 원문은 길어 앞부분만 보낸다. */
-const DETAIL_SUMMARY_CHARS = 600;
 
 const DAY_MS = 86_400_000;
-/** 뉴스와 실적 분석을 쓰는 기간. 지난 이야기를 지금 주가의 이유로 읽으면 안 된다. 여기 없는 종류는 화면이 쓰지 않는다. */
-const ANALYSIS_MAX_AGE_MS: Record<string, number> = { news: 7 * DAY_MS, fundamental: 45 * DAY_MS };
+/** 뉴스와 실적 분석을 쓰는 기간. 여기 없는 종류는 화면이 쓰지 않는다. */
+const ANALYSIS_MAX_AGE_MS: Record<string, number> = {
+    news: NEWS_ANALYSIS_MAX_AGE_MS,
+    fundamental: 45 * DAY_MS,
+};
 
-const round = (n: number | null | undefined) =>
-    typeof n === 'number' && Number.isFinite(n) ? Math.round(n * 100) / 100 : null;
-
-/** AI가 쓴 글에서 굵게 표시, 줄표, 가운뎃점을 걷어낸다. 화면의 문구와 같은 규칙이다. */
-const plain = (text: string) =>
-    text
-        .replace(/\*\*/g, '')
-        // 숫자 바로 앞의 짧은 줄표는 음수 기호다("후 –3.5%"). 지우면 손실이 이익으로 읽힌다.
-        .replace(/(?<![\d%])–(?=\$?\d)/g, '-')
-        .replace(/^[ \t]*[·—–][ \t]*/gm, '')
-        .replace(/([\d%])[ \t]*[—–][ \t]*(?=\$?\d)/g, '$1 ~ ')
-        .replace(/[ \t]*[·—–][ \t]*/g, ', ');
-
-/** 저장된 AI 분석 한 건에서 화면이 쓰는 것만 — 원문 JSON은 크다. */
-function summarize(row: { analysisType: string; result: unknown; analyzedAt: Date | null }) {
-    let obj: Record<string, unknown> = {};
-    try {
-        const parsed: unknown =
-            typeof row.result === 'string' ? JSON.parse(row.result) : row.result;
-        if (parsed && typeof parsed === 'object') obj = parsed as Record<string, unknown>;
-    } catch {
-        // 손상된 행 — 신호·요약 없이 시각만 보여준다.
-    }
-    const signal = obj.trend ?? obj.overallSentiment ?? obj.signal;
-    // 뉴스 분석의 요약은 "지금 주가를 움직이는 것"이다.
-    const summary = obj.summary ?? obj.currentDriverKo;
-    return {
-        type: row.analysisType,
-        details: analysisDetails(obj),
-        signal: typeof signal === 'string' ? signal : null,
-        summary: typeof summary === 'string' ? plain(summary) : null,
-        events: textList(obj.keyEventsKo),
-        upcoming: textList(obj.upcomingEventsKo),
-        market: marketReading(obj.marketBackdrop),
-        analyzedAt: row.analyzedAt,
-    };
-}
-
-const MAX_NEWS_EVENTS = 5;
-const textList = (value: unknown): string[] =>
-    (Array.isArray(value) ? value : [])
-        .filter((v): v is string => typeof v === 'string' && v.trim() !== '')
-        .slice(0, MAX_NEWS_EVENTS)
-        .map(plain);
-
-/** 시장(S&P 500)의 추세와 시장 대비 등락. siglens-core가 봉에서 계산해 분석에 붙인 값이다. 모양이 다르면 null. */
-function marketReading(value: unknown) {
-    const m = value && typeof value === 'object' ? (value as Partial<MarketBackdropReading>) : {};
-    if (typeof m.label !== 'string' || !Array.isArray(m.relative)) return null;
-    return {
-        label: m.label,
-        trend: typeof m.trend === 'string' ? m.trend : null,
-        relative: m.relative.flatMap((r) =>
-            typeof r?.symbolPct === 'number' && typeof r?.benchmarkPct === 'number'
-                ? [{ sessions: r.sessions, symbolPct: r.symbolPct, benchmarkPct: r.benchmarkPct }]
-                : [],
-        ),
-    };
-}
+const roundTo = (scale: number) => (n: number | null | undefined) =>
+    typeof n === 'number' && Number.isFinite(n) ? Math.round(n * scale) / scale : null;
+const round = roundTo(100);
+/** 싼 종목의 MACD와 이동평균. 두 자리로 자르면 0만 남거나 선이 계단이 된다. */
+const fine = roundTo(10_000);
 
 const BASIC_LEVELS_DRAWN = 2;
 function basicLevels(basic: BasicAnalysis | null): ChartLevel[] {
@@ -110,40 +53,6 @@ function basicLevels(basic: BasicAnalysis | null): ChartLevel[] {
             layer: LAYER_BASIC_LEVELS,
         })),
     );
-}
-
-/** AI가 캔들 이름 대신 core의 식별자(`three_outside_up`)를 적어 내는 일이 있다. 아는 식별자면 한국어 이름으로. */
-const candleName = (name: string): string =>
-    getCandlePatternLabel(name as CandlePattern) ??
-    getMultiCandlePatternLabel(name as MultiCandlePattern) ??
-    name;
-
-/**
- * AI 기술적 분석이 찾은 패턴, 캔들, 전략의 해석. 차트의 선이 "무엇"인지와 "왜"인지를 화면에 적는다.
- * 찾지 못했다고 한 항목(`detected: false`)과 이름이나 해석이 없는 항목은 뺀다.
- */
-function analysisDetails(obj: Record<string, unknown>) {
-    const rows = (key: string, kind: 'pattern' | 'candle' | 'strategy', nameKey: string) =>
-        (Array.isArray(obj[key]) ? (obj[key] as unknown[]) : []).flatMap((raw) => {
-            const item = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
-            const name = item[nameKey];
-            const summary = item.summary;
-            if (item.detected === false || typeof name !== 'string' || typeof summary !== 'string')
-                return [];
-            return [
-                {
-                    kind,
-                    name: kind === 'candle' ? candleName(name) : name,
-                    trend: typeof item.trend === 'string' ? item.trend : null,
-                    summary: plain(summary).slice(0, DETAIL_SUMMARY_CHARS),
-                },
-            ];
-        });
-    return [
-        ...rows('patternSummaries', 'pattern', 'patternName'),
-        ...rows('candlePatterns', 'candle', 'patternName'),
-        ...rows('strategyResults', 'strategy', 'strategyName'),
-    ];
 }
 
 /**
@@ -191,6 +100,7 @@ async function handler(req: Request): Promise<Response> {
     const db = getDb();
     const indicators = calculateIndicators(bars);
     const start = Math.max(0, bars.length - VISIBLE_BARS);
+    const macd = indicators.macd.slice(start);
     const last = bars.length - 1;
     // AI 없이 봉만으로 읽는 기본 분석. 계산이 던져도 차트는 나간다.
     let basic: BasicAnalysis | null = null;
@@ -232,7 +142,7 @@ async function handler(req: Request): Promise<Response> {
         // 기술적 분석은 보고 있는 시간축의 것만: 5분봉을 보면서 일봉 분석의 요약을 읽으면 안 된다.
         .filter((r) => r.analysisType !== 'technical' || r.timeframe === timeframe)
         .filter((r) => !seen.has(r.analysisType) && seen.add(r.analysisType))
-        .map(summarize);
+        .map(summarizeAnalysis);
 
     // 작도 — 화면에 보이는 봉 위에만 얹는다. 실패해도 차트는 나간다.
     const visibleTimes = new Set(bars.slice(start).map((b) => b.time));
@@ -281,8 +191,15 @@ async function handler(req: Request): Promise<Response> {
             volume: b.volume,
         })),
         ma: Object.fromEntries(
-            MA_PERIODS.map((p) => [p, (indicators.ma[p] ?? []).slice(start).map(round)]),
+            MA_PERIODS.map((p) => [p, (indicators.ma[p] ?? []).slice(start).map(fine)]),
         ),
+        // 차트 아래 창에 그리는 지표. 봉과 같은 길이다.
+        oscillators: {
+            rsi: indicators.rsi.slice(start).map(round),
+            macd: macd.map((m) => fine(m.macd)),
+            signal: macd.map((m) => fine(m.signal)),
+            histogram: macd.map((m) => fine(m.histogram)),
+        },
         indicators: {
             rsi14: round(indicators.rsi[last]),
             macdHistogram: round(indicators.macd[last]?.histogram),

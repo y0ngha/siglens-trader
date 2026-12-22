@@ -230,6 +230,8 @@ export interface ChartData {
     bars: ChartBar[];
     /** 봉과 같은 길이. 기간이 모자란 앞쪽은 null. */
     ma: Record<string, (number | null)[]>;
+    /** 차트 아래 창에 그리는 지표. 봉과 같은 길이다. */
+    oscillators: Record<'rsi' | 'macd' | 'signal' | 'histogram', (number | null)[]>;
     indicators: {
         rsi14: number | null;
         macdHistogram: number | null;
@@ -310,6 +312,23 @@ export interface NewsHeadline {
     source: string;
     url: string;
     publishedAt: string;
+}
+
+/** 시장 전체를 종목 자리에 놓는 이름. 서버와 같은 값이다. */
+export const MARKET_SYMBOL = 'MARKET';
+
+/** 크게 움직인 하루: 종목과 시장의 등락, 그날 나온 뉴스. */
+export interface MoveDay {
+    date: string;
+    changePct: number;
+    /** 시장(S&P 500)의 그날 등락. 시장 자체를 볼 때와 못 읽었을 때는 null. */
+    marketPct: number | null;
+    /** 시장도 평소보다 크게, 같은 방향으로 움직였다. */
+    withMarket: boolean;
+    /** null이면 못 읽은 것이다. */
+    items: NewsHeadline[] | null;
+    /** 시장도 함께 움직인 날의 시장 뉴스. null이면 못 읽은 것이다. */
+    marketItems: NewsHeadline[] | null;
 }
 
 /** 증권 계좌가 실제로 들고 있는 주식 한 종목 — 봇 몫과 수동 몫으로 갈린다. */
@@ -495,8 +514,17 @@ export const api = {
             signal,
         }),
     getNews: (symbol: string, signal?: AbortSignal) =>
-        fetchJson<{ symbol: string; items: NewsHeadline[] }>(
-            `/news?symbol=${encodeURIComponent(symbol)}`,
+        fetchJson<{
+            symbol: string;
+            /** 머리기사. null이면 못 읽은 것이다. */
+            items: NewsHeadline[] | null;
+            /** 저장된 AI 뉴스 요약(최신 한 건까지). null이면 못 읽은 것이다. */
+            analyses: ChartData['analysis'] | null;
+        }>(`/news?symbol=${encodeURIComponent(symbol)}`, { signal }),
+    getMoves: (symbol: string, signal?: AbortSignal) =>
+        /** `complete`가 false면 일부를 못 읽은 답이다. */
+        fetchJson<{ symbol: string; complete: boolean; days: MoveDay[] }>(
+            `/moves?symbol=${encodeURIComponent(symbol)}`,
             { signal },
         ),
     getAccounts: (signal?: AbortSignal) => fetchJson<Account[]>('/accounts', { signal }),

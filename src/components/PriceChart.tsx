@@ -4,6 +4,7 @@ import {
     ColorType,
     createChart,
     createSeriesMarkers,
+    createTextWatermark,
     HistogramSeries,
     LineSeries,
     LineStyle,
@@ -11,7 +12,8 @@ import {
     type ISeriesApi,
     type UTCTimestamp,
 } from 'lightweight-charts';
-import type { ChartBar, ChartDrawings } from '@/lib/api';
+import type { ChartBar, ChartData, ChartDrawings } from '@/lib/api';
+import { PANE_NAMES, type PaneName } from '@/lib/trade';
 
 /** 이동평균선 색 — 범례(`MA_LEGEND`)와 같은 값. */
 const MA_COLORS: Record<string, string> = {
@@ -26,6 +28,9 @@ export const MA_LEGEND = Object.entries(MA_COLORS).map(([period, color]) => ({ p
 interface PriceChartProps {
     bars: ChartBar[];
     ma: Record<string, (number | null)[]>;
+    oscillators: ChartData['oscillators'];
+    /** 차트 아래에 펼칠 지표 창. */
+    panes: PaneName[];
     /** 분봉인가. 시간축에 시각을 보여 준다(한국 시간). */
     intraday?: boolean;
     /** 실시간 가격 — 마지막 봉의 종가 자리에 넣는다. */
@@ -41,6 +46,8 @@ export interface MyLine {
     title: string;
     color: string;
 }
+
+const PANE_TITLES: Record<PaneName, string> = { RSI: 'RSI(14)', MACD: 'MACD(12, 26, 9)' };
 
 /** 평단선 색 — 범례와 같은 값. 작도의 어느 색과도 겹치지 않게 흰색. */
 export const AVG_PRICE_COLOR = '#fafafa';
@@ -92,12 +99,13 @@ const usd = new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFr
  * 일봉 캔들 + 거래량 + 이동평균선 + 작도. 끌어서 이동, 핀치·휠로 확대한다.
  *
  * 구성은 siglens의 차트(`widgets/chart`)를 따른다 — 같은 라이브러리, 거래량은 반투명 막대, 축은 한국어 날짜,
- * 가격은 천 단위 구분자, 작도는 캔들 패턴 표식 + 패턴·추세선의 선분 + 가격선. siglens의 지표 pane과 작도 강조는
- * 가져오지 않았다(next-intl·테마·저장소에 묶여 있다).
+ * 가격은 천 단위 구분자, 작도는 캔들 패턴 표식 + 패턴·추세선의 선분 + 가격선, 아래 창은 RSI와 MACD.
  */
 export function PriceChart({
     bars,
     ma,
+    oscillators,
+    panes,
     intraday = false,
     livePrice,
     drawings,
@@ -108,6 +116,10 @@ export function PriceChart({
     const candlesRef = useRef<ISeriesApi<'Candlestick'> | null>(null);
     const volumeRef = useRef<ISeriesApi<'Histogram'> | null>(null);
     const maRef = useRef<Array<{ period: string; series: ISeriesApi<'Line'> }>>([]);
+    const oscillatorRef = useRef<Record<
+        keyof ChartData['oscillators'],
+        ISeriesApi<'Line'> | ISeriesApi<'Histogram'>
+    > | null>(null);
     const rangeSetRef = useRef(false);
 
     // 차트는 한 번만 만든다(종목이 바뀌면 부모가 `key`로 새로 만든다). 봉이 갱신될 때마다 다시 만들면 —
@@ -120,6 +132,8 @@ export function PriceChart({
                 background: { type: ColorType.Solid, color: 'transparent' },
                 textColor: '#a3a3a3',
                 fontSize: 11,
+                // 창 사이의 줄은 끌리지 않는다. 폰에서 페이지를 내리려다 창 크기가 바뀐다.
+                panes: { separatorColor: '#262626', enableResize: false },
             },
             grid: { vertLines: { color: '#1f1f1f' }, horzLines: { color: '#1f1f1f' } },
             rightPriceScale: { borderColor: '#262626', scaleMargins: { top: 0.08, bottom: 0.24 } },
@@ -169,6 +183,63 @@ export function PriceChart({
                 crosshairMarkerVisible: false,
             }),
         }));
+        // 지표 창은 처음에 다 만들어 두고 숨겼다 편다. 켤 때마다 새로 만들면 보던 확대와 위치가 흔들린다.
+        const oscillator = (pane: number, color: string, options = {}) =>
+            chart.addSeries(
+                LineSeries,
+                {
+                    color,
+                    lineWidth: 1,
+                    priceLineVisible: false,
+                    crosshairMarkerVisible: false,
+                    ...options,
+                },
+                pane,
+            );
+        const rsi = oscillator(1, '#c084fc', {
+            priceFormat: { type: 'price', precision: 1, minMove: 0.1 },
+            autoscaleInfoProvider: () => ({ priceRange: { minValue: 0, maxValue: 100 } }),
+        });
+        for (const price of [70, 30]) {
+            rsi.createPriceLine({
+                price,
+                color: '#525252',
+                lineWidth: 1,
+                lineStyle: LineStyle.Dashed,
+                axisLabelVisible: false,
+                title: '',
+            });
+        }
+        // 싼 종목이나 짧은 분봉의 MACD는 소수 셋째 자리 아래로 움직인다. 두 자리로 적으면 눈금이 모두 0.00이다.
+        const small = oscillators.macd.every((v) => Math.abs(v ?? 0) < 1);
+        const priceFormat = {
+            type: 'price' as const,
+            precision: small ? 4 : 2,
+            minMove: small ? 0.0001 : 0.01,
+        };
+        const histogram = chart.addSeries(
+            HistogramSeries,
+            { priceLineVisible: false, lastValueVisible: false, priceFormat },
+            2,
+        );
+        oscillatorRef.current = {
+            rsi,
+            histogram,
+            macd: oscillator(2, '#60a5fa', { priceFormat }),
+            signal: oscillator(2, '#fb923c', { priceFormat, lastValueVisible: false }),
+        };
+        for (const series of [rsi, histogram]) {
+            series.priceScale().applyOptions({ scaleMargins: { top: 0.1, bottom: 0.1 } });
+        }
+        chart.panes().forEach((pane, i) => {
+            pane.setStretchFactor(i === 0 ? 4 : 1);
+            if (i === 0) return;
+            createTextWatermark(pane, {
+                horzAlign: 'left',
+                vertAlign: 'top',
+                lines: [{ text: PANE_TITLES[PANE_NAMES[i - 1]], color: '#a3a3a3', fontSize: 10 }],
+            });
+        });
         candlesRef.current = candles;
         volumeRef.current = volume;
         chartRef.current = chart;
@@ -176,6 +247,7 @@ export function PriceChart({
             candlesRef.current = null;
             volumeRef.current = null;
             maRef.current = [];
+            oscillatorRef.current = null;
             chartRef.current = null;
             rangeSetRef.current = false;
             // autoSize의 ResizeObserver를 먼저 끊는다 — 지워진 차트에 크기 변경이 들어가지 않게(siglens와 같은 순서).
@@ -205,15 +277,20 @@ export function PriceChart({
                 color: `${b.close >= b.open ? UP : DOWN}80`,
             })),
         );
-        for (const { period, series } of maRef.current) {
-            series.setData(
-                (ma[period] ?? []).flatMap((value, i) =>
-                    value == null || !bars[i]
-                        ? []
-                        : [{ time: bars[i].time as UTCTimestamp, value }],
-                ),
+        const points = (values: (number | null)[]) =>
+            values.flatMap((value, i) =>
+                value == null || !bars[i] ? [] : [{ time: bars[i].time as UTCTimestamp, value }],
             );
+        for (const { period, series } of maRef.current) series.setData(points(ma[period] ?? []));
+        for (const name of ['rsi', 'macd', 'signal'] as const) {
+            oscillatorRef.current?.[name].setData(points(oscillators[name]));
         }
+        oscillatorRef.current?.histogram.setData(
+            points(oscillators.histogram).map((p) => ({
+                ...p,
+                color: `${p.value >= 0 ? UP : DOWN}80`,
+            })),
+        );
         if (!rangeSetRef.current) {
             // 최근 석 달을 먼저 보여준다 — 전체를 한 화면에 넣으면 모바일에서 봉이 실처럼 가늘다.
             // 오른쪽 여백은 최근 봉이 가격선의 꼬리표(지지, 매수 예약 등)에 가리지 않게. 폰에서는 봉이 좁아 더 비운다.
@@ -224,7 +301,14 @@ export function PriceChart({
                 .setVisibleLogicalRange({ from: bars.length - 60, to: bars.length + right });
             rangeSetRef.current = true;
         }
-    }, [bars, ma]);
+    }, [bars, ma, oscillators]);
+
+    useEffect(() => {
+        chartRef.current
+            ?.panes()
+            .slice(1)
+            .forEach((pane, i) => pane.setVisible(panes.includes(PANE_NAMES[i])));
+    }, [panes]);
 
     // 작도는 차트와 따로 얹는다 — 켜고 끌 때 차트를 다시 만들면 보던 확대·위치가 풀린다.
     useEffect(() => {
@@ -310,6 +394,13 @@ export function PriceChart({
     }, [bars, livePrice]);
 
     return (
-        <div ref={containerRef} role="img" aria-label="가격 차트" className="h-64 w-full sm:h-80" />
+        // 창을 펴면 차트가 그만큼 길어진다. 가격 차트의 높이는 줄지 않는다.
+        <div
+            ref={containerRef}
+            role="img"
+            aria-label={['가격 차트', ...panes].join(', ')}
+            style={{ '--panes': panes.length } as React.CSSProperties}
+            className="h-[calc(16rem+var(--panes)*4rem)] w-full sm:h-[calc(20rem+var(--panes)*5rem)]"
+        />
     );
 }

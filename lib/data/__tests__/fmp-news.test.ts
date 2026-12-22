@@ -98,6 +98,124 @@ describe('FmpNewsClient', () => {
                 limit: '300',
             });
         });
+
+        it('시장 뉴스는 다른 주소로, 하루치가 들어오게 넉넉히 읽는다. 종목이 없는 기사에 시장을 적고, 매체 이름이 있으면 그것을 쓴다', async () => {
+            const { FmpNewsClient, MARKET_SYMBOL } = await import('../fmp-news');
+            mockFmpGet.mockResolvedValueOnce([
+                {
+                    symbol: null,
+                    publishedDate: '2025-06-01 07:00:00',
+                    title: 'Stocks rally after CPI',
+                    publisher: 'Reuters',
+                    site: 'reuters.com',
+                    text: null,
+                    url: 'https://example.com/m',
+                },
+            ]);
+            const [item] = await new FmpNewsClient().fetchNews(MARKET_SYMBOL, '24h');
+            expect(mockFmpGet).toHaveBeenCalledWith('news/general-latest', { limit: '250' });
+            expect(item).toMatchObject({ symbol: 'MARKET', source: 'Reuters' });
+        });
+
+        it('같은 기사라도 시장의 것과 종목의 것은 id가 다르다(AI 카드를 서로 돌려쓰지 않게)', async () => {
+            const { FmpNewsClient } = await import('../fmp-news');
+            const article = {
+                symbol: null,
+                publishedDate: '2025-06-01 07:00:00',
+                title: 'Stocks rise, but Nvidia sinks',
+                site: 'x',
+                text: null,
+                url: 'https://example.com/shared',
+            };
+            mockFmpGet.mockResolvedValue([article]);
+            const id = async (symbol: string) =>
+                (await new FmpNewsClient().fetchNews(symbol, '7d'))[0].id;
+            expect(await id('MARKET')).not.toBe(await id('NVDA'));
+            // 종목끼리는 지금처럼 같은 기사를 한 번만 읽는다.
+            expect(await id('AMD')).toBe(await id('NVDA'));
+        });
+
+        it('로펌 광고와 날짜를 읽을 수 없는 기사는 버린다', async () => {
+            const { FmpNewsClient } = await import('../fmp-news');
+            vi.spyOn(console, 'warn').mockImplementation(() => {});
+            const raw = (title: string, publishedDate = '2025-06-01 07:00:00') => ({
+                symbol: 'NVDA',
+                publishedDate,
+                title,
+                site: 'x',
+                text: null,
+                url: `https://example.com/${title}`,
+            });
+            mockFmpGet.mockResolvedValueOnce([
+                raw('Pomerantz Law Firm Reminds Investors of Class Action'),
+                raw('Nvidia rises', 'not a date'),
+                raw('Nvidia drops 4%'),
+            ]);
+            const items = await new FmpNewsClient().fetchNews('NVDA', '7d');
+            expect(items.map((n) => n.titleEn)).toEqual(['Nvidia drops 4%']);
+        });
+    });
+
+    describe('fetchNewsBetween', () => {
+        it('그 날짜들의 뉴스를 한 번에 받을 수 있는 만큼 읽는다. 오래된 날이어도 거르지 않는다', async () => {
+            const { FmpNewsClient } = await import('../fmp-news');
+            mockFmpGet.mockResolvedValueOnce([
+                {
+                    symbol: 'ARM',
+                    publishedDate: '2025-04-02 09:00:00',
+                    title: 'Arm soars',
+                    site: 'x',
+                    text: null,
+                    url: 'https://example.com/a',
+                },
+            ]);
+            const items = await new FmpNewsClient().fetchNewsBetween(
+                'ARM',
+                '2025-04-01',
+                '2025-04-02',
+            );
+            expect(mockFmpGet).toHaveBeenCalledTimes(1);
+            expect(mockFmpGet).toHaveBeenCalledWith('news/stock', {
+                symbols: 'ARM',
+                from: '2025-04-01',
+                to: '2025-04-02',
+                limit: '250',
+                page: '0',
+            });
+            expect(items).toHaveLength(1);
+        });
+
+        const rows = (count: number, page: number) =>
+            Array.from({ length: count }, (_, i) => ({
+                symbol: null,
+                publishedDate: '2025-04-02 09:00:00',
+                title: `p${page} n${i}`,
+                site: 'x',
+                text: null,
+                url: `https://example.com/${page}/${i}`,
+            }));
+
+        it('한 번에 다 오지 않으면 이어서 받는다. 한 건 모자란 쪽도 마지막으로 보지 않는다', async () => {
+            const { FmpNewsClient } = await import('../fmp-news');
+            mockFmpGet
+                .mockResolvedValueOnce(rows(250, 0))
+                .mockResolvedValueOnce(rows(249, 1))
+                .mockResolvedValueOnce(rows(20, 2));
+            const items = await new FmpNewsClient().fetchNewsBetween(
+                'MARKET',
+                '2025-04-01',
+                '2025-04-02',
+            );
+            expect(items).toHaveLength(519);
+            expect(mockFmpGet.mock.calls.map(([, params]) => params.page)).toEqual(['0', '1', '2']);
+        });
+
+        it('worst: 끝이 나지 않아도 네 번까지만 부른다', async () => {
+            const { FmpNewsClient } = await import('../fmp-news');
+            mockFmpGet.mockImplementation(async (_path, params) => rows(250, Number(params.page)));
+            await new FmpNewsClient().fetchNewsBetween('MARKET', '2025-04-01', '2025-04-02');
+            expect(mockFmpGet).toHaveBeenCalledTimes(4);
+        });
     });
 
     describe('fetchEarningsReport', () => {

@@ -97,6 +97,35 @@ describe('GET /api/chart', () => {
         expect(body.ma['5'].at(-1)).toBeCloseTo(100 + 257 * 0.2, 2);
     });
 
+    it('차트 아래 창의 RSI와 MACD도 봉과 같은 길이다. MACD는 소수 넷째 자리까지', async () => {
+        // 0.5달러 근처의 싼 종목: 둘째 자리로 자르면 MACD가 0만 남는다.
+        m.getBars.mockResolvedValue(
+            series(260, 3).map((b) => ({
+                ...b,
+                open: b.open / 200,
+                high: b.high / 200,
+                low: b.low / 200,
+                close: b.close / 200,
+            })),
+        );
+        const { oscillators, indicators, ma } = await (await get()).json();
+        for (const key of ['rsi', 'macd', 'signal', 'histogram']) {
+            expect(oscillators[key]).toHaveLength(130);
+            expect(oscillators[key].every((v: unknown) => typeof v === 'number')).toBe(true);
+        }
+        expect(oscillators.rsi.at(-1)).toBe(indicators.rsi14);
+        // 이동평균도 두 자리로 자르면 선이 계단으로 그려진다.
+        expect(new Set(ma['20'].slice(-20)).size).toBeGreaterThan(10);
+        expect(new Set(oscillators.histogram.slice(-5)).size).toBeGreaterThan(2);
+    });
+
+    it('edge: 봉이 모자라 지표가 없는 앞쪽은 null이다', async () => {
+        m.getBars.mockResolvedValue(series(20));
+        const { oscillators } = await (await get()).json();
+        expect(oscillators.rsi[0]).toBeNull();
+        expect(oscillators.macd).toEqual(Array(20).fill(null));
+    });
+
     describe('시간축', () => {
         const tf = (timeframe: string) =>
             GET(new Request(`http://localhost/api/chart?symbol=aapl&timeframe=${timeframe}`));
