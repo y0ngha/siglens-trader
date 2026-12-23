@@ -418,6 +418,7 @@ function actionChipClass(action: string): string {
         case 'skipped_insufficient_cash':
         case 'skipped_no_buying_power':
         case 'skipped_no_price':
+        case 'skipped_split':
         case 'skipped_not_sellable':
         case 'pending_order_in_progress':
         case 'pending_exists':
@@ -519,6 +520,8 @@ function decisionActionLabel(action: string): string {
             return '매수 여력 조회 실패';
         case 'skipped_no_price':
             return '가격 없음';
+        case 'skipped_split':
+            return '분할 확인 중';
         case 'skipped_not_sellable':
             return '매도가능수량 없음';
         case 'already_open':

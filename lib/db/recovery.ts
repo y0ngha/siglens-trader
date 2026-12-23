@@ -11,6 +11,7 @@ import {
     updateOrderTracking,
 } from './queries.js';
 import { brokerScope } from './broker-scope.js';
+import { splitsAppliedSince } from './stock-splits.js';
 
 export interface RecoveryReport {
     filledOrdersWithoutTrades: number;
@@ -159,6 +160,17 @@ export async function autoRecoverFilledOrders(db: Db): Promise<AutoRecoveryResul
 
             const { quantity } = order;
 
+            // 주문을 낸 뒤 주식 분할을 장부에 반영했으면 이 체결의 수량과 가격은 옛 기준이다. 그대로 적으면 헛손절이 나간다.
+            const splits = await splitsAppliedSince(db, order.submittedAt);
+            if (splits.some((s) => s.symbol === order.symbol)) {
+                details.push(
+                    `${order.symbol} ${order.side}: 주문 뒤에 주식 분할이 있어 자동 복구 불가 (수동 확인 필요)`,
+                );
+                failed++;
+                await markNeedsReview(db, order.idempotencyKey);
+                continue;
+            }
+
             // Look up existing position outside transaction.
             // Safe because reconcile cron holds a distributed lock,
             // preventing concurrent modifications.
@@ -207,6 +219,7 @@ export async function autoRecoverFilledOrders(db: Db): Promise<AutoRecoveryResul
                             side: 'long',
                             quantity,
                             avgPrice: price,
+                            openedAt: order.submittedAt,
                         });
                     }
                 } else if (order.side === 'sell') {

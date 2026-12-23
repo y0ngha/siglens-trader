@@ -48,6 +48,8 @@ vi.mock('../_lib/extended-price', () => ({
 vi.mock('../../lib/data/live-price', () => ({
     fetchLivePriceDetail: (...a: unknown[]) => m.quote(...a),
 }));
+// 분할은 실제 DB로 따로 본다(`api/__tests__/stock-splits.integration.test.ts`).
+vi.mock('../_lib/stock-splits', () => ({ isAwaitingSplit: async () => false }));
 vi.mock('../../lib/db/queries', () => ({
     getConfigValue: (...a: unknown[]) => m.config(...a),
     getOpenPositions: (...a: unknown[]) => m.openPositions(...a),

@@ -429,15 +429,8 @@ async function handler(req: Request): Promise<Response> {
             for (const [sym, prior] of splits.priorClose) {
                 quotes.set(sym, withPriorClose(quotes.get(sym)!, prior));
             }
-            // 가리지 못한 종목은 이번 틱에 시세가 없는 것으로 둔다. 다음 틱이 다시 본다.
-            for (const sym of splits.hold) {
-                quotes.set(sym, { price: null, previousClose: null });
-                priceFailures.set(sym, {
-                    source: 'fmp_quote',
-                    price: null,
-                    reason: 'split_unverified',
-                });
-            }
+            // 가리지 못한 종목의 가격은 이번 틱에 쓰지 않는다. 다음 틱이 다시 본다.
+            for (const sym of splits.hold) quotes.set(sym, { price: null, previousClose: null });
             // 다른 계좌의 런이나 예약 감시가 먼저 반영했을 수도 있으니 늘 다시 읽는다. 앞에서 읽은 것만 본다: 그사이 새로 생긴
             // 포지션은 시세가 없다. 병합으로 1주가 되지 않은 포지션은 닫혔으니 빠진다.
             const current = new Map((await getOpenPositions(db)).map((p) => [p.id, p]));
@@ -769,6 +762,20 @@ async function handler(req: Request): Promise<Response> {
                         }
                     }
 
+                    if (splits.hold.has(position.symbol)) {
+                        // 시세가 없는 것이 아니다. 한도를 넘긴 날의 강제 청산이 이것을 시세 공백으로 세면 안 된다.
+                        decisions.push({
+                            symbol: position.symbol,
+                            action: 'skipped_split',
+                            score: 0,
+                        });
+                        await notifyOncePerDay(
+                            `split-${position.symbol}`,
+                            `분할 확인 중: ${position.symbol}`,
+                            `${position.symbol} 가격이 하룻밤에 크게 바뀌었는데 주식 분할인지 아직 확인하지 못했습니다. 개장 뒤 30분까지 손절을 판단하지 않고 기다립니다.`,
+                        );
+                        continue;
+                    }
                     const price = priceOf(position.symbol);
                     if (price <= 0) {
                         // auto는 시장가라 가격 없이도 청산할 수 있다 — 한도 초과 중이면 평가할 수 없는

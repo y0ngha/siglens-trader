@@ -3,6 +3,7 @@ import type { Db, DbOrTx } from './index.js';
 import { manualOrders, stockSplits } from './schema.js';
 import { brokerScope } from './broker-scope.js';
 import { activeBroker } from '../broker-context.js';
+import { tradingDayEnd } from '../market-session.js';
 
 /** 결말이 아직 정해지지 않은 상태 — 조회 때 브로커에 다시 묻는다. */
 export const MANUAL_OPEN_STATUSES = ['submitted', 'pending', 'partial', 'error'] as const;
@@ -269,8 +270,11 @@ export async function getManualNetBySymbol(db: Db): Promise<Map<string, number>>
         const recorded = row.fills.reduce((sum, fill) => sum + fill.quantity, 0);
         // 체결 이력이 생기기 전(0025 이전)에 체결된 몫. 그때는 시장가뿐이라 낸 시각이 체결된 시각이다.
         const before = { at: row.createdAt.getTime(), quantity: row.filledQuantity - recorded };
+        const over = tradingDayEnd(row.createdAt);
         return [before, ...row.fills].map((fill) => ({
             ...fill,
+            // 당일 주문이라 그날의 장이 끝난 뒤에 체결됐을 수는 없다. 늦게 알았을 뿐이다.
+            at: Math.min(fill.at, over),
             symbol: row.symbol,
             buy: row.side === 'buy',
         }));

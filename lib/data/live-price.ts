@@ -41,8 +41,6 @@ export interface LivePriceDetail {
         | 'malformed_response'
         | 'invalid_price'
         | 'request_failed'
-        /** execute: 하룻밤에 크게 벌어졌는데 주식 분할인지 가리지 못했다(`api/_lib/stock-splits.ts`). */
-        | 'split_unverified'
         /** execute 판단 틱: 전일 종가에서 크게 벗어났고 재조회 값과도 맞지 않았다. */
         | 'unconfirmed_divergence';
     error?: string;

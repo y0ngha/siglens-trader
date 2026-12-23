@@ -25,6 +25,7 @@ import {
 } from '../../lib/db/queries.js';
 import { executeBuyOrder } from '../../lib/trading/orders.js';
 import { botSellable, sellForBot } from '../_lib/bot-sell.js';
+import { AWAITING_SPLIT } from '../_lib/stock-splits.js';
 import { readExitRules } from '../_lib/exit-rules.js';
 import { makeEmailGate } from '../../lib/notification/gate.js';
 import { createEmailDispatcher } from '../../lib/notification/dispatch.js';
@@ -169,7 +170,11 @@ async function approveOrder(
             // 15분이 비는데, 그 사이 execute의 재평가 루프가 같은 포지션을 부분 청산했으면
             // 승인된 수량이 실제 보유를 넘는다. execute의 두 매도 경로와 같은 가드.
             if (order.side === 'sell') {
-                const { quantity: sellable, kept } = await botSellable(db, order.symbol);
+                const {
+                    quantity: sellable,
+                    kept,
+                    awaitingSplit,
+                } = await botSellable(db, order.symbol);
                 if (sellable != null) {
                     const clamped = Math.min(actualQuantity, Math.floor(sellable));
                     if (clamped <= 0) {
@@ -182,10 +187,11 @@ async function approveOrder(
                         );
                         return Response.json(
                             {
-                                error:
-                                    kept > 0
-                                        ? `앞에서 낸 매도가 체결된 것으로 보입니다. 남은 ${kept}주는 직접 산 주식이라 팔지 않습니다.`
-                                        : `증권사에 팔 수 있는 ${order.symbol} 주식이 없습니다.`,
+                                error: awaitingSplit
+                                    ? AWAITING_SPLIT
+                                    : kept > 0
+                                      ? `앞에서 낸 매도가 체결된 것으로 보입니다. 남은 ${kept}주는 직접 산 주식이라 팔지 않습니다.`
+                                      : `증권사에 팔 수 있는 ${order.symbol} 주식이 없습니다.`,
                             },
                             { status: 422 },
                         );

@@ -23,6 +23,8 @@ export async function insertConditionalOrder(
         triggerPct?: number | null;
         expiresAt: Date;
         groupId?: string | null;
+        /** 걸 때 거래되던 가격. 못 읽었으면 null. */
+        refPrice?: number | null;
     },
 ): Promise<ConditionalOrder> {
     const rows = await db
@@ -31,6 +33,7 @@ export async function insertConditionalOrder(
             ...params,
             triggerPrice: params.triggerPrice == null ? null : String(params.triggerPrice),
             triggerPct: params.triggerPct == null ? null : String(params.triggerPct),
+            refPrice: params.refPrice == null ? null : String(params.refPrice),
             broker: activeBroker(),
         })
         .returning();
@@ -119,6 +122,8 @@ export async function amendConditionalOrder(
         condition?: Condition;
         expiresAt?: Date;
         groupId?: string;
+        /** 조건(가격, %)을 고쳤으면 그때 거래되던 가격. */
+        refPrice?: number;
     },
 ): Promise<ConditionalOrder | undefined> {
     const rows = await db
@@ -132,7 +137,10 @@ export async function amendConditionalOrder(
             triggerPct: changes.triggerPct == null ? undefined : String(changes.triggerPct),
             // 앞선 시도의 사유("다시 시도합니다")는 고친 조건의 것이 아니다.
             note: null,
-            setAt: new Date(),
+            ...(changes.refPrice != null && {
+                setAt: new Date(),
+                refPrice: String(changes.refPrice),
+            }),
         })
         .where(and(eq(conditionalOrders.id, id), eq(conditionalOrders.status, 'active')))
         .returning();

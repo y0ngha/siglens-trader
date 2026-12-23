@@ -21,6 +21,10 @@ const distance = (a: number, b: number) => Math.abs(Math.log(a / b));
 export const isJump = (before: number, after: number): boolean =>
     distance(before, after) >= MIN_JUMP;
 
+/** `value`가 `a`보다 `b`에 가까운가. */
+export const nearer = (value: number, a: number, b: number): boolean =>
+    distance(value, b) < distance(value, a);
+
 /** 가격에 곱하는 값. 10:1 분할이면 0.1. */
 export const priceFactor = (s: StockSplit): number => s.denominator / s.numerator;
 

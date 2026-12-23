@@ -9,7 +9,8 @@ import { PGLiteSocketServer } from '@electric-sql/pglite-socket';
 import { Pool } from 'pg';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { migrate } from 'drizzle-orm/node-postgres/migrator';
-import { asc, eq } from 'drizzle-orm';
+import { asc, eq, sql } from 'drizzle-orm';
+import { http, HttpResponse } from 'msw';
 import { setupServer } from 'msw/node';
 import * as schema from '../../lib/db/schema';
 import type { Db } from '../../lib/db';
@@ -18,6 +19,7 @@ import { runWithBroker } from '../../lib/broker-context';
 import { getManualNetBySymbol } from '../../lib/db/manual-orders';
 import { amendConditionalOrder } from '../../lib/db/conditional-orders';
 import { applyStockSplit, getPriceMarks, lastSplitAt } from '../../lib/db/stock-splits';
+import type { HoldingsSyncItem } from '../../lib/db/holdings-sync';
 import { getBuyingPower, getHoldings } from '../../lib/trading/account';
 import { executeBuyOrder } from '../../lib/trading/orders';
 import { resetPaperAccount, splitPaperHolding } from '../../lib/trading/paper';
@@ -39,8 +41,13 @@ const { ctx } = vi.hoisted(() => ({
         quotes: {} as Record<string, Partial<LivePriceDetail>>,
         splits: [] as Listed[] | Error,
         mail: vi.fn(async () => {}),
-        /** 적어 둔 가격을 읽지 못한다. */
+        /** 적어 둔 가격을 읽지 못한다 / 적지 못한다. */
         marksDown: false,
+        marksWriteDown: false,
+        /** 걸려 있던 예약을 바꾸지 못한다. */
+        ordersDown: false,
+        /** 정규장 밖에서 거래되는 가격. 없으면 정규장 가격이다. */
+        traded: null as number | null,
     },
 }));
 vi.mock('../../lib/db/stock-splits', async (importOriginal) => {
@@ -51,8 +58,19 @@ vi.mock('../../lib/db/stock-splits', async (importOriginal) => {
             if (ctx.marksDown) throw new Error('db down');
             return real.getPriceMarks(...args);
         },
+        setPriceMarks: async (...args: Parameters<typeof real.setPriceMarks>) => {
+            if (ctx.marksWriteDown) throw new Error('deadlock detected');
+            return real.setPriceMarks(...args);
+        },
+        rescaleOrders: async (...args: Parameters<typeof real.rescaleOrders>) => {
+            if (ctx.ordersDown) throw new Error('db down');
+            return real.rescaleOrders(...args);
+        },
     };
 });
+vi.mock('../_lib/extended-price', () => ({
+    tradedPrice: async (_symbol: string, _broker: string, regular: number) => ctx.traded ?? regular,
+}));
 vi.mock('../_lib/db', () => ({ getDb: () => ctx.db }));
 vi.mock('../../lib/data/live-price', () => ({
     fetchLivePrice: async (symbol: string) => ctx.quotes[symbol]?.price ?? null,
@@ -86,8 +104,16 @@ vi.mock('../../lib/trading/_util', async (importOriginal) => ({
 import { GET as conditionsCron } from '../cron/conditions';
 import { GET as executeCron } from '../cron/execute';
 import { GET as reconcileCron } from '../cron/reconcile';
-import { GET as syncGET } from '../positions/sync';
-import { markPrice, settleSplits, settleSplitsByHoldings } from '../_lib/stock-splits';
+import { POST as conditionsPOST } from '../conditions';
+import { GET as ordersGET, POST as ordersPOST } from '../orders';
+import { POST as closePOST } from '../positions/[id]/close';
+import { GET as syncGET, POST as syncPOST } from '../positions/sync';
+import {
+    isAwaitingSplit,
+    markPrice,
+    settleSplits,
+    settleSplitsByHoldings,
+} from '../_lib/stock-splits';
 
 const msw = setupServer(...handlers);
 let pg: PGlite;
@@ -189,7 +215,6 @@ const reserve = async (over: Partial<typeof schema.conditionalOrders.$inferInser
                 broker: 'paper',
                 expiresAt: et('31', '16:00'),
                 createdAt: et('16', '11:00'),
-                setAt: et('16', '11:00'),
                 ...over,
             })
             .returning()
@@ -211,6 +236,8 @@ const orders = async () =>
         c.note,
     ]);
 const recorded = () => db.select().from(schema.stockSplits);
+/** 새 기준이 시작된 시각. */
+const startedAt = async () => (await recorded())[0]!.effectiveAt;
 const cron = (handler: (req: Request) => Promise<Response>, query = '?force=1') =>
     handler(
         new Request(`http://localhost/api/cron/x${query}`, {
@@ -224,6 +251,9 @@ beforeEach(async () => {
     ctx.splits = [];
     ctx.mail.mockClear();
     ctx.marksDown = false;
+    ctx.marksWriteDown = false;
+    ctx.ordersDown = false;
+    ctx.traded = null;
     resetPaperAccount();
     resetState();
     meritz.listings = { AAPL: 'OQ' };
@@ -231,6 +261,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
     vi.restoreAllMocks();
+    msw.resetHandlers();
     for (const table of [
         schema.stockSplits,
         schema.priceMarks,
@@ -282,7 +313,7 @@ describe('가격으로 알아보기', () => {
             { symbol: 'AAPL', splitDate: '2026-12-18', shareFactor: '10' },
         ]);
         // 새 기준은 목요일 20:00(금요일의 데이장)부터다.
-        expect(await lastSplitAt(db, 'AAPL')).toEqual(et('17', '20:00'));
+        expect(await startedAt()).toEqual(et('17', '20:00'));
         expect(ctx.mail).toHaveBeenCalledTimes(1);
         const [title, text] = ctx.mail.mock.calls[0] as unknown as [string, string];
         expect(title).toBe('분할 반영: AAPL 10:1 분할');
@@ -291,6 +322,7 @@ describe('가격으로 알아보기', () => {
         );
         expect(text).toContain('meritz 봇 포지션: 2주 → 20주, 평단 $1010.00 → $101.00\n');
         expect(text).toContain('가격과 수량을 바꾼 예약: 4건');
+        expect(text).toContain('증권사가 새 수량을 반영하기 전에는 이 종목을 팔지 않습니다.');
     });
 
     it('한 번만 반영한다: 두 크론이 겹쳐도, 다음 틱에도, 같은 분할이 이틀에 적혀 있어도', async () => {
@@ -308,7 +340,7 @@ describe('가격으로 알아보기', () => {
         expect(await recorded()).toHaveLength(1);
         expect(ctx.mail).toHaveBeenCalledTimes(1);
         // 하루 이르게 적힌 쪽을 골랐어도 새 기준은 목요일 20:00부터다. 목요일 장까지 옛 가격이었다.
-        expect(await lastSplitAt(db, 'AAPL')).toEqual(et('17', '20:00'));
+        expect(await startedAt()).toEqual(et('17', '20:00'));
     });
 
     it('날짜가 며칠 다르게 적힌 같은 분할은 다시 반영하지 않는다. 몇 주 뒤의 것은 다른 분할이다', async () => {
@@ -321,9 +353,7 @@ describe('가격으로 알아보기', () => {
                 priceFactor: 0.1,
                 shareFactor: 10,
                 effectiveAt: et('17', '20:00'),
-                firstOpenAt: et('18', '09:30'),
-                before: 1000,
-                name: '10:1 분할',
+                seenAt: et('17', '15:58'),
             });
         expect(await apply('2026-12-18')).not.toBeNull();
         expect(await apply('2026-12-17')).toBeNull();
@@ -333,14 +363,22 @@ describe('가격으로 알아보기', () => {
         expect((await positions())[0]![0]).toBe(300);
     });
 
-    it('목록에 하루 늦게 적힌 분할도 알아본다', async () => {
-        clock('16', '15:58');
+    it('worst: 분할 전날 떨어진 날에 산 포지션도 다음 날의 진짜 분할로 바뀐다', async () => {
+        clock('16', '15:42');
         await settle(1000);
-        await position();
-        ctx.splits = [TEN_FOR_ONE];
-        clock('17', '09:31');
-        await settle(101, 100);
-        expect(await positions()).toEqual([[30, 98, 80, 'open']]);
+        ctx.splits = [{ date: '2026-12-18', numerator: 3, denominator: 2 }];
+        clock('17', '15:42');
+        await settle(800, 1000);
+        expect(await recorded()).toEqual([]);
+        await position({
+            quantity: 2,
+            avgPrice: '800',
+            stopPrice: '560',
+            openedAt: et('17', '15:43'),
+        });
+        clock('18', '09:31');
+        await settle(533, 533);
+        expect((await positions())[0]![0]).toBe(3);
     });
 
     it('며칠 보지 못했고 날짜도 이르게 적혔으면, 마지막으로 옛 가격을 본 때부터다', async () => {
@@ -349,7 +387,7 @@ describe('가격으로 알아보기', () => {
         ctx.splits = [{ ...TEN_FOR_ONE, date: '2026-12-15' }];
         clock('18', '09:31');
         await settle(104, 103);
-        expect(await lastSplitAt(db, 'AAPL')).toEqual(et('15', '15:58'));
+        expect(await startedAt()).toEqual(et('15', '15:58'));
     });
 
     it('1달러가 안 되는 가격은 넷째 자리까지 남긴다', async () => {
@@ -387,7 +425,9 @@ describe('가격으로 알아보기', () => {
         ['하루 이르게 적힌 분할은 전일 종가가 말해 준다', '2026-12-17', 500, true],
         ['전일 종가를 모르면 분할이라고 하지 않는다', '2026-12-17', undefined, false],
         ['닷새 전으로 적힌 것은 보지 않는다', '2026-12-13', 500, false],
-        ['아직 오지 않은 분할은 보지 않는다', '2026-12-21', 500, false],
+        ['내일로 적힌 분할은 아직 오지 않았다', '2026-12-19', 1000, false],
+        ['내일로 적혔어도 전일 종가가 새 기준이면 오늘이다', '2026-12-19', 500, true],
+        ['모레로 적힌 것은 보지 않는다', '2026-12-20', 500, false],
     ])('worst: %s', async (_name, date, previousClose, isSplit) => {
         await seenThursday(1000);
         await position();
@@ -526,34 +566,67 @@ describe('가격으로 알아보기', () => {
         expect(await recorded()).toHaveLength(1);
     });
 
-    it.each([
-        ['동기화를 했으면 손절가만', true, 98, [30, 98, 80, 'open']],
-        // 평단이 분할 뒤의 가격에 가까운 것은 크게 오른 종목일 수도 있다. 동기화한 적이 없으면 옛 기준이다.
-        ['동기화를 하지 않았으면 다', false, 98, [300, 9.8, 80, 'open']],
-        // 증권사가 아직 바꾸기 전에 한 동기화다.
-        ['동기화한 값이 옛 기준이면 다', true, 980, [300, 98, 80, 'open']],
-    ])('분할 뒤 증권사 값으로 %s 바꾼다', async (_name, synced, avgPrice, expected) => {
-        await seenThursday(1000);
-        await position({ quantity: 30, avgPrice: String(avgPrice) });
-        const run = (over: object) =>
+    describe('반영하기 전에 보유 동기화로 증권사의 새 수량을 적었으면, 덮기 전의 장부에 곱한다', () => {
+        const synced = (id: number, broker: object, over: object = {}) =>
             db.insert(schema.cronRuns).values({
                 runId: `sync-${Math.random()}`,
                 cronType: 'holdings_sync',
                 status: 'completed',
                 broker: 'paper',
-                startedAt: et('18', '08:00'),
-                summary: { items: [{ symbol: 'AAPL', action: 'update' }] },
+                startedAt: et('17', '18:00'),
+                summary: {
+                    items: [
+                        {
+                            action: 'update',
+                            symbol: 'AAPL',
+                            positionId: id,
+                            db: { quantity: 3, avgPrice: 980 },
+                            broker,
+                        } as HoldingsSyncItem,
+                    ],
+                },
                 ...over,
             });
-        // 다른 계좌, 다른 종목, 분할 앞의 동기화는 근거가 아니다.
-        await run({ broker: 'meritz' });
-        await run({ summary: { items: [{ symbol: 'MSFT' }] } });
-        await run({ startedAt: et('17', '10:00') });
-        if (synced) await run({});
-        ctx.splits = [TEN_FOR_ONE];
-        clock('18', '09:31');
-        await settle(101);
-        expect(await positions()).toEqual([expected]);
+        const apply = async () => {
+            ctx.splits = [TEN_FOR_ONE];
+            clock('18', '09:31');
+            await settle(101);
+            return (await positions())[0];
+        };
+
+        it('수량과 평단을 두 번 바꾸지 않는다', async () => {
+            await seenThursday(1000);
+            const { id } = await position({ quantity: 30, avgPrice: '98' });
+            await synced(id, { quantity: 30, avgPrice: 98 });
+            expect(await apply()).toEqual([30, 98, 80, 'open']);
+        });
+
+        it('worst: 내 주식까지 봇의 것으로 적었어도 봇의 몫만 남는다. 평단은 옛 값 그대로였다', async () => {
+            await seenThursday(1000);
+            // 봇 3주, 나 2주. 증권사 50주에서 앱에서 산 2주만 빼고 48주를 봇의 것으로 적었다.
+            const { id } = await position({ quantity: 48 });
+            await synced(id, { quantity: 48, avgPrice: 980 });
+            expect(await apply()).toEqual([30, 98, 80, 'open']);
+        });
+
+        it.each([
+            ['분할과 무관한 교정이다', 30, 98, { quantity: 4, avgPrice: 990 }, {}],
+            [
+                '옛 가격을 보기 전에 했다',
+                30,
+                98,
+                { quantity: 30, avgPrice: 98 },
+                { startedAt: et('17', '10:00') },
+            ],
+        ])(
+            '그 동기화가 아니면 지금 장부에 곱한다: %s',
+            async (_name, quantity, avgPrice, broker, over) => {
+                await seenThursday(1000);
+                const { id } = await position();
+                await synced(id, broker, over);
+                expect(await apply()).toEqual([quantity, avgPrice, 80, 'open']);
+            },
+        );
     });
 
     it('며칠 보지 못한 사이의 분할도 알아본다. 그 뒤에 건 예약은 그대로다', async () => {
@@ -568,64 +641,91 @@ describe('가격으로 알아보기', () => {
             [50, 90],
             [50, 95],
         ]);
-        expect(await lastSplitAt(db, 'AAPL')).toEqual(et('14', '20:00'));
+        expect(await startedAt()).toEqual(et('14', '20:00'));
     });
 
-    describe('분할이 시작되고 개장하기 전에 건 예약: 걸 때 본 가격이 어느 기준인지로 가른다', () => {
+    describe('앞 장이 끝나고 개장하기 전에 건 예약: 걸 때 본 가격이 어느 기준인지로 가른다', () => {
         const DOUBLE = { date: '2026-12-18', numerator: 2, denominator: 1 };
         const THREE_HALVES = { date: '2026-12-18', numerator: 3, denominator: 2 };
-        const TENTH = ONE_FOR_TEN;
+        const FIVE_FOURTHS = { date: '2026-12-18', numerator: 5, denominator: 4 };
+        const SPIN_OFF = { date: '2026-12-18', numerator: 1281, denominator: 1000 };
         it.each([
-            // 앱에 아직 어제 종가(100)가 보일 때 건 손절. 그대로 두면 열리자마자 나간다.
-            ['옛 가격의 손절', DOUBLE, 'price_lte', 95, 47.5],
-            ['새 가격의 손절', DOUBLE, 'price_lte', 47, 47],
-            ['밤사이 오른 새 가격에 바짝 건 손절', DOUBLE, 'price_lte', 52, 52],
-            ['옛 가격의 익절', DOUBLE, 'price_gte', 110, 55],
-            // 새 가격 50에서 50% 위. 옛 가격 100에서는 걸 수 없던 값이다.
-            ['새 가격에서 먼 익절', DOUBLE, 'price_gte', 75, 75],
-            ['작은 분할, 옛 가격의 손절', THREE_HALVES, 'price_lte', 80, 53.33],
-            ['작은 분할, 새 가격의 익절', THREE_HALVES, 'price_gte', 86, 86],
-            ['병합, 옛 가격의 손절', TENTH, 'price_lte', 90, 900],
-            ['병합, 새 가격의 손절', TENTH, 'price_lte', 950, 950],
-            ['병합, 옛 가격의 익절', TENTH, 'price_gte', 120, 1200],
-            ['병합, 새 가격의 익절', TENTH, 'price_gte', 1100, 1100],
-        ])('%s', async (_name, split, condition, triggerPrice, expected) => {
+            ['옛 가격 100을 보고 건 손절', DOUBLE, 'price_lte', 95, 100, 47.5],
+            ['새 가격 50을 보고 건 손절', DOUBLE, 'price_lte', 47, 50, 47],
+            ['옛 가격의 익절', DOUBLE, 'price_gte', 110, 100, 55],
+            ['새 가격의 먼 익절', DOUBLE, 'price_gte', 75, 50, 75],
+            ['3:2, 옛 가격의 먼 손절', THREE_HALVES, 'price_lte', 73, 100, 48.67],
+            ['3:2, 새 가격의 먼 익절', THREE_HALVES, 'price_gte', 93.3, 66.7, 93.3],
+            ['5:4, 옛 가격의 손절', FIVE_FOURTHS, 'price_lte', 85, 100, 68],
+            ['5:4, 새 가격의 익절', FIVE_FOURTHS, 'price_gte', 96, 80, 96],
+            ['분사, 옛 가격의 손절', SPIN_OFF, 'price_lte', 85, 100, 66.35],
+            ['1:10 병합, 옛 가격의 익절', ONE_FOR_TEN, 'price_gte', 120, 100, 1200],
+            ['1:10 병합, 새 가격의 손절', ONE_FOR_TEN, 'price_lte', 950, 1000, 950],
+        ])('%s', async (_name, split, condition, triggerPrice, shown, expected) => {
             await seenThursday(100);
-            const factor = split.numerator / split.denominator;
+            const factor = split === SPIN_OFF ? 1 : split.numerator / split.denominator;
             await reserve({
                 condition,
                 triggerPrice: String(triggerPrice),
                 quantity: 60,
-                setAt: et('17', '21:00'),
+                createdAt: et('18', '05:00'),
+                refPrice: String(shown),
             });
             ctx.splits = [split];
             clock('18', '09:31');
-            await settle((100 / factor) * 1.01);
+            await settle((100 * split.denominator) / split.numerator);
             const scaled = expected !== triggerPrice;
             expect((await orders())[0]!.slice(0, 2)).toEqual([scaled ? 60 * factor : 60, expected]);
         });
 
-        it('밤사이 고친 예약은 고친 때를 따른다. 새 가격으로 고쳤으면 그대로 둔다', async () => {
+        it('걸 때의 가격을 읽지 못했으면 새 기준이 시작된 시각(전날 20:00)으로 가른다', async () => {
             await seenThursday(100);
-            const { id } = await reserve({ triggerPrice: '95' });
-            clock('17', '21:00');
-            await amendConditionalOrder(db, id, { triggerPrice: 47, quantity: 10 });
-            ctx.splits = [DOUBLE];
-            clock('18', '09:31');
-            await settle(51);
-            expect((await orders())[0]!.slice(0, 2)).toEqual([10, 47]);
-        });
-
-        it('개장한 뒤에 건 것은 값과 상관없이 새 기준이다. 가격이 없는 예약은 건드리지 않는다', async () => {
-            await seenThursday(100);
-            await reserve({ setAt: et('18', '09:30'), triggerPrice: '95' });
-            await reserve({ setAt: et('17', '21:00'), condition: 'at_open', triggerPrice: null });
+            await reserve({ triggerPrice: '95', createdAt: et('17', '19:00') });
+            await reserve({ triggerPrice: '47', createdAt: et('17', '21:00') });
             ctx.splits = [DOUBLE];
             clock('18', '09:31');
             await settle(51);
             expect((await orders()).map((o) => o.slice(0, 2))).toEqual([
-                [5, 95],
-                [5, null],
+                [10, 47.5],
+                [5, 47],
+            ]);
+        });
+
+        it('가격을 고친 예약은 고친 때를 따르고, 수량만 고친 것은 건 때 그대로다', async () => {
+            await seenThursday(100);
+            const [a, b] = [await reserve(), await reserve({ triggerPrice: '95' })];
+            clock('17', '21:00');
+            await amendConditionalOrder(db, a.id, { triggerPrice: 47, quantity: 10, refPrice: 50 });
+            clock('18', '09:31');
+            await amendConditionalOrder(db, b.id, { quantity: 4 });
+            ctx.splits = [DOUBLE];
+            await settle(51);
+            expect((await orders()).map((o) => o.slice(0, 2))).toEqual([
+                [10, 47],
+                [8, 47.5],
+            ]);
+        });
+
+        it('개장한 뒤에 건 것은 값과 상관없이 새 기준이다', async () => {
+            await seenThursday(100);
+            await reserve({ createdAt: et('18', '09:30'), triggerPrice: '95', refPrice: '100' });
+            ctx.splits = [DOUBLE];
+            clock('18', '09:31');
+            await settle(51);
+            expect((await orders())[0]!.slice(0, 2)).toEqual([5, 95]);
+        });
+
+        it('가격이 없는 예약(시각, %)도 수량을 바꾼다. 밤에 건 "장 시작에 10주 매도"가 100주 가운데 10주만 팔면 안 된다', async () => {
+            await seenThursday(100);
+            const evening = { createdAt: et('17', '21:00'), triggerPrice: null, refPrice: '100' };
+            await reserve({ ...evening, condition: 'at_open' });
+            await reserve({ ...evening, triggerBasis: 'prev_close', triggerPct: '-5' });
+            ctx.splits = [DOUBLE];
+            clock('18', '09:31');
+            await settle(51);
+            expect((await orders()).map((o) => o.slice(0, 2))).toEqual([
+                [10, null],
+                [10, null],
             ]);
         });
     });
@@ -680,20 +780,40 @@ describe('가격으로 알아보기', () => {
 });
 
 describe('가격 적어 두기 (예약을 걸 때)', () => {
-    it('적어 둔 것이 없을 때만 적는다. 시세를 모르면 적지 않는다', async () => {
+    /** 목요일 장의 마지막 시세. */
+    const thursday = (price: number, previousClose: number | null = price) => ({
+        price,
+        at: et('17', '16:00').getTime(),
+        previousClose,
+    });
+    const marked = async () => (await getPriceMarks(db, ['AAPL'])).get('AAPL')?.price;
+
+    it('마지막 정규장의 가격을 적는다. 같은 장에서 이미 본 것이 있으면 두고, 묵은 것이면 바꾼다', async () => {
         clock('17', '21:00');
-        await markPrice(db, 'AAPL');
-        expect((await getPriceMarks(db, ['AAPL'])).size).toBe(0);
-        ctx.quotes.AAPL = { price: 1000, at: et('17', '16:00').getTime() };
-        await markPrice(db, 'AAPL');
-        ctx.quotes.AAPL = { price: 5, at: Date.now() };
-        await markPrice(db, 'AAPL');
+        await markPrice(db, 'AAPL', thursday(1000));
         expect((await getPriceMarks(db, ['AAPL'])).get('AAPL')).toMatchObject({
             price: 1000,
             at: et('17', '16:00'),
             priorClose: null,
         });
+        await markPrice(db, 'AAPL', thursday(1001));
+        expect(await marked()).toBe(1000);
+        await db.update(schema.priceMarks).set({ price: '500', at: et('01', '15:58') });
+        await markPrice(db, 'AAPL', thursday(1002));
+        expect(await marked()).toBe(1002);
         expect((await getPriceMarks(db, [])).size).toBe(0);
+    });
+
+    it.each([
+        ['시세를 모른다', '21:00', { price: null }],
+        ['시각을 모른다', '21:00', { price: 5, previousClose: 5 }],
+        ['전일 종가를 모른다', '21:00', thursday(1000, null)],
+        ['첫 체결 전에 새 기준으로 바뀌어 온 가격일 수 있다', '21:00', thursday(100, 990)],
+        ['장중에는 예약 감시가 적는다', '11:00', thursday(1000)],
+    ])('적지 않는다: %s', async (_name, time, quote) => {
+        clock('17', time);
+        await markPrice(db, 'AAPL', quote);
+        expect(await marked()).toBeUndefined();
     });
 });
 
@@ -733,7 +853,8 @@ describe('증권사의 수량으로 알아보기', () => {
             clock(day, time);
             expect((await check(50)).size).toBe(0);
             expect(await positions()).toEqual([[30, 98, 80, 'open']]);
-            expect((await orders())[0]!.slice(0, 2)).toEqual([50, 90]);
+            // 예약은 장이 열려 새 가격이 보일 때 바꾼다. 그 전에는 화면에도 옛 가격이 보인다.
+            expect((await orders())[0]!.slice(0, 2)).toEqual([5, 900]);
             const net = await runWithBroker('paper', () => getManualNetBySymbol(db));
             expect(Object.fromEntries(net)).toEqual({ AAPL: 20 });
             clock('18', '09:31');
@@ -741,6 +862,7 @@ describe('증권사의 수량으로 알아보기', () => {
             expect(hold.size).toBe(0);
             expect(priorClose.get('AAPL')).toBe(100);
             expect(await positions()).toEqual([[30, 98, 80, 'open']]);
+            expect((await orders())[0]!.slice(0, 2)).toEqual([50, 90]);
         },
     );
 
@@ -748,25 +870,30 @@ describe('증권사의 수량으로 알아보기', () => {
         const miss = async () => {
             await seenThursday(1000);
             await position();
-            // 목요일 밤, 이미 새 기준으로 나온 가격을 보고 건 손절. 어느 기준인지는 분할 전에 본 가격으로 가른다.
-            await reserve({ setAt: et('17', '21:00'), triggerPrice: '95', quantity: 50 });
+            // 목요일 밤에 건 손절 둘: 옛 가격을 보고 건 것과 새 가격을 보고 건 것.
+            const evening = { createdAt: et('17', '21:00') };
+            await reserve({ ...evening, triggerPrice: '900', refPrice: '1000' });
+            await reserve({ ...evening, triggerPrice: '95', refPrice: '100', quantity: 50 });
             ctx.splits = new Error('FMP 429');
             clock('18', '10:05');
             await settle(101, 100);
             ctx.splits = [TEN_FOR_ONE];
         };
+        const done = [
+            [50, 90],
+            [50, 95],
+        ];
 
-        it('그날 증권사가 바꾸면 알아본다. 오늘 적은 가격은 그대로 두고 앞 장의 가격만 새 기준으로 바꾼다', async () => {
+        it('그날 증권사가 바꾸면 알아본다. 오늘 적은 가격은 그대로 둔다', async () => {
             await miss();
             clock('18', '11:00');
             await check(30);
             expect(await positions()).toEqual([[30, 98, 80, 'open']]);
-            expect((await orders())[0]!.slice(0, 2)).toEqual([50, 95]);
             expect((await getPriceMarks(db, ['AAPL'])).get('AAPL')!.price).toBe(101);
-            expect(await lastSplitAt(db, 'AAPL')).toEqual(et('17', '20:00'));
-            // 1000으로 남으면 "전일 종가보다 5% 내리면"이 바로 나간다.
+            expect(await startedAt()).toEqual(et('17', '20:00'));
             clock('18', '11:01');
-            expect((await settle(99, 100)).priorClose.get('AAPL')).toBe(100);
+            await settle(99, 100);
+            expect((await orders()).map((o) => o.slice(0, 2))).toEqual(done);
         });
 
         it('다음 장이 열리기 전에 바꿔도 알아본다. 그날의 종가는 이미 새 기준이다', async () => {
@@ -779,7 +906,23 @@ describe('증권사의 수량으로 알아보기', () => {
             clock('21', '09:31');
             expect((await settle(103, 102)).priorClose.get('AAPL')).toBe(102);
             expect(await positions()).toEqual([[30, 98, 80, 'open']]);
+            expect((await orders()).map((o) => o.slice(0, 2))).toEqual(done);
         });
+    });
+
+    it('분할한 날 처음 본 종목이면(그날 손절을 걸었다) 다음 장까지 보고 나서 반영한다', async () => {
+        await buy(5, et('10', '10:00'));
+        ctx.splits = [TEN_FOR_ONE];
+        clock('18', '11:00');
+        await settle(101, 100);
+        clock('21', '05:00');
+        await check(50);
+        expect(await recorded()).toEqual([]);
+        clock('21', '09:31');
+        await settle(102, 101);
+        await check(50);
+        const net = await runWithBroker('paper', () => getManualNetBySymbol(db));
+        expect(Object.fromEntries(net)).toEqual({ AAPL: 50 });
     });
 
     it('worst: 지나간 분할 뒤에 산 주식을 증권사 앱에서 똑같이 더 사도 분할이 아니다', async () => {
@@ -1054,8 +1197,11 @@ describe('execute 크론의 재난 손절', () => {
         await cron(executeCron);
         expect(await positions()).toEqual([[3, 1000, 800, 'open']]);
         const rows = await db.select().from(schema.cronDecisions);
-        expect(await actions()).toContain('skipped_no_price');
-        expect(JSON.stringify(rows.map((r) => r.detail))).toContain('split_unverified');
+        expect(rows.map((r) => r.action)).toEqual(['skipped_split']);
+        expect(ctx.mail).toHaveBeenCalledWith(
+            '분할 확인 중: AAPL',
+            expect.stringContaining('개장 뒤 30분까지'),
+        );
     });
 
     it('worst: 첫 체결 전에 새 기준으로 바뀌어 온 어제 가격에 손절이 나가지 않는다', async () => {
@@ -1152,4 +1298,642 @@ describe('보유 대조와 동기화 (메리츠)', () => {
         ctx.marksDown = true;
         expect(await mismatches()).toBe(1);
     });
+});
+
+// 여기부터는 실제 핸들러로 돌린다: 예약, 주문, 청산, 동기화, 크론.
+const post = async (handler: (req: Request) => Promise<Response>, body: object) => {
+    const res = await handler(
+        new Request('http://localhost/api/x', { method: 'POST', body: JSON.stringify(body) }),
+    );
+    return { status: res.status, body: (await res.json()) as Record<string, unknown> };
+};
+const bought = (quantity: number, at: Date, broker = 'meritz') =>
+    db.insert(schema.manualOrders).values({
+        broker,
+        symbol: 'AAPL',
+        side: 'buy',
+        quantity,
+        status: 'filled',
+        filledQuantity: quantity,
+        clientOrderId: `m-${Math.random()}`,
+        createdAt: at,
+        resolvedAt: at,
+    });
+/** 실제로 나간 수동 주문: [방향, 체결 수량]. */
+const sent = async () =>
+    (await db.select().from(schema.manualOrders).orderBy(asc(schema.manualOrders.id)))
+        .filter((m) => !m.clientOrderId.startsWith('m-'))
+        .map((m) => [m.side, m.filledQuantity]);
+const meritzHolds = (n: number) => {
+    meritz.holdings =
+        n > 0 ? [{ symbol: 'AAPL', exch: 'OQ', qty: String(n), sellable: String(n) }] : [];
+};
+/** 메리츠가 주문을 이 가격에 모두 체결하고 보유까지 바꾼다. */
+const meritzFills = (price: number) => {
+    meritz.onOrder = (o) => {
+        o.fills.push({ qty: o.qty, price });
+        const held = Number(meritz.holdings[0]?.qty ?? 0);
+        meritzHolds(held + (o.side === '2' ? o.qty : -o.qty));
+    };
+};
+/** 오늘 첫 체결 전에 공급자가 주는 시세: 시각이 어제다. */
+const untraded = (price: number, previousClose: number) => ({
+    price,
+    previousClose,
+    at: et('17', '16:00').getTime(),
+});
+const firstOrder = async (n = 0) => (await orders())[n]!.slice(0, 3);
+
+describe('증권사가 아직 분할을 반영하지 않은 동안 (봇 3주, 나 2주)', () => {
+    /** 목요일까지 옛 가격, 금요일 개장에 장부는 새 기준. 메리츠는 아직 5주라고 한다. */
+    const lagging = async () => {
+        process.env.BROKER = 'meritz';
+        await seenThursday(1000);
+        await position({ broker: 'meritz' });
+        await bought(2, et('16', '10:00'));
+        const pair = { broker: 'meritz', quantity: 2, groupId: 'pair-12345678' };
+        await reserve(pair);
+        await reserve({ ...pair, condition: 'price_gte', triggerPrice: '1200' });
+        ctx.splits = [TEN_FOR_ONE];
+        meritzHolds(5);
+        clock('18', '09:31');
+        ctx.quotes.AAPL = quote(101, 100);
+        await cron(conditionsCron);
+        expect(await positions()).toEqual([[30, 98, 80, 'open']]);
+    };
+
+    it('worst: 내 손절에 닿아도 실패로 끝나지 않는다. 증권사가 반영하면 그때 내 20주를 판다', async () => {
+        await lagging();
+        clock('18', '11:00');
+        ctx.quotes.AAPL = quote(85, 100);
+        meritzFills(85);
+        await cron(conditionsCron);
+        expect(await firstOrder()).toEqual([20, 90, 'active']);
+        expect((await orders())[0]![3]).toContain('아직 주식 분할을 반영하지 않았습니다');
+        expect(await sent()).toEqual([]);
+        meritzHolds(50);
+        clock('18', '11:01');
+        ctx.quotes.AAPL = quote(85, 100);
+        await cron(conditionsCron);
+        expect(await sent()).toEqual([['sell', 20]]);
+    });
+
+    it('보유를 읽지 못하면 최근에 나눈 종목은 팔지 않는다. 나눈 적이 없는 종목은 조회 한 번의 실패로 막지 않는다', async () => {
+        await lagging();
+        msw.use(
+            http.get(`${BASE}/accounts/v1/me/overseas/holdings`, () =>
+                HttpResponse.json({ rsp_cd: 'X', rsp_msg: '점검 중' }, { status: 400 }),
+            ),
+        );
+        clock('18', '11:00');
+        await position({ symbol: 'IBM', broker: 'meritz' });
+        expect(await runWithBroker('meritz', () => isAwaitingSplit(db, 'IBM', true))).toBe(false);
+        const { status, body } = await post(ordersPOST, {
+            broker: 'meritz',
+            symbol: 'AAPL',
+            side: 'sell',
+            quantity: 1,
+            limitPrice: 99,
+        });
+        expect(status).toBe(502);
+        expect(body.error).toContain('매도 가능 수량을 확인하지 못했습니다');
+    });
+
+    it('worst: 그사이 한 주를 더 사도 내 손절과 익절이 "다 팔았다"며 취소되지 않는다', async () => {
+        await lagging();
+        clock('18', '11:00');
+        meritzFills(101);
+        await post(ordersPOST, { broker: 'meritz', symbol: 'AAPL', side: 'buy', quantity: 1 });
+        expect(await sent()).toEqual([['buy', 1]]);
+        expect([(await firstOrder(0))[2], (await firstOrder(1))[2]]).toEqual(['active', 'active']);
+    });
+
+    it('직접 팔려고 해도 받지 않고 까닭을 말한다. 새 가격에 옛 1주를 파는 셈이다', async () => {
+        await lagging();
+        clock('18', '11:00');
+        const { status, body } = await post(ordersPOST, {
+            broker: 'meritz',
+            symbol: 'AAPL',
+            side: 'sell',
+            quantity: 1,
+        });
+        expect(status).toBe(502);
+        expect(body.error).toContain('아직 주식 분할을 반영하지 않았습니다');
+        expect(meritz.orders).toEqual([]);
+    });
+
+    it('봇의 재난 손절과 포지션 청산도 기다린다. 증권사가 반영하면 30주를 다 판다', async () => {
+        await lagging();
+        const [{ id }] = await db.select().from(schema.positions);
+        const close = () =>
+            closePOST(
+                new Request(`http://localhost/api/positions/${id}/close`, {
+                    method: 'POST',
+                    body: '{}',
+                }),
+            );
+        clock('18', '11:02');
+        ctx.quotes.AAPL = quote(78, 100);
+        await db.delete(schema.cronDecisions);
+        await cron(executeCron);
+        const [decision] = await db.select().from(schema.cronDecisions);
+        expect(decision).toMatchObject({
+            action: 'skipped_not_sellable',
+            detail: { order: { awaitingSplit: true } },
+        });
+        const refused = await close();
+        expect(refused.status).toBe(409);
+        expect(await refused.json()).toEqual({
+            error: '증권사가 아직 주식 분할을 반영하지 않았습니다.',
+        });
+        expect(meritz.orders).toEqual([]);
+
+        meritzHolds(50);
+        meritzFills(78);
+        clock('18', '11:07');
+        ctx.quotes.AAPL = quote(78, 100);
+        await cron(executeCron);
+        expect(await db.select().from(schema.trades)).toMatchObject([
+            { side: 'sell', quantity: 30 },
+        ]);
+    });
+
+    it('worst: 증권사가 한 번 반영했으면, 그 뒤에 증권사 앱에서 판 것을 "아직 반영 전"으로 읽지 않는다', async () => {
+        process.env.BROKER = 'meritz';
+        await seenThursday(100);
+        await bought(20, et('16', '10:00'));
+        await reserve({ broker: 'meritz', quantity: 20, triggerPrice: '80' });
+        ctx.splits = [{ date: '2026-12-18', numerator: 2, denominator: 1 }];
+        meritzHolds(40);
+        clock('18', '09:31');
+        ctx.quotes.AAPL = quote(51, 50);
+        await cron(conditionsCron);
+        await cron(reconcileCron);
+        // 앱 밖에서 반을 팔아 분할 전과 같은 20주가 남았다. 손절은 그 20주를 판다.
+        meritzHolds(20);
+        meritzFills(39);
+        clock('18', '11:00');
+        ctx.quotes.AAPL = quote(39, 50);
+        await cron(conditionsCron);
+        expect(await sent()).toEqual([['sell', 20]]);
+    });
+
+    it('증권사가 옛 주식을 잠시 빼 두어도(0주) 닫으라고 하지 않는다', async () => {
+        await lagging();
+        meritzHolds(0);
+        clock('18', '11:00');
+        const res = await syncGET(new Request('http://localhost/api/positions/sync'));
+        expect(((await res.json()) as { items: unknown[] }).items).toEqual([]);
+    });
+});
+
+describe('증권사가 먼저 바꿨을 때', () => {
+    it('worst: 장부에 반영하기 전에 팔아도 봇의 주식은 팔지 않는다 (봇 3주, 나 2주, 증권사 50주)', async () => {
+        process.env.BROKER = 'meritz';
+        await seenThursday(1000);
+        await position({ broker: 'meritz' });
+        await bought(2, et('16', '10:00'));
+        ctx.splits = [TEN_FOR_ONE];
+        meritzHolds(50);
+        clock('18', '04:30');
+        const order = { broker: 'meritz', symbol: 'AAPL', side: 'sell', limitPrice: 99 };
+        const refused = await post(ordersPOST, { ...order, quantity: 47 });
+        expect(refused).toMatchObject({ status: 409, body: { manualSellable: 20 } });
+        expect((await post(ordersPOST, { ...order, quantity: 20 })).status).toBe(200);
+    });
+
+    it.each([
+        [
+            '금요일 분할을 목요일 18:00에',
+            '2026-12-18',
+            ['17', '15:58'],
+            ['17', '18:00'],
+            ['18', '09:31'],
+        ],
+        ['월요일 분할을 토요일에', '2026-12-21', ['18', '15:58'], ['19', '20:00'], ['21', '09:31']],
+    ])(
+        '%s 반영했으면 동기화가 장부를 분할로 맞춘다. 장이 열려도 두 번 바꾸지 않는다',
+        async (_name, date, seenAt, syncedAt, openAt) => {
+            process.env.BROKER = 'meritz';
+            clock(seenAt[0]!, seenAt[1]!);
+            await settle(1000);
+            await position({ broker: 'meritz' });
+            ctx.splits = [{ ...TEN_FOR_ONE, date }];
+            meritzHolds(30);
+            clock(syncedAt[0]!, syncedAt[1]!);
+            await syncGET(new Request('http://localhost/api/positions/sync'));
+            expect((await positions())[0]).toEqual([30, 98, 80, 'open']);
+            clock(openAt[0]!, openAt[1]!);
+            await settle(101, 100);
+            const [[quantity, , stop]] = await positions();
+            expect([quantity, stop]).toEqual([30, 80]);
+        },
+    );
+
+    it('목록이 안 읽히는 동안 동기화로 덮었어도, 읽히면 손절가만 따라온다', async () => {
+        process.env.BROKER = 'meritz';
+        await seenThursday(1000);
+        await position({ broker: 'meritz' });
+        ctx.splits = new Error('FMP 429');
+        meritzHolds(30);
+        clock('17', '18:00');
+        const preview = await syncGET(new Request('http://localhost/api/positions/sync'));
+        const { hash } = (await preview.json()) as { hash: string };
+        expect((await post(syncPOST, { hash })).status).toBe(200);
+        expect((await positions())[0]!.slice(2)).toEqual([800, 'open']);
+        ctx.splits = [TEN_FOR_ONE];
+        clock('18', '09:31');
+        await settle(101, 100);
+        expect(await positions()).toEqual([[30, 98, 80, 'open']]);
+    });
+
+    it('worst: 봇의 주식을 증권사 앱에서 똑같이 더 산 것이면, 날짜가 맞는 분할이 적혀 있어도 평단이 그대로라 분할이 아니다', async () => {
+        process.env.BROKER = 'meritz';
+        await seenThursday(1000);
+        await position({ broker: 'meritz' });
+        ctx.splits = [{ date: '2026-12-18', numerator: 2, denominator: 1 }];
+        clock('17', '21:00');
+        const holdings = [
+            { symbol: 'AAPL', quantity: 6, avgPrice: 990, currency: 'USD', marketCountry: 'US' },
+        ];
+        await runWithBroker('meritz', () => settleSplitsByHoldings(db, holdings, new Date()));
+        expect(await positions()).toEqual([[3, 980, 800, 'open']]);
+    });
+});
+
+describe('예약을 걸 때의 가격 (실제 API)', () => {
+    const stop = (triggerPrice: number, quantity: number) =>
+        post(conditionsPOST, {
+            broker: 'meritz',
+            symbol: 'AAPL',
+            side: 'sell',
+            quantity,
+            condition: 'price_lte',
+            triggerPrice,
+            validDays: 30,
+        });
+
+    it('worst: 몇 주 전에 적어 둔 가격이 분할을 가리지 않는다 (12-01에 500달러, 지금 1000달러, 2:1 뒤 505달러)', async () => {
+        process.env.BROKER = 'meritz';
+        clock('01', '15:58');
+        await settle(500);
+        await bought(10, et('16', '10:00'));
+        clock('17', '21:00');
+        ctx.quotes.AAPL = untraded(1000, 990);
+        await stop(900, 10);
+        meritzHolds(20);
+        ctx.splits = [{ date: '2026-12-18', numerator: 2, denominator: 1 }];
+        clock('18', '09:31');
+        ctx.quotes.AAPL = quote(505, 500);
+        await cron(conditionsCron);
+        expect(await firstOrder()).toEqual([20, 450, 'active']);
+        expect(await sent()).toEqual([]);
+    });
+
+    it('worst: 분할한 날 아침 새 가격을 보고 건 손절은 그대로다', async () => {
+        process.env.BROKER = 'meritz';
+        await seenThursday(1000);
+        await bought(5, et('10', '10:00'));
+        ctx.splits = [TEN_FOR_ONE];
+        // 정규장 시세는 아직 옛 가격이지만 프리장에서는 새 가격에 거래된다. 화면에 크게 보이는 것은 뒤의 것이다.
+        clock('18', '08:05');
+        ctx.quotes.AAPL = untraded(1000, 990);
+        ctx.traded = 100;
+        await stop(95, 50);
+        clock('18', '09:31');
+        ctx.quotes.AAPL = quote(101, 100);
+        await cron(conditionsCron);
+        expect(await firstOrder()).toEqual([50, 95, 'active']);
+    });
+
+    it('가격을 고치면 그때의 가격으로 다시 적는다. 시세를 못 읽어도 예약은 걸린다', async () => {
+        clock('17', '21:00');
+        await stop(900, 1);
+        const reference = async () => (await db.select().from(schema.conditionalOrders))[0]!;
+        expect(await reference()).toMatchObject({ refPrice: null, setAt: null });
+        ctx.quotes.AAPL = untraded(1000, 990);
+        const { id } = await reference();
+        await post(conditionsPOST, { action: 'amend', id, quantity: 2 });
+        expect(await reference()).toMatchObject({ refPrice: null, setAt: null });
+        await post(conditionsPOST, { action: 'amend', id, triggerPrice: 910 });
+        expect(await reference()).toMatchObject({ refPrice: '1000', setAt: et('17', '21:00') });
+    });
+});
+
+describe('장 시작 예약', () => {
+    const atOpen = (over: object) =>
+        reserve({
+            condition: 'at_open',
+            triggerPrice: null,
+            createdAt: et('17', '16:30'),
+            expiresAt: et('18', '09:45'),
+            ...over,
+        });
+
+    it('worst: 1:10 병합: 1달러짜리 100주 매수가 10달러에 100주로 나가지 않는다', async () => {
+        process.env.BROKER = 'paper';
+        await seenThursday(1);
+        await atOpen({ side: 'buy', quantity: 100 });
+        ctx.splits = [ONE_FOR_TEN];
+        // 첫 체결 전: 가격만 새 기준이고 시각은 어제다.
+        clock('18', '09:31');
+        ctx.quotes.AAPL = untraded(10, 1);
+        await cron(conditionsCron);
+        expect(await sent()).toEqual([]);
+        clock('18', '09:32');
+        ctx.quotes.AAPL = quote(10.1, 10);
+        await cron(conditionsCron);
+        expect(await sent()).toEqual([['buy', 10]]);
+    });
+
+    it('worst: 분할인지 끝내 모르면 파는 것은 5분 뒤에 내고 사는 것은 내지 않는다', async () => {
+        process.env.BROKER = 'paper';
+        clock('17', '15:58');
+        ctx.quotes.AAPL = quote(100);
+        await runWithBroker('paper', () => executeBuyOrder('AAPL', 4));
+        await bought(4, et('17', '15:00'), 'paper');
+        await atOpen({ side: 'sell', quantity: 4 });
+        await atOpen({ side: 'buy', quantity: 5 });
+        await cron(conditionsCron);
+        ctx.splits = new Error('FMP 429');
+        for (const [time, expected] of [
+            ['09:34', []],
+            ['09:35', [['sell', 4]]],
+            ['09:44', [['sell', 4]]],
+        ] as const) {
+            clock('18', time);
+            ctx.quotes.AAPL = quote(70, 100);
+            await cron(conditionsCron);
+            expect(await sent()).toEqual(expected);
+        }
+    });
+
+    it('시세가 안 오면 5분까지만 기다리고 낸다', async () => {
+        process.env.BROKER = 'paper';
+        await seenThursday(100);
+        await atOpen({ side: 'buy', quantity: 3 });
+        clock('18', '09:34');
+        ctx.quotes.AAPL = untraded(100, 99);
+        await cron(conditionsCron);
+        expect(await sent()).toEqual([]);
+        clock('18', '09:35');
+        await cron(conditionsCron);
+        expect(await sent()).toEqual([['buy', 3]]);
+    });
+});
+
+describe('전일 종가: 우리가 본 것과 공급자의 것 가운데 지금 가격에 가까운 쪽', () => {
+    const session = (price: number, previousClose: number) => ({
+        ...quote(price, previousClose),
+        open: price,
+        dayHigh: price * 1.01,
+        dayLow: price * 0.99,
+    });
+    const arrange = async (over: object) => {
+        process.env.BROKER = 'paper';
+        clock('17', '15:58');
+        ctx.quotes.AAPL = quote(1000);
+        await runWithBroker('paper', () => executeBuyOrder('AAPL', 10));
+        await bought(10, et('17', '15:00'), 'paper');
+        await reserve({
+            quantity: 10,
+            triggerPrice: null,
+            triggerBasis: 'prev_close',
+            triggerPct: '-5',
+            ...over,
+        });
+        await cron(conditionsCron);
+    };
+
+    it('worst: 목록이 30분 넘게 안 읽혀도 "전일 종가보다 5% 내리면"이 1% 오른 날 나가지 않는다', async () => {
+        await arrange({});
+        ctx.splits = new Error('FMP 429');
+        for (const time of ['09:31', '09:59', '10:00']) {
+            clock('18', time);
+            ctx.quotes.AAPL = session(101, 100);
+            await cron(conditionsCron);
+        }
+        expect(await sent()).toEqual([]);
+    });
+
+    it('worst: 어제 마지막 시세 하나가 깨졌어도 "전일 종가보다 5% 오르면"이 나가지 않는다', async () => {
+        await arrange({ condition: 'price_gte', triggerPct: '5' });
+        clock('17', '15:59');
+        ctx.quotes.AAPL = { ...quote(500, 990), open: 995, dayHigh: 1005, dayLow: 500 };
+        await cron(conditionsCron);
+        clock('18', '09:40');
+        ctx.quotes.AAPL = session(1005, 1000);
+        await cron(conditionsCron);
+        expect(await sent()).toEqual([]);
+    });
+});
+
+describe('기다리는 동안', () => {
+    it('worst: 손실 한도를 넘긴 날에도, 분할인지 가리는 종목을 "시세 공백"으로 세어 팔지 않는다', async () => {
+        process.env.BROKER = 'meritz';
+        await seenThursday(1000);
+        await position({ broker: 'meritz' });
+        await db.insert(schema.cronRuns).values({
+            runId: 'exec-thu',
+            cronType: 'execute',
+            status: 'completed',
+            broker: 'meritz',
+            startedAt: et('17', '15:42'),
+            summary: {
+                sizing: { equity: 10000, slots: 5, slotsSource: 'prices', dailyLossLimit: 200 },
+            },
+        });
+        await db.insert(schema.trades).values({
+            symbol: 'MSFT',
+            side: 'sell',
+            orderType: 'market',
+            quantity: 5,
+            price: '400',
+            executedAt: et('18', '09:31'),
+            mode: 'auto',
+            realizedPnl: '-900',
+            broker: 'meritz',
+        });
+        ctx.splits = new Error('FMP 429');
+        meritzHolds(30);
+        for (const time of ['09:32', '09:37', '09:42']) {
+            clock('18', time);
+            ctx.quotes.AAPL = quote(101, 100);
+            await cron(executeCron);
+        }
+        expect(await positions()).toEqual([[3, 980, 800, 'open']]);
+        expect(meritz.orders).toEqual([]);
+    });
+
+    it('worst: 예약을 새 기준으로 바꾸지 못한 동안에는 옛 손절가로 판단하지 않는다. 다음 틱에 다시 바꾼다', async () => {
+        process.env.BROKER = 'paper';
+        clock('17', '15:58');
+        ctx.quotes.AAPL = quote(1000);
+        await runWithBroker('paper', () => executeBuyOrder('AAPL', 5));
+        await bought(5, et('17', '15:00'), 'paper');
+        await reserve();
+        await cron(conditionsCron);
+        ctx.splits = [TEN_FOR_ONE];
+        ctx.ordersDown = true;
+        vi.spyOn(console, 'error').mockImplementation(() => {});
+        clock('18', '09:31');
+        ctx.quotes.AAPL = quote(101, 100);
+        await cron(conditionsCron);
+        expect(await firstOrder()).toEqual([5, 900, 'active']);
+        ctx.ordersDown = false;
+        clock('18', '09:32');
+        await cron(conditionsCron);
+        expect(await firstOrder()).toEqual([50, 90, 'active']);
+        expect(await sent()).toEqual([]);
+    });
+
+    it('worst: 가격을 적는 쓰기 하나가 실패해도, 기다리기로 한 종목은 그대로 기다린다', async () => {
+        process.env.BROKER = 'paper';
+        clock('17', '15:58');
+        ctx.quotes.AAPL = quote(1000);
+        await runWithBroker('paper', () => executeBuyOrder('AAPL', 10));
+        await bought(10, et('17', '15:00'), 'paper');
+        await reserve({ quantity: 10 });
+        await cron(conditionsCron);
+        ctx.splits = new Error('FMP 429');
+        vi.spyOn(console, 'error').mockImplementation(() => {});
+        ctx.marksWriteDown = true;
+        clock('18', '09:31');
+        ctx.quotes.AAPL = quote(101, 100);
+        await cron(conditionsCron);
+        expect(await sent()).toEqual([]);
+    });
+});
+
+describe('포지션 청산 (실제 API)', () => {
+    const arrange = async () => {
+        process.env.BROKER = 'meritz';
+        await seenThursday(1000);
+        const { id } = await position({ broker: 'meritz' });
+        meritzHolds(30);
+        meritzFills(101);
+        clock('18', '09:31');
+        ctx.quotes.AAPL = quote(101, 100);
+        return () =>
+            closePOST(
+                new Request(`http://localhost/api/positions/${id}/close`, {
+                    method: 'POST',
+                    body: '{}',
+                }),
+            );
+    };
+
+    it('worst: 분할한 날 첫 크론보다 먼저 눌러도 30주를 다 판다. 3주만 팔고 장부를 닫지 않는다', async () => {
+        const close = await arrange();
+        ctx.splits = [TEN_FOR_ONE];
+        expect((await close()).status).toBe(200);
+        expect(await db.select().from(schema.trades)).toMatchObject([{ quantity: 30 }]);
+    });
+
+    it('분할인지 가릴 수 없으면 잠시 뒤 다시 하라고 한다. 확인하다 실패하면 막지 않는다', async () => {
+        const close = await arrange();
+        ctx.splits = new Error('FMP 429');
+        expect((await close()).status).toBe(409);
+        expect(meritz.orders).toEqual([]);
+        ctx.marksDown = true;
+        expect((await close()).status).toBe(200);
+    });
+});
+
+describe('늦게 장부에 오르는 분할 앞의 체결', () => {
+    it('애프터장에 체결된 지정가를 밤 9시에 알게 됐어도 분할 앞의 체결이다', async () => {
+        process.env.BROKER = 'meritz';
+        await seenThursday(1000);
+        clock('17', '17:00');
+        meritz.today = '20261217';
+        meritz.onOrder = () => {};
+        await post(ordersPOST, {
+            broker: 'meritz',
+            symbol: 'AAPL',
+            side: 'buy',
+            quantity: 10,
+            limitPrice: 1000,
+        });
+        meritz.orders[0]!.fills.push({ qty: 10, price: 1000 });
+        clock('17', '21:00');
+        await ordersGET(new Request('http://localhost/api/orders'));
+        ctx.splits = [TEN_FOR_ONE];
+        clock('18', '09:31');
+        await settle(101, 100);
+        const net = await runWithBroker('meritz', () => getManualNetBySymbol(db));
+        expect(Object.fromEntries(net)).toEqual({ AAPL: 100 });
+    });
+
+    it('봇의 매수를 다음 날 아침에 복구해도 산 때는 어제다', async () => {
+        process.env.BROKER = 'meritz';
+        await seenThursday(980);
+        meritz.orders.push({
+            date: '20261217',
+            no: 77,
+            symbol: 'AAPL',
+            exch: 'OQ',
+            side: '2',
+            qty: 3,
+            fills: [{ qty: 3, price: 980 }],
+            stat: '0',
+            cancelQty: 0,
+            time: '2026-12-18 05:45:00',
+        });
+        await db.insert(schema.orderTracking).values({
+            idempotencyKey: 'exec-1-AAPL-buy',
+            clientOrderId: 'c-1',
+            symbol: 'AAPL',
+            side: 'buy',
+            quantity: 3,
+            status: 'pending',
+            tossOrderId: '20261217-77',
+            submittedAt: et('17', '15:45'),
+            broker: 'meritz',
+        });
+        ctx.splits = [TEN_FOR_ONE];
+        meritzHolds(30);
+        clock('18', '08:00');
+        await cron(reconcileCron);
+        clock('18', '09:32');
+        await settle(99, 98);
+        expect((await positions())[0]!.slice(0, 2)).toEqual([30, 98]);
+    });
+});
+
+it('worst: 분할을 반영한 뒤에 알게 된 그 앞의 봇 매수는 옛 수량으로 장부에 올리지 않는다. 사람이 본다', async () => {
+    process.env.BROKER = 'meritz';
+    await seenThursday(980);
+    ctx.splits = [TEN_FOR_ONE];
+    clock('18', '09:31');
+    await settle(99, 98);
+    await db.insert(schema.orderTracking).values({
+        idempotencyKey: 'exec-1-AAPL-buy',
+        clientOrderId: 'c-1',
+        symbol: 'AAPL',
+        side: 'buy',
+        quantity: 3,
+        filledPrice: '980',
+        status: 'filled',
+        submittedAt: et('17', '15:45'),
+        // 24시간 안의 것만 복구한다. DB의 시계는 진짜 지금이다.
+        resolvedAt: sql`now()`,
+        broker: 'meritz',
+    });
+    meritzHolds(30);
+    clock('18', '10:00');
+    await cron(reconcileCron);
+    expect(await positions()).toEqual([]);
+    expect(await db.select().from(schema.orderTracking)).toMatchObject([
+        { status: 'needs_review' },
+    ]);
+});
+
+it('분할 앞의 분석인지는 반영한 시각으로 가른다. 전날 밤의 분석은 아직 옛 가격의 봉을 본 것이다', async () => {
+    await seenThursday(1000);
+    ctx.splits = [TEN_FOR_ONE];
+    expect(await lastSplitAt(db, 'AAPL')).toBeNull();
+    const at = clock('18', '09:31');
+    await settle(101, 100);
+    await db.update(schema.stockSplits).set({ appliedAt: at });
+    expect(await lastSplitAt(db, 'AAPL')).toEqual(at);
 });

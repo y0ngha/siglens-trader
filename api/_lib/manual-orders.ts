@@ -19,6 +19,7 @@ import { sleep } from '../../lib/sleep.js';
 import { cancelOrder, getHoldings, getSellableQuantity } from '../../lib/trading/account.js';
 import { getOrder } from '../../lib/trading/orders.js';
 import type { OrderDetail } from '../../lib/trading/types.js';
+import { isAwaitingSplit } from './stock-splits.js';
 
 /** 주문은 모두 당일 유효다. 이만큼 지났는데도 브로커가 끝났다고 말하지 않으면 끝난 것으로 닫는다. */
 const DAY_ORDER_MS = 24 * 60 * 60 * 1000;
@@ -86,6 +87,8 @@ export async function cancelExitsIfSoldOut(
     try {
         // 걸어 둔 것이 없으면 증권사에 묻지 않는다.
         if (!(await hasPriceExits(db, broker, symbol, placedBefore))) return;
+        // 증권사가 아직 분할을 반영하지 않았으면 남은 수량을 장부와 견줄 수 없다.
+        if (await isAwaitingSplit(db, symbol)) return;
         // 읽지 못한 수량이 0으로 올 수 있다. 보유 목록과 매도 가능 수량이 둘 다 없다고 할 때만 없는 것이다.
         const [holdings, sellable] = await Promise.all([
             getHoldings(),

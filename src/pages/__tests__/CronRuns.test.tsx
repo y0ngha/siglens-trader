@@ -1301,6 +1301,18 @@ describe('CronRunsPage', () => {
                     detail: {},
                     createdAt: new Date().toISOString(),
                 },
+                {
+                    id: 604,
+                    runId: 'run-abc-1',
+                    cronType: 'execute',
+                    symbol: 'SOXL',
+                    action: 'skipped_split',
+                    executed: false,
+                    score: '0',
+                    reason: null,
+                    detail: null,
+                    createdAt: new Date().toISOString(),
+                },
             ],
         });
 
@@ -1323,6 +1335,7 @@ describe('CronRunsPage', () => {
 
         const cashSkip = screen.getByText('현금 부족');
         expect(cashSkip).toHaveClass('text-yellow-400');
+        expect(screen.getByText('분할 확인 중')).toHaveClass('text-yellow-400');
     });
 
     // ─── old-strategy rows keep rendering without crashing ─────────────────────

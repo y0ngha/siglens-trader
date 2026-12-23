@@ -1,5 +1,5 @@
 {
-  "id": "af7036c6-5f0e-402f-9f00-5c95b0b6d5ad",
+  "id": "6bf945b7-1c79-4d28-86b1-549fcc0f6625",
   "prevId": "88189492-aca4-4466-a3b8-99ddb5db8e1c",
   "version": "7",
   "dialect": "postgresql",
@@ -333,8 +333,13 @@
           "name": "set_at",
           "type": "timestamp with time zone",
           "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
+          "notNull": false
+        },
+        "ref_price": {
+          "name": "ref_price",
+          "type": "numeric",
+          "primaryKey": false,
+          "notNull": false
         },
         "resolved_at": {
           "name": "resolved_at",
@@ -1605,6 +1610,19 @@
           "primaryKey": false,
           "notNull": true,
           "default": "now()"
+        },
+        "orders_at": {
+          "name": "orders_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "settled_brokers": {
+          "name": "settled_brokers",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'[]'::jsonb"
         }
       },
       "indexes": {

@@ -287,6 +287,8 @@ export async function openPosition(
         avgPrice: number;
         /** 재난 손절가. 생략·null이면 NULL — execute가 다음 틱에 채운다(`setPositionStopPrice`). */
         stopPrice?: number | null;
+        /** 뒤늦게 장부에 올리는 매수면 주문을 낸 시각. 생략하면 지금이다. */
+        openedAt?: Date;
     },
 ) {
     return db
@@ -297,7 +299,7 @@ export async function openPosition(
             quantity: params.quantity,
             avgPrice: String(params.avgPrice),
             stopPrice: params.stopPrice == null ? null : String(params.stopPrice),
-            openedAt: new Date(),
+            openedAt: params.openedAt ?? new Date(),
             status: 'open',
             broker: activeBroker(),
         })

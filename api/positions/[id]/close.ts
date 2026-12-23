@@ -13,14 +13,30 @@ import {
     updateOrderTracking,
 } from '../../../lib/db/queries.js';
 import { realizedPnlForSell } from '../../../lib/strategy/pnl.js';
+import { isEtRegularSessionOpen } from '@y0ngha/siglens-core';
 import { botSellable, sellForBot } from '../../_lib/bot-sell.js';
-import { fetchLivePrice } from '../../../lib/data/live-price.js';
+import { AWAITING_SPLIT, settleSplits } from '../../_lib/stock-splits.js';
+import { fetchLivePrice, fetchLivePriceDetail } from '../../../lib/data/live-price.js';
 import { isFinitePositive } from '../../../lib/validation.js';
 
 class AlreadyClosedError extends Error {
     constructor() {
         super('Position already closed');
         this.name = 'AlreadyClosedError';
+    }
+}
+
+/**
+ * 분할한 날 첫 크론이 돌기 전이면 장부는 아직 옛 기준이다. 그대로 청산하면 30주 가운데 3주만 팔고 포지션을 닫는다. 여기서 먼저
+ * 반영하고, 분할인지 가릴 수 없으면 true다. 확인하다 실패했으면 청산을 막지 않는다.
+ */
+async function isSplitUnclear(db: ReturnType<typeof getDb>, symbol: string): Promise<boolean> {
+    try {
+        const quote = await fetchLivePriceDetail(symbol, { log: false });
+        return (await settleSplits(db, new Map([[symbol, quote]]), new Date())).hold.has(symbol);
+    } catch (err) {
+        console.warn('[close] 분할 확인 실패', symbol, String(err));
+        return false;
     }
 }
 
@@ -40,9 +56,15 @@ async function handler(req: Request): Promise<Response> {
     const db = getDb();
 
     // Find the position to get details for the trade record
-    const positions = await getOpenPositions(db);
-    const position = positions.find((p) => p.id === id);
-
+    const find = async () => (await getOpenPositions(db)).find((p) => p.id === id);
+    let position = await find();
+    if (position && isEtRegularSessionOpen(new Date())) {
+        if (await isSplitUnclear(db, position.symbol)) {
+            const error = '주식 분할인지 확인하고 있습니다. 잠시 뒤 다시 시도하세요.';
+            return Response.json({ error }, { status: 409 });
+        }
+        position = await find();
+    }
     if (!position) {
         return Response.json({ error: 'Position not found' }, { status: 404 });
     }
@@ -118,16 +140,17 @@ async function closeInAccount(
 
         // 브로커 보유를 넘는 수량을 주문하지 않는다(execute의 매도 경로와 동일한 클램프).
         // 읽지 못하면(`null`) 가드를 끄고 그대로 낸다 — 청산 fail-open.
-        const { quantity: sellable, kept } = await botSellable(db, position.symbol);
+        const { quantity: sellable, kept, awaitingSplit } = await botSellable(db, position.symbol);
         if (sellable != null) {
             const clamped = Math.min(sellQuantity, Math.floor(sellable));
             if (clamped <= 0) {
                 return Response.json(
                     {
-                        error:
-                            kept > 0
-                                ? `앞에서 낸 매도가 체결된 것으로 보입니다. 남은 ${kept}주는 직접 산 주식이라 팔지 않습니다. 체결을 확인하면 장부에 자동으로 반영됩니다.`
-                                : `증권사에 팔 수 있는 ${position.symbol} 주식이 없습니다. 이미 판 주식이면 설정의 보유 동기화로 장부를 맞추세요.`,
+                        error: awaitingSplit
+                            ? AWAITING_SPLIT
+                            : kept > 0
+                              ? `앞에서 낸 매도가 체결된 것으로 보입니다. 남은 ${kept}주는 직접 산 주식이라 팔지 않습니다. 체결을 확인하면 장부에 자동으로 반영됩니다.`
+                              : `증권사에 팔 수 있는 ${position.symbol} 주식이 없습니다. 이미 판 주식이면 설정의 보유 동기화로 장부를 맞추세요.`,
                     },
                     { status: 409 },
                 );

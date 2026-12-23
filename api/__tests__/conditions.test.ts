@@ -116,6 +116,7 @@ beforeEach(() => {
     m.active.mockResolvedValue([]);
     m.recent.mockResolvedValue([]);
     m.expire.mockResolvedValue(0);
+    m.quote.mockResolvedValue(null);
     m.insert.mockImplementation(async (_db, p) => ({ id: 9, status: 'active', ...p }));
     m.resolve.mockImplementation(async (_db, id, status) => ({ id, status }));
     m.outcome.mockResolvedValue(undefined);
@@ -265,9 +266,21 @@ describe('/api/conditions', () => {
     it('걸 때의 가격을 적어 둔다. 밤에 건 예약이 다음 날 분할을 만나도 견줄 수 있게. 못 적어도 예약은 걸린다', async () => {
         vi.spyOn(console, 'warn').mockImplementation(() => {});
         m.mark.mockRejectedValue(new Error('fmp down'));
+        const quote = { price: 100, at: 1, previousClose: 99 };
+        m.quote.mockResolvedValue(quote);
+        // 정규장 밖에서 거래되는 가격이 있으면 화면에 크게 보이는 것은 그쪽이다.
+        m.traded = 97;
         const { status } = await post({ ...valid, condition: 'price_lte', triggerPrice: 90 });
         expect(status).toBe(200);
-        expect(m.mark).toHaveBeenCalledWith({ fake: 'db' }, 'AAPL');
+        expect(inserted().refPrice).toBe(97);
+        expect(m.mark).toHaveBeenCalledWith({ fake: 'db' }, 'AAPL', quote);
+    });
+
+    it('시세를 못 읽어도 예약은 걸린다. 걸 때의 가격은 비워 둔다', async () => {
+        m.quote.mockRejectedValue(new Error('fmp down'));
+        expect((await post(valid)).status).toBe(200);
+        expect(inserted().refPrice).toBeNull();
+        expect(m.mark).not.toHaveBeenCalled();
     });
 
     it('걸어 둘 수 있는 수를 넘으면 409', async () => {
@@ -300,7 +313,11 @@ describe('/api/conditions', () => {
             expect(m.amend).toHaveBeenCalledWith({ fake: 'db' }, 1, {
                 quantity: 3,
                 triggerPrice: 148.5,
+                refPrice: 160,
             });
+            // 조건을 정한 것은 여전히 건 때다.
+            await amend({ quantity: 1 });
+            expect(m.amend.mock.calls[1][2]).not.toHaveProperty('refPrice');
         });
 
         it('유효 기간과 짝도 바꾼다. 오늘까지였던 예약을 손절로 옮기면 30일이 된다', async () => {
@@ -608,9 +625,9 @@ describe('조건 주문 감시 크론', () => {
         });
     });
 
-    it('장시작 주문: 개장 전에 건 것만, 개장 1분 뒤에, 시세를 못 읽어도 낸다. 장중에 건 것은 다음 장의 것이다', async () => {
-        m.quote.mockRejectedValue(new Error('fmp down'));
+    it('장시작 주문: 개장 전에 건 것만, 개장 1분 뒤에 낸다. 장중에 건 것은 다음 장의 것이다', async () => {
         const opened = Date.parse('2026-12-22T14:30:00Z');
+        m.quote.mockResolvedValue({ price: 100, at: opened });
         vi.setSystemTime(new Date(opened + 59_000));
         m.active.mockResolvedValue([
             row({ id: 1, condition: 'at_open', createdAt: new Date(opened - 1) }),
@@ -629,6 +646,16 @@ describe('조건 주문 감시 크론', () => {
             // 본 조건과 수량 그대로일 때만 잡는다(그사이 고쳤으면 다음 틱이 다시 본다).
             expect.objectContaining({ id: 1 }),
         );
+    });
+
+    it('장시작 주문은 오늘 첫 시세를 5분까지만 기다린다. 끝내 못 읽어도 낸다', async () => {
+        m.quote.mockRejectedValue(new Error('fmp down'));
+        const opened = Date.parse('2026-12-22T14:30:00Z');
+        m.active.mockResolvedValue([row({ condition: 'at_open' })]);
+        vi.setSystemTime(new Date(opened + 5 * 60_000 - 1));
+        expect(await (await tick()).json()).toMatchObject({ active: 1, fired: 0 });
+        vi.setSystemTime(new Date(opened + 5 * 60_000));
+        expect(await (await tick()).json()).toMatchObject({ active: 1, fired: 1 });
     });
 
     it('조건 가격이 깨진 행은 내지 않는다', async () => {

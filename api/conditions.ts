@@ -124,6 +124,10 @@ async function create(body: Record<string, unknown>): Promise<Response> {
         return json({ error: `예약은 ${MAX_ACTIVE_CONDITIONS}개까지 걸 수 있습니다.` }, 409);
     }
 
+    // 시세를 못 읽어도 예약은 받는다.
+    const quote = await fetchLivePriceDetail(symbol, { log: false }).catch(() => null);
+    const refPrice =
+        quote?.price == null ? null : await tradedPrice(symbol, broker, quote.price, now);
     const order = await runWithBroker(broker, () =>
         insertConditionalOrder(db, {
             symbol,
@@ -138,12 +142,14 @@ async function create(body: Record<string, unknown>): Promise<Response> {
                 (groupId as string | null) ??
                 (side === 'sell' && !timed ? crypto.randomUUID() : null),
             expiresAt,
+            refPrice,
         }),
     );
-    // 못 적어도 예약은 걸렸다. 다음 정규장의 첫 틱이 적는다.
-    await markPrice(db, symbol).catch((err) =>
-        console.warn('[conditions] 가격을 적지 못함', symbol, String(err)),
-    );
+    if (quote) {
+        await markPrice(db, symbol, quote).catch((err) =>
+            console.warn('[conditions] 가격을 적지 못함', symbol, String(err)),
+        );
+    }
     return json({ order });
 }
 
@@ -178,7 +184,7 @@ async function amend(id: number, body: Record<string, unknown>): Promise<Respons
     ) {
         return json({ error: '손절과 익절만 함께 묶을 수 있습니다.' }, 400);
     }
-    const changes = {
+    const changes: Parameters<typeof amendConditionalOrder>[2] = {
         quantity,
         triggerPrice,
         groupId,
@@ -211,6 +217,7 @@ async function amend(id: number, body: Record<string, unknown>): Promise<Respons
                 409,
             );
         }
+        changes.refPrice = price;
     }
     const order = await amendConditionalOrder(db, id, changes);
     return order ? json({ order }) : tooLate();

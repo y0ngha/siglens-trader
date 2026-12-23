@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isJump, priceFactor, shareFactor, splitBehind, splitName } from '../stock-split';
+import { isJump, nearer, priceFactor, shareFactor, splitBehind, splitName } from '../stock-split';
 
 const split = (numerator: number, denominator: number, date = '2026-12-18') => ({
     date,
@@ -13,6 +13,14 @@ describe('isJump', () => {
         expect(isJump(100, 115.1)).toBe(true);
         expect(isJump(100, 87.1)).toBe(false);
         expect(isJump(100, 86.9)).toBe(true);
+    });
+});
+
+describe('nearer: 앞의 것보다 뒤의 것에 가까운가', () => {
+    it('배수로 잰다. 100과 1000 사이의 가운데는 316이다', () => {
+        expect(nearer(320, 100, 1000)).toBe(true);
+        expect(nearer(310, 100, 1000)).toBe(false);
+        expect(nearer(100, 100, 100)).toBe(false);
     });
 });
 
