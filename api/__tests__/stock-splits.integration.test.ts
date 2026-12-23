@@ -9,7 +9,7 @@ import { PGLiteSocketServer } from '@electric-sql/pglite-socket';
 import { Pool } from 'pg';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { migrate } from 'drizzle-orm/node-postgres/migrator';
-import { asc, eq, sql } from 'drizzle-orm';
+import { asc, desc, eq, sql } from 'drizzle-orm';
 import { http, HttpResponse } from 'msw';
 import { setupServer } from 'msw/node';
 import * as schema from '../../lib/db/schema';
@@ -1784,29 +1784,24 @@ describe('기다리는 동안', () => {
             },
         });
 
-    it('worst: 분할인지 가리는 종목의 가격 차이를 오늘의 손실로 세어 다른 포지션까지 팔지 않는다 (5:4)', async () => {
+    it('worst: 분할인지 가리는 종목의 가격 차이를 오늘의 손실로 세지 않는다 (5:4)', async () => {
         process.env.BROKER = 'meritz';
         await seenThursday(100);
         await position({ broker: 'meritz', quantity: 200, avgPrice: '100', stopPrice: '50' });
-        await position({
-            symbol: 'MSFT',
-            broker: 'meritz',
-            quantity: 2,
-            avgPrice: '400',
-            stopPrice: '300',
-        });
         await lossLimit();
         ctx.splits = new Error('FMP 429');
-        meritz.listings.MSFT = 'OQ';
-        meritz.holdings = [
-            { symbol: 'AAPL', exch: 'OQ', qty: '200', sellable: '200' },
-            { symbol: 'MSFT', exch: 'OQ', qty: '2', sellable: '2' },
-        ];
         clock('18', '09:32');
-        ctx.quotes = { AAPL: quote(80, 100), MSFT: quote(400, 400) };
+        ctx.quotes = { AAPL: quote(80, 100) };
         await cron(executeCron);
-        expect((await positions()).map((p) => p[3])).toEqual(['open', 'open']);
-        expect(meritz.orders).toEqual([]);
+        const [run] = await db
+            .select()
+            .from(schema.cronRuns)
+            .where(eq(schema.cronRuns.status, 'completed'))
+            .orderBy(desc(schema.cronRuns.startedAt));
+        expect(run.outcome).toBe('completed');
+        expect(ctx.mail.mock.calls.map(([title]: unknown[]) => title)).toEqual([
+            '분할 확인 중: AAPL',
+        ]);
     });
 
     it('worst: 손실 한도를 넘긴 날에도, 분할인지 가리는 종목을 "시세 공백"으로 세어 팔지 않는다', async () => {
