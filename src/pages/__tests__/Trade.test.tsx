@@ -183,7 +183,7 @@ const reservation = (over: Partial<ConditionalOrder> = {}) =>
         triggerBasis: null,
         triggerPct: null,
         status: 'active',
-        expiresAt: '2026-12-22T21:00:00Z',
+        expiresAt: '2100-01-01T00:00:00Z',
         createdAt: '2026-12-22T14:00:00Z',
         ...over,
     }) as ConditionalOrder;
@@ -308,7 +308,7 @@ describe('TradePage: 계좌와 종목', () => {
                 expect(screen.getByTestId('regular-session')).toHaveTextContent(
                     /^정규장\$200\.00시가\$197\.00고가\$203\.00저가\$195\.50거래량4500만시간외 거래량12만$/,
                 );
-                expect(screen.getByText(name).parentElement).toHaveTextContent(
+                expect(screen.getByText(name).closest('p')).toHaveTextContent(
                     `${name}정규장 +2.04%`,
                 );
                 expect(screen.getByText('NVIDIA Corp')).toBeInTheDocument();
@@ -328,6 +328,24 @@ describe('TradePage: 계좌와 종목', () => {
             const chips = screen.getByRole('group', { name: '보유 종목' });
             await waitFor(() => expect(chips).toHaveTextContent('내 손익AAPL +110.0%'));
             expect(screen.getByRole('region', { name: '내 보유' })).toHaveTextContent('+110.00%');
+        });
+
+        it.each([
+            ['regular', '정규장, 06:00까지'],
+            ['pre', '프리장, 23:30 개장'],
+            ['closed', '장 마감, 23:30 개장'],
+        ] as const)('%s: 장이 언제 끝나고 언제 열리는지 시각으로 적는다', async (session, text) => {
+            vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 11, 23, 19, 0) });
+            await open({
+                session,
+                marketOpen: session === 'regular',
+                extended: null,
+                opensAt: new Date(2026, 11, 23, 23, 30).toISOString(),
+                closesAt: new Date(2026, 11, 24, 6, 0).toISOString(),
+            });
+            const head = screen.getByRole('heading', { name: 'NVDA' }).closest('section')!;
+            expect(head).toHaveTextContent(text);
+            vi.useRealTimers();
         });
 
         it('한산한 종목은 언제 체결된 가격인지 적는다. 방금 난 체결이면 적지 않는다', async () => {
@@ -446,8 +464,8 @@ describe('TradePage: 계좌와 종목', () => {
         ]);
         const user = renderPage('/trade?symbol=AAPL');
         const box = await screen.findByRole('region', { name: '내 보유' });
-        await waitFor(() => expect(box).toHaveTextContent('+$130.00+10.00%'));
-        expect(box).toHaveTextContent('토스 13주 (봇 10주)봇 포함 평단 $100.00');
+        await waitFor(() => expect(box).toHaveTextContent('+$130.00 (+10.00%)'));
+        expect(box).toHaveTextContent('토스 13주 (내 3주, 봇 10주), 봇 포함 평단 $100.00');
         await waitFor(() => expect(box).toHaveTextContent('손절 $90.00, 익절 $130.00'));
         for (const name of ['주문', '분석', '뉴스']) {
             await user.click(screen.getByRole('tab', { name }));
@@ -455,6 +473,22 @@ describe('TradePage: 계좌와 종목', () => {
         }
         await user.click(screen.getByRole('radio', { name: /가상계좌/ }));
         expect(screen.queryByRole('region', { name: '내 보유' })).not.toBeInTheDocument();
+    });
+
+    it('봇과 섞인 종목은 내 평단으로 센다. 머리의 손익도, 차트의 평단도', async () => {
+        mockedApi.getQuote.mockResolvedValue(quote({ symbol: 'AAPL', price: 110 }));
+        const [toss, ...others] = await api.getAccounts();
+        mockedApi.getAccounts.mockResolvedValue([
+            { ...toss!, holdings: toss!.holdings!.map((h) => ({ ...h, manualAvgPrice: 55 })) },
+            ...others,
+        ]);
+        renderPage('/trade?symbol=AAPL');
+        const box = await screen.findByRole('region', { name: '내 보유' });
+        await waitFor(() =>
+            expect(box).toHaveTextContent('토스 3주, 평단 $55.00+$165.00 (+100.00%)'),
+        );
+        expect(screen.getByRole('group', { name: '보유 종목' })).toHaveTextContent('AAPL +100.0%');
+        expect(screen.getByTestId('chart')).toHaveTextContent('55');
     });
 
     it('메뉴로 다시 들어오면 마지막에 본 종목과 계좌가 열린다. 검색칸을 누르면 최근 본 종목이 나온다', async () => {
@@ -751,7 +785,7 @@ describe('TradePage: 화면', () => {
             await open();
             await waitFor(() =>
                 expect(screen.getByTestId('mine')).toHaveTextContent(
-                    '현재가 110:평단 100:13주:주문 2:매도 true',
+                    '현재가 110:평단 100:3주:주문 2:매도 true',
                 ),
             );
         });
@@ -774,26 +808,6 @@ describe('TradePage: 화면', () => {
             expect(screen.getByText('걸었습니다.')).toBeInTheDocument();
             expect(screen.getByRole('tab', { name: '분석', selected: true })).toBeVisible();
         });
-
-        it.each([
-            ['정규장', null, 0],
-            ['프리장', { price: 110, change: 10, changePct: 5, volume: 1, source: 'toss' }, 1],
-        ])(
-            '%s: 머리의 가격이 시간외의 것일 때만, 예약은 정규장 가격으로 본다고 말한다',
-            async (_name, extended, times) => {
-                mockedApi.getQuote.mockResolvedValue(
-                    quote({ symbol: 'AAPL', price: extended ? 100 : 110, extended }),
-                );
-                const user = renderPage('/trade?symbol=AAPL&view=analysis');
-                await waitFor(() =>
-                    expect(screen.getByTestId('mine')).toHaveTextContent('현재가 110'),
-                );
-                await user.click(screen.getByRole('button', { name: 'stop' }));
-                expect(popup().queryAllByText('예약은 정규장 가격으로 봅니다.')).toHaveLength(
-                    times,
-                );
-            },
-        );
 
         it('매수는 그 가격의 지정가로 채운 창이 뜬다. 주문 탭에는 그 가격이 들어가지 않는다', async () => {
             const user = await open();

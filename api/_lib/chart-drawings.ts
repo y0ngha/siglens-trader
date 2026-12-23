@@ -230,15 +230,20 @@ export function analysisDrawings(
     const takeProfitPrices = reconciled.takeProfitPrices ?? action.takeProfitPrices;
     for (const price of list(action.entryPrices)) {
         if (isFinitePositive(price)) {
-            out.levels.push({ price, label: '진입', kind: 'entry', layer: LAYER_TRADE_PLAN });
+            out.levels.push({ price, label: 'AI 진입', kind: 'entry', layer: LAYER_TRADE_PLAN });
         }
     }
     if (isFinitePositive(stopLoss)) {
-        out.levels.push({ price: stopLoss, label: '손절', kind: 'stop', layer: LAYER_TRADE_PLAN });
+        out.levels.push({
+            price: stopLoss,
+            label: 'AI 손절',
+            kind: 'stop',
+            layer: LAYER_TRADE_PLAN,
+        });
     }
     for (const price of list(takeProfitPrices)) {
         if (isFinitePositive(price)) {
-            out.levels.push({ price, label: '목표', kind: 'target', layer: LAYER_TRADE_PLAN });
+            out.levels.push({ price, label: 'AI 목표', kind: 'target', layer: LAYER_TRADE_PLAN });
         }
     }
     return out;

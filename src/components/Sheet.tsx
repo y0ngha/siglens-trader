@@ -64,7 +64,10 @@ export function Sheet({
                 </button>
             </div>
             {/* 높이는 내용이 정하고, 넘치면 줄여서 스크롤한다. flex-1(기준 높이 0%)은 아이폰에서 내용의 높이를 0으로 만든다. */}
-            <div className="min-h-0 overflow-y-auto overscroll-contain p-3">{children}</div>
+            <div className="min-h-0 overflow-y-auto overscroll-contain">
+                {/* 여백은 안쪽에 둔다. 스크롤하는 칸에 두면 붙어 있는 버튼이 그만큼 떠서 아래로 글자가 샌다. */}
+                <div className="p-3">{children}</div>
+            </div>
             <div className="h-[env(safe-area-inset-bottom)] shrink-0" />
         </dialog>
     );

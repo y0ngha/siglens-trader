@@ -1,8 +1,24 @@
 import { useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router';
 import { api, brokerLabel } from '@/lib/api';
-import { isLiveOrder, recentOutcomes, signed, signedUsd, tone, usd } from '@/lib/trade';
+import {
+    clockText,
+    isLiveOrder,
+    recentEvents,
+    signed,
+    signedUsd,
+    tone,
+    usd,
+    type RecentEvent,
+} from '@/lib/trade';
 import { useConditions, useManualOrders } from '@/lib/useMyOrders';
+
+const EVENT_TONE: Record<RecentEvent['kind'], string> = {
+    filled: 'text-neutral-200',
+    failed: 'text-red-400',
+    expired: 'text-yellow-500',
+};
+const EVENTS_SHOWN = 4;
 
 /**
  * 상태 화면의 맨 위: 계좌마다 현금과 주식을 더한 금액(봇이 산 것과 직접 산 것 모두)과, 자는 사이 내 주문과 예약이
@@ -19,7 +35,7 @@ export function MyAccounts() {
     const waiting = orders.data?.filter(isLiveOrder).length;
     const reserved = conditions.data?.filter((c) => c.status === 'active').length;
     const recent =
-        orders.data && conditions.data ? recentOutcomes(orders.data, conditions.data) : null;
+        orders.data && conditions.data ? recentEvents(orders.data, conditions.data) : null;
     const count = (n: number | undefined) => (n == null ? '확인 못 함' : `${n}건`);
     return (
         <section className="space-y-2">
@@ -75,23 +91,23 @@ export function MyAccounts() {
                     to="/trade?list=history"
                     className="flex min-h-11 items-center justify-between gap-2 px-4 py-2.5 text-xs"
                 >
-                    <span className="text-neutral-300">
+                    <span className="min-w-0 text-neutral-300">
                         대기 주문 {count(waiting)}, 예약 {count(reserved)}
                         <span className="mt-0.5 block text-neutral-400">
-                            지난 24시간{' '}
-                            {recent == null ? (
-                                '확인 못 함'
-                            ) : (
-                                <>
-                                    체결 {recent.filled}건
-                                    {recent.failed > 0 && (
-                                        <span className="font-semibold text-red-400">
-                                            , 실패 {recent.failed}건
-                                        </span>
-                                    )}
-                                </>
-                            )}
+                            {recent == null
+                                ? '지난 24시간 확인 못 함'
+                                : recent.length === 0
+                                  ? '지난 24시간에 끝난 것이 없습니다.'
+                                  : `지난 24시간 ${recent.length}건`}
                         </span>
+                        {recent?.slice(0, EVENTS_SHOWN).map((e) => (
+                            <span
+                                key={e.key}
+                                className={`mt-0.5 block tabular-nums ${EVENT_TONE[e.kind]}`}
+                            >
+                                <span className="text-neutral-400">{clockText(e.at)}</span> {e.text}
+                            </span>
+                        ))}
                     </span>
                     <span className="shrink-0 text-blue-400">주문 내역</span>
                 </Link>

@@ -1285,6 +1285,8 @@ export const handlers = [
             volume: 12_345_678,
             marketOpen: true,
             session: 'regular',
+            opensAt: new Date(Date.now() + 20 * 3_600_000).toISOString(),
+            closesAt: new Date(Date.now() + 3 * 3_600_000).toISOString(),
             extended: null,
             extendedFailed: false,
         });
@@ -1518,7 +1520,10 @@ export const handlers = [
             triggerBasis: body.triggerBasis ?? null,
             triggerPct: body.triggerPct == null ? null : String(body.triggerPct),
             status: 'active',
-            expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+            // 실제 서버와 같이 30일이 아니면 오늘 장의 마감까지다.
+            expiresAt: new Date(
+                Date.now() + (body.validDays === 30 ? 30 * 86_400_000 : 3 * 3_600_000),
+            ).toISOString(),
             firedPrice: null,
             manualOrderId: null,
             note: null,

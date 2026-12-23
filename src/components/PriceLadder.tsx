@@ -25,9 +25,15 @@ const actionLabel = (action: LevelAction, price: number, avgPrice: number | null
     return gain < 0 ? '손절' : '매도';
 };
 
-/** 그 가격에서 할 수 있는 것. 위에서는 익절만, 아래에서는 매수와 손절만이다(이미 지난 가격으로는 걸 수 없다). */
+/**
+ * 그 가격에서 할 수 있는 것. 위에서는 익절과, 저항을 뚫으면 사는 예약이다. 아래에서는 매수와 손절만이다(이미 지난 가격으로는 걸 수
+ * 없다).
+ */
 function actionsFor(kind: PriceLevel['kind'], isAbove: boolean, canSell: boolean): LevelAction[] {
-    if (isAbove) return canSell && (kind === 'resistance' || kind === 'target') ? ['target'] : [];
+    if (isAbove) {
+        const sell: LevelAction[] = canSell ? ['target'] : [];
+        return kind === 'resistance' ? ['buy', ...sell] : kind === 'target' ? sell : [];
+    }
     if (kind === 'entry') return ['buy'];
     if (kind === 'stop') return canSell ? ['stop'] : [];
     if (kind === 'support') return canSell ? ['buy', 'stop'] : ['buy'];

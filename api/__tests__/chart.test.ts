@@ -754,7 +754,7 @@ describe('GET /api/chart', () => {
             // AI가 지지를 냈으므로 core의 기본 가격대는 긋지 않는다.
             expect(drawings.levels).toEqual([
                 { price: 140, label: '지지', kind: 'support', layer: '지지 / 저항' },
-                { price: 135, label: '손절', kind: 'stop', layer: '진입 / 손절 / 목표' },
+                { price: 135, label: 'AI 손절', kind: 'stop', layer: '진입 / 손절 / 목표' },
             ]);
             expect(drawings.analyzedAt).toBe('2026-12-21T20:45:00.000Z');
         });

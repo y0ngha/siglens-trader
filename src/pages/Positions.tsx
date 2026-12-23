@@ -10,7 +10,7 @@ import { useConditions } from '@/lib/useMyOrders';
 import { ErrorMessage } from '@/components/ErrorMessage';
 import { LoadingSkeleton } from '@/components/LoadingSkeleton';
 import type { Account, Position } from '@/lib/api';
-import { botExitFacts, failureText, usd } from '@/lib/trade';
+import { botExitFacts, failureText, myShare, usd } from '@/lib/trade';
 
 /**
  * Compute unrealized P&L percentage based on currentPrice vs avgPrice.
@@ -75,6 +75,12 @@ export function PositionsPage() {
         refetchInterval: 30_000,
     });
     const conditions = useConditions();
+    const status = useQuery({
+        queryKey: ['status'],
+        queryFn: ({ signal }) => api.getStatus(signal),
+        refetchInterval: 30_000,
+    });
+    const botOff = status.data?.tradingEnabled === false;
     const navigate = useNavigate();
     const open = (symbol: string, broker?: string) =>
         navigate(`/trade?${new URLSearchParams({ symbol, ...(broker && { account: broker }) })}`);
@@ -109,11 +115,17 @@ export function PositionsPage() {
                         <p className={`${CARD} text-xs text-neutral-500`}>없습니다.</p>
                     )
                 )}
+                {botOff && !!data?.length && (
+                    <p role="alert" className="px-1 pb-1.5 text-xs text-yellow-500">
+                        자동매매가 꺼져 있어 손절도 매도도 하지 않습니다.
+                    </p>
+                )}
                 <ul className="space-y-2">
                     {data?.map((position) => (
                         <BotPosition
                             key={position.id}
                             position={position}
+                            botOff={botOff}
                             confirming={confirmingId === position.id}
                             onAsk={(asking) => setConfirmingId(asking ? position.id : null)}
                             onClose={() => {
@@ -183,13 +195,11 @@ export function PositionsPage() {
 const mineOf = (account: Account) =>
     account.holdings
         ?.filter((h) => h.quantity - h.botQuantity > 1e-6)
-        .map((h) => ({
-            ...h,
-            quantity: Number((h.quantity - h.botQuantity).toFixed(6)),
-            // 섞인 종목의 증권사 평단은 두 몫의 평균이다. 셀 수 없으면 적지 않는다.
-            avgPrice: h.botQuantity > 0 ? (h.manualAvgPrice ?? 0) : h.avgPrice,
-            botQuantity: 0,
-        })) ?? null;
+        .map((h) => {
+            const { quantity, avgPrice, blended } = myShare(h);
+            // 셀 수 없는 평단은 적지 않는다.
+            return { ...h, quantity, avgPrice: blended ? 0 : avgPrice, botQuantity: 0 };
+        }) ?? null;
 
 /** 봇의 주식인데 아직 포지션에 오르지 않은 것: 결과를 확인하는 중인 봇 매수. */
 const unbookedOf = (account: Account, positions: Position[]) =>
@@ -211,19 +221,22 @@ function SectionTitle({ name, count }: { name: string; count: number | undefined
 
 function BotPosition({
     position,
+    botOff,
     confirming,
     onAsk,
     onClose,
     onOpen,
 }: {
     position: Position;
+    /** 자동매매가 꺼져 있다. 봇이 언제 파는지 적으면 손절이 살아 있는 줄 안다. */
+    botOff: boolean;
     confirming: boolean;
     onAsk: (asking: boolean) => void;
     onClose: () => void;
     onOpen: () => void;
 }) {
     const pnl = computePnlPercent(position);
-    const rule = botExitFacts(position);
+    const rule = botOff ? null : botExitFacts(position);
     const button = 'min-h-11 rounded-md px-4 text-xs font-medium';
     return (
         <li className={CARD}>

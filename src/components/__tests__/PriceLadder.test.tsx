@@ -41,18 +41,19 @@ describe('PriceLadder', () => {
             ],
         });
         expect(rows).toEqual([
-            '목표$3.20+22.1%익절',
-            '저항$3.01+14.9%피벗 R2익절',
+            'AI 목표$3.20+22.1%익절',
+            // 저항을 뚫으면 사는 예약도 여기서 건다. 목표가에서는 사지 않는다.
+            '저항$3.01+14.9%피벗 R2매수익절',
             '내 평단$2.90+10.7%100주',
             // 평단보다 낮은 저항에서 파는 것은 익절이 아니다.
-            '저항$2.75+5.0%20일선매도',
+            '저항$2.75+5.0%20일선매수매도',
             '현재가$2.62',
-            '진입$2.55-2.7%매수',
+            'AI 진입$2.55-2.7%매수',
             '매수$2.50-4.6%3주',
             '손절 예약$2.40-8.4%100주',
             // 들고 있어도 지지선에서 더 살 수 있다.
             '지지$2.37-9.5%매물대 하단매수손절',
-            '손절$2.05-21.8%손절',
+            'AI 손절$2.05-21.8%손절',
         ]);
     });
 
@@ -62,13 +63,15 @@ describe('PriceLadder', () => {
         });
         const user = userEvent.setup();
         const buttons = screen.getAllByRole('button');
-        expect(buttons).toHaveLength(levels.length + 1);
+        expect(buttons).toHaveLength(levels.length + 3);
         // 한 줄에 둘이면 버튼마다 무엇을 얼마에 하는지 이름을 갖는다.
         expect(screen.getByRole('button', { name: '지지 $2.37 매수' })).toBeVisible();
         for (const button of buttons) await user.click(button);
         expect(onPick.mock.calls).toEqual([
             ['target', 3.2],
+            ['buy', 3.01],
             ['target', 3.01],
+            ['buy', 2.75],
             ['target', 2.75],
             ['buy', 2.55],
             ['buy', 2.37],
@@ -77,12 +80,14 @@ describe('PriceLadder', () => {
         ]);
     });
 
-    it('팔 주식이 없으면 아래의 지지와 진입에서 매수만 할 수 있다', async () => {
+    it('팔 주식이 없으면 저항, 지지, 진입에서 매수만 할 수 있다', async () => {
         const { onPick, rows } = renderLadder({ canSell: false, avgPrice: null, quantity: 0 });
         expect(rows.some((r) => r!.includes('내 평단'))).toBe(false);
         const user = userEvent.setup();
         for (const button of screen.getAllByRole('button')) await user.click(button);
         expect(onPick.mock.calls).toEqual([
+            ['buy', 3.01],
+            ['buy', 2.75],
             ['buy', 2.55],
             ['buy', 2.37],
         ]);

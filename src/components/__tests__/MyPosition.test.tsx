@@ -70,8 +70,7 @@ beforeEach(() => {
 describe('MyPosition', () => {
     it('수량, 평단, 손익과 걸어 둔 것이 없다는 것을 보여준다. 누르면 거는 창을 연다', async () => {
         const box = renderPosition();
-        expect(box).toHaveTextContent('메리츠 100주평단 $2.90');
-        expect(within(box).getByText('-$28.00').parentElement).toHaveTextContent('-$28.00-9.66%');
+        expect(box).toHaveTextContent('메리츠 100주, 평단 $2.90-$28.00 (-9.66%)');
         expect(within(box).getByText('-$28.00').parentElement).toHaveClass('text-red-400');
         await userEvent.click(within(box).getByRole('button', { name: '손절, 익절 없음 걸기' }));
         // 이미 평단 대비 손절이 지난 가격이라, 가격으로 정하는 칸이 열린다.
@@ -87,9 +86,20 @@ describe('MyPosition', () => {
         ).toBeInTheDocument();
     });
 
-    it('봇 몫이 섞여 있으면 따로 적는다. 증권사의 평단은 계좌 전체의 것이다', () => {
-        const box = renderPosition({ holding: holding({ botQuantity: 40, manualQuantity: 60 }) });
-        expect(box).toHaveTextContent('메리츠 100주 (봇 40주)봇 포함 평단 $2.90');
+    it('봇 몫이 섞여 있으면 내 몫만 센다. 수량도 평단도 손익도', () => {
+        const mixed = { botQuantity: 40, manualQuantity: 60, manualAvgPrice: 2.5 };
+        const box = renderPosition({ holding: holding(mixed) });
+        expect(box).toHaveTextContent('메리츠 60주, 평단 $2.50+$7.20 (+4.80%)');
+        expect(
+            within(box).getByRole('button', { name: '내 60주: 손절, 익절 없음 걸기' }),
+        ).toBeInTheDocument();
+    });
+
+    it('내 평단을 셀 수 없으면 계좌 전체로 적고 그렇다고 말한다', () => {
+        const box = renderPosition({
+            holding: holding({ botQuantity: 40, manualQuantity: 60, manualAvgPrice: null }),
+        });
+        expect(box).toHaveTextContent('메리츠 100주 (내 60주, 봇 40주), 봇 포함 평단 $2.90-$28.00');
     });
 
     it.each([

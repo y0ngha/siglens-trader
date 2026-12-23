@@ -32,7 +32,7 @@ import {
 } from '../../lib/db/manual-orders';
 import { runWithBroker } from '../../lib/broker-context';
 import { getBuyingPower, getSellableQuantity } from '../../lib/trading/account';
-import { hasUnbookedBotSell } from '../../lib/db/queries';
+import { getBotClaimedBuyQuantities, hasUnbookedBotSell } from '../../lib/db/queries';
 import { executeBuyOrder, executeSellOrder } from '../../lib/trading/orders';
 import { resetPaperAccount } from '../../lib/trading/paper';
 import {
@@ -969,6 +969,20 @@ describe('결말을 모르는 봇 매도가 남아 있을 때의 청산 (실제 
         expect(await left()).toBe(2);
     });
 
+    it('worst: 시간이 넘어 취소하기 전에 한 주가 팔렸으면 봇의 남은 2주만 판다', async () => {
+        const close = await arrange({ status: 'timeout' });
+        await runWithBroker('paper', () => executeSellOrder('AAPL', 1));
+        await close();
+        expect(await left()).toBe(2);
+    });
+
+    it('시간이 넘어 끝난 봇 매수는 내가 팔 수 있는 수량을 깎지 않는다. 하나도 못 산 주문일 수 있다', async () => {
+        await arrange({ side: 'buy', status: 'timeout', quantity: 5 });
+        const since = new Date(Date.now() - 7 * 86_400_000);
+        const claimed = await runWithBroker('paper', () => getBotClaimedBuyQuantities(db, since));
+        expect(claimed.get('AAPL')).toBeUndefined();
+    });
+
     it('나가지 않았으면 봇의 3주만 판다', async () => {
         const close = await arrange();
         expect((await close()).status).toBe(200);
@@ -988,6 +1002,7 @@ describe('결말을 모르는 봇 매도가 남아 있을 때의 청산 (실제 
         ['결말을 모른다', {}, true],
         ['아직 대기 중이다', { status: 'pending' }, true],
         ['확인이 필요하다', { status: 'needs_review' }, true],
+        ['시간이 넘어 취소했다', { status: 'timeout' }, true],
         [
             '확인이 필요한 채 7일이 지났다',
             { status: 'needs_review', submittedAt: new Date(Date.now() - 8 * 86_400_000) },

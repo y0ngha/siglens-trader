@@ -199,20 +199,21 @@ describe('SymbolChart', () => {
             expect(box()).not.toBeInTheDocument();
             chartEvent('subscribeClick', at(120)); // 98달러
             expect(box()).toHaveTextContent('$98.00-4.9%');
-            expect(buttons()).toEqual(['매수', '손절', '✕']);
+            // 같은 가격이라도 주문의 종류가 다르다.
+            expect(buttons()).toEqual(['매수 지정가', '손절 30일 예약', '✕']);
             // 고른 가격에 선을 긋는다.
             const candles = lw.state.added[0]!.api;
             expect(candles.createPriceLine).toHaveBeenCalledWith(
                 expect.objectContaining({ price: 98, title: '' }),
             );
-            await user.click(within(box()!).getByRole('button', { name: '손절' }));
+            await user.click(within(box()!).getByRole('button', { name: /^손절/ }));
             expect(onPick).toHaveBeenLastCalledWith('stop', 98);
             // 누르면 닫힌다.
             expect(box()).not.toBeInTheDocument();
 
             chartEvent('subscribeClick', at(20)); // 108달러
-            expect(buttons()).toEqual(['매수 예약', '매도', '익절', '✕']);
-            await user.click(within(box()!).getByRole('button', { name: '매도' }));
+            expect(buttons()).toEqual(['매수 예약', '매도 지정가', '익절 30일 예약', '✕']);
+            await user.click(within(box()!).getByRole('button', { name: /^매도/ }));
             expect(onPick).toHaveBeenLastCalledWith('sell', 108);
         });
 
@@ -250,7 +251,7 @@ describe('SymbolChart', () => {
         it('팔 주식이 없으면 매수만 할 수 있다. 닫을 수 있다', async () => {
             const { user } = await open({ canSell: false });
             chartEvent('subscribeClick', at(120));
-            expect(buttons()).toEqual(['매수', '✕']);
+            expect(buttons()).toEqual(['매수 지정가', '✕']);
             await user.click(within(box()!).getByRole('button', { name: '닫기' }));
             expect(box()).not.toBeInTheDocument();
         });
@@ -303,6 +304,18 @@ describe('SymbolChart', () => {
             renderIn(<SymbolChart symbol="NVDA" livePrice={null} />);
             await screen.findByRole('group', { name: '차트 확대' });
         };
+
+        it('차트 위에 겹쳐 놓지 않는다. 가격을 고르려던 손가락이 닿는다', async () => {
+            await open();
+            const buttons = screen.getByRole('group', { name: '차트 확대' });
+            expect(buttons).not.toHaveClass('absolute');
+            const chart = screen.getByRole('img', { name: /^가격 차트/ });
+            expect(chart.compareDocumentPosition(buttons)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+            // 지표를 켜고 끄는 버튼과 한 줄이다.
+            expect(buttons.parentElement).toContainElement(
+                screen.getByRole('group', { name: '지표' }),
+            );
+        });
 
         it('최근 봉을 붙잡고 좁히거나 넓힌다. "처음"은 처음 크기로 되돌린다', async () => {
             await open();
@@ -609,8 +622,9 @@ describe('SymbolChart', () => {
             ]);
             // 범례는 그린 종류만, 분석 날짜와 함께.
             expect(screen.getByText('지지')).toBeInTheDocument();
-            expect(screen.getByText('손절')).toBeInTheDocument();
-            expect(screen.queryByText('목표')).not.toBeInTheDocument();
+            // 내가 건 손절로 읽히지 않게 AI의 것이라고 적는다.
+            expect(screen.getByText('AI 손절')).toBeInTheDocument();
+            expect(screen.queryByText('AI 목표')).not.toBeInTheDocument();
             expect(screen.getByText(/^AI 분석 \d+\. \d+\./)).toBeInTheDocument();
             // 선만 보고는 무슨 패턴인지 알 수 없어 이름을 단추로 적는다(그린 순서대로).
             const names = (group: string) =>
@@ -778,12 +792,14 @@ describe('SymbolChart', () => {
                 },
             }),
         );
-        const titles = async (width: number) => {
+        const titles = async (width: number, avgPrice: number | null = null) => {
             lw.state.added.length = 0;
             const spy = vi
                 .spyOn(HTMLElement.prototype, 'clientWidth', 'get')
                 .mockReturnValue(width);
-            const view = renderIn(<SymbolChart symbol="NVDA" livePrice={null} />);
+            const view = renderIn(
+                <SymbolChart symbol="NVDA" livePrice={null} avgPrice={avgPrice} />,
+            );
             await screen.findByRole('button', { name: '작도 끄기' });
             const lines = lw.state.added[0]!.api.createPriceLine.mock.calls.map(([o]) => o);
             view.unmount();
@@ -796,6 +812,11 @@ describe('SymbolChart', () => {
             [110, '저항'],
             [115, ''],
             [120, '목표'],
+        ]);
+        // 내 평단 바로 옆의 이름표는 뺀다. 서로를 밀어 제 가격에서 벗어난다.
+        expect((await titles(393, 119.5)).slice(-2)).toEqual([
+            [120, ''],
+            [119.5, '평단'],
         ]);
         expect((await titles(900)).every(([, title]) => title !== '')).toBe(true);
     });
@@ -1312,6 +1333,9 @@ describe('SymbolAnalysis', () => {
                 ['stop', 98],
                 ['target', 110],
             ]);
+            // 바로 주문하는 칸이라 긴 기본 분석보다 먼저다.
+            const names = screen.getAllByRole('heading', { level: 3 }).map((h) => h.textContent);
+            expect(names.slice(0, 3)).toEqual(['AI 분석', '지지와 저항', '기본 분석']);
         });
 
         it('시세를 못 읽었으면 마지막 봉의 종가로 가른다. 넘길 곳이 없어도 던지지 않는다', async () => {
@@ -1319,7 +1343,9 @@ describe('SymbolAnalysis', () => {
             renderIn(<SymbolAnalysis symbol="NVDA" />);
             const ladder = await screen.findByRole('list', { name: '지지와 저항' });
             expect(ladder).toHaveTextContent('현재가$103.00');
-            await userEvent.setup().click(within(ladder).getByRole('button', { name: /매수/ }));
+            for (const buy of within(ladder).getAllByRole('button', { name: /매수/ })) {
+                await userEvent.setup().click(buy);
+            }
         });
     });
 

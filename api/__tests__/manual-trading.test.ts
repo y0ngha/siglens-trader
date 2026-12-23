@@ -173,11 +173,33 @@ describe('GET /api/quote', () => {
             waiting: false,
             marketOpen: true,
             session: 'regular',
+            opensAt: expect.any(String),
+            closesAt: expect.any(String),
             extended: null,
             extendedFailed: false,
         });
         expect(m.quote).toHaveBeenCalledWith('AAPL', { log: false });
         expect(m.extended).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        [
+            '장중: 오늘 마감과 내일 개장',
+            '2026-12-22T17:00:00Z',
+            '2026-12-23T14:30',
+            '2026-12-22T21:00',
+        ],
+        ['한국 저녁: 오늘 밤의 장', '2026-12-23T10:00:00Z', '2026-12-23T14:30', '2026-12-23T21:00'],
+        ['조기 마감과 성탄절 휴장', '2026-12-24T16:00:00Z', '2026-12-28T14:30', '2026-12-24T18:00'],
+    ])('다음 개장과 마감을 시각으로 준다: %s', async (_name, now, opensAt, closesAt) => {
+        vi.useFakeTimers({ toFake: ['Date'], now: new Date(now) });
+        m.quote.mockResolvedValue({ source: 'fmp_quote', price: 102, previousClose: 100 });
+        const body = await (await quoteGET(get('/api/quote?symbol=AAPL'))).json();
+        expect(body).toMatchObject({
+            opensAt: `${opensAt}:00.000Z`,
+            closesAt: `${closesAt}:00.000Z`,
+        });
+        vi.useRealTimers();
     });
 
     describe('장이 열렸는데 FMP가 아직 어제 시세를 줄 때', () => {

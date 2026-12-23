@@ -45,7 +45,7 @@ const reservation = (over: Partial<ConditionalOrder> = {}): ConditionalOrder => 
     triggerBasis: null,
     triggerPct: null,
     status: 'active',
-    expiresAt: '2026-12-22T21:00:00Z',
+    expiresAt: '2100-01-01T00:00:00Z',
     firedPrice: null,
     manualOrderId: null,
     note: null,
@@ -264,6 +264,30 @@ describe('MyOrders', () => {
             await user.click(screen.getByRole('button', { name: '정정하기' }));
             await user.click(screen.getByRole('button', { name: '한 번 더 누르면 정정하기' }));
             expect(mocked.amendOrder).toHaveBeenCalledWith(1, { limitPrice: 18 });
+        });
+
+        it.each([
+            ['매수를 올리면', order(), '195', true],
+            ['매수를 내리면', order(), '185', false],
+            ['매도를 내리면', order({ side: 'sell' }), '185', true],
+            ['매도를 올리면', order({ side: 'sell' }), '195', false],
+        ])('worst: %s 바로 체결될 수 있다', async (_name, row, price, asks) => {
+            mocked.getManualOrders.mockResolvedValue([row]);
+            const user = renderList();
+            await user.click(await screen.findByRole('button', { name: /정정$/ }));
+            field('가격', price);
+            expect(!!screen.queryByText('현재가를 지나면 바로 체결됩니다.')).toBe(asks);
+            await user.click(screen.getByRole('button', { name: '정정하기' }));
+            expect(mocked.amendOrder).toHaveBeenCalledTimes(asks ? 0 : 1);
+        });
+
+        it('예약은 서버가 막아 주므로 묻지 않는다', async () => {
+            mocked.getConditions.mockResolvedValue([reservation()]);
+            const user = renderList();
+            await user.click(await screen.findByRole('button', { name: 'AAPL 손절 3주 수정' }));
+            field('조건 가격', '145');
+            await user.click(screen.getByRole('button', { name: '수정하기' }));
+            expect(mocked.amendCondition).toHaveBeenCalledWith(1, { triggerPrice: 145 });
         });
 
         it('수량을 늘리면 한 번 더 묻는다. 0을 하나 더 친 것이 그대로 나가지 않는다', async () => {

@@ -894,13 +894,23 @@ export async function getNeedsReviewSymbols(db: Db, since: Date): Promise<string
     return rows.map((r) => r.symbol);
 }
 
-/** 아직 장부에 오르지 않은 봇 주문: 미체결이거나 결말을 모르는 주문과, `since` 뒤의 확인 필요(`needs_review`) 주문. */
+/**
+ * 아직 장부에 오르지 않은 봇 주문: 미체결이거나 결말을 모르는 주문과, `since` 뒤의 확인 필요(`needs_review`) 주문. 매도는 시간이
+ * 넘어 취소한 것(`timeout`)도 센다: 취소하기 전에 일부가 팔렸을 수 있다. 매수의 `timeout`은 세지 않는다. 하나도 못 산 주문이
+ * 며칠씩 운영자가 팔 수 있는 수량을 깎는다.
+ */
 const unbooked = (side: 'buy' | 'sell', since: Date) =>
     and(
         eq(orderTracking.side, side),
         or(
             inArray(orderTracking.status, [...INFLIGHT_ORDER_STATUSES]),
-            and(eq(orderTracking.status, 'needs_review'), gte(orderTracking.submittedAt, since)),
+            and(
+                inArray(
+                    orderTracking.status,
+                    side === 'sell' ? ['needs_review', 'timeout'] : ['needs_review'],
+                ),
+                gte(orderTracking.submittedAt, since),
+            ),
         ),
         brokerScope(orderTracking.broker),
     );

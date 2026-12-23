@@ -19,6 +19,7 @@ import {
     PANE_NAMES,
     readPanes,
     rememberPanes,
+    shortDate,
     shortDateTime,
     signed,
     usd,
@@ -194,6 +195,19 @@ export function SymbolChart({
                         drawings={showDrawings ? shown : null}
                         myLines={myLines}
                         onPick={onPick && ((price, y) => setPicked({ price, y }))}
+                        toolbar={
+                            <ToggleRow name="지표">
+                                {PANE_NAMES.map((name) => (
+                                    <Toggle
+                                        key={name}
+                                        on={panes.includes(name)}
+                                        onClick={() => togglePane(name)}
+                                    >
+                                        {name}
+                                    </Toggle>
+                                ))}
+                            </ToggleRow>
+                        }
                     />
                     {picked && onPick && (
                         <PickedPrice
@@ -228,19 +242,8 @@ export function SymbolChart({
                             ),
                         )}
                 </div>
-                <ToggleRow name="지표">
-                    {PANE_NAMES.map((name) => (
-                        <Toggle
-                            key={name}
-                            on={panes.includes(name)}
-                            onClick={() => togglePane(name)}
-                        >
-                            {name}
-                        </Toggle>
-                    ))}
-                </ToggleRow>
                 {hasDrawings && (
-                    <ToggleRow name="작도">
+                    <ToggleRow name="작도" className="mt-1.5">
                         <button
                             type="button"
                             aria-label={`작도 ${showDrawings ? '끄기' : '켜기'}`}
@@ -300,16 +303,28 @@ function PickedPrice({
     onClose: () => void;
 }) {
     const above = price > now;
-    const actions: Array<{ action: PriceAction; text: string; color: string }> = [
-        { action: 'buy', text: above ? '매수 예약' : '매수', color: 'bg-green-500 text-on-buy' },
+    // 같은 가격이라도 "매도"는 오늘까지의 지정가이고 "익절"은 30일 예약이다.
+    const actions: Array<{ action: PriceAction; text: string; how: string; color: string }> = [
+        {
+            action: 'buy',
+            text: '매수',
+            how: above ? '예약' : '지정가',
+            color: 'bg-green-500 text-on-buy',
+        },
     ];
     if (canSell && above) {
-        actions.push({ action: 'sell', text: '매도', color: 'bg-red-500 text-white' });
+        actions.push({
+            action: 'sell',
+            text: '매도',
+            how: '지정가',
+            color: 'bg-red-500 text-white',
+        });
     }
     if (canSell) {
         actions.push({
             action: above ? 'target' : 'stop',
             text: above ? '익절' : '손절',
+            how: '30일 예약',
             color: 'bg-fill-press text-neutral-50',
         });
     }
@@ -326,14 +341,14 @@ function PickedPrice({
                     {signed((price / now - 1) * 100, 1)}%
                 </span>
             </span>
-            {actions.map(({ action, text, color }) => (
+            {actions.map(({ action, text, how, color }) => (
                 <button
                     key={action}
                     type="button"
                     onClick={() => onAction(action)}
-                    className={`min-h-11 min-w-12 rounded px-2 text-sm font-semibold ${color}`}
+                    className={`min-h-11 min-w-12 rounded px-2 text-sm leading-tight font-semibold ${color}`}
                 >
-                    {text}
+                    {text} <span className="text-2xs block font-normal">{how}</span>
                 </button>
             ))}
             <button
@@ -349,9 +364,21 @@ function PickedPrice({
 }
 
 /** 끄고 켜는 것들의 한 줄. 종류가 많으면 옆으로 넘긴다. 여러 줄이 되면 차트가 화면 밖으로 밀린다. */
-function ToggleRow({ name, children }: { name: string; children: React.ReactNode }) {
+function ToggleRow({
+    name,
+    className = '',
+    children,
+}: {
+    name: string;
+    className?: string;
+    children: React.ReactNode;
+}) {
     return (
-        <div className="mt-1.5 flex items-center gap-2" role="group" aria-label={name}>
+        <div
+            className={`flex min-w-0 items-center gap-2 ${className}`}
+            role="group"
+            aria-label={name}
+        >
             <span className="shrink-0 text-xs text-neutral-500">{name}</span>
             <div className="scrollbar-hide flex min-w-0 gap-1.5 overflow-x-auto">{children}</div>
         </div>
@@ -512,6 +539,15 @@ export function SymbolAnalysis({
             </Panel>
             {data && close != null && (
                 <>
+                    {/* 여기서 바로 주문한다. 긴 기본 분석 아래에 두면 찾지 못한다. */}
+                    <Panel title="지지와 저항">
+                        <PriceLadder
+                            price={livePrice ?? close}
+                            levels={data.levels}
+                            onPick={onPick}
+                            {...mine}
+                        />
+                    </Panel>
                     <Panel
                         title="기본 분석"
                         aside={
@@ -524,14 +560,6 @@ export function SymbolAnalysis({
                         {readGroups(data).map((group) => (
                             <Readings key={group.name} {...group} />
                         ))}
-                    </Panel>
-                    <Panel title="지지와 저항">
-                        <PriceLadder
-                            price={livePrice ?? close}
-                            levels={data.levels}
-                            onPick={onPick}
-                            {...mine}
-                        />
                     </Panel>
                 </>
             )}
@@ -753,8 +781,6 @@ function TechnicalReading({ symbol, analysis }: { symbol: string; analysis: Anal
 }
 
 const DETAIL_KIND = { pattern: '패턴', candle: '캔들', strategy: '전략' } as const;
-const shortDate = (time: number) =>
-    new Date(time * 1000).toLocaleDateString('ko-KR', { month: 'numeric', day: 'numeric' });
 
 /** 최근 신호(크로스, 다이버전스, 과매수와 과매도 등). 아직 확정되지 않은 것은 조짐이다. */
 function Signals({
@@ -784,7 +810,7 @@ function Signals({
                             <span className="min-w-0 flex-1">{s.label}</span>
                             <span className="shrink-0 text-xs text-neutral-400 tabular-nums">
                                 {daily
-                                    ? shortDate(s.time)
+                                    ? shortDate(s.time * 1000)
                                     : shortDateTime(new Date(s.time * 1000).toISOString())}
                             </span>
                         </li>

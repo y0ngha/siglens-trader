@@ -23,7 +23,7 @@ import {
     priceStep,
     priceText,
     reasonText,
-    recentOutcomes,
+    recentEvents,
     reservationName,
     reservedAction,
     shortDateTime,
@@ -68,7 +68,9 @@ export function MyOrders({
     const reserved = (conditions.data ?? []).filter((c) => c.status === 'active');
     const waiting = live.length + reserved.length;
     const tab = chosenTab ?? (waiting > 0 ? 'open' : 'holdings');
-    const failures = recentOutcomes(orders.data ?? [], conditions.data ?? []).failed;
+    const failures = recentEvents(orders.data ?? [], conditions.data ?? []).filter(
+        (e) => e.kind === 'failed',
+    ).length;
     const failed = [
         orders.isError && '주문 내역을 불러오지 못했습니다.',
         conditions.isError && '예약을 불러오지 못했습니다.',
@@ -327,6 +329,7 @@ export function Waiting({
                                         label: '가격',
                                         value: priceText(Number(o.limitPrice)),
                                     }}
+                                    toward={o.side === 'buy' ? 1 : -1}
                                     quantity={rest}
                                     submitLabel="정정하기"
                                     busy={busy}
@@ -519,10 +522,16 @@ function WaitingRow({
 
 /** 가격을 이만큼 넘게 바꾸면 잘못 친 것일 수 있어 한 번 더 확인받는다. */
 const BIG_CHANGE = 0.1;
+/** 지정가가 체결되는 쪽으로 이만큼 움직이면 묻는다. 한두 칸 따라가는 정정은 한 번에 나가야 한다. */
+const SOONER_CHANGE = 0.01;
 
-/** 대기 주문과 예약을 그 자리에서 고친다. 열어서 고치고 누르는 것이 두 단계라, 가격이 크게 바뀔 때만 확인을 또 받는다. */
+/**
+ * 대기 주문과 예약을 그 자리에서 고친다. 열어서 고치고 누르는 것이 두 단계라, 가격이 크게 바뀌거나 수량이 늘거나 지정가가
+ * 체결되는 쪽으로 움직일 때만 확인을 또 받는다.
+ */
 function EditForm({
     field,
+    toward,
     quantity,
     submitLabel,
     busy,
@@ -530,6 +539,8 @@ function EditForm({
 }: {
     /** 가격이나 %. 장 시작, 장 마감 예약은 고칠 것이 수량뿐이라 null이다. */
     field: { label: string; value: string; step?: number } | null;
+    /** 지정가가 어느 쪽으로 움직이면 바로 체결될 수 있나: 매수는 위(1), 매도는 아래(-1). 예약은 서버가 막아 준다. */
+    toward?: 1 | -1;
     quantity: number;
     submitLabel: string;
     busy: boolean;
@@ -552,6 +563,8 @@ function EditForm({
     // 잘못 친 숫자가 그대로 나가지 않게: 가격이 크게 바뀌거나 수량이 늘면 두 번 누른다.
     const far = Math.abs(change) >= BIG_CHANGE;
     const more = nextQuantity > from;
+    const sooner = toward != null && change * toward >= SOONER_CHANGE;
+    const ask = far || more || sooner;
     const { armed, press, disarm } = useConfirm(save);
     useEffect(() => disarm(), [disarm, valueText, quantityText]);
     return (
@@ -585,17 +598,18 @@ function EditForm({
                     }
                 />
             </div>
-            {valid && (far || more) && (
+            {valid && ask && (
                 <p className="col-span-2 text-xs text-yellow-500">
                     {far &&
                         `지금 걸린 가격보다 ${Math.round(Math.abs(change) * 100)}% ${change > 0 ? '높습니다' : '낮습니다'}. `}
-                    {more && `수량을 ${from}주에서 ${nextQuantity}주로 늘립니다.`}
+                    {more && `수량을 ${from}주에서 ${nextQuantity}주로 늘립니다. `}
+                    {sooner && '현재가를 지나면 바로 체결됩니다.'}
                 </p>
             )}
             <button
                 type="button"
                 disabled={!valid || busy}
-                onClick={far || more ? press : save}
+                onClick={ask ? press : save}
                 className="bg-ink text-page col-span-2 min-h-11 rounded text-sm font-semibold disabled:opacity-40"
             >
                 {busy ? '처리 중…' : armed ? `한 번 더 누르면 ${submitLabel}` : submitLabel}

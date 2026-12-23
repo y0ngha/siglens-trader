@@ -513,6 +513,9 @@ describe('GET /api/positions', () => {
                 exitRule: 'mr',
                 maxHoldDays: 10,
                 holdDays: 2,
+                // The bot decides 20 minutes before the close. The tenth trading day skips Christmas and New Year.
+                decidesAt: '2026-12-22T20:40:00.000Z',
+                sellBy: '2027-01-05T20:40:00.000Z',
             },
         ]);
 
@@ -523,8 +526,30 @@ describe('GET /api/positions', () => {
             const [row] = await (
                 await handler(makeRequest('https://example.com/api/positions'))
             ).json();
-            expect(row).toMatchObject({ targetPrice: '47.88', holdDays: 3 });
+            expect(row).toMatchObject({
+                targetPrice: '47.88',
+                holdDays: 3,
+                decidesAt: '2026-12-23T20:40:00.000Z',
+                sellBy: '2027-01-05T20:40:00.000Z',
+            });
         }
+        vi.useRealTimers();
+    });
+
+    it('a hold that is already over is sold at the next decision, not on a past day', async () => {
+        vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-24T16:00:00Z') });
+        mockGetOpenPositions.mockResolvedValue([
+            { id: 1, symbol: 'AAPL', status: 'open', openedAt: new Date('2026-12-01T20:45:00Z') },
+        ]);
+        mockFetchLivePrice.mockResolvedValue(null);
+        const [row] = await (
+            await handler(makeRequest('https://example.com/api/positions'))
+        ).json();
+        // A half day: the close is 13:00 ET.
+        expect(row).toMatchObject({
+            decidesAt: '2026-12-24T17:40:00.000Z',
+            sellBy: '2026-12-24T17:40:00.000Z',
+        });
         vi.useRealTimers();
     });
 
@@ -564,8 +589,9 @@ describe('GET /api/positions', () => {
                 targetPrice: null,
                 exitRule: 'mr',
                 maxHoldDays: 10,
-                // 산 시각을 모르면 며칠째인지도 모른다.
+                // 산 시각을 모르면 며칠째인지도, 언제 기한이 차는지도 모른다.
                 holdDays: null,
+                decidesAt: expect.any(String),
             },
         ]);
         expect(mockFetchDailyBars).not.toHaveBeenCalled();

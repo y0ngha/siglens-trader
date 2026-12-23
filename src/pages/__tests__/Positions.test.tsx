@@ -13,6 +13,7 @@ vi.mock('@/lib/api', async (orig) => ({
         closePosition: vi.fn(),
         getAccounts: vi.fn(),
         getConditions: vi.fn(),
+        getStatus: vi.fn(),
     },
 }));
 
@@ -66,6 +67,7 @@ describe('PositionsPage', () => {
         vi.clearAllMocks();
         mockedApi.getAccounts.mockResolvedValue([]);
         mockedApi.getConditions.mockResolvedValue([]);
+        mockedApi.getStatus.mockResolvedValue({ tradingEnabled: true } as never);
     });
 
     it('shows loading skeleton initially', () => {
@@ -291,6 +293,19 @@ describe('PositionsPage', () => {
             '마감 때 매도$168.20 넘으면손절$121.00보유 기한3 / 10거래일',
             '손절없음보유 기한1 / 5거래일',
         ]);
+    });
+
+    it('worst: 자동매매가 꺼져 있으면 봇의 손절도 멈춘다. 살아 있는 것처럼 적지 않는다', async () => {
+        mockedApi.getStatus.mockResolvedValue({ tradingEnabled: false } as never);
+        mockedApi.getPositions.mockResolvedValue([
+            { ...mockPositions[0], stopPrice: '121.00', exitRule: 'mr', maxHoldDays: 10 },
+        ] as never);
+        renderWithQuery(<PositionsPage />);
+        expect(
+            await screen.findByText('자동매매가 꺼져 있어 손절도 매도도 하지 않습니다.'),
+        ).toBeInTheDocument();
+        expect(screen.queryByText('손절')).not.toBeInTheDocument();
+        expect(screen.queryByText('$121.00')).not.toBeInTheDocument();
     });
 
     it('cancel button dismisses the confirm dialog without calling closePosition', async () => {

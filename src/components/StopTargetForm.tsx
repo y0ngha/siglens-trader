@@ -16,6 +16,7 @@ import {
     planExit,
     priceText,
     sameSide,
+    shortDate,
     signed,
     signedUsd,
     tone,
@@ -28,6 +29,7 @@ import {
 
 const EXIT_NAME = { stop: '손절', target: '익절' } as const;
 const VALID_DAYS = 30;
+const DAY_MS = 86_400_000;
 export const STOP_PRESETS = [3, 5, 10] as const;
 const TARGET_PRESETS = [5, 10, 20] as const;
 
@@ -36,7 +38,8 @@ const TARGET_PRESETS = [5, 10, 20] as const;
  *
  * 새 주문 종류가 아니라 매도 예약 둘이다(가격이 손절가 이하가 되면, 익절가 이상이 되면). 같은 수량의 둘은 따로 걸어도 한 짝으로
  * 묶여, 하나가 나가면 서버가 나머지를 취소한다. 이미 보유 수량만큼 걸려 있으면 그 가격을 칸에 채워 두고, 바꾸면 하나 더 걸지 않고
- * 그것을 고친다(`withPlaced`, `planExit`). 비운 칸은 그쪽을 건드리지 않는다는 뜻이다. 취소는 위 목록에서 한다.
+ * 그것을 고친다(`withPlaced`, `planExit`). 비운 칸과 손대지 않은 칸은 그쪽을 건드리지 않는다: 절반만 익절하려고 수량을 줄였는데
+ * 걸어 둔 손절까지 절반이 되면 남은 주식에 손절이 없다. 걸어 둔 것의 수량과 취소는 위 목록에서 한다.
  * 30일 동안 유효하고, 시장가로 나가므로 체결가는 정한 가격과 다를 수 있다.
  */
 export function StopTargetForm({
@@ -82,7 +85,7 @@ export function StopTargetForm({
     /** 걸거나 바꿀 쪽: 새로 걸 것인가, 걸어 둔 것을 고칠 것인가. 걸어 둔 그대로인 쪽은 빠진다. */
     const plans = (['stop', 'target'] as const).flatMap((side) => {
         const at = side === 'stop' ? stop : target;
-        if (at == null) return [];
+        if (at == null || draft[side] == null) return [];
         const plan = planExit(side, exits ?? [], at, quantity, maxQuantity);
         return plan.kind === 'same' ? [] : [{ side, at, plan }];
     });
@@ -111,6 +114,15 @@ export function StopTargetForm({
                           : (blocked.find((text) => text != null) ?? null);
     const ready = problem == null && plans.length > 0;
     const summary = plans.map(({ side, at }) => `${EXIT_NAME[side]} ${usd(at)}`).join(', ');
+    /** 수량을 바꿨는데 손대지 않은 쪽. 같이 줄어드는 줄 알 수 있어 그대로라고 적는다. */
+    const untouched = (['stop', 'target'] as const).flatMap((side) => {
+        const [old, ...more] = sameSide(side, exits ?? []);
+        return draft[side] == null && old?.triggerPrice != null && more.length === 0
+            ? old.quantity === quantity
+                ? []
+                : [`${EXIT_NAME[side]} ${usd(Number(old.triggerPrice))} ${old.quantity}주`]
+            : [];
+    });
     const verb = moved.length > 0 && moved.length === plans.length ? '바꾸기' : '걸기';
 
     const submit = useMutation({
@@ -284,6 +296,15 @@ export function StopTargetForm({
                     className="border-line-strong bg-page min-h-11 w-24 rounded border px-3 font-mono text-neutral-100"
                 />
                 <span>주 (최대 {maxQuantity}주)</span>
+                {maxQuantity > 1 && (
+                    <button
+                        type="button"
+                        onClick={() => setQtyText(String(Math.floor(maxQuantity / 2)))}
+                        className="bg-fill-strong ml-auto min-h-11 rounded px-3 text-neutral-200"
+                    >
+                        절반
+                    </button>
+                )}
             </label>
             {problem && (
                 <p role="alert" className="mt-2 text-xs text-red-400">
@@ -301,7 +322,14 @@ export function StopTargetForm({
                         </p>
                     );
                 })}
-            <p className="mt-3 text-right text-xs text-neutral-400">{VALID_DAYS}일 유효</p>
+            {ready && untouched.length > 0 && (
+                <p className="mt-2 text-xs text-neutral-200">
+                    걸어 둔 {untouched.join(', ')}는 그대로입니다.
+                </p>
+            )}
+            <p className="mt-3 text-right text-xs text-neutral-400">
+                {shortDate(Date.now() + VALID_DAYS * DAY_MS)}까지, 정규장에서만 나갑니다.
+            </p>
             {failure && (
                 <p role="alert" className="mt-3 text-xs text-red-400">
                     {failure}
@@ -318,9 +346,11 @@ export function StopTargetForm({
                 {submit.isPending
                     ? '거는 중…'
                     : ready
-                      ? `${armed ? '한 번 더 누르면 ' : ''}${summary} ${verb}`
+                      ? `${armed ? '한 번 더 누르면 ' : ''}${quantity}주 ${summary} ${verb}`
                       : exits?.length && plans.length === 0
-                        ? '바꾼 것이 없습니다'
+                        ? quantity === maxQuantity
+                            ? '바꾼 것이 없습니다'
+                            : '걸어 둔 수량은 위에서 수정하세요'
                         : '손절이나 익절을 정하세요'}
             </button>
         </>
