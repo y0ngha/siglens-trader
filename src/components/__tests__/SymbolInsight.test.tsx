@@ -625,7 +625,7 @@ describe('SymbolChart', () => {
             // 내가 건 손절로 읽히지 않게 AI의 것이라고 적는다.
             expect(screen.getByText('AI 손절')).toBeInTheDocument();
             expect(screen.queryByText('AI 목표')).not.toBeInTheDocument();
-            expect(screen.getByText(/^AI 분석 \d+\. \d+\./)).toBeInTheDocument();
+            expect(screen.getByText(/^\(AI 분석 \d+\. \d+\./)).toBeInTheDocument();
             // 선만 보고는 무슨 패턴인지 알 수 없어 이름을 단추로 적는다(그린 순서대로).
             const names = (group: string) =>
                 within(screen.getByRole('group', { name: group }))
@@ -676,6 +676,26 @@ describe('SymbolChart', () => {
             expect(lw.createChart).toHaveBeenCalledTimes(1);
         });
 
+        it('선마다 견본과 이름: 이동평균 한 줄, 그 아래 점선으로 그은 가격. 작도를 끄면 내 평단만 남는다', async () => {
+            mockedApi.getChart.mockResolvedValue(chartData({ drawings }));
+            renderIn(<SymbolChart symbol="NVDA" livePrice={null} avgPrice={98.5} />);
+            const user = userEvent.setup();
+            const off = await screen.findByRole('button', { name: '작도 끄기' });
+            const legend = within(screen.getByRole('group', { name: '선 이름' }));
+            const [averages, prices] = legend
+                .getAllByRole('list')
+                .map((list) => within(list).getAllByRole('listitem'));
+            const text = (items: HTMLElement[]) => items.map((li) => li.textContent);
+            expect(text(averages!)).toEqual(['5일선', '20일선', '60일선', '120일선', '200일선']);
+            expect(text(prices!)).toEqual(['내 평단 $98.50', '지지', 'AI 손절']);
+            // 글자로 그린 점선은 아이폰에서 보이지 않는다. 견본은 막대다.
+            for (const item of [...averages!, ...prices!]) {
+                expect(item.querySelector('[aria-hidden="true"]')).toHaveClass('h-[3px]');
+            }
+            await user.click(off);
+            expect(text(legend.getAllByRole('listitem')).slice(5)).toEqual(['내 평단 $98.50']);
+        });
+
         it('작도를 끄면 작도를 고르는 단추도 숨긴다. 묶음 이름이 없는 작도는 기타', async () => {
             mockedApi.getChart.mockResolvedValue(
                 chartData({
@@ -692,7 +712,7 @@ describe('SymbolChart', () => {
             expect(await screen.findByRole('button', { name: '기타' })).toBeInTheDocument();
             await user.click(screen.getByRole('button', { name: '작도 끄기' }));
             expect(screen.getByRole('group', { name: '작도' })).toHaveTextContent(
-                /^작도모두 켜기$/,
+                /^작도 모두 켜기$/,
             );
             // 지표 창은 작도가 아니다. 그 단추는 남는다.
             expect(screen.getByRole('group', { name: '지표' })).toHaveTextContent(/^지표RSIMACD$/);
