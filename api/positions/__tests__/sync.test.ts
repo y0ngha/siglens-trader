@@ -39,6 +39,7 @@ vi.mock('../../../lib/db/manual-orders', () => ({
 const mockRefresh = vi.fn();
 vi.mock('../../_lib/manual-orders', () => ({
     refreshManualOrders: (...a: unknown[]) => mockRefresh(...a) ?? Promise.resolve(new Set()),
+    claimsSince: () => new Date(Date.now() - 7 * 86_400_000),
 }));
 
 // 분할은 실제 DB로 따로 본다(`api/__tests__/stock-splits.integration.test.ts`).

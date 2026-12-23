@@ -7,6 +7,7 @@ import {
     getTradingRedis,
     limitPriceText,
     mapStatus,
+    dateOrNull,
     positiveOrNull,
     validateOrderInputs,
 } from '../_util.js';
@@ -116,6 +117,7 @@ interface OrderRowRaw {
     ovrs_stck_oder_stat_cls_code?: string; // "0" 정상 · "1" 거부 · "2" 자동거부 · "3" 자동취소(체결후) · "4" 미접수
     oder_rctf_cncl_cls_code?: string; // "0" 원주문 · "1" 정정 · "2" 취소
     oder_exec_ymdh?: string; // "YYYY-MM-DD HH:MM:SS"
+    cntg_ymdh?: string; // 체결 시각, 같은 모양. 기간 내역에만 있고 체결이 없으면 빈 글자다
     ovrs_stck_rfus_reas?: string;
 }
 
@@ -129,6 +131,7 @@ interface OrderRow {
     avgPrice: number | null;
     status: TossOrderStatus;
     orderedAt: Date;
+    filledAt: Date | null;
     rejectReason?: string;
     /** 정정으로 생긴 주문(원주문이 아니다). */
     amended: boolean;
@@ -221,6 +224,7 @@ function toOrderRows(raws: OrderRowRaw[]): OrderRow[] {
             status,
             // 스펙은 시간대를 말하지 않는다. 한국 증권사 주문 시각이라 KST로 읽는다.
             orderedAt: new Date(`${(r.oder_exec_ymdh ?? '').replace(' ', 'T')}+09:00`),
+            filledAt: dateOrNull(r.cntg_ymdh && `${r.cntg_ymdh.replace(' ', 'T')}+09:00`),
             rejectReason: r.ovrs_stck_rfus_reas || undefined,
             amended: kind === '1',
             limit: r.aspr_type_code === ASPR_LIMIT,
@@ -552,17 +556,24 @@ export function executeSellOrder(
 }
 
 /**
- * 한 종목의 브로커 주문을 KST 날짜 구간으로 조회한다(reconcile이 id 없는 주문을 맞춰 볼 때 쓴다).
- * 주문일자가 KST 기준인지 스펙이 말하지 않아 시작을 하루 앞당긴다 — 호출부가 시각으로 다시 거른다.
+ * 한 종목의 브로커 주문을 KST 날짜 구간으로 조회한다. 주문일자가 KST 기준인지 스펙이 말하지 않아 시작을 하루 앞당긴다 —
+ * 호출부가 시각으로 다시 거른다. 기간 내역에 당일 주문이 들어 있는지도 말하지 않아 당일 목록과 합친다.
  */
 export async function listBrokerOrders(
     symbol: string,
     fromKst: string,
     toKst: string,
 ): Promise<BrokerOrderSummary[]> {
-    const rows = (await historyOrders(ymd(Date.parse(fromKst) - DAY_MS), ymd(Date.parse(toKst))))
-        // 정정으로 생긴 주문은 뺀다. 봇은 정정하지 않으므로 봇의 주문일 수 없다.
-        .filter((o) => o.symbol === symbol.toUpperCase() && !o.amended);
+    const [from, to] = [ymd(Date.parse(fromKst) - DAY_MS), ymd(Date.parse(toKst))];
+    const today = (await todayOrders()).filter((o) => o.date >= from && o.date <= to);
+    const byId = new Map<string, OrderRow>();
+    for (const o of [...(await historyOrders(from, to)), ...today]) {
+        if (o.symbol !== symbol.toUpperCase()) continue;
+        // 두 곳에 다 있으면 체결이 더 많이 보이는 쪽, 같으면 체결 시각이 있는 기간 내역을 쓴다.
+        const seen = byId.get(orderId(o.date, o.no));
+        if (!seen || o.filled > seen.filled) byId.set(orderId(o.date, o.no), o);
+    }
+    const rows = [...byId.values()];
     // 시각을 못 읽는 행을 빼고 답하면 호출부가 "맞는 주문 없음"으로 종료 처리한다 — 조회 실패로 돌린다.
     if (rows.some((o) => Number.isNaN(o.orderedAt.getTime()))) {
         throw new Error('Meritz order history: unreadable oder_exec_ymdh');
@@ -572,7 +583,11 @@ export async function listBrokerOrders(
         symbol: o.symbol,
         side: o.side,
         quantity: o.quantity,
+        filledQuantity: o.filled,
+        avgFilledPrice: o.avgPrice,
         status: o.status,
         orderedAt: o.orderedAt,
+        filledAt: o.filledAt,
+        amended: o.amended,
     }));
 }

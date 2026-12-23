@@ -28,6 +28,8 @@ export interface FakeOrder {
     /** 정정이 확정된 수량(이 주문이 다른 주문으로 대체됐다). */
     amendedQty?: number;
     time: string;
+    /** 체결 시각. 없으면 낸 시각에 체결된 것이다. 기간 내역에만 실린다. */
+    filledAt?: string;
     reason?: string;
 }
 
@@ -172,6 +174,7 @@ function historyRows(from: string, to: string): unknown[] {
                 oder_rctf_cncl_cls_code: o.amendOf ? '1' : '0',
                 rctf_cncl_cls_name: o.amendOf ? '정정' : '',
                 oder_exec_ymdh: o.time,
+                cntg_ymdh: filled(o) > 0 ? (o.filledAt ?? o.time) : '',
                 ovrs_stck_oder_stat_cls_code: o.stat,
                 ovrs_stck_rfus_reas: o.reason ?? '',
             };

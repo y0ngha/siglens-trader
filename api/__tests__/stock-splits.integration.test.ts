@@ -1605,16 +1605,41 @@ describe('증권사가 먼저 바꿨을 때', () => {
         expect((await post(ordersPOST, { ...order, quantity: 20 })).status).toBe(200);
     });
 
-    it('목록을 못 읽어도, 앱 밖에서 산 주식이 섞여 수량이 다를 뿐이면 매도를 막지 않는다', async () => {
+    it('worst: 앱 밖에서 산 주식이 섞여 있으면 장이 열릴 때까지 팔지 못한다. "모두 매도"가 봇의 주식까지 판다', async () => {
         process.env.BROKER = 'meritz';
+        await seenThursday(1000);
         await position({ broker: 'meritz' });
-        await bought(2, et('16', '10:00'));
-        meritzHolds(12, 980);
-        ctx.splits = new Error('FMP 429');
-        clock('17', '04:30');
+        // 봇 3주와 증권사 앱에서 산 10주가 130주가 됐다. 장부는 아직 3주라, 127주가 내 것으로 보인다.
+        meritzHolds(130, 95.7);
+        ctx.splits = [TEN_FOR_ONE];
         const order = { broker: 'meritz', symbol: 'AAPL', side: 'sell', limitPrice: 99 };
-        expect((await post(ordersPOST, { ...order, quantity: 9 })).status).toBe(200);
+        clock('18', '05:00');
+        const refused = await post(ordersPOST, { ...order, quantity: 127 });
+        expect(refused.status).toBe(502);
+        expect(refused.body.error).toContain('봇의 주식과 가를 수 없습니다');
+        clock('18', '09:31');
+        await settle(101, 100);
+        const { status, body } = await post(ordersPOST, { ...order, quantity: 127 });
+        expect([status, body.manualSellable]).toEqual([409, 100]);
     });
+
+    it.each([
+        ['목록을 못 읽었다', new Error('FMP 429')],
+        ['몇 해 전에 나눈 적이 있다', [{ ...TEN_FOR_ONE, date: '2024-06-10' }]],
+        ['내일 나눈다', [{ ...TEN_FOR_ONE, date: '2026-12-18' }]],
+    ])(
+        '앱 밖에서 산 주식이 섞여 수량이 다를 뿐이면 매도를 막지 않는다: %s',
+        async (_name, splits) => {
+            process.env.BROKER = 'meritz';
+            await position({ broker: 'meritz' });
+            await bought(2, et('16', '10:00'));
+            meritzHolds(12, 980);
+            ctx.splits = splits;
+            clock('17', '17:30');
+            const order = { broker: 'meritz', symbol: 'AAPL', side: 'sell', limitPrice: 99 };
+            expect((await post(ordersPOST, { ...order, quantity: 9 })).status).toBe(200);
+        },
+    );
 
     it('worst: 병합으로 줄어든 수량을 장부가 알기 전에 한 주 사도, 내 손절이 "다 팔았다"며 취소되지 않는다', async () => {
         process.env.BROKER = 'meritz';

@@ -43,6 +43,12 @@ export function positiveOrNull(value: unknown): number | null {
     return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
 }
 
+/** 읽을 수 있는 시각만 통과시킨다. */
+export function dateOrNull(value: string | null | undefined): Date | null {
+    const at = value ? new Date(value) : null;
+    return at && !Number.isNaN(at.getTime()) ? at : null;
+}
+
 /** 정규화 주문 상태 → 파사드 결과. `null`은 미확정(계속 폴링, 끝내 미확정이면 `pending`). */
 export function mapStatus(
     s: TossOrderStatus,

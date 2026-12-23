@@ -1,4 +1,4 @@
-import { and, desc, eq, gt, inArray, isNull, like, ne, or, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, inArray, isNull, like, lte, ne, or, sql } from 'drizzle-orm';
 import type { Db, DbOrTx } from './index.js';
 import { manualOrders, stockSplits } from './schema.js';
 import { brokerScope } from './broker-scope.js';
@@ -245,9 +245,13 @@ export async function getUnresolvedManualOrders(db: Db): Promise<ManualOrder[]> 
  *
  * 앱 밖에서 산 주식을 앱에서 팔면 그 매도는 이 장부에 없던 주식의 것이다. 단순 합(매수 − 매도)으로 두면 그 음수가
  * 남아 나중에 앱에서 산 주식을 지워 버리고(−10 뒤 +10 = 0), 그 주식이 봇 보유 대조에 "장부에 없는 보유"로 잡혀
- * 동기화가 봇 포지션으로 흡수한다.
+ * 동기화가 봇 포지션으로 흡수한다. 그냥 더한 합은 `flow`로 따로 준다: 계좌의 보유가 앱 때문에 얼마나 움직였는지는 그쪽이 맞다.
  */
-export async function getManualNetBySymbol(db: Db): Promise<Map<string, number>> {
+export async function getManualShares(
+    db: Db,
+    /** 주면 이때까지 낸 주문만 센다. */
+    placedBy?: Date,
+): Promise<Map<string, { net: number; flow: number }>> {
     const splits = await db
         .select({
             symbol: stockSplits.symbol,
@@ -264,7 +268,13 @@ export async function getManualNetBySymbol(db: Db): Promise<Map<string, number>>
             createdAt: manualOrders.createdAt,
         })
         .from(manualOrders)
-        .where(and(gt(manualOrders.filledQuantity, 0), brokerScope(manualOrders.broker)))
+        .where(
+            and(
+                gt(manualOrders.filledQuantity, 0),
+                placedBy && lte(manualOrders.createdAt, placedBy),
+                brokerScope(manualOrders.broker),
+            ),
+        )
         .orderBy(manualOrders.id);
     const fills = rows.flatMap((row) => {
         const recorded = row.fills.reduce((sum, fill) => sum + fill.quantity, 0);
@@ -279,24 +289,35 @@ export async function getManualNetBySymbol(db: Db): Promise<Map<string, number>>
             buy: row.side === 'buy',
         }));
     });
-    const net = new Map<string, number>();
     const events = [
         ...fills.map(({ at, symbol, quantity, buy }) => ({
             at,
             symbol,
-            next: (n: number) => n + (buy ? quantity : -quantity),
+            added: buy ? quantity : -quantity,
+            factor: 1,
         })),
         ...splits.map(({ at, symbol, factor }) => ({
             at: at.getTime(),
             symbol,
-            next: (n: number) => Math.floor(n * Number(factor) + 1e-9),
+            added: 0,
+            factor: Number(factor),
         })),
     ];
-    for (const { symbol, next } of events.sort((a, b) => a.at - b.at)) {
-        net.set(symbol, Math.max(0, next(net.get(symbol) ?? 0)));
+    const shares = new Map<string, { net: number; flow: number }>();
+    for (const { symbol, added, factor } of events.sort((a, b) => a.at - b.at)) {
+        const { net, flow } = shares.get(symbol) ?? { net: 0, flow: 0 };
+        shares.set(symbol, {
+            net: Math.max(0, Math.floor(net * factor + 1e-9) + added),
+            flow: flow * factor + added,
+        });
     }
-    for (const [symbol, quantity] of net) if (quantity <= 0) net.delete(symbol);
-    return net;
+    return shares;
+}
+
+/** 종목별 수동 몫(`getManualShares`의 `net`). 남은 것이 없는 종목은 빠진다. */
+export async function getManualNetBySymbol(db: Db): Promise<Map<string, number>> {
+    const shares = [...(await getManualShares(db))];
+    return new Map(shares.flatMap(([symbol, { net }]) => (net > 0 ? [[symbol, net]] : [])));
 }
 
 /** 이 브로커 주문 id 중 수동 주문의 것 — reconcile이 id 없는 봇 주문에 수동 주문을 잘못 붙이지 않게 한다. */

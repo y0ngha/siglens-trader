@@ -287,19 +287,28 @@ export async function applyHoldingsSync(
     return { applied: todo.length };
 }
 
-/** 한 종목의 그때 보유. `ledger`는 그때 장부에 있던 수량(봇 + 앱에서 산 몫)이다. */
+/** 한 종목의 그때 보유. `ledger`는 앱이 사고판 것의 합이다(봇 포지션 + 수동 주문의 `flow`). 앱 밖에서 산 것이 있으면 보유가 더 많다. */
 export interface HeldThen {
     quantity: number;
     avgPrice: number;
     ledger: number;
+    /** 앞의 대조에서 넘겨받은 것이면 그때의 시각(ISO). 없으면 이 대조의 시각이다. */
+    at?: string;
 }
 /** reconcile이 런마다 `cron_runs.summary.held`에 남기는 그 계좌의 보유. */
 export type HeldSnapshot = Record<string, HeldThen>;
 
 /** `at` 앞의 마지막 대조가 남긴 이 계좌의 보유. 보유를 읽지 못한 대조는 남기지 않는다. */
-export async function heldBefore(db: Db, at: Date): Promise<HeldSnapshot | undefined> {
+export async function heldBefore(
+    db: Db,
+    at: Date,
+): Promise<{ at: Date; held: HeldSnapshot } | undefined> {
     const rows = await db
-        .select({ summary: cronRuns.summary })
+        .select({
+            started: cronRuns.startedAt,
+            finished: cronRuns.finishedAt,
+            summary: cronRuns.summary,
+        })
         .from(cronRuns)
         .where(
             and(
@@ -311,5 +320,9 @@ export async function heldBefore(db: Db, at: Date): Promise<HeldSnapshot | undef
         )
         .orderBy(desc(cronRuns.startedAt))
         .limit(1);
-    return (rows[0]?.summary as { held: HeldSnapshot } | undefined)?.held;
+    const [run] = rows;
+    if (!run) return undefined;
+    // 그 런이 반영한 분할까지 이미 들어 있는 기록이다.
+    const { held } = run.summary as { held: HeldSnapshot };
+    return { at: run.finished ?? run.started, held };
 }

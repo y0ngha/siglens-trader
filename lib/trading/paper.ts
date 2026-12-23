@@ -254,8 +254,11 @@ export const paperBroker: Broker = {
                         symbol: o.symbol,
                         side: o.side,
                         quantity: o.quantity,
+                        filledQuantity: filledQuantity(o),
+                        avgFilledPrice: o.price,
                         status: statusOf(o),
                         orderedAt: new Date(o.orderedAt),
+                        filledAt: null,
                     })),
         ),
 

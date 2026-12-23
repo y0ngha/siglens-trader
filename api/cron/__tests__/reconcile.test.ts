@@ -72,6 +72,12 @@ vi.mock('../../_lib/manual-orders', () => ({
 }));
 // 분할은 실제 DB로 따로 본다(`api/__tests__/stock-splits.integration.test.ts`).
 vi.mock('../../_lib/stock-splits', () => ({ settleSplitsByHoldings: async () => new Set() }));
+// 증권사 앱에서 판 주식도(`api/__tests__/outside-sales.integration.test.ts`).
+vi.mock('../../_lib/outside-sales', () => ({
+    hasManualStake: async () => false,
+    settleOutsideSales: async () => ({ lines: [], held: {} }),
+    kstDate: (d: Date) => new Date(d.getTime() + 9 * 3_600_000).toISOString().slice(0, 10),
+}));
 
 const mockGetOrder = vi.fn();
 const mockListBrokerOrders = vi.fn();

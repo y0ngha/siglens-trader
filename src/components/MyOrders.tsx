@@ -730,16 +730,19 @@ function History({
             symbol: o.symbol,
             side: o.side,
             quantity: o.quantity,
-            how: byOrder.has(o.id)
-                ? `${reservationName(byOrder.get(o.id)!)}으로 나간 시장가`
-                : o.limitPrice
-                  ? `지정가 ${usd(Number(o.limitPrice))}`
-                  : '시장가',
+            how:
+                o.status === 'outside'
+                    ? '증권사 앱에서'
+                    : byOrder.has(o.id)
+                      ? `${reservationName(byOrder.get(o.id)!)}으로 나간 시장가`
+                      : o.limitPrice
+                        ? `지정가 ${usd(Number(o.limitPrice))}`
+                        : '시장가',
             status:
-                o.filledQuantity > 0 && o.filledQuantity < o.quantity
+                o.status !== 'outside' && o.filledQuantity > 0 && o.filledQuantity < o.quantity
                     ? `${o.quantity}주 중 ${o.filledQuantity}주 체결`
                     : orderStatus(o.status),
-            price: o.filledQuantity > 0 ? o.filledPrice : null,
+            price: o.status === 'outside' || o.filledQuantity > 0 ? o.filledPrice : null,
             bad: o.status === 'rejected' || o.status === 'error',
             note: reasonText(o.rejectReason),
         })),

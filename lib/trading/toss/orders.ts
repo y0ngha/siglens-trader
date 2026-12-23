@@ -1,7 +1,14 @@
 import { tossFetch, TossApiError } from './client.js';
 import { isWithin, type ExtendedPrice, type SessionWindow } from '../../market-session.js';
 import { parseDecimal } from '../../validation.js';
-import { delay, limitPriceText, mapStatus, positiveOrNull, validateOrderInputs } from '../_util.js';
+import {
+    dateOrNull,
+    delay,
+    limitPriceText,
+    mapStatus,
+    positiveOrNull,
+    validateOrderInputs,
+} from '../_util.js';
 import { UnknownOutcomeError } from '../types.js';
 import type {
     IssueOrderRequest,
@@ -36,7 +43,11 @@ interface OrderRaw {
     orderId: string;
     status: TossOrderStatus;
     canceledAt?: string | null;
-    execution?: { filledQuantity?: string; averageFilledPrice?: string | null };
+    execution?: {
+        filledQuantity?: string;
+        averageFilledPrice?: string | null;
+        filledAt?: string | null;
+    };
 }
 
 export async function getOrder(orderId: string): Promise<OrderDetail> {
@@ -223,6 +234,7 @@ interface OrderListRaw {
         quantity: string;
         status: TossOrderStatus;
         orderedAt: string;
+        execution?: OrderRaw['execution'];
     }>;
     nextCursor?: string | null;
     hasNext?: boolean;
@@ -241,18 +253,22 @@ export async function listBrokerOrders(
     fromKst: string,
     toKst: string,
 ): Promise<BrokerOrderSummary[]> {
-    const out: BrokerOrderSummary[] = [];
+    const byId = new Map<string, BrokerOrderSummary>();
     const push = (res: OrderListRaw) => {
         for (const o of res.orders ?? []) {
             const orderedAt = new Date(o.orderedAt);
             if (Number.isNaN(orderedAt.getTime())) continue;
-            out.push({
+            // 두 목록을 읽는 사이에 끝난 주문은 양쪽에 다 있다. 나중에 읽은 쪽이 맞다.
+            byId.set(o.orderId, {
                 orderId: o.orderId,
                 symbol: o.symbol,
                 side: o.side,
                 quantity: parseDecimal(o.quantity, NaN),
+                filledQuantity: parseDecimal(o.execution?.filledQuantity, 0),
+                avgFilledPrice: positiveOrNull(o.execution?.averageFilledPrice),
                 status: o.status,
                 orderedAt,
+                filledAt: dateOrNull(o.execution?.filledAt),
             });
         }
     };
@@ -281,5 +297,5 @@ export async function listBrokerOrders(
         if (!res.hasNext || !res.nextCursor) break;
         cursor = res.nextCursor;
     }
-    return out;
+    return [...byId.values()];
 }

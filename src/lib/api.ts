@@ -437,7 +437,10 @@ export interface ManualOrder {
     quantity: number;
     /** 지정가. 시장가 주문이면 null. */
     limitPrice: string | null;
-    /** submitted | pending | partial | filled | rejected | canceled | replaced | expired | error */
+    /**
+     * submitted | pending | partial | filled | rejected | canceled | replaced | expired | error |
+     * outside(증권사 앱에서 판 것. `quantity`가 판 수량이다)
+     */
     status: string;
     filledQuantity: number;
     filledPrice: string | null;

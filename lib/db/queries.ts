@@ -994,13 +994,18 @@ export async function getPendingSubmittedOrders(db: Db) {
  * 주문은 **이번 런의 `exitedSymbols`에 없다.** 그 상태에서 15:47 판단 틱이 같은 심볼을 다시
  * 사면 청산 당일 재진입 금지가 깨진다(백테스트는 청산 다음 날부터만 재진입했다).
  *
- * 두 출처를 합친다 — `trades`의 실제 체결 매도(`side='sell'`)와, `order_tracking`의 아직 결말이
+ * 세 출처를 합친다 — 닫힌 포지션(증권사 앱에서 판 것을 장부에 맞추면 체결 행 없이 닫힌다),
+ * `trades`의 실제 체결 매도(`side='sell'`), `order_tracking`의 아직 결말이
  * 확정되지 않았거나 확정된 매도 주문(`rejected`/`canceled`만 제외 — 그 둘은 브로커가 받지 않았다는
  * 뜻이다). 후자가 필요한 이유는 `submitted`/`error` 같은 in-flight 매도가 아직 `trades`에
  * 반영되지 않았을 수 있어서다.
  */
 export async function getSymbolsSoldSince(db: Db, since: Date): Promise<Set<string>> {
-    const [tradeRows, orderRows] = await Promise.all([
+    const [closedRows, tradeRows, orderRows] = await Promise.all([
+        db
+            .selectDistinct({ symbol: positions.symbol })
+            .from(positions)
+            .where(and(gte(positions.closedAt, since), brokerScope(positions.broker))),
         db
             .selectDistinct({ symbol: trades.symbol })
             .from(trades)
@@ -1023,7 +1028,7 @@ export async function getSymbolsSoldSince(db: Db, since: Date): Promise<Set<stri
                 ),
             ),
     ]);
-    return new Set([...tradeRows.map((r) => r.symbol), ...orderRows.map((r) => r.symbol)]);
+    return new Set([...closedRows, ...tradeRows, ...orderRows].map((r) => r.symbol));
 }
 
 // ---------------------------------------------------------------------------

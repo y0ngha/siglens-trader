@@ -419,6 +419,8 @@ export const notificationQueue = pgTable(
 export interface ManualFill {
     at: number;
     quantity: number;
+    /** `outside`에만 있다: 그때 그 주문이 체결돼 있던 수량. 그보다 늘었으면 새로 체결된 것이다. */
+    seen?: number;
 }
 
 /**
@@ -442,6 +444,7 @@ export const manualOrders = pgTable(
         /**
          * submitted → filled | partial | pending | rejected | canceled | error(결말 미확정)
          * 지정가는 여기에 더해 replaced(정정으로 새 주문이 대신한다 — 새 주문은 따로 한 행) | expired(당일 주문이 체결 없이 끝났다).
+         * outside는 앱이 낸 주문이 아니라 증권사 앱에서 판 것이다. `quantity`는 판 수량, `filled_quantity`는 그 가운데 앱에서 산 몫이다.
          */
         status: text('status').notNull(),
         filledQuantity: integer('filled_quantity').default(0).notNull(),

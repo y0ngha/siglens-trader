@@ -465,7 +465,19 @@ describe('orders', () => {
         it('OPEN + CLOSED pages, KST date range, normalized', async () => {
             mockTossFetch
                 .mockResolvedValueOnce({ orders: [raw({ orderId: 'open1', status: 'PENDING' })] })
-                .mockResolvedValueOnce({ orders: [raw()], hasNext: true, nextCursor: 'c1' })
+                .mockResolvedValueOnce({
+                    orders: [
+                        raw({
+                            execution: {
+                                filledQuantity: '1.5',
+                                averageFilledPrice: '101.2',
+                                filledAt: '2026-10-17T03:30:00.000+09:00',
+                            },
+                        }),
+                    ],
+                    hasNext: true,
+                    nextCursor: 'c1',
+                })
                 .mockResolvedValueOnce({
                     orders: [raw({ orderId: 'b2', orderedAt: 'garbage' })],
                     hasNext: false,
@@ -473,7 +485,19 @@ describe('orders', () => {
             const { listBrokerOrders } = await import('../orders');
             const out = await listBrokerOrders('ARM', '2026-10-17', '2026-10-17');
             expect(out.map((o) => o.orderId)).toEqual(['open1', 'b1']); // unparseable time dropped
-            expect(out[1]).toMatchObject({ quantity: 2, side: 'SELL' });
+            // 체결을 못 읽었으면 체결이 없는 것으로 본다.
+            expect(out[0]).toMatchObject({
+                filledQuantity: 0,
+                avgFilledPrice: null,
+                filledAt: null,
+            });
+            expect(out[1]).toMatchObject({
+                quantity: 2,
+                side: 'SELL',
+                filledQuantity: 1.5,
+                avgFilledPrice: 101.2,
+                filledAt: new Date('2026-10-16T18:30:00.000Z'),
+            });
             expect(out[1]!.orderedAt.toISOString()).toBe('2026-10-16T18:27:13.000Z');
             expect(mockTossFetch.mock.calls[0]![2].query).toEqual({
                 status: 'OPEN',
@@ -486,6 +510,27 @@ describe('orders', () => {
                 limit: '100',
             });
             expect(mockTossFetch.mock.calls[2]![2].query).toMatchObject({ cursor: 'c1' });
+        });
+
+        it('worst: 두 목록을 읽는 사이에 끝난 주문은 한 번만 센다. 나중에 읽은 쪽이 맞다', async () => {
+            const filled = (quantity: string) => ({ execution: { filledQuantity: quantity } });
+            mockTossFetch
+                .mockResolvedValueOnce({
+                    orders: [
+                        raw({ status: 'PARTIAL_FILLED', ...filled('6') }),
+                        raw({ orderId: 'b2', ...filled('3') }),
+                    ],
+                })
+                .mockResolvedValueOnce({
+                    orders: [raw(filled('10')), raw({ orderId: 'b2', ...filled('3') })],
+                    hasNext: false,
+                });
+            const { listBrokerOrders } = await import('../orders');
+            const out = await listBrokerOrders('ARM', '2026-10-17', '2026-10-17');
+            expect(out.map((o) => [o.orderId, o.status, o.filledQuantity])).toEqual([
+                ['b1', 'FILLED', 10],
+                ['b2', 'FILLED', 3],
+            ]);
         });
 
         it('worst: a list that never ends is a failure, not "no order"', async () => {

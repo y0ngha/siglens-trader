@@ -9,7 +9,7 @@ import {
     type BrokerHoldingLike,
     type HeldThen,
 } from '../../lib/db/holdings-sync.js';
-import { getManualNetBySymbol } from '../../lib/db/manual-orders.js';
+import { getManualShares } from '../../lib/db/manual-orders.js';
 import {
     enqueueNotification,
     getConfigValue,
@@ -348,7 +348,9 @@ export async function settleSplitsByHoldings(
         ((await getConfigValue<string>(db, 'trading_mode')) ?? 'dry_run') === 'dry_run';
     // `dry_run`의 포지션은 모의라 계좌에 없다.
     const open = simulated ? [] : await getOpenPositions(db);
-    const ledger = new Map(await getManualNetBySymbol(db));
+    const manual = await getManualShares(db);
+    const botOf = (symbol: string) => open.find((p) => p.symbol === symbol);
+    const ledger = new Map([...manual].flatMap(([s, { net }]) => (net > 0 ? [[s, net]] : [])));
     for (const p of open) ledger.set(p.symbol, (ledger.get(p.symbol) ?? 0) + p.quantity);
     const wanted = (symbol: string) => !only || symbol === only;
     const recent = (await recentSplits(db, now)).filter(changesShares);
@@ -358,9 +360,18 @@ export async function settleSplitsByHoldings(
         if (!wanted(symbol) || settledBrokers.includes(activeBroker())) continue;
         // 장부와 견주지 않는다. 앱 밖에서 사고판 주식은 장부에 없다. 견줄 기록이 없으면 아직이라고 하지 않는다: 모르는 채로
         // 손절을 며칠씩 막을 수는 없다(루트 원칙 7).
-        const before = (await heldBefore(db, effectiveAt))?.[symbol];
+        const before = (await heldBefore(db, effectiveAt))?.held[symbol];
         const holding = holdingOf(holdings, symbol);
-        if (before && isUnsplit(before, holding, ledger.get(symbol) ?? 0, Number(factor))) {
+        if (
+            before &&
+            before.quantity > 0 &&
+            isUnsplit(
+                before,
+                holding,
+                (botOf(symbol)?.quantity ?? 0) + (manual.get(symbol)?.flow ?? 0),
+                Number(factor),
+            )
+        ) {
             behind.add(symbol);
         } else {
             await markBrokerSettled(db, id);
@@ -371,7 +382,7 @@ export async function settleSplitsByHoldings(
         const holding = holdingOf(holdings, symbol);
         const held = holding?.quantity ?? 0;
         if (!holding || held <= 0 || !isJump(quantity, held)) continue;
-        const bot = open.find((p) => p.symbol === symbol);
+        const bot = botOf(symbol);
         const mark = (await getPriceMarks(db, [symbol])).get(symbol);
         /** 증권사의 평단도 이만큼 바뀌었는가. 증권사 앱에서 더 산 것이면 평단은 그대로다. 봇의 주식이 없으면 모른다. */
         const repriced = (factor: number) =>
@@ -399,19 +410,26 @@ export async function settleSplitsByHoldings(
             return [];
         });
         // 이틀에 겹쳐 적혀 있으면 나중 것이 맞다.
-        const split = listed
-            .sort((a, b) => (a.date < b.date ? 1 : -1))
-            .find(
+        const begun = listed
+            .filter(
                 (s) =>
                     s.date >= dayAfter(now, -BROKER_LAG_DAYS) &&
                     shareFactor(s) !== 1 &&
-                    // 나누어떨어지지 않는 몫은 증권사가 현금으로 준다.
-                    Math.abs(quantity * shareFactor(s) - held) <
-                        (s.denominator === 1 ? 0.01 : 1.01) &&
                     started(s) &&
                     dated(s),
-            );
-        if (!split) continue;
+            )
+            .sort((a, b) => (a.date < b.date ? 1 : -1));
+        const split = begun.find(
+            (s) =>
+                // 나누어떨어지지 않는 몫은 증권사가 현금으로 준다.
+                Math.abs(quantity * shareFactor(s) - held) < (s.denominator === 1 ? 0.01 : 1.01),
+        );
+        if (!split) {
+            // 평단은 새 기준인데 수량이 맞지 않는다: 앱 밖에서 산 주식이 섞여 있다. 장이 열려 가격으로 알 때까지, 몇 주가 봇의
+            // 것인지 셀 수 없다.
+            if (only && bot && begun.length > 0) throw new Error(MIXED_SPLIT);
+            continue;
+        }
         const effectiveAt = new Date(listedStart(split));
         const seenAt = mark && mark.at < effectiveAt ? mark.at : null;
         const applied = await reflect(db, symbol, split, effectiveAt, seenAt);
@@ -422,6 +440,8 @@ export async function settleSplitsByHoldings(
     return behind;
 }
 
+const MIXED_SPLIT =
+    '주식 분할이 반영되는 중이라 봇의 주식과 가를 수 없습니다. 장이 열린 뒤 다시 시도하세요';
 /** 장부에 반영한 분할을 증권사가 아직 반영하지 않아 팔 수 없을 때 하는 말. */
 export const AWAITING_SPLIT = '증권사가 아직 주식 분할을 반영하지 않았습니다.';
 

@@ -547,6 +547,20 @@ describe('MyOrders', () => {
             expect(rows[4]).toContain('주문 확인 필요');
         });
 
+        it('증권사 앱에서 판 것은 판 수량과 가격을 적는다. 봇의 주식을 판 것도 같다', async () => {
+            const outside = { side: 'sell', limitPrice: null, status: 'outside' } as const;
+            const at = '2026-12-22T15:00:00Z';
+            mocked.getManualOrders.mockResolvedValue([
+                order({ ...outside, filledQuantity: 2, filledPrice: '101.5', resolvedAt: at }),
+                order({ ...outside, id: 2, filledQuantity: 0, filledPrice: null, resolvedAt: at }),
+            ]);
+            renderList({ tab: 'history' });
+            await waitFor(() => expect(screen.getAllByRole('listitem')).toHaveLength(2));
+            const rows = items();
+            expect(rows[0]).toMatch(/매도 NVDA 5주.*토스, 증권사 앱에서체결\$101\.50$/);
+            expect(rows[1]).toMatch(/매도 NVDA 5주.*토스, 증권사 앱에서체결$/);
+        });
+
         it('서른 건이 차면 더 볼 수 있다', async () => {
             const many = (n: number) =>
                 Array.from({ length: n }, (_, i) =>
