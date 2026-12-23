@@ -1,5 +1,12 @@
 # Changelog
 
+# [0.53.0](https://github.com/y0ngha/siglens-trader/compare/v0.52.1...v0.53.0) (2026-12-23)
+
+
+### Features
+
+* 예약을 증권사에 정식 주문으로 걸고, 차트와 분석을 보면서 주문한다 ([#129](https://github.com/y0ngha/siglens-trader/issues/129)) ([ab6a92f](https://github.com/y0ngha/siglens-trader/commit/ab6a92f24d93467d185a3396c2d521911cb6bc53))
+
 ## [0.52.1](https://github.com/y0ngha/siglens-trader/compare/v0.52.0...v0.52.1) (2026-12-23)
 
 
