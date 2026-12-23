@@ -18,6 +18,28 @@ describe('FmpMarketProvider', () => {
         vi.clearAllMocks();
     });
 
+    it('asks for extended hours only when told to, and never on daily bars', async () => {
+        mockedFmpGet.mockResolvedValue([] as never);
+        const from = '2026-12-14';
+        await new FmpMarketProvider(true).getBars({ symbol: 'AAPL', timeframe: '5Min', from });
+        expect(mockedFmpGet).toHaveBeenLastCalledWith('historical-chart/5min', {
+            symbol: 'AAPL',
+            from,
+            extended: 'true',
+        });
+        await getMarketDataProvider().getBars({ symbol: 'AAPL', timeframe: '5Min', from });
+        expect(mockedFmpGet).toHaveBeenLastCalledWith('historical-chart/5min', {
+            symbol: 'AAPL',
+            from,
+        });
+        mockedFmpGet.mockClear();
+        await new FmpMarketProvider(true).getBars({ symbol: 'AAPL', timeframe: '1Day', from });
+        expect(mockedFmpGet).toHaveBeenCalledWith('historical-price-eod/full', {
+            symbol: 'AAPL',
+            from,
+        });
+    });
+
     describe('getBars: 1Day', () => {
         it('maps EOD bars to UTC-midnight time, returns them chronologically, and appends a newer today-quote bar', async () => {
             // FMP returns daily bars newest-first.

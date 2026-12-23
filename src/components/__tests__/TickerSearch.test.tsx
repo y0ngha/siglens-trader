@@ -154,9 +154,20 @@ describe('TickerSearch', () => {
         const input = screen.getByRole('combobox');
         await user.type(input, 'XYZ');
 
-        await waitFor(() => {
-            expect(screen.getByText('검색 결과 없음')).toBeInTheDocument();
-        });
+        expect(await screen.findByText(/^검색 결과가 없습니다./)).toBeInTheDocument();
+    });
+
+    it('찾는 동안과 실패를 "결과 없음"으로 보이지 않게 한다', async () => {
+        const user = userEvent.setup();
+        mockedApi.searchTickers.mockReturnValueOnce(new Promise(() => {}));
+        renderWithQuery(<TickerSearch onSelect={vi.fn()} />);
+        await user.type(screen.getByRole('combobox'), 'X');
+        expect(await screen.findByText('찾는 중…')).toBeInTheDocument();
+        mockedApi.searchTickers.mockRejectedValue(new Error('down'));
+        await user.type(screen.getByRole('combobox'), 'Y');
+        expect(
+            await screen.findByText('검색하지 못했습니다. 다시 시도하세요.'),
+        ).toBeInTheDocument();
     });
 
     it('sets aria-expanded to true when dropdown is visible', async () => {

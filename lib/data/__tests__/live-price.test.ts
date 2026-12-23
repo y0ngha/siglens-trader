@@ -5,7 +5,7 @@ vi.mock('../fmp-http', () => ({
     fmpGet: (...args: unknown[]) => mockFmpGet(...args),
 }));
 
-import { fetchLivePrice, fetchLivePriceDetail } from '../live-price';
+import { fetchAftermarketTrade, fetchLivePrice, fetchLivePriceDetail } from '../live-price';
 
 describe('fetchLivePrice', () => {
     beforeEach(() => {
@@ -167,5 +167,36 @@ describe('fetchLivePrice', () => {
 
         expect(result.reason).toBe('empty_response');
         expect(warn).not.toHaveBeenCalled();
+    });
+});
+
+describe('fetchAftermarketTrade', () => {
+    const session = { kind: 'after' as const, start: 1_000, end: 2_000 };
+    const ask = (rows: unknown) => {
+        mockFmpGet.mockResolvedValueOnce(rows);
+        return fetchAftermarketTrade('laes', session);
+    };
+
+    it('그 장에서 난 마지막 체결의 가격과 시각을 준다', async () => {
+        expect(
+            await ask([{ symbol: 'LAES', price: 2.66, tradeSize: 400, timestamp: 1_500 }]),
+        ).toEqual({ price: 2.66, volume: null, at: 1_500 });
+        expect(mockFmpGet).toHaveBeenLastCalledWith('aftermarket-trade', { symbol: 'laes' });
+    });
+
+    it.each([
+        ['앞 장의 체결', [{ symbol: 'LAES', price: 2.66, timestamp: 999 }]],
+        ['다른 종목', [{ symbol: 'LAE', price: 2.66, timestamp: 1_500 }]],
+        ['가격을 못 읽음', [{ symbol: 'LAES', price: 0, timestamp: 1_500 }]],
+        ['시각이 없음', [{ symbol: 'LAES', price: 2.66 }]],
+        ['체결 없음', []],
+        ['목록이 아님', { message: 'x' }],
+    ])('worst: %s: null', async (_name, rows) => {
+        expect(await ask(rows)).toBeNull();
+    });
+
+    it('조회 실패는 던진다. 체결이 없는 것과 다르다', async () => {
+        mockFmpGet.mockRejectedValueOnce(new Error('429'));
+        await expect(fetchAftermarketTrade('LAES', session)).rejects.toThrow('429');
     });
 });

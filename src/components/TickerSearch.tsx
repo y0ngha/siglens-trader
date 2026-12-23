@@ -19,7 +19,11 @@ export function TickerSearch({
     const inputRef = useRef<HTMLInputElement>(null);
     const containerRef = useRef<HTMLDivElement>(null);
 
-    const { data: results = [] } = useQuery({
+    const {
+        data: results = [],
+        isFetching,
+        isError,
+    } = useQuery({
         queryKey: ['ticker-search', query],
         queryFn: ({ queryKey: [, q], signal }) => api.searchTickers(q as string, signal),
         enabled: query.length >= 1,
@@ -121,7 +125,11 @@ export function TickerSearch({
             )}
             {isOpen && query.length >= 1 && results.length === 0 && (
                 <div className="absolute z-20 mt-1 w-full rounded-lg border border-[#262626] bg-[#141414] px-3 py-2.5 text-xs text-neutral-500">
-                    검색 결과 없음
+                    {isFetching
+                        ? '찾는 중…'
+                        : isError
+                          ? '검색하지 못했습니다. 다시 시도하세요.'
+                          : '검색 결과가 없습니다. 영문 종목 코드나 회사 이름으로 찾아 보세요.'}
                 </div>
             )}
         </div>

@@ -5,15 +5,17 @@ import {
     createChart,
     createSeriesMarkers,
     createTextWatermark,
+    CrosshairMode,
     HistogramSeries,
     LineSeries,
     LineStyle,
+    TrackingModeExitMode,
     type IChartApi,
     type ISeriesApi,
     type UTCTimestamp,
 } from 'lightweight-charts';
 import type { ChartBar, ChartData, ChartDrawings } from '@/lib/api';
-import { PANE_NAMES, type PaneName } from '@/lib/trade';
+import { PANE_NAMES, priceText, type PaneName } from '@/lib/trade';
 
 /** 이동평균선 색 — 범례(`MA_LEGEND`)와 같은 값. */
 const MA_COLORS: Record<string, string> = {
@@ -39,6 +41,8 @@ interface PriceChartProps {
     drawings: ChartDrawings | null;
     /** 내 평단과 대기 주문의 가격. 점선으로 긋고, 작도를 꺼도 남는다. */
     myLines: MyLine[];
+    /** 차트를 누르거나, 길게 눌러 끌다 뗀 자리의 가격. `y`는 차트 위에서부터의 거리(px). */
+    onPick?: (price: number, y: number) => void;
 }
 
 export interface MyLine {
@@ -49,10 +53,8 @@ export interface MyLine {
 
 const PANE_TITLES: Record<PaneName, string> = { RSI: 'RSI(14)', MACD: 'MACD(12, 26, 9)' };
 
-/** 평단선 색 — 범례와 같은 값. 작도의 어느 색과도 겹치지 않게 흰색. */
-export const AVG_PRICE_COLOR = '#fafafa';
-/** 대기 주문선 색 — 매수, 매도 버튼과 같은 색. */
-export const ORDER_COLORS = { buy: '#22c55e', sell: '#ef4444' } as const;
+/** 내 선(평단, 걸어 둔 주문)의 색. 지지의 초록, 저항의 빨강과 섞이지 않게 흰색 하나다. 무엇인지는 이름표가 말한다. */
+export const MY_LINE_COLOR = '#fafafa';
 
 /** 작도 선의 색 — 작도(패턴) 하나에 한 색. siglens의 패턴 팔레트와 같은 값. */
 const DRAWING_PALETTE = ['#22d3ee', '#f59e0b', '#f472b6', '#a3e635', '#a78bfa', '#fde047'];
@@ -91,9 +93,56 @@ const KST_TICK = new Intl.DateTimeFormat('ko-KR', {
 const KST_FULL = KST_TICK;
 /** 이보다 좁으면 폰 화면으로 본다. */
 const NARROW_PX = 480;
+/** 처음에 보여주는 봉 수(최근 석 달). */
+const FIRST_BARS = 60;
+/** 버튼으로 가장 크게 확대했을 때 남는 봉 수. */
+const MIN_BARS = 10;
+const ZOOM_STEP = 1.5;
 const UP = '#22c55e';
 const DOWN = '#ef4444';
 const usd = new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+/** 폰에서는 지지와 저항의 이름표를 가까운 것 하나씩만 붙인다(선은 다 긋는다). 다 붙이면 최근 봉을 가린다. */
+function isNamedOnPhone(
+    level: ChartDrawings['levels'][number],
+    all: ChartDrawings['levels'],
+): boolean {
+    const prices = all.filter((l) => l.kind === level.kind).map((l) => l.price);
+    if (level.kind === 'support') return level.price === Math.max(...prices);
+    if (level.kind === 'resistance') return level.price === Math.min(...prices);
+    return true;
+}
+
+/** 이보다 가까운 봉의 표식은 이름이 서로 겹친다(처음 보여주는 크기에서). */
+const LABEL_GAP_BARS = 20;
+
+/**
+ * 같은 봉의 같은 쪽 표식은 하나로 합치고, 같은 쪽에 가까이 붙은 표식은 최근 것만 이름을 적는다(앞의 것은 화살표만). 겹쳐 찍힌
+ * 글자는 읽을 수 없다.
+ */
+function readableMarkers(
+    markers: ChartDrawings['markers'],
+    bars: ChartBar[],
+): ChartDrawings['markers'] {
+    const merged = new Map<string, ChartDrawings['markers'][number]>();
+    for (const m of markers) {
+        const key = `${m.time}:${m.position}`;
+        const first = merged.get(key);
+        merged.set(key, first ? { ...first, label: `${first.label}, ${m.label}` } : m);
+    }
+    const all = [...merged.values()];
+    const at = (m: { time: number }) => bars.findIndex((b) => b.time === m.time);
+    return all.map((m) =>
+        all.some(
+            (later) =>
+                later.position === m.position &&
+                at(later) > at(m) &&
+                at(later) - at(m) < LABEL_GAP_BARS,
+        )
+            ? { ...m, label: '' }
+            : m,
+    );
+}
 
 /**
  * 일봉 캔들 + 거래량 + 이동평균선 + 작도. 끌어서 이동, 핀치·휠로 확대한다.
@@ -110,7 +159,13 @@ export function PriceChart({
     livePrice,
     drawings,
     myLines,
+    onPick,
 }: PriceChartProps) {
+    // 차트는 한 번만 만들어 두므로, 누른 가격은 그때그때의 콜백으로 넘긴다.
+    const onPickRef = useRef(onPick);
+    useEffect(() => {
+        onPickRef.current = onPick;
+    }, [onPick]);
     const containerRef = useRef<HTMLDivElement>(null);
     const chartRef = useRef<IChartApi | null>(null);
     const candlesRef = useRef<ISeriesApi<'Candlestick'> | null>(null);
@@ -136,6 +191,8 @@ export function PriceChart({
                 panes: { separatorColor: '#262626', enableResize: false },
             },
             grid: { vertLines: { color: '#1f1f1f' }, horzLines: { color: '#1f1f1f' } },
+            // 십자선은 손가락이 있는 가격을 가리킨다. 기본값은 그 봉의 종가에 달라붙어, 고른 가격과 다른 값을 적는다.
+            crosshair: { mode: CrosshairMode.Normal },
             rightPriceScale: { borderColor: '#262626', scaleMargins: { top: 0.08, bottom: 0.24 } },
             timeScale: {
                 borderColor: '#262626',
@@ -148,6 +205,8 @@ export function PriceChart({
             // 차트 위를 세로로 쓸면 페이지가 내려가야 한다 — 차트가 그 손짓을 먹으면 모바일에서 주문칸까지 못 내려간다.
             // 가로 끌기(이동)와 핀치(확대)는 그대로다.
             handleScroll: { vertTouchDrag: false },
+            // 길게 누르면 십자선이 손가락을 따라오고, 떼면 그 가격을 고른 것이다. 십자선은 남기지 않는다.
+            trackingMode: { exitMode: TrackingModeExitMode.OnTouchEnd },
             // 축 날짜를 브라우저 언어가 아니라 화면 언어로 그린다.
             localization: {
                 locale: 'ko-KR',
@@ -240,10 +299,34 @@ export function PriceChart({
                 lines: [{ text: PANE_TITLES[PANE_NAMES[i - 1]], color: '#a3a3a3', fontSize: 10 }],
             });
         });
+        const pickAt = (y: number) => {
+            const price = candles.coordinateToPrice(y);
+            if (price != null && price > 0) onPickRef.current?.(Number(priceText(price)), y);
+        };
+        // 가격 창(맨 위)에서만 고른다. RSI와 MACD 창의 높이는 가격이 아니다.
+        chart.subscribeClick(({ point, paneIndex }) => {
+            if (point && paneIndex === 0) pickAt(point.y);
+        });
+        // 손가락으로 끄는 동안의 마지막 자리. 떼는 순간 차트가 십자선을 지우므로 그보다 먼저(capture) 읽는다.
+        let heldAt: number | null = null;
+        chart.subscribeCrosshairMove(({ point, paneIndex }) => {
+            heldAt = point && paneIndex === 0 ? point.y : null;
+        });
+        const container = containerRef.current;
+        const onTouchStart = () => {
+            heldAt = null;
+        };
+        const onTouchEnd = () => {
+            if (heldAt != null) pickAt(heldAt);
+        };
+        container.addEventListener('touchstart', onTouchStart, { capture: true, passive: true });
+        container.addEventListener('touchend', onTouchEnd, { capture: true });
         candlesRef.current = candles;
         volumeRef.current = volume;
         chartRef.current = chart;
         return () => {
+            container.removeEventListener('touchstart', onTouchStart, { capture: true });
+            container.removeEventListener('touchend', onTouchEnd, { capture: true });
             candlesRef.current = null;
             volumeRef.current = null;
             maRef.current = [];
@@ -292,16 +375,38 @@ export function PriceChart({
             })),
         );
         if (!rangeSetRef.current) {
-            // 최근 석 달을 먼저 보여준다 — 전체를 한 화면에 넣으면 모바일에서 봉이 실처럼 가늘다.
-            // 오른쪽 여백은 최근 봉이 가격선의 꼬리표(지지, 매수 예약 등)에 가리지 않게. 폰에서는 봉이 좁아 더 비운다.
             // 처음 한 번만 — 그 뒤는 보던 자리를 둔다.
-            const right = (containerRef.current?.clientWidth ?? 0) < NARROW_PX ? 16 : 6;
-            chart
-                .timeScale()
-                .setVisibleLogicalRange({ from: bars.length - 60, to: bars.length + right });
+            showFirstRange();
             rangeSetRef.current = true;
         }
+        // eslint-disable-next-line react-hooks/exhaustive-deps -- showFirstRange는 ref와 bars만 읽는다
     }, [bars, ma, oscillators]);
+
+    /** 최근 석 달을 보여준다 — 전체를 한 화면에 넣으면 모바일에서 봉이 실처럼 가늘다. */
+    function showFirstRange() {
+        // 오른쪽 여백은 최근 봉이 가격선의 꼬리표(지지, 매수 예약 등)에 가리지 않게. 폰에서는 봉이 좁아 더 비운다.
+        const right = (containerRef.current?.clientWidth ?? 0) < NARROW_PX ? 16 : 6;
+        chartRef.current
+            ?.timeScale()
+            .setVisibleLogicalRange({ from: bars.length - FIRST_BARS, to: bars.length + right });
+    }
+
+    /** 버튼 확대와 축소. 최근 봉(지난 구간을 보고 있으면 화면의 오른쪽 끝)을 붙잡고 좁히거나 넓힌다. */
+    const zoom = (factor: number) => {
+        const scale = chartRef.current?.timeScale();
+        const range = scale?.getVisibleLogicalRange();
+        if (!scale || !range) return;
+        const anchor = Math.min(range.to, bars.length - 1);
+        const left = Math.min(
+            Math.max((anchor - range.from) * factor, MIN_BARS),
+            Math.max(anchor, MIN_BARS),
+        );
+        const scaled = left / Math.max(anchor - range.from, 1);
+        scale.setVisibleLogicalRange({
+            from: anchor - left,
+            to: anchor + (range.to - anchor) * scaled,
+        });
+    };
 
     useEffect(() => {
         chartRef.current
@@ -329,19 +434,21 @@ export function PriceChart({
             );
             return series;
         });
-        const levels = drawings.levels.map((level) =>
-            candles.createPriceLine({
+        const narrow = (containerRef.current?.clientWidth ?? 0) < NARROW_PX;
+        const levels = drawings.levels.map((level) => {
+            const named = !narrow || isNamedOnPhone(level, drawings.levels);
+            return candles.createPriceLine({
                 price: level.price,
                 color: LEVEL_COLORS[level.kind],
                 lineWidth: 1,
                 lineStyle: LineStyle.Dashed,
-                axisLabelVisible: true,
-                title: level.label,
-            }),
-        );
+                axisLabelVisible: named,
+                title: named ? level.label : '',
+            });
+        });
         const markers = createSeriesMarkers(
             candles,
-            drawings.markers.map((m) => ({
+            readableMarkers(drawings.markers, bars).map((m) => ({
                 time: m.time as UTCTimestamp,
                 position: m.position === 'below' ? ('belowBar' as const) : ('aboveBar' as const),
                 shape: TONE[m.tone].shape,
@@ -356,7 +463,7 @@ export function PriceChart({
             for (const level of levels) candles.removePriceLine(level);
             for (const series of lines) chart.removeSeries(series);
         };
-    }, [drawings]);
+    }, [drawings, bars]);
 
     // 내 평단과 대기 주문은 작도와 따로 둔다 — 작도를 꺼도 남는다.
     useEffect(() => {
@@ -394,13 +501,39 @@ export function PriceChart({
     }, [bars, livePrice]);
 
     return (
-        // 창을 펴면 차트가 그만큼 길어진다. 가격 차트의 높이는 줄지 않는다.
-        <div
-            ref={containerRef}
-            role="img"
-            aria-label={['가격 차트', ...panes].join(', ')}
-            style={{ '--panes': panes.length } as React.CSSProperties}
-            className="h-[calc(16rem+var(--panes)*4rem)] w-full sm:h-[calc(20rem+var(--panes)*5rem)]"
-        />
+        <div className="relative">
+            {/* 창을 펴면 차트가 그만큼 길어진다. 가격 차트의 높이는 줄지 않는다. */}
+            <div
+                ref={containerRef}
+                role="img"
+                aria-label={['가격 차트', ...panes].join(', ')}
+                style={{ '--panes': panes.length } as React.CSSProperties}
+                className="h-[calc(16rem+var(--panes)*4rem)] w-full sm:h-[calc(20rem+var(--panes)*5rem)]"
+            />
+            {/* 두 손가락 확대가 어려운 한 손용. 지난 봉이 있는 왼쪽 위에 둔다. */}
+            <div
+                className="absolute top-0 left-0 z-10 flex gap-1"
+                role="group"
+                aria-label="차트 확대"
+            >
+                {(
+                    [
+                        ['축소', '−', () => zoom(ZOOM_STEP)],
+                        ['확대', '+', () => zoom(1 / ZOOM_STEP)],
+                        ['처음 크기로', '처음', showFirstRange],
+                    ] as const
+                ).map(([name, text, onClick]) => (
+                    <button
+                        key={name}
+                        type="button"
+                        aria-label={name}
+                        onClick={onClick}
+                        className="min-h-11 min-w-11 rounded bg-[#1f1f1f]/70 text-xs text-neutral-300 active:bg-[#2a2a2a]"
+                    >
+                        {text}
+                    </button>
+                ))}
+            </div>
+        </div>
     );
 }

@@ -1,7 +1,8 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { ModelId } from '@y0ngha/siglens-core';
 import { useQuery } from '@tanstack/react-query';
 import { api, ApiError } from '@/lib/api';
+import { useConfirm } from '@/lib/useConfirm';
 import { useOptimisticMutation } from '@/lib/useOptimisticMutation';
 import { ErrorMessage } from '@/components/ErrorMessage';
 import { LoadingSkeleton } from '@/components/LoadingSkeleton';
@@ -43,7 +44,7 @@ const ANALYSIS_TYPES = ['technical', 'news', 'fundamental', 'entry_review'] as c
 const NOTIFICATION_EVENTS = [
     { key: 'trade_executed', label: '거래 체결' },
     { key: 'order_pending', label: '주문 승인 대기' },
-    { key: 'stop_loss', label: '손절 발동' },
+    { key: 'stop_loss', label: '봇 손절 발동' },
     { key: 'error', label: '시스템 오류' },
     { key: 'cron_health', label: '시스템 이상 감지' },
 ] as const;
@@ -233,6 +234,12 @@ export function SettingsPage() {
     });
 
     const [saveMessage, setSaveMessage] = useState<string | null>(null);
+    // 저장됐다는 말은 잠깐, 실패한 사유는 누를 때까지 둔다.
+    useEffect(() => {
+        if (!saveMessage || saveMessage.startsWith('오류')) return;
+        const timer = setTimeout(() => setSaveMessage(null), 4000);
+        return () => clearTimeout(timer);
+    }, [saveMessage]);
 
     // Local state for trading mode (explicit save pattern)
     const [pendingMode, setPendingMode] = useState<string | null>(null);
@@ -242,6 +249,10 @@ export function SettingsPage() {
 
     // Local state for risk inputs (to allow typing without immediate API calls)
     const [riskOverrides, setRiskOverrides] = useState<Record<string, string>>({});
+
+    const setTrading = (value: boolean) =>
+        mutate({ type: 'config', key: 'trading_enabled', value });
+    const turnOff = useConfirm(() => setTrading(false));
 
     if (isLoading) return <LoadingSkeleton />;
     if (error) return <ErrorMessage error={error as Error} />;
@@ -314,7 +325,7 @@ export function SettingsPage() {
         max_trades_per_day: 20,
         mr_rsi_entry: 10,
         mr_max_hold_days: 10,
-        mr_stop_atr: 5,
+        mr_stop_atr: 10,
         mr_soft_regime_max_positions: 4,
         alloc_etf_pct: 50,
         alloc_lev_pct: 15,
@@ -336,7 +347,11 @@ export function SettingsPage() {
                 if (showMessage) setSaveMessage('저장되었습니다');
             },
             onError: (err) => {
-                if (showMessage) setSaveMessage(`오류: ${(err as Error).message}`);
+                if (showMessage) {
+                    setSaveMessage(
+                        `오류: ${err instanceof ApiError ? err.displayMessage : (err as Error).message}`,
+                    );
+                }
             },
         });
     }
@@ -442,56 +457,50 @@ export function SettingsPage() {
             <h1 className="text-lg font-semibold">설정</h1>
 
             {saveMessage && (
-                <div
+                // 화면이 길어 누른 자리에서는 위의 안내가 보이지 않는다. 하단 메뉴 위에 붙인다.
+                <button
+                    type="button"
                     role="status"
-                    className={`rounded-lg p-3 text-sm ${
+                    onClick={() => setSaveMessage(null)}
+                    className={`fixed inset-x-4 bottom-[calc(4rem+env(safe-area-inset-bottom))] z-30 mx-auto max-w-md rounded-lg border bg-[#141414] p-3 text-left text-sm shadow-lg ${
                         saveMessage.startsWith('오류')
-                            ? 'border border-red-500/20 bg-red-500/5 text-red-400'
-                            : 'border border-green-500/20 bg-green-500/5 text-green-400'
+                            ? 'border-red-500/40 text-red-400'
+                            : 'border-green-500/40 text-green-400'
                     }`}
                 >
                     {saveMessage}
-                </div>
+                </button>
             )}
 
             {/* System Control — Kill Switch */}
             <section className="rounded-lg border border-[#262626] bg-[#141414] p-4">
                 <h2 className="text-sm font-semibold">시스템 제어</h2>
-                <div className="mt-3 flex items-center justify-between">
+                <div className="mt-3 flex items-center justify-between gap-3">
                     <div>
                         <span className="text-xs text-neutral-400">자동매매 활성화</span>
-                        <p className="text-[10px] text-neutral-600">
-                            OFF 시 모든 자동 매매가 중지됩니다
+                        <p className="text-xs break-keep text-neutral-500">
+                            OFF면 봇이 사지도 팔지도 않습니다. 봇 주식의 손절과 청산도 멈춥니다.
+                            직접 낸 주문과 예약은 그대로 나갑니다. 새로 사는 것만 멈추려면 아래에서
+                            전략을 끄세요.
                         </p>
                     </div>
                     <button
                         type="button"
-                        onClick={() => {
-                            mutate({
-                                type: 'config',
-                                key: 'trading_enabled',
-                                value: !tradingEnabled,
-                            });
-                        }}
-                        className={`min-h-[44px] min-w-[44px] rounded border px-2 py-1 text-xs ${
-                            tradingEnabled
-                                ? 'border-green-500/30 bg-green-500/10 text-green-400'
-                                : 'border-red-500/30 bg-red-500/10 text-red-400'
+                        // 켜는 것은 한 번, 끄는 것은 두 번. 끄면 봇이 든 주식의 손절까지 멈춘다.
+                        onClick={tradingEnabled ? turnOff.press : () => setTrading(true)}
+                        className={`min-h-[44px] min-w-[44px] shrink-0 rounded border px-2 py-1 text-xs ${
+                            turnOff.armed
+                                ? 'border-red-500 bg-red-600 text-white'
+                                : tradingEnabled
+                                  ? 'border-green-500/30 bg-green-500/10 text-green-400'
+                                  : 'border-red-500/30 bg-red-500/10 text-red-400'
                         }`}
                         aria-label={`자동매매 ${tradingEnabled ? '비활성화' : '활성화'}`}
                     >
-                        {tradingEnabled ? 'ON' : 'OFF'}
+                        {turnOff.armed ? '한 번 더 누르면 OFF' : tradingEnabled ? 'ON' : 'OFF'}
                     </button>
                 </div>
             </section>
-
-            {status?.accounts?.length ? (
-                status.accounts.map((account) => (
-                    <HoldingsSync key={account.broker} broker={account.broker} />
-                ))
-            ) : (
-                <HoldingsSync />
-            )}
 
             <section className="rounded-lg border border-[#262626] bg-[#141414] p-4">
                 <h2 className="text-sm font-semibold">전략 트랙</h2>
@@ -527,15 +536,15 @@ export function SettingsPage() {
                         value={currentMode}
                         onChange={(e) => setPendingMode(e.target.value)}
                     >
-                        <option value="dry_run">모의투자 (DRY_RUN)</option>
-                        <option value="semi_auto">반자동 (SEMI_AUTO)</option>
-                        <option value="auto">자동 (AUTO)</option>
+                        <option value="dry_run">모의투자</option>
+                        <option value="semi_auto">반자동</option>
+                        <option value="auto">자동</option>
                     </select>
                     <p className="mt-1.5 text-[11px] leading-relaxed text-neutral-500">
                         {currentMode === 'dry_run' &&
                             '실제 주문 없이 가상 거래만 기록합니다. 전략 검증에 적합합니다.'}
                         {currentMode === 'semi_auto' &&
-                            '매매 신호 발생 시 이메일 알림을 보내고, 대시보드에서 직접 승인해야 주문이 실행됩니다.'}
+                            `봇의 매수와 매도를 승인 화면에서 직접 승인해야 주문합니다. 손절도 15분 안에 승인하지 않으면 나가지 않고, 밤 12시부터 ${digestHour}시까지는 메일도 오지 않습니다.`}
                         {currentMode === 'auto' && '매매 신호 발생 시 즉시 주문을 실행합니다.'}
                     </p>
                     {modeChanged && !confirmAutoMode && (
@@ -1146,6 +1155,15 @@ export function SettingsPage() {
                     </div>
                 </div>
             </section>
+
+            {/* 가끔 쓰는 일이라 맨 아래에 둔다. 계좌마다 하나씩이라 위에 두면 전략 설정이 멀어진다. */}
+            {status?.accounts?.length ? (
+                status.accounts.map((account) => (
+                    <HoldingsSync key={account.broker} broker={account.broker} />
+                ))
+            ) : (
+                <HoldingsSync />
+            )}
         </div>
     );
 }

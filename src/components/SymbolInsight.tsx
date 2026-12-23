@@ -8,14 +8,18 @@ import {
     type ChartTimeframe,
 } from '@/lib/api';
 import { Badge } from '@/components/Badge';
-import {
-    AVG_PRICE_COLOR,
-    LEVEL_LEGEND,
-    MA_LEGEND,
-    ORDER_COLORS,
-    PriceChart,
-} from '@/components/PriceChart';
+import { LEVEL_LEGEND, MA_LEGEND, MY_LINE_COLOR, PriceChart } from '@/components/PriceChart';
+import { PriceLadder, type OrderLine } from '@/components/PriceLadder';
 import { signalLabel, signalVariant } from '@/lib/analysis-labels';
+import {
+    FLOW_BARS,
+    maName,
+    readHorizons,
+    readIndicators,
+    type Flow,
+    type Reading,
+    type Tone,
+} from '@/lib/readings';
 import {
     errorText,
     PANE_NAMES,
@@ -24,20 +28,14 @@ import {
     shortDateTime,
     signed,
     usd,
+    type LevelAction,
     type PaneName,
-    type Side,
+    type PriceAction,
 } from '@/lib/trade';
+import { useChart } from '@/lib/useChart';
 
-const CHART_REFRESH_MS = 60_000;
 const layerOf = (d: { layer?: string }) => d.layer ?? '기타';
-const num = (n: number | null) => (n == null ? '-' : n.toFixed(2));
 
-/** 이 종목에 걸어 둔 주문의 가격. */
-export interface OrderLine {
-    price: number;
-    side: Side;
-    text: string;
-}
 const NO_LINES: OrderLine[] = [];
 
 /** 시간축 고르기. 차트와 분석이 같은 시간축을 본다. */
@@ -73,23 +71,40 @@ export function SymbolChart({
     symbol,
     timeframe = '1Day',
     onTimeframe = () => {},
+    regularOnly = true,
+    onRegularOnly = () => {},
     livePrice,
+    regularPrice = livePrice,
     avgPrice = null,
     orderLines = NO_LINES,
+    canSell = false,
+    onPick,
 }: {
     symbol: string;
     timeframe?: ChartTimeframe;
     onTimeframe?: (timeframe: ChartTimeframe) => void;
+    /** 정규장만 보는가. 끄면 정규장 밖의 봉과 가격까지 그린다. */
+    regularOnly?: boolean;
+    onRegularOnly?: (on: boolean) => void;
+    /** 지금 거래되는 가격(정규장 밖이면 그 장의 것). */
     livePrice: number | null;
+    /** 정규장의 가격. 정규장만 보면 오늘의 일봉은 이것을 따른다. */
+    regularPrice?: number | null;
     /** 고른 계좌의 이 종목 평단. 보유가 없으면 null. */
     avgPrice?: number | null;
     /** 고른 계좌가 이 종목에 걸어 둔 지정가 주문과 가격 예약. */
     orderLines?: OrderLine[];
+    /** 수동으로 팔 수 있는 주식이 있다. */
+    canSell?: boolean;
+    /** 차트에서 고른 가격으로 주문, 손절, 익절을 연다. */
+    onPick?: (action: PriceAction, price: number) => void;
 }) {
-    const chart = useChart(symbol, timeframe);
+    const chart = useChart(symbol, timeframe, !regularOnly);
     const [showDrawings, setShowDrawings] = useState(true);
     // 따로 끈 작도(패턴 이름, 캔들 패턴, 지지 / 저항 등). 종목을 바꿔도 같은 이름이면 꺼진 채다.
     const [hidden, setHidden] = useState<ReadonlySet<string>>(new Set());
+    const [picked, setPicked] = useState<{ price: number; y: number } | null>(null);
+    useEffect(() => setPicked(null), [symbol, timeframe]);
     const [panes, setPanes] = useState(readPanes);
     const togglePane = (name: PaneName) => {
         const next = PANE_NAMES.filter((n) => panes.includes(n) !== (n === name));
@@ -106,29 +121,41 @@ export function SymbolChart({
         [all],
     );
     const shown = useMemo(() => {
-        if (!all || hidden.size === 0) return all ?? null;
+        if (!all) return null;
         const keep = (d: { layer?: string }) => !hidden.has(layerOf(d));
+        const levels = all.levels.filter(keep);
+        const isKey = (l: { kind: string }) => l.kind === 'support' || l.kind === 'resistance';
+        // 진입, 손절, 목표와 같은 가격의 지지와 저항은 이름표를 하나로 줄인다. 겹친 이름표는 서로를 밀어 제 가격에서 벗어난다.
+        const plan = new Set(levels.filter((l) => !isKey(l)).map((l) => l.price));
         return {
             ...all,
             lines: all.lines.filter(keep),
-            levels: all.levels.filter(keep),
+            levels: levels.filter((l) => !isKey(l) || !plan.has(l.price)),
             markers: all.markers.filter(keep),
         };
     }, [all, hidden]);
     const myLines = useMemo(
         () => [
-            ...(avgPrice == null
-                ? []
-                : [{ price: avgPrice, title: '평단', color: AVG_PRICE_COLOR }]),
+            ...(avgPrice == null ? [] : [{ price: avgPrice, title: '평단', color: MY_LINE_COLOR }]),
             ...orderLines.map((l) => ({
                 price: l.price,
                 title: l.text,
-                color: ORDER_COLORS[l.side],
+                color: MY_LINE_COLOR,
             })),
+            ...(picked ? [{ price: picked.price, title: '', color: PICKED_COLOR }] : []),
         ],
-        [avgPrice, orderLines],
+        [avgPrice, orderLines, picked],
     );
-    const picker = <TimeframePicker value={timeframe} onChange={onTimeframe} />;
+    const picker = (
+        <ReadingBar
+            timeframe={timeframe}
+            onTimeframe={onTimeframe}
+            regularOnly={regularOnly}
+            onRegularOnly={onRegularOnly}
+            failed={!regularOnly && chart.data?.extended === false}
+            close={regularPrice === livePrice ? null : regularPrice}
+        />
+    );
     if (chart.isLoading) {
         return (
             // 불러오는 중, 실패, 성공 모두 같은 틀(div)이다: 시간축 버튼이 다시 만들어지면 누르던 손가락이 헛돈다.
@@ -156,32 +183,47 @@ export function SymbolChart({
     return (
         <div>
             {picker}
-            <PriceChart
-                key={`${symbol}:${timeframe}`}
-                bars={chart.data.bars}
-                ma={chart.data.ma}
-                oscillators={chart.data.oscillators}
-                panes={panes}
-                intraday={timeframe !== '1Day' && timeframe !== '1Week'}
-                // 실시간 가격은 오늘의 일봉에만 넣는다. 분봉의 마지막 봉은 그 봉의 시간이 지났을 수 있다.
-                livePrice={timeframe === '1Day' ? livePrice : null}
-                drawings={showDrawings ? shown : null}
-                myLines={myLines}
-            />
+            <div className="relative">
+                <PriceChart
+                    key={`${symbol}:${timeframe}:${regularOnly}`}
+                    bars={chart.data.bars}
+                    ma={chart.data.ma}
+                    oscillators={chart.data.oscillators}
+                    panes={panes}
+                    intraday={timeframe !== '1Day' && timeframe !== '1Week'}
+                    // 실시간 가격은 오늘의 일봉에만 넣는다. 분봉의 마지막 봉은 그 봉의 시간이 지났을 수 있다.
+                    livePrice={timeframe !== '1Day' ? null : regularOnly ? regularPrice : livePrice}
+                    drawings={showDrawings ? shown : null}
+                    myLines={myLines}
+                    onPick={onPick && ((price, y) => setPicked({ price, y }))}
+                />
+                {picked && onPick && (
+                    <PickedPrice
+                        {...picked}
+                        now={livePrice ?? chart.data.bars.at(-1)?.close ?? picked.price}
+                        canSell={canSell}
+                        onAction={(action) => {
+                            setPicked(null);
+                            onPick(action, picked.price);
+                        }}
+                        onClose={() => setPicked(null)}
+                    />
+                )}
+            </div>
+            {onPick && (
+                <p className="mt-1 text-xs text-neutral-400">
+                    차트에서 가격을 누르면 그 가격으로 주문할 수 있습니다.
+                </p>
+            )}
             <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-neutral-500">
                 {MA_LEGEND.map(({ period, color }) => (
                     <span key={period}>
-                        <span style={{ color }}>━</span>{' '}
-                        {timeframe === '1Day'
-                            ? `${period}일선`
-                            : timeframe === '1Week'
-                              ? `${period}주선`
-                              : `MA${period}`}
+                        <span style={{ color }}>━</span> {maName(period, timeframe)}
                     </span>
                 ))}
                 {avgPrice != null && (
                     <span>
-                        <span style={{ color: AVG_PRICE_COLOR }}>┄</span> 내 평단 {usd(avgPrice)}
+                        <span style={{ color: MY_LINE_COLOR }}>┄</span> 내 평단 {usd(avgPrice)}
                     </span>
                 )}
                 {showDrawings &&
@@ -240,6 +282,75 @@ export function SymbolChart({
     );
 }
 
+const PICKED_COLOR = '#facc15';
+const PICKED_HEIGHT = 52;
+
+/** 차트에서 고른 가격과 그 가격으로 할 수 있는 것. 고른 선을 가리지 않게 위에(자리가 없으면 아래에) 띄운다. */
+function PickedPrice({
+    price,
+    y,
+    now,
+    canSell,
+    onAction,
+    onClose,
+}: {
+    price: number;
+    y: number;
+    /** 현재가. 이보다 위인지 아래인지로 할 수 있는 것이 갈린다. */
+    now: number;
+    canSell: boolean;
+    onAction: (action: PriceAction) => void;
+    onClose: () => void;
+}) {
+    const above = price > now;
+    const actions: Array<{ action: PriceAction; text: string; color: string }> = [
+        { action: 'buy', text: above ? '매수 예약' : '매수', color: 'bg-green-500 text-black' },
+    ];
+    if (canSell && above) {
+        actions.push({ action: 'sell', text: '매도', color: 'bg-red-500 text-white' });
+    }
+    if (canSell) {
+        actions.push({
+            action: above ? 'target' : 'stop',
+            text: above ? '익절' : '손절',
+            color: 'bg-[#404040] text-neutral-50',
+        });
+    }
+    return (
+        <div
+            role="group"
+            aria-label="고른 가격"
+            style={{ top: y > PICKED_HEIGHT + 8 ? y - PICKED_HEIGHT - 4 : y + 8 }}
+            className="absolute left-0 z-20 flex items-center gap-1 rounded-lg border border-[#404040] bg-[#1c1c1c] p-1 shadow-lg"
+        >
+            <span className="px-1.5 text-sm font-semibold tabular-nums">
+                {usd(price)}
+                <span className="block text-xs font-normal text-neutral-400">
+                    {signed((price / now - 1) * 100, 1)}%
+                </span>
+            </span>
+            {actions.map(({ action, text, color }) => (
+                <button
+                    key={action}
+                    type="button"
+                    onClick={() => onAction(action)}
+                    className={`min-h-11 min-w-12 rounded px-2 text-sm font-semibold ${color}`}
+                >
+                    {text}
+                </button>
+            ))}
+            <button
+                type="button"
+                aria-label="닫기"
+                onClick={onClose}
+                className="min-h-11 min-w-9 text-neutral-400"
+            >
+                ✕
+            </button>
+        </div>
+    );
+}
+
 function Toggle({
     on,
     onClick,
@@ -263,35 +374,94 @@ function Toggle({
     );
 }
 
+/** 정규장만 볼지, 시간외까지 다 볼지. 켜짐과 꺼짐이 헷갈리지 않게 글자로 적는다. */
+function RegularOnly({ on, onChange }: { on: boolean; onChange: (on: boolean) => void }) {
+    return (
+        <button
+            type="button"
+            aria-pressed={on}
+            onClick={() => onChange(!on)}
+            className="min-h-11 shrink-0 rounded bg-[#1f1f1f] px-3 text-xs text-neutral-300"
+        >
+            정규장만{' '}
+            <span className={`font-semibold ${on ? 'text-green-400' : 'text-yellow-400'}`}>
+                {on ? 'ON' : 'OFF'}
+            </span>
+        </button>
+    );
+}
+
 type Analysis = ChartData['analysis'][number];
 
-/** AI 분석, 기본 분석과 지표(siglens-core), 봇의 매수 조건. */
+/** 글이 많은 탭: 줄을 낱말 사이에서 바꾼다. 한글은 기본값이면 낱말 가운데에서 꺾인다. */
+export const READABLE = 'break-keep [overflow-wrap:anywhere]';
+
+/** 내 것: 분석의 가격 사이에 같이 놓을 평단과 걸어 둔 주문. */
+export interface MyLines {
+    avgPrice: number | null;
+    quantity: number;
+    orders: OrderLine[];
+    /** 수동으로 팔 수 있는 주식이 있다. */
+    canSell: boolean;
+}
+const NOTHING_MINE: MyLines = { avgPrice: null, quantity: 0, orders: NO_LINES, canSell: false };
+
+/** AI 분석, 기본 분석(siglens-core), 지지와 저항, 최근 신호, 봇의 매수 조건. */
 export function SymbolAnalysis({
     symbol,
     timeframe = '1Day',
     onTimeframe = () => {},
+    regularOnly = true,
+    onRegularOnly = () => {},
+    livePrice = null,
+    regularPrice = livePrice,
+    mine = NOTHING_MINE,
+    onPick = () => {},
 }: {
     symbol: string;
     timeframe?: ChartTimeframe;
     onTimeframe?: (timeframe: ChartTimeframe) => void;
+    /** 정규장만 보는가. 끄면 기본 분석도 AI 분석도 정규장 밖의 봉과 가격까지 본다. */
+    regularOnly?: boolean;
+    onRegularOnly?: (on: boolean) => void;
+    livePrice?: number | null;
+    /** 정규장의 가격. 지금 가격과 다르면 정규장 밖이다. */
+    regularPrice?: number | null;
+    mine?: MyLines;
+    /** 가격표의 줄을 눌렀다: 그 가격으로 손절, 익절, 매수를 연다. */
+    onPick?: (action: LevelAction, price: number) => void;
 }) {
-    const chart = useChart(symbol, timeframe);
+    const chart = useChart(symbol, timeframe, !regularOnly);
     const { data } = chart;
     const technical = data?.analysis.find((a) => a.type === 'technical');
     // 시간축과 무관한 분석. 봇이 산 종목이면 리뷰가 남긴 것이 있다.
     const others = (data?.analysis ?? []).filter(
         (a) => a.type === 'news' || a.type === 'fundamental',
     );
+    // 지표는 이 봉까지 읽은 것이라 판독도 이 봉의 종가로 한다. 가격표만 머리의 현재가를 따른다.
+    const close = data?.bars.at(-1)?.close ?? null;
     return (
-        <div>
-            <TimeframePicker value={timeframe} onChange={onTimeframe} />
+        <div className={READABLE}>
+            <ReadingBar
+                timeframe={timeframe}
+                onTimeframe={onTimeframe}
+                regularOnly={regularOnly}
+                onRegularOnly={onRegularOnly}
+                failed={!regularOnly && data?.extended === false}
+                close={regularPrice === livePrice ? null : regularPrice}
+            />
             <SectionHeader title="AI 분석">
-                <AnalyzeButton symbol={symbol} kind="technical" timeframe={timeframe} />
+                <AnalyzeButton
+                    symbol={symbol}
+                    kind="technical"
+                    timeframe={timeframe}
+                    extended={!regularOnly}
+                />
             </SectionHeader>
             {!data ? (
                 <p
                     role={chart.isLoading ? undefined : 'alert'}
-                    className={`text-xs ${chart.isLoading ? 'text-neutral-500' : 'text-yellow-500'}`}
+                    className={`text-sm ${chart.isLoading ? 'text-neutral-400' : 'text-yellow-500'}`}
                 >
                     {chart.isLoading ? '분석을 불러오는 중…' : '분석을 불러오지 못했습니다.'}
                 </p>
@@ -300,28 +470,55 @@ export function SymbolAnalysis({
                     {technical ? (
                         <TechnicalReading symbol={symbol} analysis={technical} />
                     ) : (
-                        <p className="text-xs text-neutral-500">
-                            아직 분석이 없습니다. 분석을 받으면 패턴, 지지와 저항, 진입가, 손절가,
-                            목표가를 차트에 표시합니다.
-                        </p>
+                        <>
+                            <p className="text-sm text-neutral-400">
+                                차트 패턴과 진입가, 손절가, 목표가를 찾아 줍니다.
+                            </p>
+                            {/* 스위치를 바꾸면 받아 둔 분석이 사라진 것처럼 보인다. 어디에 있는지 말한다. 시간외를 읽지 못해
+                                서버가 정규장만으로 답했으면 스위치가 가리키는 반대쪽과 다르다. */}
+                            {data.otherAnalysis && data.extended === !regularOnly && (
+                                <button
+                                    type="button"
+                                    onClick={() => onRegularOnly(!regularOnly)}
+                                    className="min-h-11 text-xs text-blue-400"
+                                >
+                                    정규장만 {regularOnly ? 'OFF로' : 'ON으로'} 받은 분석 보기
+                                </button>
+                            )}
+                        </>
                     )}
                     {others.map((a) => (
-                        <div key={a.type} className="mt-3 text-xs">
+                        <div key={a.type} className="mt-3 text-sm">
                             <AnalysisHead
                                 title={a.type === 'news' ? '뉴스' : '실적과 재무'}
                                 of={a}
                             />
-                            {a.summary && <p className="mt-1 text-neutral-300">{a.summary}</p>}
+                            {a.summary && (
+                                <p className="mt-1 leading-relaxed text-neutral-200">{a.summary}</p>
+                            )}
                         </div>
                     ))}
-                    {data.basic && <BasicReading basic={data.basic} />}
-                    <h3 className="mt-4 text-sm font-medium">보조지표</h3>
-                    <dl className="mt-1 grid grid-cols-2 gap-x-4 gap-y-1 text-xs sm:grid-cols-4">
-                        <Stat label="RSI(14)" value={num(data.indicators.rsi14)} />
-                        <Stat label="MACD 히스토그램" value={num(data.indicators.macdHistogram)} />
-                        <Stat label="볼린저 상단" value={num(data.indicators.bollingerUpper)} />
-                        <Stat label="볼린저 하단" value={num(data.indicators.bollingerLower)} />
-                    </dl>
+                    {close != null && (
+                        <>
+                            <Title>기본 분석</Title>
+                            <p className="-mt-1 text-xs text-neutral-400">
+                                색 띠는 최근 {FLOW_BARS}
+                                {timeframe === '1Day' ? '일' : timeframe === '1Week' ? '주' : '봉'}
+                                입니다. 오른쪽 끝이 지금입니다.
+                            </p>
+                            {[readHorizons(data), ...readIndicators(data)].map((items) => (
+                                <Readings key={items[0].name} items={items} />
+                            ))}
+                            <Title>지지와 저항</Title>
+                            <PriceLadder
+                                price={livePrice ?? close}
+                                levels={data.levels}
+                                onPick={onPick}
+                                {...mine}
+                            />
+                        </>
+                    )}
+                    {data.basic && <Signals signals={data.basic.signals} timeframe={timeframe} />}
                     {timeframe === '1Day' && <RuleReading rule={data.rule} />}
                 </>
             )}
@@ -329,10 +526,128 @@ export function SymbolAnalysis({
     );
 }
 
+interface SessionReading {
+    timeframe: ChartTimeframe;
+    regularOnly: boolean;
+    /** 시간외까지 보려 했는데 읽지 못했다. */
+    failed: boolean;
+    /** 정규장 밖이라 지금 가격과 다른 정규장 종가. 정규장 가격이 지금 가격이면 null. */
+    close: number | null;
+}
+
+/** 차트와 분석이 같이 쓰는 머리: 시간축과, 정규장만 볼지. 불러오는 동안에도 같은 자리에 있다. */
+function ReadingBar({
+    onTimeframe,
+    onRegularOnly,
+    ...reading
+}: SessionReading & {
+    onTimeframe: (timeframe: ChartTimeframe) => void;
+    onRegularOnly: (on: boolean) => void;
+}) {
+    return (
+        <>
+            <TimeframePicker value={reading.timeframe} onChange={onTimeframe} />
+            <div className="mt-1 flex items-center justify-between gap-2">
+                <SessionNote {...reading} />
+                <RegularOnly on={reading.regularOnly} onChange={onRegularOnly} />
+            </div>
+        </>
+    );
+}
+
+/** 무엇을 보고 분석했는지 한 줄. */
+function SessionNote({ timeframe, regularOnly, failed, close }: SessionReading) {
+    if (failed) {
+        return (
+            <p role="alert" className="text-xs text-yellow-500">
+                시간외 시세를 읽지 못해 정규장만 보고 분석했습니다.
+            </p>
+        );
+    }
+    const bars = timeframe !== '1Day' && timeframe !== '1Week';
+    return (
+        <p className="text-xs break-keep text-neutral-400">
+            {regularOnly
+                ? `정규장만 보고 분석합니다.${close == null ? '' : ` 종가 ${usd(close)} 기준입니다.`}`
+                : `${bars ? '프리장과 애프터장의 봉까지' : '시간외에 거래되는 가격까지'} 보고 분석합니다. 거래량은 정규장만 봅니다.`}
+        </p>
+    );
+}
+
+function Title({ children }: { children: React.ReactNode }) {
+    return <h3 className="mt-6 mb-2 text-base font-semibold">{children}</h3>;
+}
+
+const TONE_CLASS: Record<Tone, string> = {
+    up: 'text-green-400',
+    down: 'text-red-400',
+    hot: 'text-yellow-400',
+    flat: 'text-neutral-100',
+};
+const STRIP_CLASS: Record<Tone, string> = {
+    up: 'bg-green-500',
+    down: 'bg-red-500',
+    hot: 'bg-yellow-400',
+    flat: 'bg-neutral-600',
+};
+
+/** 판독 한 줄씩: 무엇이, 지금 어떤 상태로 며칠째인지, 그 앞은 어땠는지. 띠의 폭이 모두 같아 언제 같이 바뀌었는지 보인다. */
+function Readings({ items }: { items: Reading[] }) {
+    return (
+        <dl className="mt-2 divide-y divide-[#262626] rounded-lg bg-[#1a1a1a] px-3">
+            {items.map((r) => (
+                <div key={r.name} className="flex gap-2 py-2">
+                    <dt className="w-16 shrink-0 pt-0.5 text-xs text-neutral-400">{r.name}</dt>
+                    <dd className="min-w-0 flex-1">
+                        <p className="flex items-baseline gap-1.5">
+                            <span className={`text-base font-semibold ${TONE_CLASS[r.tone]}`}>
+                                {r.state}
+                            </span>
+                            {r.flow && (
+                                <span className="text-xs text-neutral-200">{r.flow.lasted}</span>
+                            )}
+                            <span className="ml-auto text-xs text-neutral-400 tabular-nums">
+                                {r.value}
+                            </span>
+                        </p>
+                        {r.flow && (
+                            <p className="mt-1 flex items-center gap-2 text-xs text-neutral-400">
+                                <Strip name={r.name} flow={r.flow} />
+                                <span className="w-27 shrink-0 text-right">
+                                    {r.flow.before && `이전 ${r.flow.before}`}
+                                </span>
+                            </p>
+                        )}
+                    </dd>
+                </div>
+            ))}
+        </dl>
+    );
+}
+
+/** 최근 봉들의 상태를 색으로. 오른쪽 끝이 지금이다. */
+function Strip({ name, flow }: { name: string; flow: Flow }) {
+    return (
+        <span
+            role="img"
+            aria-label={`${name}의 흐름: ${flow.story}`}
+            className="flex h-1.5 min-w-0 flex-1 gap-px overflow-hidden rounded-full"
+        >
+            {flow.strip.map((part, i) => (
+                <span
+                    key={i}
+                    className={part.tone ? STRIP_CLASS[part.tone] : ''}
+                    style={{ flex: `${part.bars} 1 0` }}
+                />
+            ))}
+        </span>
+    );
+}
+
 export function SectionHeader({ title, children }: { title: string; children: React.ReactNode }) {
     return (
         <div className="mt-2 flex items-start justify-between gap-2">
-            <h3 className="shrink-0 pt-3 text-sm font-medium">{title}</h3>
+            <h3 className="shrink-0 pt-2.5 text-base font-semibold">{title}</h3>
             {children}
         </div>
     );
@@ -342,12 +657,12 @@ export function SectionHeader({ title, children }: { title: string; children: Re
 export function AnalysisHead({ title, of }: { title?: string; of: Analysis }) {
     return (
         <p className="flex items-center gap-2 text-xs">
-            {title && <span className="text-neutral-400">{title}</span>}
+            {title && <span className="text-sm font-medium">{title}</span>}
             {of.signal && (
                 <Badge label={signalLabel(of.signal)} variant={signalVariant(of.signal)} />
             )}
             {of.analyzedAt && (
-                <span className="text-neutral-500">{shortDateTime(of.analyzedAt)}</span>
+                <span className="text-neutral-400">{shortDateTime(of.analyzedAt)}</span>
             )}
         </p>
     );
@@ -359,16 +674,34 @@ const MARKET_TREND: Record<string, string> = {
     neutral: '횡보',
 };
 
+/** 이보다 긴 요약은 접어 둔다(폰에서 세 줄 남짓). */
+const SHORT_SUMMARY = 80;
+
+/** AI 분석. 길어서 요약의 앞부분만 보이고, 나머지와 패턴, 캔들, 전략의 해석은 누르면 펼친다. */
 function TechnicalReading({ symbol, analysis }: { symbol: string; analysis: Analysis }) {
-    const { market } = analysis;
+    const [open, setOpen] = useState(false);
+    const { market, details, summary } = analysis;
+    const inside = (['pattern', 'candle', 'strategy'] as const)
+        .map((kind) => [DETAIL_KIND[kind], details.filter((d) => d.kind === kind).length] as const)
+        .filter(([, count]) => count > 0)
+        .map(([name, count]) => `${name} ${count}`)
+        .join(', ');
+    const hasMore = (summary?.length ?? 0) > SHORT_SUMMARY || market != null || details.length > 0;
     return (
-        <div className="text-xs">
+        <div className="text-sm">
             <AnalysisHead of={analysis} />
-            {analysis.summary && (
-                <p className="mt-1 whitespace-pre-line text-neutral-300">{analysis.summary}</p>
+            {summary && (
+                <p
+                    className={`mt-1.5 leading-relaxed whitespace-pre-line text-neutral-200 ${
+                        open ? '' : 'line-clamp-3'
+                    }`}
+                >
+                    {/* 접었을 때는 문단 사이의 빈 줄이 세 줄을 차지하지 않게 잇는다. */}
+                    {open ? summary : summary.replace(/\s*\n\s*/g, ' ')}
+                </p>
             )}
-            {market && (
-                <p className="mt-2 text-neutral-400">
+            {open && market && (
+                <p className="mt-2 text-xs text-neutral-400">
                     시장 {market.label}
                     {market.trend && ` ${MARKET_TREND[market.trend] ?? market.trend}`}
                     {market.relative.map((r) => (
@@ -379,13 +712,15 @@ function TechnicalReading({ symbol, analysis }: { symbol: string; analysis: Anal
                     ))}
                 </p>
             )}
-            {analysis.details.length > 0 && (
+            {open && details.length > 0 && (
                 <ul className="mt-2">
-                    {analysis.details.map((d) => (
+                    {details.map((d) => (
                         <li key={`${d.kind}-${d.name}`}>
                             <details>
-                                <summary className="flex min-h-11 cursor-pointer items-center gap-2 text-neutral-300">
-                                    <span className="text-neutral-500">{DETAIL_KIND[d.kind]}</span>
+                                <summary className="flex min-h-11 cursor-pointer items-center gap-2">
+                                    <span className="shrink-0 text-xs text-neutral-400">
+                                        {DETAIL_KIND[d.kind]}
+                                    </span>
                                     {d.name}
                                     {d.trend && (
                                         <Badge
@@ -394,7 +729,7 @@ function TechnicalReading({ symbol, analysis }: { symbol: string; analysis: Anal
                                         />
                                     )}
                                 </summary>
-                                <p className="pb-2 whitespace-pre-line text-neutral-400">
+                                <p className="pb-2 leading-relaxed whitespace-pre-line text-neutral-300">
                                     {d.summary}
                                 </p>
                             </details>
@@ -402,79 +737,56 @@ function TechnicalReading({ symbol, analysis }: { symbol: string; analysis: Anal
                     ))}
                 </ul>
             )}
+            {hasMore && (
+                <button
+                    type="button"
+                    aria-expanded={open}
+                    onClick={() => setOpen(!open)}
+                    className="min-h-11 text-xs text-blue-400"
+                >
+                    {open ? '접기' : `더 보기${inside && ` (${inside})`}`}
+                </button>
+            )}
         </div>
     );
 }
 
 const DETAIL_KIND = { pattern: '패턴', candle: '캔들', strategy: '전략' } as const;
-const TREND_LABEL = { uptrend: '상승', downtrend: '하락', sideways: '횡보' } as const;
-const STACK_LABEL = { bullish: '정배열', bearish: '역배열', mixed: '혼조' } as const;
-const SWING_LABEL = { HH_HL: '높아지는 중', LH_LL: '낮아지는 중', mixed: '뚜렷하지 않음' } as const;
-const REGIME_LABEL = { trending: '추세장', ranging: '박스권' } as const;
-const MA_NAMES = [
-    ['5', '단기(5)'],
-    ['20', '중기(20)'],
-    ['60', '중장기(60)'],
-    ['120', '장기(120)'],
-] as const;
 const shortDate = (time: number) =>
     new Date(time * 1000).toLocaleDateString('ko-KR', { month: 'numeric', day: 'numeric' });
 
-/**
- * AI 없이 봉만으로 읽은 기본 분석: 추세, 이동평균 배열, 거래량, 최근 신호(크로스, 다이버전스, 과매수/과매도 등).
- * 계산은 서버의 siglens-core다. AI 분석은 이 위에 패턴 해석과 가격 레벨을 더한다.
- */
-function BasicReading({ basic }: { basic: NonNullable<ChartData['basic']> }) {
-    const { structure, volume, levels } = basic;
-    const levelText = (rows: typeof levels.support) =>
-        rows.length === 0 ? '-' : rows.map((l) => `${usd(l.price)} (${l.label})`).join(', ');
+/** 최근 신호(크로스, 다이버전스, 과매수와 과매도 등). 아직 확정되지 않은 것은 조짐이다. */
+function Signals({
+    signals,
+    timeframe,
+}: {
+    signals: NonNullable<ChartData['basic']>['signals'];
+    timeframe: ChartTimeframe;
+}) {
+    const daily = timeframe === '1Day' || timeframe === '1Week';
     return (
         <>
-            <h3 className="mt-4 text-sm font-medium">기본 분석</h3>
-            <dl className="mt-1 grid grid-cols-2 gap-x-4 gap-y-1 text-xs sm:grid-cols-4">
-                <Stat label="추세" value={TREND_LABEL[basic.trend]} />
-                <Stat
-                    label="이동평균 배열"
-                    value={basic.maStack ? STACK_LABEL[basic.maStack] : '-'}
-                />
-                <Stat label="고점, 저점" value={SWING_LABEL[structure.swingStructure]} />
-                <Stat
-                    label="장세"
-                    value={`${REGIME_LABEL[structure.regime]}${
-                        structure.adx == null ? '' : ` (ADX ${structure.adx.toFixed(0)})`
-                    }`}
-                />
-                {MA_NAMES.map(([period, name]) => (
-                    <Stat key={period} label={name} value={num(basic.ma[period] ?? null)} />
-                ))}
-                <Stat
-                    label="거래량"
-                    value={volume.ratio == null ? '-' : `평균의 ${volume.ratio.toFixed(1)}배`}
-                />
-                <Stat label="자금 흐름(MFI)" value={num(volume.mfi)} />
-                <Stat label="매집, 분산(CMF)" value={num(volume.cmf)} />
-            </dl>
-            <dl className="mt-2 space-y-1 text-xs">
-                <div className="flex gap-2">
-                    <dt className="shrink-0 text-neutral-500">가까운 지지</dt>
-                    <dd className="text-neutral-300">{levelText(levels.support)}</dd>
-                </div>
-                <div className="flex gap-2">
-                    <dt className="shrink-0 text-neutral-500">가까운 저항</dt>
-                    <dd className="text-neutral-300">{levelText(levels.resistance)}</dd>
-                </div>
-            </dl>
-            {basic.signals.length === 0 ? (
-                <p className="mt-2 text-xs text-neutral-500">최근 신호가 없습니다.</p>
+            <Title>최근 신호</Title>
+            {signals.length === 0 ? (
+                <p className="text-sm text-neutral-400">최근 신호가 없습니다.</p>
             ) : (
-                <ul className="mt-2 flex flex-wrap gap-1.5" aria-label="최근 신호">
-                    {basic.signals.map((s) => (
-                        <li key={`${s.type}:${s.time}`} className="flex items-center gap-1 text-xs">
-                            <Badge
-                                label={s.phase === 'expected' ? `${s.label} 조짐` : s.label}
-                                variant={s.direction === 'bullish' ? 'green' : 'red'}
-                            />
-                            <span className="text-neutral-500">{shortDate(s.time)}</span>
+                <ul className="space-y-2 text-sm" aria-label="최근 신호">
+                    {signals.map((s) => (
+                        <li key={`${s.type}:${s.time}`} className="flex items-baseline gap-2">
+                            <span
+                                className={`w-16 shrink-0 font-semibold ${
+                                    s.direction === 'bullish' ? 'text-green-400' : 'text-red-400'
+                                }`}
+                            >
+                                {s.direction === 'bullish' ? '강세' : '약세'}
+                                {s.phase === 'expected' && ' 조짐'}
+                            </span>
+                            <span className="min-w-0 flex-1">{s.label}</span>
+                            <span className="shrink-0 text-xs text-neutral-400 tabular-nums">
+                                {daily
+                                    ? shortDate(s.time)
+                                    : shortDateTime(new Date(s.time * 1000).toISOString())}
+                            </span>
                         </li>
                     ))}
                 </ul>
@@ -493,10 +805,13 @@ export function AnalyzeButton({
     symbol,
     kind,
     timeframe,
+    extended = false,
 }: {
     symbol: string;
     kind: AnalysisKind;
     timeframe: ChartTimeframe;
+    /** 정규장 밖의 봉과 가격까지 본다. */
+    extended?: boolean;
 }) {
     const queryClient = useQueryClient();
     const [waiting, setWaiting] = useState(false);
@@ -507,7 +822,7 @@ export function AnalyzeButton({
         setWaiting(false);
         setMessage(null);
         setFresh(false);
-    }, [symbol, kind, timeframe]);
+    }, [symbol, kind, timeframe, extended]);
 
     // 분석은 차트(작도와 요약)와 뉴스(뉴스 요약, 한국어 제목)에 실려 온다.
     const reload = useCallback(() => {
@@ -516,13 +831,14 @@ export function AnalyzeButton({
         }
     }, [queryClient, symbol]);
     const start = useMutation({
-        mutationFn: () => api.triggerAnalysis({ symbol, type: kind, timeframe, force: fresh }),
+        mutationFn: () =>
+            api.triggerAnalysis({ symbol, type: kind, timeframe, extended, force: fresh }),
         onMutate: () => setMessage(null),
         onSuccess: ({ status }) => {
             if (status === 'running') {
                 // 앞선 실행의 마지막 상태(idle)가 캐시에 남아 있으면 새 실행을 곧바로 끝난 것으로 읽는다.
                 queryClient.removeQueries({
-                    queryKey: ['analysis-status', symbol, kind, timeframe],
+                    queryKey: ['analysis-status', symbol, kind, timeframe, extended],
                 });
                 setFresh(false);
                 return setWaiting(true);
@@ -534,9 +850,9 @@ export function AnalyzeButton({
         onError: (err) => setMessage(errorText(err)),
     });
     const status = useQuery({
-        queryKey: ['analysis-status', symbol, kind, timeframe] as const,
-        queryFn: ({ queryKey: [, qSymbol, qKind, qTimeframe], signal }) =>
-            api.getAnalysisStatus(qSymbol, qKind, qTimeframe, signal),
+        queryKey: ['analysis-status', symbol, kind, timeframe, extended] as const,
+        queryFn: ({ queryKey: [, qSymbol, qKind, qTimeframe, qExtended], signal }) =>
+            api.getAnalysisStatus(qSymbol, qKind, qTimeframe, qExtended, signal),
         refetchInterval: waiting && ANALYSIS_POLL_MS,
         staleTime: 0,
         gcTime: 0,
@@ -571,36 +887,23 @@ export function AnalyzeButton({
     );
 }
 
-function useChart(symbol: string, timeframe: ChartTimeframe) {
-    return useQuery({
-        queryKey: ['chart', symbol, timeframe] as const,
-        queryFn: ({ queryKey: [, qSymbol, qTimeframe], signal }) =>
-            api.getChart(qSymbol, qTimeframe, signal),
-        refetchInterval: CHART_REFRESH_MS,
-        staleTime: CHART_REFRESH_MS,
-        retry: false,
-    });
-}
-
-function Stat({ label, value }: { label: string; value: string }) {
-    return (
-        <div className="flex justify-between sm:block">
-            <dt className="text-neutral-500">{label}</dt>
-            <dd className="font-mono text-neutral-200">{value}</dd>
-        </div>
-    );
-}
+const num = (n: number | null) => (n == null ? '-' : n.toFixed(2));
 
 function RuleReading({ rule }: { rule: ChartData['rule'] }) {
     return (
         <>
-            <h3 className="mt-4 text-sm font-medium">봇의 매수 조건</h3>
+            <Title>봇의 매수 조건</Title>
             {!rule ? (
-                <p className="mt-1 text-xs text-neutral-500">
+                <p className="text-sm text-neutral-400">
                     일봉이 200개보다 적어 아직 볼 수 없습니다.
                 </p>
+            ) : rule.byIndex ? (
+                <p className="text-sm text-neutral-200">
+                    지수 ETF라 다른 규칙으로 매매합니다. 200일선 위에서 RSI(2)가 30보다 낮고 그날
+                    저가 부근으로 마감하면 사고, 5거래일째에 팝니다. 손절은 없습니다.
+                </p>
             ) : (
-                <ul className="mt-1 space-y-1 text-xs">
+                <ul className="space-y-1.5 text-sm">
                     <li>
                         <Mark ok={rule.aboveTrend} /> 가격이 200일선({num(rule.sma200)})보다{' '}
                         {rule.aboveTrend ? '높음' : '낮음'}
@@ -608,17 +911,26 @@ function RuleReading({ rule }: { rule: ChartData['rule'] }) {
                     <li>
                         <Mark ok={rule.rsi2 != null && rule.rsi2 < rule.rsiEntry} /> RSI(2){' '}
                         {num(rule.rsi2)}{' '}
-                        <span className="text-neutral-500">({rule.rsiEntry}보다 낮아야 함)</span>
+                        <span className="text-neutral-400">({rule.rsiEntry}보다 낮아야 함)</span>
                     </li>
-                    <li className={rule.entrySignal ? 'text-green-400' : 'text-neutral-400'}>
-                        {rule.entrySignal
-                            ? '조건에 맞습니다.'
-                            : '조건에 맞지 않아 봇은 매수하지 않습니다.'}
-                        <span className="text-neutral-500">
-                            {' '}
-                            매수한 뒤에는 5일선({num(rule.sma5)})을 넘으면 매도합니다.
-                        </span>
-                    </li>
+                    {rule.watched === false ? (
+                        <li className="text-neutral-200">
+                            봇의 감시 종목이 아닙니다. 조건에 맞아도 봇은 매수하지 않습니다.
+                        </li>
+                    ) : (
+                        <li className={rule.entrySignal ? 'text-green-400' : 'text-neutral-200'}>
+                            {rule.entrySignal
+                                ? '종목 조건에 맞습니다. 시장 추세, 휴장 전날, 예산에 따라 매수하지 않을 수 있습니다.'
+                                : '조건에 맞지 않아 봇은 새로 매수하지 않습니다.'}
+                            {rule.exitPrice != null && (
+                                <span className="text-neutral-400">
+                                    {' '}
+                                    봇이 산 주식은 {num(rule.exitPrice)}(5일선) 위에서 마감하면
+                                    매도합니다.
+                                </span>
+                            )}
+                        </li>
+                    )}
                 </ul>
             )}
         </>
@@ -627,7 +939,7 @@ function RuleReading({ rule }: { rule: ChartData['rule'] }) {
 
 function Mark({ ok }: { ok: boolean }) {
     return (
-        <span className={ok ? 'text-green-400' : 'text-neutral-500'} aria-hidden="true">
+        <span className={ok ? 'text-green-400' : 'text-neutral-400'} aria-hidden="true">
             {ok ? '✓' : '✗'}
         </span>
     );

@@ -1,3 +1,5 @@
+import type { ExtendedPrice, SessionWindow } from '../market-session.js';
+
 // 주문 방향/유형 (요청)
 export type OrderSide = 'BUY' | 'SELL';
 export type OrderType = 'MARKET' | 'LIMIT';
@@ -121,6 +123,14 @@ export interface Broker {
     modifyOrder(orderId: string, limitPrice: number): Promise<{ orderId: string }>;
     /** 호가창. 이 계좌로 볼 수 없으면(가상 계좌, 시세 권한 없음) `null`. */
     getOrderbook(symbol: string): Promise<Orderbook | null>;
+    /**
+     * 정규장 밖의 그 장(`session`)에서 지금 거래되는 가격. 아직 체결이 없거나 앞 장의 가격이면 `null`, 이 계좌가 그 장의
+     * 시세를 아예 주지 않으면 `undefined`다. 묵은 가격을 지금 가격이라고 돌려주지 않는다. 조회 실패는 throw한다.
+     */
+    getExtendedPrice(
+        symbol: string,
+        session: SessionWindow,
+    ): Promise<ExtendedPrice | null | undefined>;
     getOrder(orderId: string): Promise<OrderDetail>;
     listBrokerOrders(symbol: string, fromKst: string, toKst: string): Promise<BrokerOrderSummary[]>;
     cancelOrder(orderId: string): Promise<void>;

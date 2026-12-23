@@ -10,6 +10,7 @@ interface AnalysisEntry {
     id: number;
     symbol: string;
     analysisType: string;
+    timeframe?: string;
     result: unknown;
     createdAt: string;
     analyzedAt?: string | null;
@@ -112,7 +113,7 @@ export function AnalysisPage() {
                                         >
                                             <div className="flex items-center gap-2">
                                                 <span className="text-neutral-400">
-                                                    {typeLabel(entry.analysisType)}
+                                                    {typeLabel(entry.analysisType, entry.timeframe)}
                                                 </span>
                                                 <Badge
                                                     label={signalLabel(signal)}

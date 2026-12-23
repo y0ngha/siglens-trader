@@ -219,6 +219,27 @@ describe('approve handler', () => {
             expect(mockInsertTrade).not.toHaveBeenCalled();
         });
 
+        it('the bot still queues 1x index entries on a loss-breaker day, so approving one must work', async () => {
+            mockGetTodayRealizedPnl.mockResolvedValue(-500);
+            mockGetConfigValue.mockResolvedValue(null);
+            const approve = async (symbol: string) => {
+                mockGetPendingOrderById.mockResolvedValue({ ...fakeBuyOrder, symbol });
+                return (await handler(makeApproveRequest(1, 'approve'))).status;
+            };
+            expect(await approve('SPY')).toBe(200);
+            // 3x has no exemption, and neither does a 1x symbol whose group places no orders (RSI(2) owns it then).
+            expect(await approve('TQQQ')).toBe(409);
+            mockGetConfigValue.mockImplementation(async (_: unknown, key: string) =>
+                key === 'idx_orders_1x' ? false : null,
+            );
+            expect(await approve('SPY')).toBe(409);
+            // the trade limit still applies to it
+            mockGetConfigValue.mockResolvedValue(null);
+            mockGetTodayTradeCount.mockResolvedValue(20);
+            mockGetTodayInflightOrderCount.mockResolvedValue(0);
+            expect(await approve('SPY')).toBe(409);
+        });
+
         it.each([
             ['no record', () => mockGetLatestSizing.mockResolvedValue(null)],
             ['lookup failure', () => mockGetLatestSizing.mockRejectedValue(new Error('db'))],
@@ -449,7 +470,7 @@ describe('approve handler', () => {
             const body = await res.json();
 
             expect(res.status).toBe(422);
-            expect(body.error).toContain('canceled');
+            expect(body.error).toBe('증권사에서 취소된 주문입니다.');
             expect(mockRevertPendingOrder).toHaveBeenCalledWith(fakeDb, 1);
             expect(mockInsertTrade).not.toHaveBeenCalled();
         });
@@ -458,6 +479,40 @@ describe('approve handler', () => {
     // -----------------------------------------------------------------------
     // pending / partial: accepted (202), reconcile owns confirmation
     // -----------------------------------------------------------------------
+
+    describe('booking fails after the approval', () => {
+        it('worst: a filled live order is never put back to pending. A second approval would be a second real order', async () => {
+            mockGetConfigValue.mockImplementation((_: unknown, key: string) =>
+                key === 'trading_mode' ? 'semi_auto' : null,
+            );
+            mockExecuteBuyOrder.mockResolvedValue({
+                orderId: 'broker-1',
+                status: 'filled',
+                filledQuantity: 5,
+                avgFilledPrice: 151,
+            });
+            mockInsertTrade.mockRejectedValueOnce(new Error('connection lost'));
+            const res = await handler(makeApproveRequest(1, 'approve'));
+            expect(res.status).toBe(500);
+            expect((await res.json()).error).toContain('다시 승인하지 마세요');
+            expect(mockRevertPendingOrder).not.toHaveBeenCalled();
+            // reconcile이 이 번호로 증권사에 물어 장부에 올린다.
+            expect(mockUpdateOrderTracking).toHaveBeenLastCalledWith(fakeDb, 'approve-1', {
+                tossOrderId: 'broker-1',
+            });
+        });
+
+        it('a simulated approval goes back to pending so it can be approved again', async () => {
+            mockGetConfigValue.mockImplementation((_: unknown, key: string) =>
+                key === 'trading_mode' ? 'dry_run' : null,
+            );
+            mockInsertTrade.mockRejectedValueOnce(new Error('connection lost'));
+            const res = await handler(makeApproveRequest(1, 'approve'));
+            expect(res.status).toBe(500);
+            expect(mockRevertPendingOrder).toHaveBeenCalledWith(fakeDb, 1);
+            expect(mockExecuteBuyOrder).not.toHaveBeenCalled();
+        });
+    });
 
     describe('unconfirmed outcomes (pending/partial)', () => {
         it('returns 202 and records no trade when pending (not reverted)', async () => {
@@ -508,7 +563,7 @@ describe('approve handler', () => {
             expect(res.status).toBe(202);
             expect(body.accepted).toBe(true);
             expect(body.status).toBe('partial');
-            expect(body.message).toContain('부분 체결');
+            expect(body.message).toContain('3주 체결');
             expect(mockInsertTrade).not.toHaveBeenCalled();
             expect(mockOpenPosition).not.toHaveBeenCalled();
             expect(mockRevertPendingOrder).not.toHaveBeenCalled();

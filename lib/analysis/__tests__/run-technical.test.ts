@@ -36,6 +36,20 @@ describe('runTechnicalAnalysis', () => {
         mockGetEarningsReports.mockResolvedValue([]);
     });
 
+    it('시간외까지 보는 공급자를 넘기면 그것으로 읽고, 시간외가 섞였다고 core에 알린다', async () => {
+        mockedRun.mockResolvedValue({ status: 'done', result: {} } as any);
+        const sent = () => mockedRun.mock.calls.at(-1)![5]!;
+        await runTechnicalAnalysis(baseOptions);
+        expect(sent().marketDataProvider).toBe(mockProvider);
+        expect(sent()).not.toHaveProperty('includesExtendedHours');
+        const extendedBars = { getBars: vi.fn(), getQuote: vi.fn() };
+        await runTechnicalAnalysis({ ...baseOptions, extendedBars });
+        expect(sent()).toMatchObject({
+            marketDataProvider: extendedBars,
+            includesExtendedHours: true,
+        });
+    });
+
     describe('실적 이벤트 (core 1.17.2 눌림 판정 뉴스 게이트)', () => {
         const optionsOf = () =>
             mockedRun.mock.calls.at(-1)?.[5] as

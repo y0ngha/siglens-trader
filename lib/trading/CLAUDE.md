@@ -34,7 +34,7 @@ orphans them** — no cron runs for that account any more, so nothing exits or r
 | `toss/token.ts` | Token manager instance (`toss` prefix, `TOSS_APP_KEY` / `TOSS_SECRET_KEY`) |
 | `toss/client.ts` | `tossFetch<T>` — bearer auth, `X-Tossinvest-Account` header, response envelope unwrap (`result`), `TossApiError`, retry policy. `resolveAccountSeq` caches accountSeq from `GET /api/v1/accounts` in Redis (`toss:account:seq`). |
 | `toss/account.ts` | `getHoldings`, `getBuyingPower` (unreadable `cashBuyingPower` → throw, not 0), `getSellableQuantity`, `cancelOrder`, `isUsMarketOpen(etDate)` — always sends `date` (ET `YYYY-MM-DD`; the spec leaves the default undefined and the 15:40 ET decision tick is already the next day in KST) and throws if `today.date` differs. |
-| `toss/orders.ts` | `issueOrder` / `getOrder` (primitives) + `executeBuyOrder` / `executeSellOrder` facades (issue + inline-poll → `OrderOutcome`). `listBrokerOrders(symbol, fromKst, toKst)` — OPEN + CLOSED (paged, max 5 × 100; more → throw) for reconcile to find an order whose POST never returned an id; the list carries no `clientOrderId`. `modifyOrder(orderId, limitPrice)` (price only — a US `quantity` is a 400), `getOrderbook(symbol)`. |
+| `toss/orders.ts` | `issueOrder` / `getOrder` (primitives) + `executeBuyOrder` / `executeSellOrder` facades (issue + inline-poll → `OrderOutcome`). `listBrokerOrders(symbol, fromKst, toKst)` — OPEN + CLOSED (paged, max 5 × 100; more → throw) for reconcile to find an order whose POST never returned an id; the list carries no `clientOrderId`. `modifyOrder(orderId, limitPrice)` (price only — a US `quantity` is a 400), `getOrderbook(symbol)`, `getExtendedPrice(symbol, session)` (`/api/v1/prices`). |
 | `meritz/*` | Meritz implementation — see §Meritz |
 
 Everything from §Authentication through §Error Handling below describes the **Toss** implementation.
@@ -56,6 +56,11 @@ The bot sends market orders only. The 매매 screen (`api/orders.ts`) also uses:
 ## Authentication
 
 OAuth2 `client_credentials` flow via `POST /oauth2/token`:
+- **`getExtendedPrice(symbol, session)`** — the price trading right now outside the regular session (`lib/market-session.ts` names the
+  session and its window). `null` when nothing traded in it yet or the price belongs to an earlier session; `undefined` when this
+  account does not quote that session at all (Meritz pre-market, `paper`), so its silence is never read as "no trades"; a failed call throws. Toss gives one last price with a time, so it counts only if that time is inside the window (no
+  volume). Meritz gives no time: day market (`prices/daytime`) and after-hours (`prices/after`) have their own endpoints, a
+  cumulative volume of 0 means no trade yet, and there is no pre-market endpoint in the spec.
 - `TOSS_APP_KEY` = `client_id`, `TOSS_SECRET_KEY` = `client_secret`.
 - Token cached in Redis at `toss:oauth:token` with TTL = `expires_in − 60s` (up to 24 h).
 - Refresh protected by distributed lock `toss:oauth:refresh` (15 s TTL) — only one instance issues a new token; waiters reuse the result from cache.
@@ -118,7 +123,7 @@ The access token is bound to one account — there is no account header.
 | `meritz/token.ts` | Token manager instance (`meritz` prefix, `scope=login`), `meritzBaseUrl()` |
 | `meritz/client.ts` | `meritzFetch<T>` (returns the envelope `{data, rsp_cd, rsp_msg, tr_cont, tr_cont_key}`), `meritzList<T>` (follows `tr_cont` paging, 30 rows × max 10 pages; truncated → throw), `MeritzApiError` |
 | `meritz/account.ts` | `getHoldings` / `getSellableQuantity` (`/accounts/v1/me/overseas/holdings`, 일반 balance rows only), `getBuyingPower` (`/trading/v1/overseas/orders/estimate`, `intg_marg_iqry_yn=N`), `isUsMarketOpen` (`/reference/v1/overseas/market-hours`) |
-| `meritz/orders.ts` | `executeBuyOrder` / `executeSellOrder`, `getOrder`, `cancelOrder`, `modifyOrder`, `getOrderbook`, `listBrokerOrders`, exchange lookup |
+| `meritz/orders.ts` | `executeBuyOrder` / `executeSellOrder`, `getOrder`, `cancelOrder`, `modifyOrder`, `getOrderbook`, `getExtendedPrice`, `listBrokerOrders`, exchange lookup |
 
 How it differs from Toss — each of these shaped the implementation:
 

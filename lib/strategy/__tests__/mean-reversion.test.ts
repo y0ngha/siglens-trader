@@ -279,18 +279,32 @@ describe('evaluateRuleExit', () => {
 });
 
 describe('ma5ExitPrice', () => {
-    const bar = (close: number) => ({ date: 'd', open: close, high: close, low: close, close });
+    const bar = (close: number, i = 0) => ({
+        date: `2026-12-${String(14 + i)}`,
+        open: close,
+        high: close,
+        low: close,
+        close,
+    });
 
     it('직전 4종가 평균: 그 가격을 넘는 오늘 종가부터 price > SMA5', () => {
         const bars = [10, 20, 30, 40, 99].map(bar);
-        expect(ma5ExitPrice(bars)).toBe(25);
+        expect(ma5ExitPrice(bars, '2026-12-18')).toBe(25);
         const sma5At = (p: number) => sma([10, 20, 30, 40, p], 5)!;
         expect(25.01 > sma5At(25.01)).toBe(true);
         expect(24.99 > sma5At(24.99)).toBe(false);
     });
 
+    it('그날의 봉이 있든 없든 답이 같고, 그날이 끝나면 그 종가까지 센다', () => {
+        const bars = [10, 20, 30, 40, 50].map(bar);
+        // 개장 전에는 오늘 봉이 없다.
+        expect(ma5ExitPrice(bars.slice(0, 4), '2026-12-18')).toBe(25);
+        // 12-18의 봉이 끝났고 다음 판단은 12-21(월)이다.
+        expect(ma5ExitPrice(bars, '2026-12-21')).toBe(35);
+    });
+
     it('봉이 모자라면 null', () => {
-        expect(ma5ExitPrice([1, 2, 3, 4].map(bar))).toBeNull();
+        expect(ma5ExitPrice([1, 2, 3].map(bar), '2026-12-18')).toBeNull();
     });
 });
 

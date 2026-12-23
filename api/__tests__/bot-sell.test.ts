@@ -5,19 +5,21 @@ const m = vi.hoisted(() => ({
     sell: vi.fn(),
     resting: vi.fn(),
     cancel: vi.fn(),
-    sync: vi.fn(),
+    getOrder: vi.fn(),
+    update: vi.fn(),
 }));
 vi.mock('../../lib/trading/orders', () => ({
     executeSellOrder: (...a: unknown[]) => m.sell(...a),
+    getOrder: (...a: unknown[]) => m.getOrder(...a),
 }));
+vi.mock('../../lib/trading/account', () => ({
+    cancelOrder: (...a: unknown[]) => m.cancel(...a),
+}));
+vi.mock('../../lib/sleep', () => ({ sleep: async () => {} }));
 vi.mock('../../lib/db/manual-orders', () => ({
     getLiveManualOrders: (...a: unknown[]) => m.resting(...a),
     isLiveManualOrder: (o: { status: string }) => o.status === 'pending',
-}));
-vi.mock('../_lib/manual-orders', async (orig) => ({
-    inOrderQueue: (await orig<typeof import('../_lib/manual-orders')>()).inOrderQueue,
-    cancelManualOrder: (...a: unknown[]) => m.cancel(...a),
-    syncManualOrder: (...a: unknown[]) => m.sync(...a),
+    updateManualOrder: (...a: unknown[]) => m.update(...a),
 }));
 import { runWithBroker } from '../../lib/broker-context';
 import { sellForBot } from '../_lib/bot-sell';
@@ -28,14 +30,17 @@ const sell = (broker = 'toss') => runWithBroker(broker, () => sellForBot(db, 'NV
 const OPPOSITE = 'opposite-pending-order-exists';
 const rejected = (rejectReason?: string) => ({ status: 'rejected', orderId: '', rejectReason });
 const filled = { status: 'filled', orderId: 'o-2', filledQuantity: 5 };
-const buy = { id: 7, side: 'buy', status: 'pending' };
+const buy = { id: 7, side: 'buy', status: 'pending', brokerOrderId: 'b-7' };
+/** 브로커가 말하는 걸린 매수의 상태. */
+const now = (status: string, filledQuantity = 0) =>
+    m.getOrder.mockResolvedValue({ status, filledQuantity });
 
 beforeEach(() => {
     vi.resetAllMocks();
     process.env.BROKER = 'toss,meritz';
     m.resting.mockResolvedValue([buy]);
-    m.cancel.mockResolvedValue({ ...buy, status: 'canceled' });
-    m.sync.mockResolvedValue(buy);
+    now('CANCELED');
+    m.update.mockImplementation(async (_db, _id, change) => ({ ...buy, ...change }));
     vi.spyOn(console, 'error').mockImplementation(() => {});
 });
 
@@ -56,7 +61,12 @@ describe('sellForBot', () => {
         async (_name, broker, reason) => {
             m.sell.mockResolvedValueOnce(rejected(reason)).mockResolvedValueOnce(filled);
             expect(await sell(broker)).toBe(filled);
-            expect(m.cancel).toHaveBeenCalledWith(db, buy, 'canceled-for-bot');
+            expect(m.cancel).toHaveBeenCalledWith('b-7');
+            expect(m.update).toHaveBeenCalledWith(
+                db,
+                7,
+                expect.objectContaining({ status: 'canceled', rejectReason: 'canceled-for-bot' }),
+            );
             // 거절된 주문의 멱등 키를 다시 쓰면 같은 거절이 돌아온다.
             expect(m.sell.mock.calls[1]).toEqual(['NVDA', 5, expect.not.stringMatching(/^key-1$/)]);
         },
@@ -80,15 +90,21 @@ describe('sellForBot', () => {
     it.each([
         ['걸린 주문이 없다', () => m.resting.mockResolvedValue([])],
         ['걸린 것이 매도다', () => m.resting.mockResolvedValue([{ ...buy, side: 'sell' }])],
-        ['취소가 실패했고 아직 걸려 있다', () => m.cancel.mockRejectedValue(new Error('down'))],
+        [
+            '취소가 실패했고 아직 걸려 있다',
+            () => {
+                m.cancel.mockRejectedValue(new Error('down'));
+                now('PENDING');
+            },
+        ],
         [
             '취소도 조회도 실패했다',
             () => {
                 m.cancel.mockRejectedValue(new Error('down'));
-                m.sync.mockRejectedValue(new Error('down'));
+                m.getOrder.mockRejectedValue(new Error('down'));
             },
         ],
-        ['취소가 아직 확정되지 않았다', () => m.cancel.mockResolvedValue(buy)],
+        ['취소가 아직 확정되지 않았다', () => now('PENDING')],
         ['장부를 못 읽었다', () => m.resting.mockRejectedValue(new Error('db down'))],
     ])('worst: %s: 처음의 거절을 그대로 돌려준다', async (_name, arrange) => {
         arrange();
@@ -100,7 +116,7 @@ describe('sellForBot', () => {
     it('worst: 거절과 취소 사이에 그 매수가 체결돼 취소가 실패해도, 이제 막는 것이 없으니 다시 낸다', async () => {
         m.sell.mockResolvedValueOnce(rejected(OPPOSITE)).mockResolvedValueOnce(filled);
         m.cancel.mockRejectedValue(new Error('이미 체결된 주문입니다.'));
-        m.sync.mockResolvedValue({ ...buy, status: 'filled' });
+        now('FILLED', 5);
         expect(await sell()).toBe(filled);
     });
 

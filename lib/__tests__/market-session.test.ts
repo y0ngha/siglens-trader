@@ -1,0 +1,88 @@
+import { describe, expect, it } from 'vitest';
+import { isWithin, sessionAt, type SessionWindow } from '../market-session';
+
+const iso = (ms: number) => new Date(ms).toISOString();
+const at = (utc: string) => {
+    const session = sessionAt(new Date(utc));
+    return 'start' in session
+        ? [session.kind, iso(session.start), iso(session.end)]
+        : [session.kind];
+};
+
+describe('sessionAt', () => {
+    // 2026-12-22는 화요일, ET는 UTC-5.
+    it.each([
+        ['프리장 시작 직전은 데이장', '2026-12-22T08:59:00Z', 'day'],
+        ['프리장 시작', '2026-12-22T09:00:00Z', 'pre'],
+        ['개장 직전', '2026-12-22T14:29:00Z', 'pre'],
+        ['개장', '2026-12-22T14:30:00Z', 'regular'],
+        ['마감 직전', '2026-12-22T20:59:00Z', 'regular'],
+        ['마감', '2026-12-22T21:00:00Z', 'after'],
+        ['애프터장의 끝 직전', '2026-12-23T00:59:00Z', 'after'],
+        ['애프터장이 끝나면 다음 날의 데이장', '2026-12-23T01:00:00Z', 'day'],
+    ])('%s', (_name, utc, kind) => {
+        expect(at(utc)[0]).toBe(kind);
+    });
+
+    it('장마다 시작과 끝을 안다. 데이장은 자정을 넘겨도 같은 장이다', () => {
+        expect(at('2026-12-22T12:00:00Z')).toEqual([
+            'pre',
+            '2026-12-22T09:00:00.000Z',
+            '2026-12-22T14:30:00.000Z',
+        ]);
+        expect(at('2026-12-22T22:00:00Z')).toEqual([
+            'after',
+            '2026-12-22T21:00:00.000Z',
+            '2026-12-23T01:00:00.000Z',
+        ]);
+        const day = ['day', '2026-12-23T01:00:00.000Z', '2026-12-23T09:00:00.000Z'];
+        expect(at('2026-12-23T01:30:00Z')).toEqual(day);
+        expect(at('2026-12-23T06:00:00Z')).toEqual(day);
+    });
+
+    it('일요일 밤은 열고 금요일 밤과 토요일은 열지 않는다', () => {
+        expect(at('2026-12-21T02:00:00Z')[0]).toBe('day'); // 일요일 21:00 ET
+        expect(at('2026-12-19T02:00:00Z')).toEqual(['closed']); // 금요일 21:00 ET
+        expect(at('2026-12-19T15:00:00Z')).toEqual(['closed']); // 토요일 낮
+    });
+
+    it('휴장일과 그 전날 밤은 닫혀 있다. 조기 마감일의 애프터장은 17:00까지다', () => {
+        // 12-24는 13:00 마감, 12-25는 휴장.
+        expect(at('2026-12-24T17:59:00Z')[0]).toBe('regular');
+        expect(at('2026-12-24T18:00:00Z')).toEqual([
+            'after',
+            '2026-12-24T18:00:00.000Z',
+            '2026-12-24T22:00:00.000Z',
+        ]);
+        expect(at('2026-12-24T22:00:00Z')).toEqual(['closed']);
+        expect(at('2026-12-25T02:00:00Z')).toEqual(['closed']); // 24일 21:00 ET
+        expect(at('2026-12-25T15:00:00Z')).toEqual(['closed']);
+    });
+
+    it('서머타임이 바뀌는 일요일 밤에도 데이장은 여덟 시간이다', () => {
+        // 2026-03-08에 시작(그날은 23시간), 2026-11-01에 끝(25시간).
+        expect(at('2026-03-09T00:30:00Z')).toEqual([
+            'day',
+            '2026-03-09T00:00:00.000Z',
+            '2026-03-09T08:00:00.000Z',
+        ]);
+        expect(at('2026-11-02T01:30:00Z')).toEqual([
+            'day',
+            '2026-11-02T01:00:00.000Z',
+            '2026-11-02T09:00:00.000Z',
+        ]);
+    });
+});
+
+describe('isWithin', () => {
+    const session: SessionWindow = { kind: 'pre', start: 100, end: 200 };
+    it('시작은 넣고 끝은 뺀다. 시각을 못 읽었으면 그 장의 것이 아니다', () => {
+        expect([99, 100, 199, 200, Number.NaN].map((t) => isWithin(t, session))).toEqual([
+            false,
+            true,
+            true,
+            false,
+            false,
+        ]);
+    });
+});

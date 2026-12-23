@@ -1,6 +1,8 @@
+import { isEtRegularSessionOpen } from '@y0ngha/siglens-core';
 import { getDb } from './_lib/db.js';
 import { isAuthenticated } from './_lib/auth.js';
 import { isConditionMet } from './_lib/condition-trigger.js';
+import { tradedPrice } from './_lib/extended-price.js';
 import { nextSession } from './_lib/session.js';
 import {
     amendConditionalOrder,
@@ -57,6 +59,10 @@ const round2 = (n: number) => Math.round(n * 100) / 100;
 /** 오르면(+) "이상이 되면", 내리면(−) "이하가 되면". */
 const directionOf = (pct: number): Condition => (pct > 0 ? 'price_gte' : 'price_lte');
 
+/** 가격 예약의 끝: 30일, 아니면 지금 열려 있는 장이나 다음에 열리는 장의 마감. */
+const priceExpiry = (validDays: unknown, now: Date) =>
+    validDays === 30 ? new Date(now.getTime() + 30 * DAY_MS) : nextSession(now, 'close');
+
 const BAD_PCT = `비율은 ${PCT_MIN}%에서 ${PCT_MAX}% 사이로 입력하세요(0 제외).`;
 
 async function create(body: Record<string, unknown>): Promise<Response> {
@@ -110,9 +116,9 @@ async function create(body: Record<string, unknown>): Promise<Response> {
     const expiresAt =
         condition === 'at_open'
             ? new Date(nextSession(now, 'open').getTime() + AT_OPEN_MINUTES * MINUTE_MS)
-            : !timed && validDays === 30
-              ? new Date(now.getTime() + 30 * DAY_MS)
-              : close;
+            : timed
+              ? close
+              : priceExpiry(validDays, now);
     if ((await getActiveConditionalOrders(db)).length >= MAX_ACTIVE_CONDITIONS) {
         return json({ error: `예약은 ${MAX_ACTIVE_CONDITIONS}개까지 걸 수 있습니다.` }, 409);
     }
@@ -126,7 +132,10 @@ async function create(body: Record<string, unknown>): Promise<Response> {
             triggerPrice: timed || triggerBasis !== null ? null : (triggerPrice as number),
             triggerBasis: timed ? null : (triggerBasis as TriggerBasis | null),
             triggerPct: timed || triggerBasis === null ? null : round2(triggerPct as number),
-            groupId: groupId as string | null,
+            // 손절과 익절은 늘 묶음 번호를 갖는다. 나중에 반대쪽을 따로 걸어도 짝이 될 수 있다.
+            groupId:
+                (groupId as string | null) ??
+                (side === 'sell' && !timed ? crypto.randomUUID() : null),
             expiresAt,
         }),
     );
@@ -138,7 +147,7 @@ const tooLate = () => json({ error: '이미 주문이 나갔거나 끝난 예약
 
 async function amend(id: number, body: Record<string, unknown>): Promise<Response> {
     const db = getDb();
-    const { quantity, triggerPrice, triggerPct } = body;
+    const { quantity, triggerPrice, triggerPct, validDays, groupId } = body;
     if (quantity === undefined && triggerPrice === undefined && triggerPct === undefined) {
         return json({ error: '바꿀 내용이 없습니다.' }, 400);
     }
@@ -154,15 +163,28 @@ async function amend(id: number, body: Record<string, unknown>): Promise<Respons
     if (triggerPct !== undefined && (row.triggerBasis == null || !validPct(triggerPct))) {
         return json({ error: BAD_PCT }, 400);
     }
+    const timed = row.condition === 'at_open' || row.condition === 'at_close';
+    if (validDays !== undefined && (timed || !VALID_DAYS.includes(validDays as number))) {
+        return json({ error: '유효 기간은 당일 또는 30일입니다.' }, 400);
+    }
+    if (
+        groupId !== undefined &&
+        (typeof groupId !== 'string' || !GROUP_ID.test(groupId) || row.side !== 'sell' || timed)
+    ) {
+        return json({ error: '손절과 익절만 함께 묶을 수 있습니다.' }, 400);
+    }
     const changes = {
         quantity,
         triggerPrice,
+        groupId,
+        expiresAt: validDays === undefined ? undefined : priceExpiry(validDays, new Date()),
         ...(triggerPct === undefined
             ? {}
             : { triggerPct: round2(triggerPct), condition: directionOf(triggerPct) }),
     };
     if (triggerPrice !== undefined || triggerPct !== undefined) {
-        // 방향은 그대로라, 현재가 너머로 고치면 1분 안에 시장가 주문이 나간다. 걸 때처럼 여기서도 막는다.
+        // 방향은 그대로라, 현재가 너머로 고치면 1분 안에(장이 닫혀 있으면 열리자마자) 시장가 주문이 나간다. 걸 때처럼
+        // 여기서도 막는다.
         const quote = await fetchLivePriceDetail(row.symbol, { log: false }).catch(() => null);
         if (quote?.price == null) {
             return json({ error: '시세를 읽지 못해 수정하지 않았습니다. 다시 시도하세요.' }, 502);
@@ -174,7 +196,11 @@ async function amend(id: number, body: Record<string, unknown>): Promise<Respons
             triggerPct:
                 changes.triggerPct === undefined ? row.triggerPct : String(changes.triggerPct),
         };
-        if (isConditionMet(next, quote, new Date())) {
+        const now = new Date();
+        const price = await tradedPrice(row.symbol, row.broker, quote.price, now);
+        // 시가와 전일 종가는 날마다 다시 정해진다. 장이 끝났으면 지금 아는 것은 지난 장의 기준이다.
+        const knowable = row.triggerBasis == null || isEtRegularSessionOpen(now);
+        if (knowable && isConditionMet(next, { ...quote, price }, now)) {
             return json(
                 { error: '현재가가 이미 그 조건에 맞습니다. 바로 주문하려면 시장가를 쓰세요.' },
                 409,

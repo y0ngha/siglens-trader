@@ -1,4 +1,8 @@
-import { nextRegularSessionBoundaryMs, US_EQUITY_SESSION } from '@y0ngha/siglens-core';
+import {
+    isUsTradingDay,
+    nextRegularSessionBoundaryMs,
+    US_EQUITY_SESSION,
+} from '@y0ngha/siglens-core';
 import { etDateOf, etMinutesOfDay } from '../../lib/analysis/daily-bars.js';
 import type { LivePriceDetail } from '../../lib/data/live-price.js';
 
@@ -39,4 +43,14 @@ export function sessionOpen(quote: LivePriceDetail | null | undefined, now: Date
     const { open, dayHigh, dayLow } = quote;
     if (dayHigh == null || dayLow == null || open > dayHigh || open < dayLow) return null;
     return open;
+}
+
+/** 진입 다음 날부터 오늘(ET)까지의 거래일 수 — 일봉 없이 보유 기간을 센다. */
+export function tradingDaysSince(openedAt: Date, now: Date): number {
+    const today = etDateOf(now);
+    let days = 0;
+    for (let t = openedAt.getTime() + 86_400_000; etDateOf(new Date(t)) <= today; t += 86_400_000) {
+        if (isUsTradingDay(new Date(t))) days++;
+    }
+    return days;
 }

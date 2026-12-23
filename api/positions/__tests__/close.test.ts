@@ -314,6 +314,8 @@ describe('POST /api/positions/[id]/close: auto 모드', () => {
         const res = await handler(makeRequest('https://example.com/api/positions/1/close'));
 
         expect(res.status).toBe(502);
+        // 나갔을 수 있다. 실패했다고 하면 다시 눌러 두 번 판다.
+        expect((await res.json()).error).toContain('나갔는지 확인하지 못했습니다');
         expect(mockUpdateOrderTracking).toHaveBeenCalledWith(
             fakeDb,
             expect.any(String),

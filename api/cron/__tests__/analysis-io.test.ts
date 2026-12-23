@@ -55,6 +55,19 @@ describe('stores', () => {
         expect(q.upsertNewsCards).toHaveBeenCalledWith(db, []);
     });
 
+    it('priorAnalysisStore keeps extended-hours analyses to themselves', async () => {
+        await priorAnalysisStore(db, true).getRecent({
+            symbol: 'NVDA',
+            timeframe: '1Hour',
+            limit: 5,
+            since: new Date('2026-01-01'),
+        });
+        expect(q.getRecentAnalysisResults).toHaveBeenLastCalledWith(
+            db,
+            expect.objectContaining({ timeframe: '1Hour+ext' }),
+        );
+    });
+
     it('priorAnalysisStore reads technical history only', async () => {
         const since = new Date('2026-01-01');
         await priorAnalysisStore(db).getRecent({

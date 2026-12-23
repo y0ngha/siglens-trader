@@ -1,3 +1,4 @@
+import { analysisTimeframe } from '../_lib/timeframes.js';
 import type { Db } from '../../lib/db/index.js';
 import { getNewsCards, getRecentAnalysisResults, upsertNewsCards } from '../../lib/db/queries.js';
 import type { NewsCardStore, PriorAnalysisStore } from '../../lib/analysis/types.js';
@@ -62,14 +63,14 @@ export function newsCardStore(db: Db): NewsCardStore {
     };
 }
 
-/** 기술 분석의 과거 분석 맥락 저장소(prior-analysis). */
-export function priorAnalysisStore(db: Db): PriorAnalysisStore {
+/** 기술 분석의 과거 분석 맥락 저장소(prior-analysis). 시간외까지 본 분석(`extended`)은 저희끼리만 참고한다. */
+export function priorAnalysisStore(db: Db, extended = false): PriorAnalysisStore {
     return {
         getRecent: (p) =>
             getRecentAnalysisResults(db, {
                 symbol: p.symbol,
                 type: 'technical',
-                timeframe: p.timeframe,
+                timeframe: analysisTimeframe(p.timeframe, extended),
                 limit: p.limit,
                 since: p.since,
             }),

@@ -1,5 +1,6 @@
 import { meritzFetch, meritzList, MeritzApiError, RATE_LIMIT } from './client.js';
 import { holdingExchange } from './account.js';
+import type { ExtendedPrice, SessionWindow } from '../../market-session.js';
 import { parseDecimal } from '../../validation.js';
 import {
     delay,
@@ -371,25 +372,56 @@ export async function modifyOrder(id: string, limitPrice: number): Promise<{ ord
     return { orderId: near ? orderId(near.date, no) : '' };
 }
 
+type MarketData = Record<string, string | number | undefined>;
+/** 해외 시세 조회. 종목의 거래소를 찾지 못하면 undefined. */
+async function marketData(path: string, symbol: string): Promise<MarketData | undefined> {
+    const vendor = await resolveExchange(symbol, 'BUY');
+    const quoteCode = US_EXCHANGES.find(([, code]) => code === vendor)?.[0];
+    if (!quoteCode) return undefined;
+    const { data } = await meritzFetch<MarketData>('GET', `/market/v1/overseas/${path}`, {
+        query: {
+            mrkt_div_code: 'OV',
+            mrkt_cls_code: quoteCode,
+            iscd: symbol.toUpperCase(),
+            dely_rltm_cls_code: '0',
+        },
+    });
+    return data;
+}
+
+/** 장마다 따로 있는 현재가 조회와 그 응답의 이름. 프리장 시세는 명세에 없고, 정규장 시세에는 시각이 없다. */
+const EXTENDED_PRICE = {
+    day: { path: 'prices/daytime', price: 'dytm_prpr', volume: 'dytm_acml_vol' },
+    after: { path: 'prices/after', price: 'mkt_aft_prpr', volume: 'acml_vol' },
+    pre: null,
+    regular: null,
+} as const;
+
+/**
+ * 메리츠는 체결 시각을 주지 않는다(`at: null`). 그 장에서 거래가 있었는지는 누적 거래량으로 본다: 0이면 아직 체결이 없는
+ * 것이다. 데이장이 아니라고 답하면(`dytm_mkt_yn`) 앞 장의 가격이다.
+ */
+export async function getExtendedPrice(
+    symbol: string,
+    session: SessionWindow,
+): Promise<ExtendedPrice | null | undefined> {
+    const spec = EXTENDED_PRICE[session.kind];
+    if (!spec) return undefined;
+    const data = await marketData(spec.path, symbol);
+    // 값이 없는 답은 "체결이 없다"(null)도 "그 장의 시세를 주지 않는다"(undefined)도 아니다. 읽지 못한 것이다.
+    if (!data) throw new Error('Meritz 시세 응답에 값이 없습니다');
+    const price = positiveOrNull(data[spec.price]);
+    const volume = positiveOrNull(data[spec.volume]);
+    if (price == null || volume == null) return null;
+    if (session.kind === 'day' && ['0', 'N'].includes(String(data.dytm_mkt_yn))) return null;
+    return { price, volume, at: null };
+}
+
 const BOOK_DEPTH = 10;
 
 /** 호가 10단계. 전부 0이면(시세 권한이 없거나 호가가 없는 시간) `null` — 0달러 호가로 답하지 않는다. */
 export async function getOrderbook(symbol: string): Promise<Orderbook | null> {
-    const vendor = await resolveExchange(symbol, 'BUY');
-    const quoteCode = US_EXCHANGES.find(([, code]) => code === vendor)?.[0];
-    if (!quoteCode) return null;
-    const { data } = await meritzFetch<Record<string, string | number | undefined>>(
-        'GET',
-        '/market/v1/overseas/orderbook',
-        {
-            query: {
-                mrkt_div_code: 'OV',
-                mrkt_cls_code: quoteCode,
-                iscd: symbol.toUpperCase(),
-                dely_rltm_cls_code: '0',
-            },
-        },
-    );
+    const data = await marketData('orderbook', symbol);
     const side = (prefix: 'askp' | 'bidp'): OrderbookLevel[] =>
         Array.from({ length: BOOK_DEPTH }, (_, i) => i + 1).flatMap((n) => {
             const price = positiveOrNull(data?.[`${prefix}${n}`]);

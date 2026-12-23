@@ -5,6 +5,10 @@ const m = vi.hoisted(() => ({
     getBars: vi.fn(),
     analysis: vi.fn(),
     params: vi.fn(),
+    watchlist: vi.fn(),
+    config: vi.fn(),
+    wideBars: vi.fn(),
+    extended: vi.fn(),
     patternsFail: false,
 }));
 vi.mock('../_lib/chart-drawings', async (orig) => {
@@ -22,9 +26,18 @@ vi.mock('../_lib/auth', () => ({ isAuthenticated: () => m.auth() }));
 vi.mock('../_lib/mr-config', () => ({ readMrParams: () => m.params() }));
 vi.mock('../../lib/db/queries', () => ({
     getLatestAnalysisResults: (...a: unknown[]) => m.analysis(...a),
+    getEnabledWatchlist: (...a: unknown[]) => m.watchlist(...a),
+    getConfigValue: (_db: unknown, key: string) => m.config(key),
 }));
 vi.mock('../../lib/data/fmp-market-data-provider', () => ({
     getMarketDataProvider: () => ({ getBars: (...a: unknown[]) => m.getBars(...a) }),
+    // 시간외 봉까지 주는 공급자.
+    FmpMarketProvider: class {
+        getBars = (...a: unknown[]) => m.wideBars(...a);
+    },
+}));
+vi.mock('../_lib/extended-price', () => ({
+    extendedPrice: (...a: unknown[]) => m.extended(...a),
 }));
 
 import { GET } from '../chart';
@@ -56,6 +69,8 @@ beforeEach(() => {
     m.getBars.mockResolvedValue(series(260));
     m.analysis.mockResolvedValue([]);
     m.params.mockResolvedValue({ rsiEntry: 10 });
+    m.watchlist.mockResolvedValue([{ symbol: 'AAPL' }]);
+    m.config.mockResolvedValue(null);
 });
 
 afterEach(() => {
@@ -113,7 +128,12 @@ describe('GET /api/chart', () => {
             expect(oscillators[key]).toHaveLength(130);
             expect(oscillators[key].every((v: unknown) => typeof v === 'number')).toBe(true);
         }
-        expect(oscillators.rsi.at(-1)).toBe(indicators.rsi14);
+        // 화면에 적는 자리(소수 첫째)까지만 보낸다.
+        expect(indicators.rsi14).toBeCloseTo(oscillators.rsi.at(-1), 0);
+        expect(String(indicators.rsi14)).toMatch(/^\d+(\.\d)?$/);
+        // 부호로 강세와 약세를 가르는 값이라 0으로 자르지 않는다.
+        expect(indicators.macdHistogram).toBe(oscillators.histogram.at(-1));
+        expect(indicators.macdHistogram).not.toBe(0);
         // 이동평균도 두 자리로 자르면 선이 계단으로 그려진다.
         expect(new Set(ma['20'].slice(-20)).size).toBeGreaterThan(10);
         expect(new Set(oscillators.histogram.slice(-5)).size).toBeGreaterThan(2);
@@ -231,10 +251,82 @@ describe('GET /api/chart', () => {
         expect(indicators.bollingerUpper).toBeGreaterThan(bars.at(-1).close - 5);
     });
 
+    describe('상태가 며칠째인가 (flows)', () => {
+        const last = (runs: Array<{ state: string; bars: number }>) => runs.at(-1);
+
+        it('지표마다 이어진 구간을 오래된 것부터 준다. 마지막이 지금이고, 판정은 core의 것이다', async () => {
+            // 오르다가 마지막 4봉이 내렸다: 5일선 아래로 꺾인 날을 센다.
+            m.getBars.mockResolvedValue(series(260, 4));
+            const { flows } = await (await get()).json();
+            expect(Object.keys(flows)).toEqual([
+                'ma',
+                'trend',
+                'maStack',
+                'macd',
+                'rsi',
+                'bollinger',
+                'cmf',
+                'mfi',
+            ]);
+            expect(last(flows.ma['5'])).toEqual({ state: 'below', bars: 4 });
+            expect(flows.ma['5'].at(-2)).toMatchObject({ state: 'above' });
+            expect(last(flows.ma['120'])).toMatchObject({ state: 'above' });
+            // 받아 온 봉의 맨 앞에서 시작한 구간은 실제로 더 길 수 있다.
+            expect(flows.ma['120'][0].atLeast).toBe(true);
+        });
+
+        it('화면에 적는 자리까지 줄인 값으로 판정한다. 과매수로 이어진 종목', async () => {
+            const { flows, indicators } = await (await get()).json();
+            expect(indicators.rsi14).toBe(100);
+            expect(last(flows.rsi)!.state).toBe('overbought');
+            expect(last(flows.mfi)!.state).toBe('overbought');
+        });
+
+        it('edge: 봉이 모자라 값이 없는 지표는 빈 배열이다', async () => {
+            m.getBars.mockResolvedValue(series(5));
+            const { flows, indicators } = await (await get()).json();
+            expect(indicators.rsi14).toBeNull();
+            expect([flows.rsi, flows.mfi]).toEqual([[], []]);
+        });
+    });
+
+    it('지수 ETF면 그 규칙의 종목이라고 싣고, 5일선 청산가는 지금 가격을 따라 움직이지 않는 값을 준다', async () => {
+        const rule = async (symbol: string) => (await (await get(symbol)).json()).rule;
+        expect((await rule('aapl')).byIndex).toBe(false);
+        expect((await rule('spy')).byIndex).toBe(true);
+        // 오늘(12-22) 봉을 뺀 앞 네 종가의 평균.
+        const lastDay = Date.parse('2026-12-22T00:00:00Z') / 1000;
+        m.getBars.mockResolvedValue(
+            series(260).map((b, i) => ({ ...b, time: lastDay - (259 - i) * DAY })),
+        );
+        expect((await rule('aapl')).exitPrice).toBeCloseTo(100 + 256.5 * 0.2, 2);
+        // 장이 끝난 뒤와 다음 날 개장 전에는 그 종가까지 센다. 보유 칸(`/api/positions`)과 같은 값이어야 한다.
+        for (const later of ['2026-12-22T22:00:00Z', '2026-12-23T13:00:00Z']) {
+            vi.setSystemTime(new Date(later));
+            expect((await rule('aapl')).exitPrice).toBeCloseTo(100 + 257.5 * 0.2, 2);
+        }
+        vi.setSystemTime(new Date('2026-12-22T17:00:00Z'));
+        // 규칙을 못 읽어도 나머지 판독은 준다.
+        m.config.mockRejectedValue(new Error('db down'));
+        expect(await rule('aapl')).toMatchObject({ rsiEntry: 10, byIndex: false });
+    });
+
+    it('감시 종목이 아니면 그렇게 싣는다. 못 읽었으면 null(아니라고 하지 않는다)', async () => {
+        const watched = async () => (await (await get('laes')).json()).rule.watched;
+        expect(await watched()).toBe(false);
+        m.watchlist.mockRejectedValue(new Error('db down'));
+        expect(await watched()).toBeNull();
+    });
+
     it('봇 규칙의 판독: 200일선 위에서 RSI(2)가 진입 기준 아래면 신호 구간', async () => {
         m.getBars.mockResolvedValue(series(260, 3));
         const { rule } = await (await get()).json();
-        expect(rule).toMatchObject({ aboveTrend: true, rsiEntry: 10, entrySignal: true });
+        expect(rule).toMatchObject({
+            aboveTrend: true,
+            rsiEntry: 10,
+            entrySignal: true,
+            watched: true,
+        });
         expect(rule.rsi2).toBeLessThan(10);
         expect(rule.sma200).toBeLessThan(rule.sma5);
     });
@@ -251,6 +343,106 @@ describe('GET /api/chart', () => {
         expect(body.bars).toHaveLength(50);
         expect(body.ma['200'].every((v: unknown) => v === null)).toBe(true);
         expect(m.params).not.toHaveBeenCalled();
+    });
+
+    describe('시간외까지 (extended=1)', () => {
+        // 정규장은 2026-12-22까지의 일봉. 지금은 23일 프리장(07:00 ET)이다.
+        const last = Date.UTC(2026, 11, 22) / 1000;
+        const daily = (count: number) =>
+            series(count).map((b, i) => ({ ...b, time: last - (count - 1 - i) * DAY }));
+        const ask = (timeframe = '1Day', extended = '&extended=1') =>
+            GET(
+                new Request(
+                    `http://localhost/api/chart?symbol=aapl&timeframe=${timeframe}${extended}`,
+                ),
+            );
+        beforeEach(() => {
+            vi.setSystemTime(new Date('2026-12-23T12:00:00Z'));
+            m.getBars.mockImplementation(async () => daily(260));
+            m.wideBars.mockImplementation(async () => daily(260));
+            m.extended.mockResolvedValue({ price: 200, volume: 10, at: 1, source: 'fmp' });
+        });
+
+        it('켜지 않으면 정규장만 읽는다. 시간외는 묻지도 않는다', async () => {
+            const body = await (await ask('1Day', '')).json();
+            expect(body.extended).toBe(false);
+            expect(body.bars.at(-1).time).toBe(last);
+            expect(m.wideBars).not.toHaveBeenCalled();
+            expect(m.extended).not.toHaveBeenCalled();
+        });
+
+        it('일봉: 오늘 거래되는 가격이 오늘 봉이 되고, 지표도 그 봉까지 읽는다', async () => {
+            const regular = await (await ask('1Day', '')).json();
+            const body = await (await ask()).json();
+            expect(body.extended).toBe(true);
+            expect(body.bars.at(-1)).toEqual({
+                time: last + DAY,
+                open: 200,
+                high: 200,
+                low: 200,
+                close: 200,
+                volume: 0,
+            });
+            expect(body.ma['5'].at(-1)).toBeGreaterThan(regular.ma['5'].at(-1));
+            expect(body.oscillators.rsi).toHaveLength(body.bars.length);
+        });
+
+        it('거래량으로 읽는 것과 봇 규칙은 그래도 정규장 봉이다', async () => {
+            const regular = await (await ask('1Day', '')).json();
+            m.extended.mockResolvedValue({ price: 60, volume: 10, at: 1, source: 'fmp' });
+            const body = await (await ask()).json();
+            expect(body.indicators.rsi14).toBeLessThan(regular.indicators.rsi14);
+            expect(body.rule).toEqual(regular.rule);
+            expect(body.basic.volume).toEqual(regular.basic.volume);
+            expect(body.flows.mfi).toEqual(regular.flows.mfi);
+            expect(body.flows.cmf).toEqual(regular.flows.cmf);
+            expect(body.flows.ma['5']).not.toEqual(regular.flows.ma['5']);
+        });
+
+        it('분봉은 시간외 봉을 주는 공급자에게서 읽는다', async () => {
+            await ask('1Hour');
+            expect(m.wideBars).toHaveBeenCalledWith(
+                expect.objectContaining({ symbol: 'AAPL', timeframe: '1Hour' }),
+            );
+        });
+
+        it('AI 분석도 시간외까지 보고 한 것만 쓴다. 정규장 분석과 섞지 않는다', async () => {
+            const row = (timeframe: string, price: number) => ({
+                analysisType: 'technical',
+                timeframe,
+                result: { trend: 'bullish', keyLevels: { support: [{ price }] } },
+                analyzedAt: '2026-12-23T11:00:00Z',
+            });
+            m.analysis.mockResolvedValue([row('1Day', 140), row('1Day+ext', 150)]);
+            const levels = async (extended: string) => {
+                const { analysis, levels } = await (await ask('1Day', extended)).json();
+                expect(analysis).toHaveLength(1);
+                return levels.map((l: { price: number }) => l.price);
+            };
+            expect(await levels('')).toEqual([140]);
+            expect(await levels('&extended=1')).toEqual([150]);
+            // 한쪽에만 있으면 반대쪽에 있다고 알린다. 다른 시간축의 것은 세지 않는다.
+            m.analysis.mockResolvedValue([row('1Day', 140), row('1Hour+ext', 150)]);
+            const other = async (extended: string) =>
+                (await (await ask('1Day', extended)).json()).otherAnalysis;
+            expect(await other('&extended=1')).toBe(true);
+            expect(await other('')).toBe(false);
+        });
+
+        it('worst: 시간외를 읽지 못하면 정규장만으로 주고, 그렇다고 알린다', async () => {
+            m.extended.mockRejectedValue(new Error('403'));
+            const failed = await (await ask()).json();
+            expect(failed.extended).toBe(false);
+            expect(failed.bars.at(-1).time).toBe(last);
+            m.extended.mockResolvedValue(null);
+            m.wideBars.mockResolvedValue([]);
+            expect((await (await ask('1Hour')).json()).extended).toBe(false);
+        });
+
+        it('worst: 정규장 봉을 못 읽으면 502다', async () => {
+            m.getBars.mockRejectedValue(new Error('429'));
+            expect((await ask()).status).toBe(502);
+        });
     });
 
     it('저장된 AI 분석은 유형마다 최신 한 건: 신호와 요약만 추린다', async () => {
@@ -554,6 +746,65 @@ describe('GET /api/chart', () => {
                 { price: 135, label: '손절', kind: 'stop', layer: '진입 / 손절 / 목표' },
             ]);
             expect(drawings.analyzedAt).toBe('2026-12-21T20:45:00.000Z');
+        });
+
+        it('가격 목록: AI가 지지나 저항을 냈으면 그것과 진입, 손절, 목표만. 패턴의 가격은 빼고 근거를 붙인다', async () => {
+            m.analysis.mockResolvedValue([
+                technical({
+                    result: {
+                        chartOverlays: [
+                            { kind: 'fibonacci', levels: [{ price: 141, label: '50%' }] },
+                        ],
+                        keyLevels: { support: [{ price: 140, reason: '매물대 하단이에요.' }] },
+                        actionRecommendation: { entryPrices: [145], stopLoss: 135 },
+                    },
+                }),
+            ]);
+            const body = await (await get()).json();
+            const brief = (body.levels as Array<Record<string, unknown>>).map((l) => [
+                l.kind,
+                l.price,
+                l.note,
+            ]);
+            expect(brief).toEqual([
+                ['support', 140, '매물대 하단'],
+                ['entry', 145, undefined],
+                ['stop', 135, undefined],
+            ]);
+            expect(body.drawings.levels.some((l: { kind: string }) => l.kind === 'pattern')).toBe(
+                true,
+            );
+        });
+
+        it('가격 목록: AI가 지지와 저항을 내지 않았으면 core의 것을 쪽마다 셋까지, 출처와 함께', async () => {
+            m.getBars.mockResolvedValue(series(260, 3));
+            m.analysis.mockResolvedValue([
+                technical({ result: { actionRecommendation: { takeProfitPrices: [160] } } }),
+            ]);
+            const { levels, basic, drawings } = await (await get()).json();
+            const of = (kind: string) =>
+                (levels as Array<{ kind: string; price: number; note: string }>).filter(
+                    (l) => l.kind === kind,
+                );
+            expect(of('target').map((l) => l.price)).toEqual([160]);
+            for (const kind of ['support', 'resistance'] as const) {
+                expect(of(kind).map((l) => l.note)).toEqual(
+                    basic.levels[kind].map((l: { label: string }) => l.label),
+                );
+            }
+            expect(of('support').length).toBe(3);
+            // 차트에는 둘까지만 긋는다.
+            expect(
+                drawings.levels.filter((l: { kind: string }) => l.kind === 'support'),
+            ).toHaveLength(2);
+        });
+
+        it('worst: 작도 계산이 던져도 기본 지지와 저항의 목록은 남는다', async () => {
+            m.patternsFail = true;
+            m.getBars.mockResolvedValue(series(260, 3));
+            const { levels, drawings } = await (await get()).json();
+            expect(drawings.levels).toEqual([]);
+            expect(levels.length).toBeGreaterThan(0);
         });
 
         it('다른 시간축의 분석은 쓰지 않는다. 그 선과 가격은 이 차트의 것이 아니다', async () => {

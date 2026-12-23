@@ -1,6 +1,7 @@
 import { getSessionUser, isAuthenticated } from '../_lib/auth.js';
 import { getDb } from '../_lib/db.js';
-import { CHART_TIMEFRAMES } from '../_lib/timeframes.js';
+import { extendedBarsProvider } from '../_lib/extended-bars.js';
+import { analysisTimeframe, CHART_TIMEFRAMES } from '../_lib/timeframes.js';
 import type { Timeframe } from '@y0ngha/siglens-core';
 import {
     getAnalysisConfig,
@@ -27,6 +28,8 @@ import {
  *   나오므로, 이 버튼이 봇의 신호가 없던 종목에도 작도를 만든다.
  * - `news`: 최근 7일 뉴스를 읽고 지금 주가를 움직이는 것이 무엇인지 정리한다. 시간축과 무관하다.
  *
+ * `extended: true`면 기술적 분석이 정규장 밖의 봉과 가격까지 본다. 정규장만 본 분석과 따로 돌고 따로 저장된다(`analysisTimeframe`).
+ *
  * review 크론과 같은 러너·같은 tier(`ANALYSIS_TIER` — siglens 회원 등급이 받는 정보를 모두 받는다; 비회원 등급이면 core가
  * 지지·저항·진입·손절·목표를 걸러 내 작도가 서지 않는다)로, **요청한 회원**(로그인한 운영자)의 id를 실어 돈다.
  * **주문과 무관하다** — 결과는 `analysis_results`에만 쌓인다.
@@ -38,12 +41,19 @@ const DEFAULT_TIMEFRAME: Timeframe = '1Day';
 const TIMEFRAMES = new Set<string>(Object.keys(CHART_TIMEFRAMES));
 const TYPES = ['technical', 'news'] as const;
 type AnalysisType = (typeof TYPES)[number];
-/** 진행 상태의 키: 같은 종목이라도 시간축이 다르면 다른 분석이다. 뉴스는 시간축이 없다. */
-const keyOf = (symbol: string, type: AnalysisType, timeframe: string) =>
-    `${symbol}:${type === 'news' ? 'news' : timeframe}`;
-/** 뉴스는 시간축이 없지만 review 크론과 같이 일봉으로 적는다(같은 날의 리뷰가 이 행을 다시 쓴다). */
-const storedTimeframe = (type: AnalysisType, timeframe: Timeframe) =>
-    type === 'news' ? DEFAULT_TIMEFRAME : timeframe;
+/** 무엇을 돌리는가. 같은 종목이라도 시간축이 다르거나 시간외를 보느냐가 다르면 다른 분석이다. */
+interface Target {
+    symbol: string;
+    type: AnalysisType;
+    timeframe: Timeframe;
+    extended: boolean;
+}
+/** 저장하는 시간축. 뉴스는 시간축이 없지만 review 크론과 같이 일봉으로 적는다(같은 날의 리뷰가 이 행을 다시 쓴다). */
+const storedTimeframe = ({ type, timeframe, extended }: Target) =>
+    type === 'news' ? DEFAULT_TIMEFRAME : analysisTimeframe(timeframe, extended);
+/** 진행 상태의 키. */
+const keyOf = (target: Target) =>
+    `${target.symbol}:${target.type === 'news' ? 'news' : storedTimeframe(target)}`;
 const TYPE_LABEL: Record<AnalysisType, string> = { technical: '기술적', news: '뉴스' };
 /** 이보다 새 분석이 있으면 다시 돌리지 않는다(`force`가 아니면) — 일봉 분석은 몇 분 사이에 달라지지 않고, 호출마다 돈이 든다. */
 const FRESH_MS = 30 * 60_000;
@@ -57,13 +67,12 @@ const lastError = new Map<string, string>();
 const json = (body: unknown, status = 200) => Response.json(body, { status });
 
 async function run(
-    type: AnalysisType,
-    symbol: string,
-    timeframe: Timeframe,
+    target: Target,
     modelId: string,
     useByok: boolean,
     userId: string | null,
 ): Promise<void> {
+    const { type, symbol, timeframe, extended } = target;
     const db = getDb();
     const deadlineMs = Date.now() + DEADLINE_MS;
     const name = (await getEnabledWatchlist(db)).find((w) => w.symbol === symbol)?.companyName;
@@ -80,7 +89,10 @@ async function run(
             force: true,
             ...(type === 'news'
                 ? { cardStore: newsCardStore(db) }
-                : { priorAnalysisStore: priorAnalysisStore(db) }),
+                : {
+                      priorAnalysisStore: priorAnalysisStore(db, extended),
+                      ...(extended && { extendedBars: extendedBarsProvider }),
+                  }),
             deadlineMs,
             reasoning: getAnalysisReasoning(type),
         }),
@@ -98,7 +110,7 @@ async function run(
         analysisType: type,
         result: result.result,
         modelId,
-        timeframe: storedTimeframe(type, timeframe),
+        timeframe: storedTimeframe(target),
         analyzedAt: savedAt,
         sourceAnalyzedAt: extractSourceAnalyzedAt(result.result, savedAt),
     });
@@ -113,6 +125,7 @@ async function post(req: Request): Promise<Response> {
         force?: unknown;
         timeframe?: unknown;
         type?: unknown;
+        extended?: unknown;
     } | null;
     if (!body) return json({ error: 'Invalid JSON' }, 400);
     if (!body.symbol || typeof body.symbol !== 'string') {
@@ -126,7 +139,8 @@ async function post(req: Request): Promise<Response> {
     }
     const type = (body.type ?? 'technical') as AnalysisType;
     if (!TYPES.includes(type)) return json({ error: '분석 종류를 확인하세요.' }, 400);
-    const key = keyOf(symbol, type, timeframe);
+    const target = { symbol, type, timeframe, extended: body.extended === true };
+    const key = keyOf(target);
     if (running.has(key)) return json({ status: 'running' }, 202);
     if (running.size >= MAX_RUNNING) {
         return json({ error: '다른 분석이 진행 중입니다. 잠시 뒤에 다시 시도하세요.' }, 429);
@@ -139,7 +153,7 @@ async function post(req: Request): Promise<Response> {
         const recent = await getRecentAnalysisResults(db, {
             symbol,
             type,
-            timeframe: storedTimeframe(type, timeframe),
+            timeframe: storedTimeframe(target),
             limit: 1,
             since: new Date(Date.now() - FRESH_MS),
         });
@@ -154,7 +168,7 @@ async function post(req: Request): Promise<Response> {
         }
         lastError.delete(key);
         const userId = (await getSessionUser(req))?.id ?? null;
-        void run(type, symbol, timeframe, config.modelId, config.useByok, userId)
+        void run(target, config.modelId, config.useByok, userId)
             .catch((err) => {
                 const message = (err instanceof Error ? err.message : String(err)).replace(
                     /^Error: /,
@@ -174,17 +188,18 @@ async function post(req: Request): Promise<Response> {
     }
 }
 
-/** `?symbol=` — 돌고 있는가, 마지막 시도가 실패했는가. 결과 자체는 `/api/chart`가 준다. */
+/** `?symbol=&type=&timeframe=&extended=` — 돌고 있는가, 마지막 시도가 실패했는가. 결과 자체는 `/api/chart`가 준다. */
 async function get(req: Request): Promise<Response> {
     if (!(await isAuthenticated(req))) return new Response('Forbidden', { status: 403 });
     const params = new URL(req.url).searchParams;
     const symbol = (params.get('symbol') ?? '').trim().toUpperCase();
     if (!SYMBOL.test(symbol)) return json({ error: '종목을 확인하세요.' }, 400);
-    const key = keyOf(
+    const key = keyOf({
         symbol,
-        params.get('type') === 'news' ? 'news' : 'technical',
-        params.get('timeframe') ?? DEFAULT_TIMEFRAME,
-    );
+        type: params.get('type') === 'news' ? 'news' : 'technical',
+        timeframe: (params.get('timeframe') ?? DEFAULT_TIMEFRAME) as Timeframe,
+        extended: params.get('extended') === '1',
+    });
     return json({
         status: running.has(key) ? 'running' : 'idle',
         error: lastError.get(key) ?? null,

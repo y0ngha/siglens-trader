@@ -889,6 +889,10 @@ const mockHeadline = (id: string, title: string) => ({
     publishedAt: new Date(Date.now() - 3_600_000).toISOString(),
 });
 
+/** 상태가 이어진 구간들(마지막이 지금). */
+const mockRuns = (...parts: Array<[string, number]>) =>
+    parts.map(([state, bars]) => ({ state, bars }));
+
 export const handlers = [
     // Auth
     http.get('/api/auth/me', () =>
@@ -1270,6 +1274,7 @@ export const handlers = [
         const change = price - previousClose;
         return HttpResponse.json({
             symbol,
+            name: `${symbol} Inc.`,
             price,
             previousClose,
             change,
@@ -1277,7 +1282,11 @@ export const handlers = [
             open: previousClose * 1.004,
             dayHigh: previousClose * 1.03,
             dayLow: previousClose * 0.98,
+            volume: 12_345_678,
             marketOpen: true,
+            session: 'regular',
+            extended: null,
+            extendedFailed: false,
         });
     }),
     http.get('/api/orderbook', ({ request }) => {
@@ -1303,6 +1312,7 @@ export const handlers = [
         const t = (i: number) => today - (129 - i) * 86_400;
         return HttpResponse.json({
             timeframe: new URL(request.url).searchParams.get('timeframe') ?? '1Day',
+            extended: new URL(request.url).searchParams.get('extended') === '1',
             drawings: {
                 patterns: ['상승 채널', '피보나치'],
                 markers: [
@@ -1354,10 +1364,6 @@ export const handlers = [
                 maStack: 'bullish',
                 structure: { swingStructure: 'HH_HL', regime: 'trending', adx: 28 },
                 volume: { ratio: 1.4, mfi: 61, cmf: 0.08 },
-                levels: {
-                    support: [{ price: base * 0.97, label: '20일선' }],
-                    resistance: [{ price: base * 1.04, label: '피벗 R1' }],
-                },
                 signals: [
                     {
                         type: 'golden_cross',
@@ -1387,6 +1393,28 @@ export const handlers = [
                 bollingerUpper: base * 1.05,
                 bollingerLower: base * 0.93,
             },
+            flows: {
+                ma: {
+                    5: mockRuns(['above', 9], ['below', 4], ['above', 3]),
+                    20: mockRuns(['below', 12], ['above', 21]),
+                    60: mockRuns(['above', 88]),
+                    120: mockRuns(['above', 140]),
+                },
+                trend: mockRuns(['sideways', 15], ['uptrend', 24]),
+                maStack: mockRuns(['mixed', 18], ['bullish', 16]),
+                macd: mockRuns(['above', 22], ['below', 5]),
+                rsi: mockRuns(['overbought', 4], ['neutral', 30]),
+                bollinger: mockRuns(['above_upper', 2], ['upper_half', 7]),
+                cmf: mockRuns(['below', 26], ['above', 8]),
+                mfi: mockRuns(['outflow', 9], ['inflow', 6]),
+            },
+            levels: [
+                { price: base * 0.94, kind: 'support', note: '매물대 하단' },
+                { price: base * 1.03, kind: 'resistance', note: '전고점' },
+                { price: base * 0.98, kind: 'entry' },
+                { price: base * 0.92, kind: 'stop' },
+                { price: base * 1.06, kind: 'target' },
+            ],
             rule: {
                 rsi2: 8.3,
                 rsiEntry: 10,
@@ -1394,6 +1422,9 @@ export const handlers = [
                 sma200: base * 0.85,
                 aboveTrend: true,
                 entrySignal: true,
+                watched: true,
+                byIndex: false,
+                exitPrice: base * 0.99,
             },
             analysis: [
                 {

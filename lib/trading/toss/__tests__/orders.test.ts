@@ -402,6 +402,55 @@ describe('orders', () => {
         });
     });
 
+    describe('getExtendedPrice', () => {
+        const session = {
+            kind: 'day' as const,
+            start: Date.parse('2026-12-23T01:00:00Z'),
+            end: Date.parse('2026-12-23T09:00:00Z'),
+        };
+        const ask = async (rows: unknown) => {
+            mockTossFetch.mockResolvedValueOnce(rows);
+            const { getExtendedPrice } = await import('../orders');
+            return getExtendedPrice('nvda', session);
+        };
+        const row = (over: Record<string, unknown> = {}) => ({
+            symbol: 'NVDA',
+            timestamp: '2026-12-23T10:19:00.000+09:00',
+            lastPrice: '135.20',
+            currency: 'USD',
+            ...over,
+        });
+
+        it('그 장에서 난 체결이면 가격과 시각을 준다. 거래량은 모른다', async () => {
+            expect(await ask([row({ symbol: 'NVDL' }), row()])).toEqual({
+                price: 135.2,
+                volume: null,
+                at: Date.parse('2026-12-23T01:19:00Z'),
+            });
+            expect(mockTossFetch).toHaveBeenCalledWith('GET', '/api/v1/prices', {
+                query: { symbols: 'NVDA' },
+            });
+        });
+
+        it.each([
+            ['앞 장(애프터장)의 체결', [row({ timestamp: '2026-12-23T09:59:59.000+09:00' })]],
+            ['시각이 없다', [row({ timestamp: null })]],
+            ['시각을 못 읽는다', [row({ timestamp: 'x' })]],
+            ['가격이 0', [row({ lastPrice: '0' })]],
+            ['다른 종목만 왔다', [row({ symbol: 'AMD' })]],
+            ['빈 목록', []],
+            ['목록이 아니다', {}],
+        ])('worst: %s: null. 묵은 가격을 지금 가격이라고 하지 않는다', async (_name, rows) => {
+            expect(await ask(rows)).toBeNull();
+        });
+
+        it('조회 실패는 던진다', async () => {
+            mockTossFetch.mockRejectedValueOnce(new Error('403'));
+            const { getExtendedPrice } = await import('../orders');
+            await expect(getExtendedPrice('NVDA', session)).rejects.toThrow('403');
+        });
+    });
+
     describe('listBrokerOrders', () => {
         const raw = (o: Record<string, unknown> = {}) => ({
             orderId: 'b1',

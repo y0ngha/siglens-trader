@@ -1,6 +1,7 @@
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { useState } from 'react';
 import { vi, describe, it, expect, beforeEach } from 'vitest';
 import { SymbolAnalysis, SymbolChart } from '../SymbolInsight';
 import { api, ApiError, type ChartData } from '@/lib/api';
@@ -13,6 +14,8 @@ const lw = vi.hoisted(() => {
         priceScale: () => ({ applyOptions: vi.fn() }),
         createPriceLine: vi.fn((options: { price: number }) => ({ priceLine: options.price })),
         removePriceLine: vi.fn(),
+        // 차트 위에서 10px 내려갈 때마다 1달러 싸진다.
+        coordinateToPrice: (y: number) => 110 - y / 10,
     });
     const markers = { detach: vi.fn() };
     const state = {
@@ -29,8 +32,16 @@ const lw = vi.hoisted(() => {
             return added.api;
         }),
         panes: () => panes,
-        timeScale: () => ({ setVisibleLogicalRange: chart.setRange }),
-        setRange: vi.fn(),
+        timeScale: () => ({
+            setVisibleLogicalRange: chart.setRange,
+            getVisibleLogicalRange: () => chart.range,
+        }),
+        range: null as { from: number; to: number } | null,
+        setRange: vi.fn((range: { from: number; to: number }) => {
+            chart.range = range;
+        }),
+        subscribeClick: vi.fn(),
+        subscribeCrosshairMove: vi.fn(),
         remove: vi.fn(),
         removeSeries: vi.fn(),
         applyOptions: vi.fn(),
@@ -50,6 +61,8 @@ vi.mock('lightweight-charts', () => ({
     createSeriesMarkers: lw.createSeriesMarkers,
     createTextWatermark: lw.createTextWatermark,
     LineStyle: { Solid: 0, Dashed: 2 },
+    CrosshairMode: { Normal: 0 },
+    TrackingModeExitMode: { OnTouchEnd: 0 },
     CandlestickSeries: 'candles',
     HistogramSeries: 'volume',
     LineSeries: 'line',
@@ -81,6 +94,8 @@ const bar = (i: number) => ({
     close: 101 + i,
     volume: 1000,
 });
+/** 상태가 이어진 구간. 마지막이 지금이다. */
+const runs = (...parts: Array<[string, number]>) => parts.map(([state, bars]) => ({ state, bars }));
 const chartData = (over: Partial<ChartData> = {}): ChartData => ({
     symbol: 'NVDA',
     timeframe: '1Day',
@@ -92,7 +107,22 @@ const chartData = (over: Partial<ChartData> = {}): ChartData => ({
         signal: [0.1, 0.15, 0.22],
         histogram: [0, 0.05, -0.52],
     },
-    indicators: { rsi14: 28.4, macdHistogram: -0.52, bollingerUpper: 110, bollingerLower: null },
+    indicators: {
+        rsi14: 28.4,
+        macdHistogram: -0.52,
+        bollingerUpper: 110,
+        bollingerLower: 90,
+    },
+    flows: {
+        ma: { '5': runs(['below', 6], ['above', 3]), '20': runs(['above', 9], ['below', 2]) },
+        trend: runs(['sideways', 8], ['uptrend', 12]),
+        maStack: runs(['mixed', 5], ['bullish', 20]),
+        macd: runs(['above', 7], ['below', 4]),
+        rsi: runs(['neutral', 11], ['oversold', 2]),
+        bollinger: runs(['below_lower', 1], ['upper_half', 5]),
+        cmf: runs(['below', 12], ['above', 5]),
+        mfi: runs(['outflow', 3], ['inflow', 7]),
+    },
     rule: {
         rsi2: 8.3,
         rsiEntry: 10,
@@ -102,6 +132,7 @@ const chartData = (over: Partial<ChartData> = {}): ChartData => ({
         entrySignal: true,
     },
     basic: null,
+    levels: [],
     analysis: [],
     drawings: { markers: [], lines: [], levels: [], patterns: [], analyzedAt: null },
     ...over,
@@ -123,7 +154,11 @@ const analysisRow = (
 
 function renderIn(ui: React.ReactElement) {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    return render(<QueryClientProvider client={client}>{ui}</QueryClientProvider>);
+    return render(ui, {
+        wrapper: ({ children }) => (
+            <QueryClientProvider client={client}>{children}</QueryClientProvider>
+        ),
+    });
 }
 
 beforeEach(() => {
@@ -135,7 +170,179 @@ beforeEach(() => {
     mockedApi.getAnalysisStatus.mockReset().mockResolvedValue({ status: 'idle', error: null });
 });
 
+type ChartPoint = { point?: { x: number; y: number }; paneIndex?: number };
+/** 차트 라이브러리가 부르는 콜백을 대신 부른다. */
+const chartEvent = (kind: 'subscribeClick' | 'subscribeCrosshairMove', at: ChartPoint) =>
+    act(() => {
+        (lw.chart[kind].mock.calls.at(-1)![0] as (p: ChartPoint) => void)(at);
+    });
+const at = (y: number, paneIndex = 0): ChartPoint => ({ point: { x: 50, y }, paneIndex });
+
 describe('SymbolChart', () => {
+    describe('차트에서 고른 가격으로 주문', () => {
+        const box = () => screen.queryByRole('group', { name: '고른 가격' });
+        const open = async (over: Partial<Parameters<typeof SymbolChart>[0]> = {}) => {
+            const onPick = vi.fn();
+            const view = renderIn(
+                <SymbolChart symbol="NVDA" livePrice={103} canSell onPick={onPick} {...over} />,
+            );
+            await screen.findByRole('img', { name: /가격 차트/ });
+            return { onPick, view, user: userEvent.setup() };
+        };
+        const buttons = () =>
+            within(box()!)
+                .getAllByRole('button')
+                .map((b) => b.textContent);
+
+        it('현재가 아래를 누르면 매수와 손절, 위를 누르면 매수 예약과 매도와 익절', async () => {
+            const { onPick, user } = await open();
+            expect(box()).not.toBeInTheDocument();
+            chartEvent('subscribeClick', at(120)); // 98달러
+            expect(box()).toHaveTextContent('$98.00-4.9%');
+            expect(buttons()).toEqual(['매수', '손절', '✕']);
+            // 고른 가격에 선을 긋는다.
+            const candles = lw.state.added[0]!.api;
+            expect(candles.createPriceLine).toHaveBeenCalledWith(
+                expect.objectContaining({ price: 98, title: '' }),
+            );
+            await user.click(within(box()!).getByRole('button', { name: '손절' }));
+            expect(onPick).toHaveBeenLastCalledWith('stop', 98);
+            // 누르면 닫힌다.
+            expect(box()).not.toBeInTheDocument();
+
+            chartEvent('subscribeClick', at(20)); // 108달러
+            expect(buttons()).toEqual(['매수 예약', '매도', '익절', '✕']);
+            await user.click(within(box()!).getByRole('button', { name: '매도' }));
+            expect(onPick).toHaveBeenLastCalledWith('sell', 108);
+        });
+
+        it('길게 눌러 끌다 손을 떼면 그 자리의 가격을 고른다', async () => {
+            await open();
+            const chart = screen.getByRole('img', { name: /가격 차트/ });
+            fireEvent.touchStart(chart);
+            chartEvent('subscribeCrosshairMove', at(60));
+            chartEvent('subscribeCrosshairMove', at(75));
+            expect(box()).not.toBeInTheDocument();
+            fireEvent.touchEnd(chart);
+            expect(box()).toHaveTextContent('$102.50');
+        });
+
+        it('그냥 쓸어 넘기거나 짧게 닿은 것은 고른 것이 아니다', async () => {
+            await open();
+            const chart = screen.getByRole('img', { name: /가격 차트/ });
+            // 지난번에 끌던 자리가 남아 있어도 새로 닿으면 잊는다.
+            chartEvent('subscribeCrosshairMove', at(60));
+            fireEvent.touchStart(chart);
+            fireEvent.touchEnd(chart);
+            chartEvent('subscribeCrosshairMove', {});
+            fireEvent.touchEnd(chart);
+            expect(box()).not.toBeInTheDocument();
+        });
+
+        it('RSI와 MACD 창, 0 이하의 가격, 빈 자리는 고르지 않는다', async () => {
+            await open();
+            chartEvent('subscribeClick', at(20, 1));
+            chartEvent('subscribeClick', at(1100)); // 0달러
+            chartEvent('subscribeClick', {});
+            expect(box()).not.toBeInTheDocument();
+        });
+
+        it('팔 주식이 없으면 매수만 할 수 있다. 닫을 수 있다', async () => {
+            const { user } = await open({ canSell: false });
+            chartEvent('subscribeClick', at(120));
+            expect(buttons()).toEqual(['매수', '✕']);
+            await user.click(within(box()!).getByRole('button', { name: '닫기' }));
+            expect(box()).not.toBeInTheDocument();
+        });
+
+        it('시세를 못 읽었으면 마지막 봉의 종가로 위와 아래를 가른다', async () => {
+            await open({ livePrice: null }); // 종가 103
+            chartEvent('subscribeClick', at(60)); // 104달러
+            expect(buttons()).toContain('매수 예약');
+        });
+
+        it('고른 선을 가리지 않게 위에 띄우고, 자리가 없으면 아래에 띄운다', async () => {
+            await open();
+            chartEvent('subscribeClick', at(120));
+            expect(box()!.style.top).toBe('64px');
+            chartEvent('subscribeClick', at(20));
+            expect(box()!.style.top).toBe('28px');
+        });
+
+        it('시간축을 바꾸면 고른 가격은 사라진다. 다른 차트의 자리다', async () => {
+            const { view } = await open();
+            chartEvent('subscribeClick', at(120));
+            mockedApi.getChart.mockResolvedValue(chartData({ timeframe: '1Hour' }));
+            const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+            view.rerender(
+                <QueryClientProvider client={client}>
+                    <SymbolChart symbol="NVDA" timeframe="1Hour" livePrice={103} onPick={vi.fn()} />
+                </QueryClientProvider>,
+            );
+            await screen.findByRole('img', { name: /가격 차트/ });
+            expect(box()).not.toBeInTheDocument();
+        });
+
+        it('받는 곳이 없으면 고를 수 없고 안내도 하지 않는다', async () => {
+            await open({ onPick: undefined });
+            chartEvent('subscribeClick', at(120));
+            expect(box()).not.toBeInTheDocument();
+            expect(screen.queryByText(/그 가격으로 주문/)).not.toBeInTheDocument();
+        });
+    });
+
+    describe('확대와 축소 버튼', () => {
+        const press = async (name: string) =>
+            userEvent.setup().click(screen.getByRole('button', { name }));
+        const many = () =>
+            mockedApi.getChart.mockResolvedValue(
+                chartData({ bars: Array.from({ length: 130 }, (_, i) => bar(i - 127)) }),
+            );
+        const open = async () => {
+            many();
+            renderIn(<SymbolChart symbol="NVDA" livePrice={null} />);
+            await screen.findByRole('group', { name: '차트 확대' });
+        };
+
+        it('최근 봉을 붙잡고 좁히거나 넓힌다. "처음"은 처음 크기로 되돌린다', async () => {
+            await open();
+            const first = { from: 70, to: 146 };
+            expect(lw.chart.range).toEqual(first);
+            await press('확대');
+            // 최근 봉(129)에서 왼쪽 59칸, 오른쪽 17칸을 같은 비율로 줄인다.
+            expect(lw.chart.range!.from).toBeCloseTo(129 - 59 / 1.5, 6);
+            expect(lw.chart.range!.to).toBeCloseTo(129 + 17 / 1.5, 6);
+            await press('축소');
+            expect(lw.chart.range!.from).toBeCloseTo(70, 6);
+            await press('확대');
+            await press('처음 크기로');
+            expect(lw.chart.range).toEqual(first);
+        });
+
+        it('지난 구간을 보고 있으면 화면의 오른쪽 끝을 붙잡는다', async () => {
+            await open();
+            lw.chart.range = { from: 20, to: 80 };
+            await press('확대');
+            expect(lw.chart.range).toEqual({ from: 40, to: 80 });
+        });
+
+        it('edge: 봉 10개까지만 확대하고, 가진 봉보다 넓게는 축소하지 않는다', async () => {
+            await open();
+            for (let i = 0; i < 12; i++) await press('확대');
+            expect(129 - lw.chart.range!.from).toBeCloseTo(10, 6);
+            for (let i = 0; i < 12; i++) await press('축소');
+            expect(lw.chart.range!.from).toBeCloseTo(0, 6);
+        });
+
+        it('worst: 차트가 아직 보이는 구간을 모르면 아무 일도 하지 않는다', async () => {
+            await open();
+            lw.chart.range = null;
+            const calls = lw.chart.setRange.mock.calls.length;
+            await press('확대');
+            expect(lw.chart.setRange).toHaveBeenCalledTimes(calls);
+        });
+    });
+
     describe('지표 창 (RSI, MACD)', () => {
         const open = async () => {
             renderIn(<SymbolChart symbol="NVDA" livePrice={null} />);
@@ -210,7 +417,7 @@ describe('SymbolChart', () => {
         renderIn(<SymbolChart symbol="NVDA" livePrice={null} />);
         expect(screen.getByText('차트를 불러오는 중…')).toBeInTheDocument();
         expect(await screen.findByRole('img', { name: /^가격 차트/ })).toBeInTheDocument();
-        expect(mockedApi.getChart).toHaveBeenCalledWith('NVDA', '1Day', expect.anything());
+        expect(mockedApi.getChart).toHaveBeenCalledWith('NVDA', '1Day', false, expect.anything());
 
         const [candles, volume, ma5, ma20, ma60, ma120, ma200] = lw.state.added;
         expect(lw.state.added.map((s) => s.kind)).toEqual([
@@ -276,7 +483,12 @@ describe('SymbolChart', () => {
             mockedApi.getChart.mockResolvedValue(chartData({ timeframe: '1Hour' }));
             renderIn(<SymbolChart symbol="NVDA" livePrice={120} timeframe="1Hour" />);
             expect(await screen.findByRole('img', { name: /^가격 차트/ })).toBeInTheDocument();
-            expect(mockedApi.getChart).toHaveBeenCalledWith('NVDA', '1Hour', expect.anything());
+            expect(mockedApi.getChart).toHaveBeenCalledWith(
+                'NVDA',
+                '1Hour',
+                false,
+                expect.anything(),
+            );
             const options = (lw.createChart.mock.calls[0] as unknown[])[1] as {
                 timeScale: { timeVisible: boolean; tickMarkFormatter: (t: number) => string };
                 localization: { timeFormatter: (t: number) => string };
@@ -388,8 +600,12 @@ describe('SymbolChart', () => {
             ]);
             expect(lw.createSeriesMarkers).toHaveBeenLastCalledWith(candles, [
                 expect.objectContaining({ position: 'belowBar', shape: 'arrowUp', text: '망치형' }),
-                expect.objectContaining({ position: 'aboveBar', shape: 'arrowDown' }),
-                expect.objectContaining({ position: 'aboveBar', shape: 'circle', text: 'N' }),
+                // 같은 봉의 같은 쪽은 하나로 합친다. 겹쳐 찍힌 글자는 읽을 수 없다.
+                expect.objectContaining({
+                    position: 'aboveBar',
+                    shape: 'arrowDown',
+                    text: '하락 장악형, N',
+                }),
             ]);
             // 범례는 그린 종류만, 분석 날짜와 함께.
             expect(screen.getByText('지지')).toBeInTheDocument();
@@ -420,9 +636,13 @@ describe('SymbolChart', () => {
             await user.click(chip);
             expect(chip).toHaveAttribute('aria-pressed', 'false');
             // 패턴의 선과 글자(N)가 사라지고 캔들 패턴 표식 둘과 가격선은 남는다.
+            const labels = () =>
+                (lw.createSeriesMarkers.mock.calls.at(-1)![1] as Array<{ text: string }>).map(
+                    (m) => m.text,
+                );
             expect(lw.chart.removeSeries).toHaveBeenCalledWith(lineSeries()[0]!.api);
             expect(lineSeries()).toHaveLength(1);
-            expect(lw.createSeriesMarkers.mock.calls.at(-1)![1]).toHaveLength(2);
+            expect(labels()).toEqual(['망치형', '하락 장악형']);
             expect(candles.createPriceLine).toHaveBeenLastCalledWith(
                 expect.objectContaining({ price: 93 }),
             );
@@ -435,7 +655,7 @@ describe('SymbolChart', () => {
             await user.click(chip);
             expect(chip).toHaveAttribute('aria-pressed', 'true');
             expect(lineSeries()).toHaveLength(2);
-            expect(lw.createSeriesMarkers.mock.calls.at(-1)![1]).toHaveLength(3);
+            expect(labels()).toEqual(['망치형', '하락 장악형, N']);
             expect(lw.createChart).toHaveBeenCalledTimes(1);
         });
 
@@ -495,6 +715,86 @@ describe('SymbolChart', () => {
         });
     });
 
+    describe('정규장만 보기', () => {
+        it('끄면 시간외까지 그린 차트를 새로 읽는다. 오늘의 일봉은 지금 거래되는 가격을 따른다', async () => {
+            const chart = (regularOnly: boolean, onRegularOnly = vi.fn()) => (
+                <SymbolChart
+                    symbol="NVDA"
+                    regularOnly={regularOnly}
+                    onRegularOnly={onRegularOnly}
+                    livePrice={120}
+                    regularPrice={103}
+                />
+            );
+            const onRegularOnly = vi.fn();
+            const view = renderIn(chart(true, onRegularOnly));
+            await screen.findByRole('img', { name: /^가격 차트/ });
+            const lastClose = () =>
+                lw.state.added.filter((a) => a.kind === 'candles').at(-1)!.api.update.mock
+                    .lastCall?.[0].close;
+            // 정규장만 보면 시간외 가격을 오늘 봉에 넣지 않는다.
+            await waitFor(() => expect(lastClose()).toBe(103));
+            await userEvent.setup().click(screen.getByRole('button', { name: /^정규장만/ }));
+            expect(onRegularOnly).toHaveBeenCalledWith(false);
+            view.unmount();
+            renderIn(chart(false));
+            await screen.findByRole('img', { name: /^가격 차트/ });
+            expect(mockedApi.getChart).toHaveBeenLastCalledWith(
+                'NVDA',
+                '1Day',
+                true,
+                expect.anything(),
+            );
+            await waitFor(() => expect(lastClose()).toBe(120));
+        });
+    });
+
+    it('폰에서는 지지와 저항의 이름표를 가까운 것 하나씩만 붙인다. 선은 다 긋는다', async () => {
+        const level = (
+            price: number,
+            kind: 'support' | 'resistance' | 'target',
+            label: string,
+        ) => ({
+            price,
+            kind,
+            label,
+        });
+        mockedApi.getChart.mockResolvedValue(
+            chartData({
+                drawings: {
+                    ...chartData().drawings,
+                    levels: [
+                        level(98, 'support', '지지'),
+                        level(95, 'support', '지지'),
+                        level(110, 'resistance', '저항'),
+                        level(115, 'resistance', '저항'),
+                        level(120, 'target', '목표'),
+                    ],
+                },
+            }),
+        );
+        const titles = async (width: number) => {
+            lw.state.added.length = 0;
+            const spy = vi
+                .spyOn(HTMLElement.prototype, 'clientWidth', 'get')
+                .mockReturnValue(width);
+            const view = renderIn(<SymbolChart symbol="NVDA" livePrice={null} />);
+            await screen.findByRole('button', { name: '작도 끄기' });
+            const lines = lw.state.added[0]!.api.createPriceLine.mock.calls.map(([o]) => o);
+            view.unmount();
+            spy.mockRestore();
+            return lines.map((l) => [l.price, (l as { title?: string }).title]);
+        };
+        expect(await titles(393)).toEqual([
+            [98, '지지'],
+            [95, ''],
+            [110, '저항'],
+            [115, ''],
+            [120, '목표'],
+        ]);
+        expect((await titles(900)).every(([, title]) => title !== '')).toBe(true);
+    });
+
     describe('내 평단', () => {
         it('평단을 점선 가격선으로 긋는다. 작도와 무관하게', async () => {
             renderIn(<SymbolChart symbol="NVDA" livePrice={null} avgPrice={98.5} />);
@@ -531,15 +831,15 @@ describe('SymbolChart', () => {
             expect(lw.createChart).toHaveBeenCalledTimes(1);
         });
 
-        it('대기 주문과 예약의 가격을 사는 쪽, 파는 쪽 색으로 긋는다. 작도를 꺼도 남는다', async () => {
+        it('대기 주문과 예약의 가격도 평단처럼 흰 선이다. 지지의 초록, 저항의 빨강과 섞이지 않는다', async () => {
             renderIn(
                 <SymbolChart
                     symbol="NVDA"
                     livePrice={null}
                     avgPrice={98.5}
                     orderLines={[
-                        { price: 95, side: 'buy', text: '매수' },
-                        { price: 120, side: 'sell', text: '매도 예약' },
+                        { price: 95, side: 'buy', text: '매수', quantity: 1 },
+                        { price: 120, side: 'sell', text: '매도 예약', quantity: 1 },
                     ]}
                 />,
             );
@@ -547,8 +847,8 @@ describe('SymbolChart', () => {
             const lines = lw.state.added[0]!.api.createPriceLine.mock.calls.map(([l]) => l);
             expect(lines).toEqual([
                 expect.objectContaining({ price: 98.5, title: '평단' }),
-                expect.objectContaining({ price: 95, title: '매수', color: '#22c55e' }),
-                expect.objectContaining({ price: 120, title: '매도 예약', color: '#ef4444' }),
+                expect.objectContaining({ price: 95, title: '매수', color: '#fafafa' }),
+                expect.objectContaining({ price: 120, title: '매도 예약', color: '#fafafa' }),
             ]);
         });
 
@@ -641,17 +941,26 @@ describe('SymbolChart', () => {
     });
 });
 
+/** 판독 한 줄: 이름, 상태, 며칠째, 숫자, 이전 상태가 붙는다("RSI과매도2일째28.4이전 중립 11일"). */
+const tile = (name: string) => screen.getByText(name, { selector: 'dt' }).parentElement;
+
 describe('SymbolAnalysis', () => {
-    it('지표와 봇 규칙의 판독을 보여준다. 신호 구간', async () => {
+    it('지표는 말이 먼저고 숫자가 뒤다. 봇 규칙의 판독도 보여준다', async () => {
         renderIn(<SymbolAnalysis symbol="NVDA" />);
         await screen.findByRole('heading', { name: '봇의 매수 조건' });
-        expect(screen.getByText('RSI(14)').nextSibling).toHaveTextContent('28.40');
-        expect(screen.getByText('MACD 히스토그램').nextSibling).toHaveTextContent('-0.52');
-        expect(screen.getByText('볼린저 하단').nextSibling).toHaveTextContent('-');
+        expect(tile('RSI')).toHaveTextContent(/^RSI과매도2일째28\.4이전 중립 11일$/);
+        expect(tile('MACD')).toHaveTextContent(/^MACD약세4일째-0\.52이전 강세 7일$/);
+        expect(tile('볼린저')).toHaveTextContent(
+            /^볼린저중심선 위5일째90\.00 ~ 110\.00이전 하단 이탈 1일$/,
+        );
+        // 띠는 색으로만 읽히지 않는다.
+        expect(
+            screen.getByRole('img', { name: 'RSI의 흐름: 중립 11일, 과매도 2일' }),
+        ).toBeVisible();
         expect(screen.getByText(/200일선\(90\.00\)보다 높음/)).toBeInTheDocument();
         expect(screen.getByText(/RSI\(2\) 8\.30/)).toBeInTheDocument();
-        expect(screen.getByText(/^조건에 맞습니다/)).toBeInTheDocument();
-        expect(screen.getByText(/아직 분석이 없습니다/)).toBeInTheDocument();
+        expect(screen.getByText(/^종목 조건에 맞습니다/)).toBeInTheDocument();
+        expect(screen.getByText(/차트 패턴과 진입가, 손절가, 목표가를/)).toBeInTheDocument();
     });
 
     it('신호가 아니면 봇이 사지 않는다고 말한다', async () => {
@@ -669,7 +978,31 @@ describe('SymbolAnalysis', () => {
         );
         renderIn(<SymbolAnalysis symbol="NVDA" />);
         expect(await screen.findByText(/200일선\(120\.00\)보다 낮음/)).toBeInTheDocument();
-        expect(screen.getByText(/조건에 맞지 않아 봇은 매수하지 않습니다/)).toBeInTheDocument();
+        expect(
+            screen.getByText(/조건에 맞지 않아 봇은 새로 매수하지 않습니다/),
+        ).toBeInTheDocument();
+    });
+
+    it('감시 종목이 아니면 조건이 맞아도 봇은 사지 않는다고, 지수 ETF면 다른 규칙이라고 말한다', async () => {
+        const rule = chartData().rule!;
+        const show = async (over: Partial<NonNullable<ChartData['rule']>>) => {
+            mockedApi.getChart.mockResolvedValue(chartData({ rule: { ...rule, ...over } }));
+            const view = renderIn(<SymbolAnalysis symbol="NVDA" />);
+            const heading = await screen.findByRole('heading', { name: '봇의 매수 조건' });
+            const text = heading.nextElementSibling!.textContent;
+            view.unmount();
+            return text;
+        };
+        expect(await show({ watched: false })).toContain('봇의 감시 종목이 아닙니다.');
+        // 못 읽었으면 아니라고 하지 않는다. 5일선 매도 문턱은 지금 가격을 따라 움직이지 않는 값이다.
+        const unknown = await show({ watched: null, exitPrice: 105.37 });
+        expect(unknown).toContain('조건에 맞습니다.');
+        expect(unknown).toContain('105.37(5일선) 위에서 마감하면 매도합니다.');
+        const index = await show({ byIndex: true });
+        expect(index).toContain('지수 ETF라 다른 규칙으로 매매합니다.');
+        // 지수 규칙의 조건을 다 적고, RSI(2) 규칙의 판독 숫자는 보여주지 않는다.
+        expect(index).toContain('RSI(2)가 30보다 낮고');
+        expect(index).not.toContain('보다 낮아야 함');
     });
 
     it('edge: 규칙 판독이 없는 종목(최근 상장)', async () => {
@@ -700,8 +1033,9 @@ describe('SymbolAnalysis', () => {
             }),
         );
         renderIn(<SymbolAnalysis symbol="NVDA" />);
-        expect(await screen.findByText('약세')).toBeInTheDocument();
-        expect(screen.getByText('단기 과매도')).toBeInTheDocument();
+        const summary = await screen.findByText('단기 과매도');
+        expect(summary.previousSibling).toHaveTextContent(/^약세/);
+        await userEvent.setup().click(screen.getByRole('button', { name: '더 보기' }));
         expect(screen.getByText(/시장 S&P 500 \(SPY\) 상승 추세/)).toBeInTheDocument();
         expect(screen.getByText('최근 20일: NVDA -17.9%, 시장 +0.6%')).toBeInTheDocument();
         expect(screen.getByText('뉴스').parentElement).toHaveTextContent('뉴스강세');
@@ -715,14 +1049,17 @@ describe('SymbolAnalysis', () => {
         mockedApi.getChart.mockResolvedValue(
             chartData({ analysis: [analysisRow({ market: { ...market, trend: null } })] }),
         );
+        const user = userEvent.setup();
         const view = renderIn(<SymbolAnalysis symbol="NVDA" />);
-        expect(await screen.findByText(/^시장 SPY$/)).toBeInTheDocument();
+        await user.click(await screen.findByRole('button', { name: '더 보기' }));
+        expect(screen.getByText(/^시장 SPY$/)).toBeInTheDocument();
         view.unmount();
         mockedApi.getChart.mockResolvedValue(
             chartData({ analysis: [analysisRow({ market: { ...market, trend: 'volatile' } })] }),
         );
         renderIn(<SymbolAnalysis symbol="NVDA" />);
-        expect(await screen.findByText(/^시장 SPY volatile$/)).toBeInTheDocument();
+        await user.click(await screen.findByRole('button', { name: '더 보기' }));
+        expect(screen.getByText(/^시장 SPY volatile$/)).toBeInTheDocument();
     });
 
     it('시간축은 여기서도 고를 수 있다', async () => {
@@ -743,13 +1080,6 @@ describe('SymbolAnalysis', () => {
                 adx: 31.4,
             },
             volume: { ratio: 1.84, mfi: 62.5, cmf: 0.12 },
-            levels: {
-                support: [
-                    { price: 148, label: 'MA20' },
-                    { price: 140.5, label: 'POC' },
-                ],
-                resistance: [{ price: 155.25, label: 'Pivot R1' }],
-            },
             signals: [
                 {
                     type: 'golden_cross',
@@ -769,55 +1099,232 @@ describe('SymbolAnalysis', () => {
             ...over,
         });
 
-        it('추세, 배열, 고점과 저점, 장세, 이동평균 넷, 거래량, 가까운 지지와 저항, 최근 신호를 보여준다. 확정 전 신호는 "조짐"', async () => {
-            mockedApi.getChart.mockResolvedValue(chartData({ basic: basic() }));
+        it('이동평균 넷, 추세와 배열, 고점과 저점, 매집과 자금 흐름, 거래량을 말로 보여준다', async () => {
+            mockedApi.getChart.mockResolvedValue(
+                chartData({ basic: basic({ ma: { '5': 100.2, '20': 105, '120': null } }) }),
+            );
             renderIn(<SymbolAnalysis symbol="NVDA" />);
-            expect(await screen.findByText('기본 분석')).toBeInTheDocument();
-            expect(screen.getByText('상승')).toBeInTheDocument();
-            expect(screen.getByText('평균의 1.8배')).toBeInTheDocument();
-            for (const name of ['단기(5)', '중기(20)', '중장기(60)', '장기(120)']) {
-                expect(screen.getByText(name)).toBeInTheDocument();
-            }
-            expect(screen.getByText('151.20')).toBeInTheDocument();
-            expect(screen.getByText('정배열')).toBeInTheDocument();
-            expect(screen.getByText('높아지는 중')).toBeInTheDocument();
-            expect(screen.getByText('추세장 (ADX 31)')).toBeInTheDocument();
-            expect(screen.getByText('62.50')).toBeInTheDocument();
-            expect(screen.getByText('0.12')).toBeInTheDocument();
-            expect(screen.getByText('$148.00 (MA20), $140.50 (POC)')).toBeInTheDocument();
-            expect(screen.getByText('$155.25 (Pivot R1)')).toBeInTheDocument();
-            const signals = screen.getByRole('list', { name: '최근 신호' });
-            expect(signals).toHaveTextContent('골든크로스(50/200)');
-            expect(signals).toHaveTextContent('RSI 하락 다이버전스 조짐');
-            expect(signals).toHaveTextContent('12. 18.');
+            await waitFor(() =>
+                expect(tile('단기')).toHaveTextContent(/^단기강세3일째5일선 100\.20이전 약세 6일$/),
+            );
+            expect(tile('중기')).toHaveTextContent(/^중기약세2일째20일선 105\.00이전 강세 9일$/);
+            // 봉이 모자라 모르는 기간은 이력도 숫자도 없다.
+            expect(tile('장기')).toHaveTextContent(/^장기-$/);
+            expect(tile('추세')).toHaveTextContent(/^추세상승12일째ADX 31이전 횡보 8일$/);
+            expect(tile('이평 배열')).toHaveTextContent(/^이평 배열정배열20일째이전 혼조 5일$/);
+            expect(tile('고점, 저점')).toHaveTextContent(/높아지는 중$/);
+            expect(tile('매집, 분산')).toHaveTextContent(
+                /^매집, 분산매집 중5일째CMF 0\.12이전 분산 12일$/,
+            );
+            expect(tile('자금 흐름')).toHaveTextContent(
+                /^자금 흐름유입 중7일째MFI 62\.5이전 유출 3일$/,
+            );
+            expect(screen.getByText(/색 띠는 최근 60일입니다/)).toBeInTheDocument();
+            expect(tile('거래량')).toHaveTextContent(/^거래량많음끝난 봉, 평균의 1\.8배$/);
+            // 방향은 색으로도 읽힌다.
+            expect(screen.getByText('매집 중')).toHaveClass('text-green-400');
+            expect(screen.getByText('과매도')).toHaveClass('text-yellow-400');
         });
 
-        it('edge: 신호가 없고 값을 모르면 빈칸(-)으로 둔다', async () => {
+        it('최근 신호: 강세와 약세를 먼저 적는다. 확정 전이면 "조짐"', async () => {
+            mockedApi.getChart.mockResolvedValue(chartData({ basic: basic() }));
+            renderIn(<SymbolAnalysis symbol="NVDA" />);
+            const signals = await screen.findByRole('list', { name: '최근 신호' });
+            const rows = within(signals).getAllByRole('listitem');
+            expect(rows[0]).toHaveTextContent('강세골든크로스(50/200)12. 18.');
+            expect(rows[1]).toHaveTextContent('약세 조짐RSI 하락 다이버전스12. 21.');
+        });
+
+        it('분봉의 신호는 시각까지 적는다. 같은 날의 신호를 날짜로는 가를 수 없다', async () => {
+            mockedApi.getChart.mockResolvedValue(
+                chartData({ timeframe: '5Min', rule: null, basic: basic() }),
+            );
+            renderIn(<SymbolAnalysis symbol="NVDA" timeframe="5Min" />);
+            const signals = await screen.findByRole('list', { name: '최근 신호' });
+            expect(signals).toHaveTextContent(/12\. 18\. \d{2}:\d{2}/);
+            expect(tile('단기')).toHaveTextContent('3봉째MA5');
+            expect(screen.getByText(/색 띠는 최근 60봉입니다/)).toBeInTheDocument();
+        });
+
+        it('edge: 신호가 없으면 그렇게 말하고, 모르는 값은 "-"다', async () => {
             mockedApi.getChart.mockResolvedValue(
                 chartData({
+                    flows: {
+                        ...chartData().flows,
+                        trend: runs(['sideways', 3]),
+                        maStack: [],
+                        cmf: [],
+                        mfi: [],
+                    },
                     basic: basic({
                         trend: 'sideways',
                         maStack: null,
                         structure: { swingStructure: 'mixed', regime: 'ranging', adx: null },
                         volume: { ratio: null, mfi: null, cmf: null },
-                        levels: { support: [], resistance: [] },
                         signals: [],
                     }),
                 }),
             );
             renderIn(<SymbolAnalysis symbol="NVDA" />);
-            expect(await screen.findByText('횡보')).toBeInTheDocument();
-            expect(screen.getByText('최근 신호가 없습니다.')).toBeInTheDocument();
-            expect(screen.getByText('박스권')).toBeInTheDocument();
-            expect(screen.getByText('뚜렷하지 않음')).toBeInTheDocument();
-            const support = screen.getByText('가까운 지지').parentElement!;
-            expect(support).toHaveTextContent('가까운 지지-');
+            expect(await screen.findByText('최근 신호가 없습니다.')).toBeInTheDocument();
+            expect(tile('추세')).toHaveTextContent(/^추세횡보3일째$/);
+            for (const name of ['이평 배열', '매집, 분산', '자금 흐름', '거래량']) {
+                expect(tile(name)).toHaveTextContent(new RegExp(`^${name}-$`));
+            }
         });
 
-        it('기본 분석이 없으면(계산 실패) 그 칸만 뺀다', async () => {
+        it('worst: 기본 분석의 계산이 실패해도 지표와 가격표는 남는다', async () => {
+            mockedApi.getChart.mockResolvedValue(
+                chartData({ levels: [{ price: 98, kind: 'support', note: 'MA20' }] }),
+            );
             renderIn(<SymbolAnalysis symbol="NVDA" />);
-            await screen.findByText(/RSI\(14\)/);
-            expect(screen.queryByText('기본 분석')).not.toBeInTheDocument();
+            await waitFor(() => expect(tile('RSI')).toHaveTextContent('과매도'));
+            expect(screen.queryByText('추세', { selector: 'dt' })).not.toBeInTheDocument();
+            expect(screen.queryByText('최근 신호')).not.toBeInTheDocument();
+            expect(screen.getByRole('list', { name: '지지와 저항' })).toHaveTextContent('$98.00');
+        });
+    });
+
+    describe('정규장만 보기', () => {
+        const toggle = () => screen.getByRole('button', { name: /^정규장만/ });
+        function Switchable({ start = true }: { start?: boolean }) {
+            const [on, setOn] = useState(start);
+            return <SymbolAnalysis symbol="NVDA" regularOnly={on} onRegularOnly={setOn} />;
+        }
+
+        it('켜져 있으면 정규장만 읽는다. 끄면 기본 분석도 AI 분석도 시간외까지 본다', async () => {
+            mockedApi.getChart.mockImplementation(async (_s, _t, extended) =>
+                chartData({ extended }),
+            );
+            mockedApi.triggerAnalysis.mockResolvedValue({ status: 'fresh' });
+            renderIn(<Switchable />);
+            expect(await screen.findByText('정규장만 보고 분석합니다.')).toBeInTheDocument();
+            expect(toggle()).toHaveAttribute('aria-pressed', 'true');
+            expect(toggle()).toHaveTextContent('정규장만 ON');
+            const user = userEvent.setup();
+            await user.click(toggle());
+            expect(toggle()).toHaveTextContent('정규장만 OFF');
+            expect(
+                screen.getByText(
+                    '시간외에 거래되는 가격까지 보고 분석합니다. 거래량은 정규장만 봅니다.',
+                ),
+            ).toBeInTheDocument();
+            await waitFor(() =>
+                expect(mockedApi.getChart).toHaveBeenLastCalledWith(
+                    'NVDA',
+                    '1Day',
+                    true,
+                    expect.anything(),
+                ),
+            );
+            await user.click(await screen.findByRole('button', { name: '분석 받기' }));
+            expect(mockedApi.triggerAnalysis).toHaveBeenCalledWith(
+                expect.objectContaining({ extended: true }),
+            );
+            expect(mockedApi.getAnalysisStatus).toHaveBeenLastCalledWith(
+                'NVDA',
+                'technical',
+                '1Day',
+                true,
+                expect.anything(),
+            );
+        });
+
+        it('분봉에서는 무엇까지 보는지 봉으로 말한다', async () => {
+            mockedApi.getChart.mockResolvedValue(chartData({ timeframe: '1Hour', extended: true }));
+            renderIn(<SymbolAnalysis symbol="NVDA" timeframe="1Hour" regularOnly={false} />);
+            expect(await screen.findByText(/^프리장과 애프터장의 봉까지 보고/)).toBeInTheDocument();
+        });
+
+        it('정규장 밖이면 지금 가격이 아니라 어느 종가로 읽었는지 적는다', async () => {
+            mockedApi.getChart.mockResolvedValue(chartData());
+            const { rerender } = renderIn(
+                <SymbolAnalysis symbol="NVDA" livePrice={137.36} regularPrice={134.93} />,
+            );
+            expect(
+                await screen.findByText('정규장만 보고 분석합니다. 종가 $134.93 기준입니다.'),
+            ).toBeInTheDocument();
+            rerender(<SymbolAnalysis symbol="NVDA" livePrice={134.93} regularPrice={134.93} />);
+            expect(screen.getByText('정규장만 보고 분석합니다.')).toBeInTheDocument();
+        });
+
+        it('스위치 반대쪽으로 받아 둔 분석이 있으면 어디 있는지 말하고, 누르면 그쪽으로 간다', async () => {
+            mockedApi.getChart.mockImplementation(async (_s, _t, extended) =>
+                chartData({ extended, analysis: [], otherAnalysis: extended }),
+            );
+            renderIn(<Switchable start={false} />);
+            const user = userEvent.setup();
+            await user.click(
+                await screen.findByRole('button', { name: '정규장만 ON으로 받은 분석 보기' }),
+            );
+            expect(toggle()).toHaveTextContent('정규장만 ON');
+            await waitFor(() =>
+                expect(
+                    screen.queryByRole('button', { name: /받은 분석 보기/ }),
+                ).not.toBeInTheDocument(),
+            );
+        });
+
+        it('worst: 시간외를 읽지 못해 정규장만으로 답했으면 반대쪽을 가리키지 않는다. 가 봐도 없다', async () => {
+            // 서버가 말하는 "반대쪽"은 시간외까지 본 분석이고, 스위치는 이미 그쪽(OFF)이다.
+            mockedApi.getChart.mockResolvedValue(
+                chartData({ extended: false, analysis: [], otherAnalysis: true }),
+            );
+            renderIn(<SymbolAnalysis symbol="NVDA" regularOnly={false} />);
+            expect(await screen.findByText(/시간외 시세를 읽지 못해/)).toBeInTheDocument();
+            expect(screen.getByText(/찾아 줍니다/)).toBeInTheDocument();
+            expect(
+                screen.queryByRole('button', { name: /받은 분석 보기/ }),
+            ).not.toBeInTheDocument();
+        });
+
+        it('차트 탭에서도 시간축 바로 아래에 있고, 불러오는 동안에도 남는다', () => {
+            mockedApi.getChart.mockReturnValue(new Promise(() => {}));
+            renderIn(<SymbolChart symbol="NVDA" livePrice={null} />);
+            expect(toggle()).toBeInTheDocument();
+            expect(screen.getByText('차트를 불러오는 중…')).toBeInTheDocument();
+        });
+
+        it('worst: 시간외를 읽지 못했으면 정규장만 보고 분석했다고 말한다', async () => {
+            mockedApi.getChart.mockResolvedValue(chartData({ extended: false }));
+            renderIn(<Switchable start={false} />);
+            expect(await screen.findByRole('alert')).toHaveTextContent(
+                '시간외 시세를 읽지 못해 정규장만 보고 분석했습니다.',
+            );
+        });
+    });
+
+    describe('지지와 저항', () => {
+        const levels: ChartData['levels'] = [
+            { price: 98, kind: 'support', note: '매물대 하단' },
+            { price: 110, kind: 'resistance', note: '피벗 R2' },
+        ];
+        const mine = { avgPrice: 100, quantity: 10, orders: [], canSell: true };
+
+        it('현재가는 머리의 시세를 따르고, 누른 줄의 가격을 위로 넘긴다', async () => {
+            mockedApi.getChart.mockResolvedValue(chartData({ levels }));
+            const onPick = vi.fn();
+            const user = userEvent.setup();
+            renderIn(
+                <SymbolAnalysis symbol="NVDA" livePrice={104.5} mine={mine} onPick={onPick} />,
+            );
+            const ladder = await screen.findByRole('list', { name: '지지와 저항' });
+            expect(ladder).toHaveTextContent('현재가$104.50');
+            expect(ladder).toHaveTextContent('내 평단$100.00');
+            await user.click(within(ladder).getByRole('button', { name: /손절/ }));
+            await user.click(within(ladder).getByRole('button', { name: /익절/ }));
+            expect(onPick.mock.calls).toEqual([
+                ['stop', 98],
+                ['target', 110],
+            ]);
+        });
+
+        it('시세를 못 읽었으면 마지막 봉의 종가로 가른다. 넘길 곳이 없어도 던지지 않는다', async () => {
+            mockedApi.getChart.mockResolvedValue(chartData({ levels }));
+            renderIn(<SymbolAnalysis symbol="NVDA" />);
+            const ladder = await screen.findByRole('list', { name: '지지와 저항' });
+            expect(ladder).toHaveTextContent('현재가$103.00');
+            await userEvent.setup().click(within(ladder).getByRole('button', { name: /매수/ }));
         });
     });
 
@@ -833,23 +1340,25 @@ describe('SymbolAnalysis', () => {
         renderIn(<SymbolAnalysis symbol="NVDA" timeframe="1Hour" />);
         expect(await screen.findByText('1시간봉 요약')).toBeInTheDocument();
         expect(screen.getByRole('radio', { name: '1시간' })).toBeChecked();
-        expect(mockedApi.getChart).toHaveBeenCalledWith('NVDA', '1Hour', expect.anything());
+        expect(mockedApi.getChart).toHaveBeenCalledWith('NVDA', '1Hour', false, expect.anything());
         expect(screen.queryByText(/봇의 매수 조건/)).not.toBeInTheDocument();
         await userEvent.setup().click(screen.getByRole('button', { name: '분석 받기' }));
         expect(mockedApi.triggerAnalysis).toHaveBeenCalledWith({
             symbol: 'NVDA',
             type: 'technical',
             timeframe: '1Hour',
+            extended: false,
             force: false,
         });
     });
 
-    it('AI 분석의 패턴, 캔들, 전략 해석은 접어 두고 누르면 펼친다', async () => {
+    it('AI 분석은 앞부분만 보이고, 펼치면 전문과 패턴, 캔들, 전략의 해석이 나온다', async () => {
+        const text = '첫 문단입니다.\n\n둘째 문단입니다.';
         mockedApi.getChart.mockResolvedValue(
             chartData({
                 analysis: [
                     {
-                        ...analysisRow({ signal: 'bullish', summary: '요약' }),
+                        ...analysisRow({ signal: 'bullish', summary: text }),
                         details: [
                             {
                                 kind: 'pattern',
@@ -870,12 +1379,39 @@ describe('SymbolAnalysis', () => {
             }),
         );
         renderIn(<SymbolAnalysis symbol="NVDA" />);
-        const name = await screen.findByText('이중 바닥');
+        // 접혀 있을 때는 빈 줄 없이 잇고, 안에 무엇이 있는지 버튼에 적는다.
+        const summary = await screen.findByText('첫 문단입니다. 둘째 문단입니다.');
+        expect(summary).toHaveClass('line-clamp-3');
+        expect(screen.queryByText('이중 바닥')).not.toBeInTheDocument();
+        const more = screen.getByRole('button', { name: '더 보기 (패턴 1, 캔들 1, 전략 1)' });
+        expect(more).toHaveAttribute('aria-expanded', 'false');
+        const user = userEvent.setup();
+        await user.click(more);
+        expect(summary).not.toHaveClass('line-clamp-3');
+        expect(summary.textContent).toBe(text);
+        const name = screen.getByText('이중 바닥');
         expect(name.closest('details')).not.toHaveAttribute('open');
         expect(screen.getByText('패턴')).toBeInTheDocument();
         expect(screen.getByText('캔들')).toBeInTheDocument();
         expect(screen.getByText('전략')).toBeInTheDocument();
         expect(screen.getByText('넥라인 돌파')).toBeInTheDocument();
+        await user.click(screen.getByRole('button', { name: '접기' }));
+        expect(screen.queryByText('이중 바닥')).not.toBeInTheDocument();
+    });
+
+    it('요약이 짧고 더 볼 것이 없으면 "더 보기"를 두지 않는다. 길면 둔다', async () => {
+        const withSummary = (summary: string) =>
+            mockedApi.getChart.mockResolvedValue(
+                chartData({ analysis: [analysisRow({ summary })] }),
+            );
+        withSummary('짧은 요약');
+        const view = renderIn(<SymbolAnalysis symbol="NVDA" />);
+        await screen.findByText('짧은 요약');
+        expect(screen.queryByRole('button', { name: /더 보기/ })).not.toBeInTheDocument();
+        view.unmount();
+        withSummary('가'.repeat(120));
+        renderIn(<SymbolAnalysis symbol="NVDA" />);
+        expect(await screen.findByRole('button', { name: '더 보기' })).toBeInTheDocument();
     });
 
     it('불러오는 중과 실패를 말한다. 시간축과 분석 버튼은 남는다', async () => {
@@ -893,6 +1429,7 @@ describe('SymbolAnalysis', () => {
             symbol: 'NVDA',
             type: 'technical',
             timeframe: '1Day',
+            extended: false,
             force,
         });
 
@@ -908,6 +1445,7 @@ describe('SymbolAnalysis', () => {
                 'NVDA',
                 'technical',
                 '1Day',
+                false,
                 expect.anything(),
             );
             expect(await button()).toBeEnabled();

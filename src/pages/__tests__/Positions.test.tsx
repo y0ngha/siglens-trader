@@ -3,9 +3,10 @@ import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { vi, describe, it, expect, beforeEach } from 'vitest';
 import { PositionsPage } from '../Positions';
-import { api } from '@/lib/api';
+import { api, ApiError } from '@/lib/api';
 
-vi.mock('@/lib/api', () => ({
+vi.mock('@/lib/api', async (orig) => ({
+    ...(await orig<typeof import('@/lib/api')>()),
     api: {
         getPositions: vi.fn(),
         closePosition: vi.fn(),
@@ -61,16 +62,16 @@ describe('PositionsPage', () => {
         renderWithQuery(<PositionsPage />);
 
         await waitFor(() => {
-            expect(screen.getByText('포지션')).toBeInTheDocument();
+            expect(screen.getByText('봇 포지션')).toBeInTheDocument();
         });
 
         expect(screen.getByText('AAPL')).toBeInTheDocument();
-        expect(screen.getByText('롱')).toBeInTheDocument();
+        expect(screen.getByText('매수')).toBeInTheDocument();
         expect(screen.getByText('10')).toBeInTheDocument();
         expect(screen.getByText('$150.00')).toBeInTheDocument();
 
         expect(screen.getByText('TSLA')).toBeInTheDocument();
-        expect(screen.getByText('숏')).toBeInTheDocument();
+        expect(screen.getByText('매도')).toBeInTheDocument();
         expect(screen.getByText('5')).toBeInTheDocument();
         expect(screen.getByText('$200.00')).toBeInTheDocument();
     });
@@ -211,7 +212,7 @@ describe('PositionsPage', () => {
     it('calls closePosition API when close button is clicked then confirmed', async () => {
         const user = userEvent.setup();
         mockedApi.getPositions.mockResolvedValue(mockPositions);
-        mockedApi.closePosition.mockResolvedValue(undefined);
+        mockedApi.closePosition.mockResolvedValue({});
 
         renderWithQuery(<PositionsPage />);
 
@@ -223,19 +224,65 @@ describe('PositionsPage', () => {
         await user.click(screen.getByLabelText('AAPL 포지션 청산'));
 
         // Confirm dialog appears; closePosition NOT yet called
-        expect(screen.getByText('정말 청산하시겠습니까?')).toBeInTheDocument();
+        // 무엇을 얼마나 파는지, 직접 산 주식은 건드리지 않는다는 것까지 말한다.
+        expect(
+            screen.getByText(
+                'AAPL 봇 10주를 시장가로 매도합니다 (약 $1,650.00). 직접 산 주식은 팔지 않습니다.',
+            ),
+        ).toBeInTheDocument();
         expect(mockedApi.closePosition).not.toHaveBeenCalled();
 
         // Second tap: confirm button (aria-label == 'AAPL 포지션 청산' on the confirm btn)
         await user.click(screen.getByLabelText('AAPL 포지션 청산'));
 
         expect(mockedApi.closePosition).toHaveBeenCalledWith(1);
+        expect(await screen.findByText('AAPL 포지션을 청산했습니다')).toBeInTheDocument();
+    });
+
+    it('주문은 나갔는데 아직 체결 전이면 그렇게 말한다', async () => {
+        const user = userEvent.setup();
+        mockedApi.getPositions.mockResolvedValue(mockPositions);
+        mockedApi.closePosition.mockResolvedValue({
+            accepted: true,
+            message: '체결되면 장부에 자동으로 반영됩니다.',
+        });
+        renderWithQuery(<PositionsPage />);
+        await user.click(await screen.findByLabelText('TSLA 포지션 청산'));
+        await user.click(screen.getByLabelText('TSLA 포지션 청산'));
+        expect(
+            await screen.findByText(
+                'TSLA 매도 주문을 냈습니다. 체결되면 장부에 자동으로 반영됩니다.',
+            ),
+        ).toBeInTheDocument();
+    });
+
+    it('봇이 언제 파는지 적는다. 규칙을 모르면 비운다', async () => {
+        mockedApi.getPositions.mockResolvedValue([
+            {
+                ...mockPositions[0],
+                targetPrice: '168.20',
+                stopPrice: '121.00',
+                exitRule: 'mr',
+                maxHoldDays: 10,
+                holdDays: 3,
+            },
+            { ...mockPositions[1], symbol: 'SPY', exitRule: 'index', maxHoldDays: 5, holdDays: 1 },
+            { ...mockPositions[1], id: 3, symbol: 'AMD' },
+        ] as never);
+        renderWithQuery(<PositionsPage />);
+        expect(
+            await screen.findByText(
+                '마감 전 $168.20(5일선) 위면 매도, 늦어도 10거래일째(지금 3일째), 손절 $121.00',
+            ),
+        ).toBeInTheDocument();
+        expect(screen.getByText('5거래일째 매도(지금 1일째), 손절 없음')).toBeInTheDocument();
+        expect(screen.getAllByText(/거래일째/)).toHaveLength(2);
     });
 
     it('cancel button dismisses the confirm dialog without calling closePosition', async () => {
         const user = userEvent.setup();
         mockedApi.getPositions.mockResolvedValue(mockPositions);
-        mockedApi.closePosition.mockResolvedValue(undefined);
+        mockedApi.closePosition.mockResolvedValue({});
 
         renderWithQuery(<PositionsPage />);
 
@@ -245,13 +292,13 @@ describe('PositionsPage', () => {
 
         // Show confirm
         await user.click(screen.getByLabelText('AAPL 포지션 청산'));
-        expect(screen.getByText('정말 청산하시겠습니까?')).toBeInTheDocument();
+        expect(screen.getByText(/시장가로 매도합니다/)).toBeInTheDocument();
 
         // Cancel
         await user.click(screen.getByRole('button', { name: '취소' }));
 
         // Confirm dialog gone; closePosition never called
-        expect(screen.queryByText('정말 청산하시겠습니까?')).not.toBeInTheDocument();
+        expect(screen.queryByText(/시장가로 매도합니다/)).not.toBeInTheDocument();
         expect(mockedApi.closePosition).not.toHaveBeenCalled();
         // The original 청산 button is back
         expect(screen.getByLabelText('AAPL 포지션 청산')).toBeInTheDocument();
@@ -294,10 +341,32 @@ describe('PositionsPage', () => {
         await user.click(screen.getByLabelText('AAPL 포지션 청산'));
 
         await waitFor(() => {
-            expect(screen.getByText('포지션 청산에 실패했습니다')).toBeInTheDocument();
+            expect(screen.getByText(/^청산하지 못했습니다: /)).toBeInTheDocument();
         });
         // Rolled back: the position is visible again.
         expect(screen.getByLabelText('AAPL 포지션 청산')).toBeInTheDocument();
+    });
+
+    it('worst: 주문이 나갔는지 모르면 청산하지 못했다고 하지 않는다. 다시 누르면 두 번 판다', async () => {
+        const user = userEvent.setup();
+        mockedApi.getPositions.mockResolvedValue(mockPositions);
+        const unknown =
+            '주문이 나갔는지 확인하지 못했습니다. 증권사 앱에서 확인한 뒤 다시 시도하세요';
+        const close = async (error: Error) => {
+            mockedApi.closePosition.mockRejectedValueOnce(error);
+            await user.click(await screen.findByLabelText('AAPL 포지션 청산'));
+            await user.click(screen.getByLabelText('AAPL 포지션 청산'));
+        };
+        renderWithQuery(<PositionsPage />);
+        await close(new ApiError(502, JSON.stringify({ error: unknown })));
+        expect(await screen.findByText(unknown)).toBeInTheDocument();
+        await close(new TypeError('Failed to fetch'));
+        expect(
+            await screen.findByText(
+                '답을 받지 못했습니다. 주문이 나갔을 수 있으니 증권사 앱에서 확인하세요.',
+            ),
+        ).toBeInTheDocument();
+        expect(screen.queryByText(/청산하지 못했습니다/)).not.toBeInTheDocument();
     });
 
     // --- timeAgo display ---

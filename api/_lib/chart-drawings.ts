@@ -10,6 +10,7 @@ import {
     type Bar,
 } from '@y0ngha/siglens-core';
 import { isFinitePositive } from '../../lib/validation.js';
+import { plain } from './analysis-summary.js';
 
 /**
  * 차트 작도 — 캔들에 얹는 표식·선·가격선. 구성은 siglens의 차트와 같다:
@@ -39,6 +40,8 @@ export interface ChartLevel {
     label: string;
     kind: ChartLevelKind;
     layer?: string;
+    /** 이 가격이 나온 근거(기본 분석이면 매물대, 이동평균 같은 출처, AI 분석이면 AI가 적은 이유). */
+    note?: string;
 }
 export interface AnalysisDrawings {
     markers: ChartMarker[];
@@ -205,13 +208,16 @@ export function analysisDrawings(
     const keyLevels = record(root.keyLevels);
     for (const kind of ['support', 'resistance'] as const) {
         for (const level of list(keyLevels[kind]).slice(0, MAX_KEY_LEVELS)) {
-            const price = record(level).price;
+            const { price, reason } = record(level);
             if (isFinitePositive(price)) {
                 out.levels.push({
                     price,
                     label: kind === 'support' ? '지지' : '저항',
                     kind,
                     layer: LAYER_KEY_LEVELS,
+                    // 좁은 칸에 이름처럼 적는다: 문장의 끝("구간이에요.")은 뗀다.
+                    note:
+                        plain(text(reason)).replace(/(?:이에요|예요|입니다)?\.?$/, '') || undefined,
                 });
             }
         }

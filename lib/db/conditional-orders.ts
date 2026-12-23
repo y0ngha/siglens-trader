@@ -1,4 +1,4 @@
-import { and, desc, eq, lt, ne, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, inArray, lt, lte, ne, sql, type SQL } from 'drizzle-orm';
 import type { Db } from './index.js';
 import { conditionalOrders } from './schema.js';
 import { brokerScope } from './broker-scope.js';
@@ -117,6 +117,8 @@ export async function amendConditionalOrder(
         triggerPrice?: number;
         triggerPct?: number;
         condition?: Condition;
+        expiresAt?: Date;
+        groupId?: string;
     },
 ): Promise<ConditionalOrder | undefined> {
     const rows = await db
@@ -124,6 +126,8 @@ export async function amendConditionalOrder(
         .set({
             quantity: changes.quantity,
             condition: changes.condition,
+            expiresAt: changes.expiresAt,
+            groupId: changes.groupId,
             triggerPrice: changes.triggerPrice == null ? undefined : String(changes.triggerPrice),
             triggerPct: changes.triggerPct == null ? undefined : String(changes.triggerPct),
             // 앞선 시도의 사유("다시 시도합니다")는 고친 조건의 것이 아니다.
@@ -172,28 +176,79 @@ export async function expireConditionalOrders(db: Db, now: Date): Promise<number
 }
 
 /**
- * 짝 조건(손절 + 익절)의 하나가 발동해 주문이 나갔다. 같은 묶음의 걸려 있는 나머지를 취소한다.
- * `WHERE status = 'active'`라 이미 발동한 짝은 건드리지 않는다. 취소한 행 수를 돌려준다.
+ * 짝 조건(손절 + 익절)의 하나가 발동해 `sold`주의 주문이 나갔다. 같은 묶음의 걸려 있는 나머지는 그만큼 필요 없다: 수량이
+ * `sold` 이하면 취소하고, 더 크면(100주 손절에 50주 익절) 판 만큼만 줄여 남은 주식을 계속 지킨다.
+ * `WHERE status = 'active'`라 이미 발동한 짝은 건드리지 않는다.
  */
-export async function cancelConditionGroup(
+export async function settleConditionGroup(
     db: Db,
-    groupId: string,
-    exceptId: number,
-): Promise<number> {
-    const rows = await db
+    fired: Pick<ConditionalOrder, 'id' | 'groupId' | 'broker' | 'symbol'>,
+    sold: number,
+): Promise<void> {
+    const { groupId } = fired;
+    if (groupId == null) return;
+    const partner = (size: SQL) =>
+        and(
+            eq(conditionalOrders.groupId, groupId),
+            // 묶음 번호는 화면이 보낸 것이다. 다른 계좌나 종목의 예약에는 손대지 않는다.
+            eq(conditionalOrders.broker, fired.broker),
+            eq(conditionalOrders.symbol, fired.symbol),
+            ne(conditionalOrders.id, fired.id),
+            eq(conditionalOrders.status, 'active'),
+            size,
+        );
+    await db
         .update(conditionalOrders)
         .set({
             status: 'canceled',
             resolvedAt: new Date(),
             note: '다른 한쪽이 먼저 주문돼 취소했습니다.',
         })
-        .where(
-            and(
-                eq(conditionalOrders.groupId, groupId),
-                ne(conditionalOrders.id, exceptId),
-                eq(conditionalOrders.status, 'active'),
-            ),
-        )
+        .where(partner(lte(conditionalOrders.quantity, sold)));
+    await db
+        .update(conditionalOrders)
+        .set({ quantity: sql`${conditionalOrders.quantity} - ${sold}` })
+        .where(partner(gt(conditionalOrders.quantity, sold)));
+}
+
+/** 그 계좌, 그 종목에 걸려 있는 **가격** 매도 예약(손절, 익절). `placedBefore`를 주면 그 전에 건 것만. 시각 예약은 아니다. */
+const priceExits = (broker: string, symbol: string, placedBefore?: Date) =>
+    and(
+        // 컨텍스트가 아니라 받은 계좌로 거른다. 컨텍스트 밖에서 불려도 다른 계좌의 예약을 지우면 안 된다.
+        eq(conditionalOrders.broker, broker),
+        eq(conditionalOrders.symbol, symbol),
+        eq(conditionalOrders.side, 'sell'),
+        inArray(conditionalOrders.condition, ['price_gte', 'price_lte']),
+        eq(conditionalOrders.status, 'active'),
+        placedBefore && lte(conditionalOrders.createdAt, placedBefore),
+    );
+
+export async function hasPriceExits(
+    db: Db,
+    broker: string,
+    symbol: string,
+    placedBefore?: Date,
+): Promise<boolean> {
+    const rows = await db
+        .select({ id: conditionalOrders.id })
+        .from(conditionalOrders)
+        .where(priceExits(broker, symbol, placedBefore))
+        .limit(1);
+    return rows.length > 0;
+}
+
+/** 그것들을 취소한다. 이미 발동한 것은 건드리지 않는다. 취소한 행 수를 돌려준다. */
+export async function cancelPriceExits(
+    db: Db,
+    broker: string,
+    symbol: string,
+    note: string,
+    placedBefore?: Date,
+): Promise<number> {
+    const rows = await db
+        .update(conditionalOrders)
+        .set({ status: 'canceled', resolvedAt: new Date(), note })
+        .where(priceExits(broker, symbol, placedBefore))
         .returning({ id: conditionalOrders.id });
     return rows.length;
 }

@@ -78,6 +78,7 @@ import { isUsMarketOpen } from '../../lib/trading/account.js';
 import { makeEmailGate } from '../../lib/notification/gate.js';
 import { createEmailDispatcher } from '../../lib/notification/dispatch.js';
 import { readDigestHour } from '../_lib/digest-hour.js';
+import { tradingDaysSince } from '../_lib/session.js';
 import { acquireLockDetailed, claimOnce, releaseLock } from '../../lib/lock.js';
 import { safeNumber } from '../../lib/validation.js';
 import { executeEntry, executeExit, type OrderOutcome, type TradingMode } from './_orders.js';
@@ -137,16 +138,6 @@ const REGIME_SYMBOL = 'SPY';
 
 /** 같은 ET 날짜에 같은 경보 메일을 한 번만 — 여러 날 보유하는 전략에서는 매 틱 메일이 몇 시간씩 쌓인다(§4.5). */
 const DAILY_MAIL_TTL_SEC = 86_400;
-
-/** 진입 다음 날부터 오늘(ET)까지의 거래일 수 — 일봉 없이 보유 기간을 센다. */
-export function tradingDaysSince(openedAt: Date, now: Date): number {
-    const today = etDateOf(now);
-    let days = 0;
-    for (let t = openedAt.getTime() + 86_400_000; etDateOf(new Date(t)) <= today; t += 86_400_000) {
-        if (isUsTradingDay(new Date(t))) days++;
-    }
-    return days;
-}
 
 /**
  * 지금이 판단 창 안인가 — 거래일이고 마감까지 0분 초과 `DECISION_WINDOW_MIN`분 이하.
@@ -709,12 +700,14 @@ async function handler(req: Request): Promise<Response> {
                     // 재난 손절가가 비어 있으면 채운다 — 승인·복구 경로로 열린 포지션이다(§4.2).
                     // `params.stopAtr > 0` 가드가 없으면 손절 없는 포지션(`mr_stop_atr = 0`)까지
                     // 매 틱 일봉을 받아 온다 — 어차피 `stopPriceFor`가 배수 0이면 null을 주므로 헛수고다.
+                    // 지수 트랙의 포지션은 손절이 없다(5거래일 보유가 규칙의 전부) — 채우지 않고, 묶음이 꺼져 있던 동안
+                    // RSI(2) 규칙이 채워 둔 값도 보지 않는다.
+                    const byIndex = idxGroup(position.symbol) !== null;
                     let stopPrice =
-                        position.stopPrice == null
+                        position.stopPrice == null || byIndex
                             ? null
                             : safeNumber(Number(position.stopPrice), 0) || null;
-                    // 지수 트랙의 포지션은 손절이 없다(5거래일 보유가 규칙의 전부) — 손절가를 채우지 않는다.
-                    if (stopPrice === null && params.stopAtr > 0 && !idxGroup(position.symbol)) {
+                    if (stopPrice === null && params.stopAtr > 0 && !byIndex) {
                         const bars = await fetchDailyBars(position.symbol, null, startedAt);
                         const openedDate = etDateOf(position.openedAt);
                         const atr = bars
@@ -951,7 +944,11 @@ async function handler(req: Request): Promise<Response> {
                     }
                     try {
                         const price = priceOf(position.symbol);
-                        if (price <= 0) {
+                        const idxOwner = idxGroup(position.symbol);
+                        // 지수 규칙의 청산은 날짜만 본다. auto의 시장가 매도에는 가격도 필요 없다 — 손절이 없는 규칙의 유일한
+                        // 청산이 시세 공백에 막히면 안 된다(원칙 7). 다른 모드는 가격이 있어야 기록하거나 승인을 올린다.
+                        const needsPrice = !idxOwner || tradingMode !== 'auto';
+                        if (price <= 0 && needsPrice) {
                             // 실시간 가격이 없으면 일봉의 마지막 봉이 어제다 — 어제 종가로 오늘을 판단하지 않는다.
                             // (auto + 한도 초과는 위험 단계에서 이미 시장가로 나갔다.)
                             decisions.push({
@@ -962,18 +959,19 @@ async function handler(req: Request): Promise<Response> {
                             });
                             continue;
                         }
-                        const idxOwner = idxGroup(position.symbol);
                         if (idxOwner) {
                             // 지수 트랙의 포지션 — 5거래일째에 판다. MA5 회복·보유 기간 규칙은 적용하지 않는다.
                             // 일봉이 없으면 달력으로 센다 — 손절이 없는 규칙이라 이 청산이 데이터 공백에 막히면 안 된다(원칙 7).
-                            const idxBars = barsBySymbol.get(position.symbol) ?? null;
+                            // 시세가 없어도 그렇다: 오늘 봉이 빠진 일봉으로 세면 하루가 모자라 매도가 다음 날로 밀린다.
+                            const idxBars =
+                                price > 0 ? (barsBySymbol.get(position.symbol) ?? null) : null;
                             const idxHeld = idxBars
                                 ? holdDays(idxBars, etDateOf(position.openedAt))
                                 : tradingDaysSince(position.openedAt, startedAt);
                             const idxDetail = {
                                 idx: {
                                     date: etDateOf(startedAt),
-                                    price,
+                                    price: price > 0 ? price : null,
                                     group: idxOwner,
                                     holdDays: idxHeld,
                                     ...(idxBars ? {} : { holdDaysSource: 'calendar' }),

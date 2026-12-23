@@ -109,7 +109,9 @@ export async function runTechnicalAnalysis(
             {
                 modelId: options.modelId,
                 userApiKey: options.userApiKey,
-                marketDataProvider: getMarketDataProvider(),
+                marketDataProvider: options.extendedBars ?? getMarketDataProvider(),
+                // 모델이 얇은 시간외 봉을 거래량 급감으로 읽지 않게 알린다.
+                ...(options.extendedBars && { includesExtendedHours: true }),
                 // pro tier로 제출: free 디폴트면 1Hour가 게이팅되고 액션가격이 필터된다.
                 tierContext: { userId: options.userId ?? null, tier: ANALYSIS_TIER },
                 // 상세 분석 항상 ON(스위치 없음). 지정 시 그 값을 따른다.

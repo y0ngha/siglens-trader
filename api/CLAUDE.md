@@ -321,7 +321,7 @@ in-flight 가드, 손실 한도 기록이 모두 그 계좌의 것이다.
   마감 직전에 생기고, 만료도 `min(15분, 마감)`으로 잘린다 — 마감 뒤 시장가 주문을 막는다.
 
 - 매수 승인의 일일 손실 한도는 **최근 판단 틱의 사이징 기록**(`getLatestSizing({ pricedOnly: true })`)이다. 기록이
-  없거나 못 읽으면 한도를 모르므로 409로 거부하고 대기 주문을 되돌린다(fail-closed). 매도 승인은 보지 않는다.
+  없거나 못 읽으면 한도를 모르므로 409로 거부하고 대기 주문을 되돌린다(fail-closed). 매도 승인은 보지 않는다. 지수 규칙의 1배 묶음은 손실 한도를 보지 않는다(execute와 같은 면제).
 - 기록되는 `mode`는 **실제 `trading_mode`**다. dry_run 승인을 `semi_auto`로 남기면 시뮬레이션
   손익이 `getTodayRealizedPnl`에 섞여 실계좌 손실 차단기를 오염시킨다.
 - 매도 승인도 `getSellableQuantity`로 클램프한다 — 대기 주문은 큐잉 후 승인까지 최대 15분이
@@ -329,6 +329,8 @@ in-flight 가드, 손실 한도 기록이 모두 그 계좌의 것이다.
 - 주문 호출이 **던지면 대기 주문을 되살리지 않는다.** 예외는 "주문이 나가지 않았다"가 아니라
   "결말을 모른다"이고, 토스 멱등키는 10분만 유효해 그 뒤의 재승인은 새 주문으로 처리된다.
   확정은 reconcile이 브로커에 물어서 한다.
+- **체결된 뒤 장부 기록이 실패해도 되살리지 않는다**(실주문 모드) — 재승인은 두 번째 실주문이다. 증권사 주문 번호를 `order_tracking`에 남기고
+  reconcile이 장부에 올린다. `dry_run`은 나간 주문이 없으므로 대기로 되돌린다.
 
 ## 수동 주문 (dashboard 경로)
 
@@ -336,18 +338,18 @@ in-flight 가드, 손실 한도 기록이 모두 그 계좌의 것이다.
 
 | Route | What |
 |---|---|
-| `GET /api/quote?symbol=` | 현재가·전일 종가·변동(금액, %), 오늘의 시가 · 고가 · 저가, `marketOpen`(정규장인가 — 시장가를 낼 수 있는가). 가격을 못 읽으면 `price: null`(200) — 0이나 직전 값으로 채우지 않는다. `open`은 오늘 장의 것이 확실할 때만 준다(예약의 기준이 된다) |
+| `GET /api/quote?symbol=&broker=` | **정규장**의 현재가·전일 종가·변동(금액, %), 오늘의 시가 · 고가 · 저가 · 거래량, 회사 이름, `marketOpen`(정규장인가 — 시장가를 낼 수 있는가), `session`(`day` 데이장 · `pre` · `regular` · `after` · `closed` — `lib/market-session.ts`), **`extended`**(정규장 밖에서 지금 거래되는 가격 `{ price, change, changePct(정규장 종가 대비), volume, source }`; 아직 체결이 없으면 null). `price`와 `extended`는 섞지 않는다 — 예약과 봇이 보는 것은 `price`다. 시간외를 아무 데서도 못 읽었으면 `extendedFailed: true`(정규장 가격은 그대로 준다). `extended.at`은 체결 시각이다(모르면 null — 한산한 종목은 몇 시간 전 체결일 수 있어 화면이 적는다). **장이 열렸는데 FMP가 아직 어제 시세를 주면** 증권사에 오늘 장의 체결을 묻고(토스), 그것도 없으면 `waiting: true`(어제 종가다). `broker`는 시간외 시세를 먼저 물을 계좌(`_lib/extended-price.ts`: 1.5초까지 기다리고 3초 돌려쓴다). 가격을 못 읽으면 `price: null`(200) — 0이나 직전 값으로 채우지 않는다. `open`은 오늘 장의 것이 확실할 때만 준다(예약의 기준이 된다) |
 | `GET /api/orderbook?symbol=&broker=` | 호가 10단계까지(가까운 것부터)와 그것을 준 계좌(`source`). 고른 계좌가 못 주거나 얕게 주면(토스는 미국 주식에 1단계만 준다) 다른 계좌에도 물어(1초까지) 가장 깊은 것을 쓴다. 1초 동안 돌려쓴다. 줄 계좌가 없으면 `source: null`(200), 아무도 못 줬는데 실패한 계좌가 있으면 502 |
-| `GET /api/chart?symbol=&timeframe=` | 차트 묶음(`timeframe`: `5Min`·`15Min`·`30Min`·`1Hour`·`4Hour`·`1Day`·`1Week`, 기본 `1Day`, 모르는 값은 400; 주봉은 일봉을 받아 core `aggregateBarsToWeekly`로 묶는다; 읽는 기간은 `_lib/timeframes.ts` — FMP 5분봉은 요청당 약 10일까지만 준다): 최근 130봉(OHLCV), 5·20·60·120·200 이동평균(봉과 같은 길이, 기간이 모자란 곳은 null), **기본 분석**(`basic`, `_lib/basic-analysis.ts`: 추세 · 이동평균 넷의 마지막 값과 배열(`maStack`) · 고점 / 저점 흐름과 장세(`structure`) · 거래량(`volume.ratio` = core `computeRelativeVolume`: 마지막으로 끝난 봉 ÷ 앞 20봉 평균 — 과 MFI · CMF) · 가까운 지지 / 저항 각 3개(`levels`, core `computeMarketReference`) · siglens-core `detectSignals`의 신호; 계산이 던지면 null), 봇 규칙의 판독은 일봉에서만(다른 시간축은 null), AI 기술적 분석은 **보는 시간축의 것만**(요약과 작도 모두), **오래된 분석은 쓰지 않는다**(기술적 분석은 core `analysisHistoryQuery`의 기간(1시간봉 14일, 일봉 51일)과 화면의 첫 봉까지, 뉴스 7일, 실적 45일 — 운영에는 1시간봉 시절의 분석이 남아 있다), AI 분석의 패턴·캔들·전략 해석(`analysis[].details`, 600자까지), 골든 / 데드크로스와 RSI 다이버전스 표식, siglens-core `calculateIndicators`의 마지막 값(RSI(14)·MACD 히스토그램·볼린저)과 지표 창에 그릴 시계열(`oscillators`: RSI · MACD · 시그널 · 히스토그램, 봉과 같은 길이; MACD는 싼 종목 때문에 소수 넷째 자리까지), **봇 규칙의 판독**(`readSymbol` — RSI(2)·200일선·5일선, 종목 조건만 보고 국면·예산·한도는 보지 않는다; 봉 200개 미만이면 null), 저장된 AI 분석(유형별 최신 한 건의 신호·요약; 뉴스는 요약이 `currentDriverKo`이고 `events` · `upcoming`이 붙는다, 기술적 분석에는 시장 대비 등락 `market`이 붙는다), **작도**(`drawings`, `_lib/chart-drawings.ts`): 최근 캔들 패턴 표식(siglens-core가 봉에서 바로 찾는다 — 다봉 하나 + 단봉 하나까지)과 보는 시간축의 최신 AI 기술적 분석의 선분(`chartOverlays`의 가격 pane 선)·가격선(작도의 레벨은 지금 가격에 가까운 4개까지 — 패턴의 돌파선(`breakout`: 이중 · 삼중 천장 / 바닥, 컵앤핸들의 넥라인)은 그 상한 밖에서 늘 긋는다, 지지·저항 각 3개까지, 진입·손절·목표). AI가 지지·저항을 내지 않았으면 core의 기본 지지 / 저항을 둘씩 긋는다. 그려진 작도의 이름(`patterns`: 패턴은 AI가 낸 이름, 그 밖은 피보나치·엘리어트 파동·다이버전스·추세선)도 같이 내고, 표식·선·가격선마다 화면이 켜고 끄는 묶음 이름(`layer`)을 단다. AI JSON은 모양을 믿지 않는다 — 숫자가 아닌 가격, 보이는 봉 밖의 점은 그 선만 버린다. 다른 시간축의 분석은 쓰지 않는다. 봉을 못 읽으면 502, 부가 정보 실패는 null·빈 배열(작도 계산이 던지면 작도만 비운다). 이 엔드포인트는 AI 분석을 **새로 돌리지 않는다** — 돌리는 것은 review 크론과 `POST /api/analysis/trigger`다 |
+| `GET /api/chart?symbol=&timeframe=&extended=` | 차트 묶음(`extended=1`이면 정규장 밖까지 본다 — `_lib/extended-bars.ts`: 분봉은 04:00 ~ 20:00 ET의 봉, 정규장 밖이면 지금 거래되는 가격이 마지막 봉(일봉은 그 장이 속한 거래일의 봉, 거래량 0)이다. 이동평균 · 지표 · 가격대 · 작도가 모두 그 봉에서 나오고, 거래량 비율 · MFI · CMF(와 그 신호) · 봇 규칙의 판독만 정규장 봉으로 읽는다. AI 분석은 `timeframe`이 `<시간축>+ext`인 것만 쓴다. 못 읽으면 정규장만으로 주고 응답의 `extended`가 false다. `otherAnalysis`는 스위치 반대쪽으로 받아 둔 이 시간축의 AI 분석이 있는가다; `timeframe`: `5Min`·`15Min`·`30Min`·`1Hour`·`4Hour`·`1Day`·`1Week`, 기본 `1Day`, 모르는 값은 400; 주봉은 일봉을 받아 core `aggregateBarsToWeekly`로 묶는다; 읽는 기간은 `_lib/timeframes.ts` — FMP 5분봉은 요청당 약 10일까지만 준다): 최근 130봉(OHLCV), 5·20·60·120·200 이동평균(봉과 같은 길이, 기간이 모자란 곳은 null), **기본 분석**(`basic`, `_lib/basic-analysis.ts`: 추세 · 이동평균 넷의 마지막 값과 배열(`maStack`) · 고점 / 저점 흐름과 장세(`structure`) · 거래량(`volume.ratio` = core `computeRelativeVolume`: 마지막으로 끝난 봉 ÷ 앞 20봉 평균 — 과 MFI · CMF) · siglens-core `detectSignals`의 신호; 계산이 던지면 null), **가격 목록**(`levels`: 분석 탭 · 주문칸 · 손절과 익절칸이 같이 쓴다. AI가 지지나 저항을 냈으면 그것, 아니면 core `computeMarketReference`의 가까운 셋씩, 그리고 AI의 진입 · 손절 · 목표; `note`는 출처나 AI가 적은 이유), 봇 규칙의 판독은 일봉에서만(다른 시간축은 null), AI 기술적 분석은 **보는 시간축의 것만**(요약과 작도 모두), **오래된 분석은 쓰지 않는다**(기술적 분석은 core `analysisHistoryQuery`의 기간(1시간봉 14일, 일봉 51일)과 화면의 첫 봉까지, 뉴스 7일, 실적 45일 — 운영에는 1시간봉 시절의 분석이 남아 있다), AI 분석의 패턴·캔들·전략 해석(`analysis[].details`, 600자까지), 골든 / 데드크로스와 RSI 다이버전스 표식, siglens-core `calculateIndicators`의 마지막 값(RSI(14)·MACD 히스토그램·볼린저), **상태가 이어진 구간**(`flows`: 기간별 이동평균 위 / 아래, 추세, 배열, MACD, RSI, 볼린저, CMF, MFI마다 `{ state, bars }`를 오래된 것부터, 최근 60봉과 적어도 앞 구간 하나까지; `atLeast`면 받아 온 봉의 맨 앞에서 시작했다 — core `computeIndicatorStateRuns`)과 지표 창에 그릴 시계열(`oscillators`: RSI · MACD · 시그널 · 히스토그램, 봉과 같은 길이; MACD는 싼 종목 때문에 소수 넷째 자리까지), **봇 규칙의 판독**(`readSymbol` — RSI(2)·200일선·5일선, 종목 조건만 보고 국면·예산·한도는 보지 않는다; 봉 200개 미만이면 null; `watched` 감시 종목인가, `byIndex` 지수 규칙의 종목인가(`_lib/exit-rules.ts`), `exitPrice` 봇이 다음에 판단할 장(장중이면 오늘, 마감 뒤와 휴장일이면 다음 거래일)이 이 위에서 마감하면 5일선 회복이다 — `/api/positions`의 `targetPrice` · `holdDays`와 같은 기준), 저장된 AI 분석(유형별 최신 한 건의 신호·요약; 뉴스는 요약이 `currentDriverKo`이고 `events` · `upcoming`이 붙는다, 기술적 분석에는 시장 대비 등락 `market`이 붙는다), **작도**(`drawings`, `_lib/chart-drawings.ts`): 최근 캔들 패턴 표식(siglens-core가 봉에서 바로 찾는다 — 다봉 하나 + 단봉 하나까지)과 보는 시간축의 최신 AI 기술적 분석의 선분(`chartOverlays`의 가격 pane 선)·가격선(작도의 레벨은 지금 가격에 가까운 4개까지 — 패턴의 돌파선(`breakout`: 이중 · 삼중 천장 / 바닥, 컵앤핸들의 넥라인)은 그 상한 밖에서 늘 긋는다, 지지·저항 각 3개까지, 진입·손절·목표). AI가 지지·저항을 내지 않았으면 core의 기본 지지 / 저항을 둘씩 긋는다. 그려진 작도의 이름(`patterns`: 패턴은 AI가 낸 이름, 그 밖은 피보나치·엘리어트 파동·다이버전스·추세선)도 같이 내고, 표식·선·가격선마다 화면이 켜고 끄는 묶음 이름(`layer`)을 단다. AI JSON은 모양을 믿지 않는다 — 숫자가 아닌 가격, 보이는 봉 밖의 점은 그 선만 버린다. 다른 시간축의 분석은 쓰지 않는다. 봉을 못 읽으면 502, 부가 정보 실패는 null·빈 배열(작도 계산이 던지면 작도만 비운다). 이 엔드포인트는 AI 분석을 **새로 돌리지 않는다** — 돌리는 것은 review 크론과 `POST /api/analysis/trigger`다 |
 | `GET /api/accounts` | 계좌별 현금과 **브로커가 실제로 든** 미국 주식. 보유는 `botQuantity`(그 계좌의 열린 봇 포지션, `dry_run`이면 0)와 `manualQuantity`로 가른다. 한 계좌의 조회 실패는 그 계좌의 `error`; 봇 포지션을 못 읽으면 보유를 내지 않는다 |
 | `GET /api/orders?limit=` | 최근 수동 주문(기본 30, 최대 200 — 살아 있는 것이 먼저). 그 전에 결말이 안 난 주문을 브로커에 다시 묻는다(`refreshManualOrders`) |
-| `POST /api/orders` `{ broker, symbol, side, quantity, limitPrice? }` | 시장가 주문, `limitPrice`가 있으면 지정가 |
+| `POST /api/orders` `{ broker, symbol, side, quantity, limitPrice?, requestId? }` | 시장가 주문, `limitPrice`가 있으면 지정가. 같은 `requestId`가 다시 오면(답이 화면에 닿지 못해 다시 눌렀다) 또 내지 않고 앞의 주문을 `duplicate: true`와 함께 돌려준다(그 주문의 결말을 모르면 처음처럼 502). 내용이 다르면 409 |
 | `POST /api/orders` `{ action: 'cancel', id }` / `{ action: 'amend', id, limitPrice, quantity? }` | 대기 주문 취소 / 정정(지정가만; `quantity`는 남은 수량을 몇 주로 바꿀지) |
 | `GET /api/conditions` | 예약 100건(걸려 있는 것이 먼저) |
-| `POST /api/conditions` `{ broker, symbol, side, quantity, condition, triggerPrice? \| triggerBasis + triggerPct, validDays?, groupId? }` / `{ action: 'cancel', id }` / `{ action: 'amend', id, quantity?, triggerPrice?, triggerPct? }` | 예약 걸기 / 취소 / 수정 — 아래 §조건 주문 |
+| `POST /api/conditions` `{ broker, symbol, side, quantity, condition, triggerPrice? \| triggerBasis + triggerPct, validDays?, groupId? }` / `{ action: 'cancel', id }` / `{ action: 'amend', id, quantity?, triggerPrice?, triggerPct?, validDays?, groupId? }` | 예약 걸기 / 취소 / 수정 — 아래 §조건 주문 |
 | `GET /api/news?symbol=` | 최근 7일 머리기사 8건(`{ id, title, source, url, publishedAt }` — 본문은 보내지 않는다, http(s)가 아닌 주소는 버린다)과 저장된 AI 뉴스 요약(`analyses`, 최신 한 건까지; 종목 7일, 시장 24시간이 지난 것은 쓰지 않는다). `symbol=MARKET`이면 시장 전체다: `news/general-latest`에서 시장을 말하는 제목이 먼저(`lib/analysis/telling-news.ts`). AI가 읽은 기사는 `news_cards`의 한국어 제목으로 바꾼다. 못 읽은 쪽은 null이다(200 — 빈 배열은 "없음"); 화면이 묵히지 않고 다시 읽는다. LLM을 부르지 않는다 |
 | `GET /api/moves?symbol=` | 마지막 거래일과 2주 안에 크게 움직인 날(core `alignNewsWithPriceMoves`, 최대 넷, 최신순)마다 `{ date(ET), changePct, marketPct, withMarket, items(3), marketItems(2) }`. 뉴스는 **그 장에 속한 것만**(전날 마감 뒤의 기사는 다음 장의 것) 앞 거래일 ~ 그날로 날마다 따로 묻는다 — 기사가 많은 종목은 한 번의 조회(250건)가 며칠치뿐이다(연휴를 낀 날은 그것도 모자라 이어서 받는다). `withMarket`은 SPY가 평소(중앙값)보다 크게 같은 방향으로 움직인 날이고 그때만 `marketItems`가 있다. 못 읽은 것은 빈 값과 가른다: 그날의 뉴스 `items: null`, 시장 뉴스 `marketItems: null`, SPY 일봉 `marketPct: null`(종목의 등락과 뉴스는 그대로 준다). 그런 답과, 장이 열린 날인데 오늘 봉이 빠진 답(일봉 공급자는 오늘 시세를 못 읽으면 말없이 어제까지만 준다)은 `complete: false`이고 화면이 묵히지 않는다. **봇의 시세 조회와 같은 FMP 통로(동시 4건)를 쓴다**: 하루씩 차례로 읽어 뉴스는 한 번에 둘까지만 묻고, 읽은 것을 조각마다 돌려쓴다(일봉과 마지막 장의 기사 5분, 지난 장의 기사 하루, 시장 기사는 모든 종목이 같이) — 다시 읽을 때는 묵었거나 실패한 조각만 읽는다. 종목의 일봉을 못 읽으면 502. LLM을 부르지 않는다 |
-| `POST /api/analysis/trigger` `{ symbol, type?, timeframe?, force? }` / `GET ?symbol=&type=&timeframe=` | 즉석 AI 분석(`technical` 고른 시간축, 기본 일봉 / `news`) 시작 / 진행 상태 — 아래 §즉석 AI 분석 |
+| `POST /api/analysis/trigger` `{ symbol, type?, timeframe?, extended?, force? }` / `GET ?symbol=&type=&timeframe=&extended=` | 즉석 AI 분석(`technical` 고른 시간축, 기본 일봉 / `news`) 시작 / 진행 상태 — 아래 §즉석 AI 분석 |
 
 `POST /api/orders`:
 
@@ -388,7 +390,7 @@ in-flight 가드, 손실 한도 기록이 모두 그 계좌의 것이다.
 - **봇의 매도를 막지 않는다**(원칙 7): 토스는 같은 종목에 반대 방향의 대기 주문이 있으면 거절한다(`opposite-pending-order-exists`). 봇 주식의 매도(재난 손절 ·
   규칙 청산 · 승인 · 수동 청산)는 `_lib/bot-sell.ts`의 `sellForBot`을 거쳐, 걸어 둔 수동 매수 때문에 거절되면 그 주문을 취소하고(사유
   `canceled-for-bot`) 한 번 더 낸다. 메리츠는 이 거절의 코드가 문서에 없어, 무관한 것이 분명한 사유(호출 한도 · 부족 · 장 시간)만 빼고 해 본다. 치우고 다시
-  파는 동안 수동 주문과 같은 줄(`inOrderQueue`)에 선다. 봇 주식을 파는 새 경로는 `executeSellOrder`를 직접 부르지 말 것.
+  파는 동안 수동 주문과 같은 줄(`inOrderQueue`)에 선다. **한계**: 증권사 앱에서 직접 건 매수와 결말을 모르는 수동 매수는 취소할 수 없다. 봇 주식을 파는 새 경로는 `executeSellOrder`를 직접 부르지 말 것.
 - 결말이 안 난 주문의 끝(`refreshManualOrders`): 하루가 지난 대기 주문은 `expired`(일부 체결됐으면 `partial` + `resolved_at`), 하루가 지나도록
   조회하지 못한 것과 5분이 지나도록 주문 번호가 없는 `submitted`는 `error`다.
 - 결말이 안 났는데 브로커 주문 id가 없으면(`pending` + 빈 id — 메리츠가 접수 응답을 못 읽은 경우) `error`(`no-order-id`)로 남기고 502.
@@ -415,11 +417,16 @@ in-flight 가드, 손실 한도 기록이 모두 그 계좌의 것이다.
   예약(`validDays` 1)과 `at_close`는 **지금 열려 있는 장, 닫혀 있으면 다음에 열리는 장**의 마감까지(`nextSession` — siglens-core의 거래일 달력, 휴장과 조기
   마감 포함), `at_open`은 다음 개장 15분 뒤까지(서버가 멈췄다가 한낮에 살아나 "장 시작" 주문을 내면 안 된다), 나머지는 30일. 걸 때는 보유·현금을
   보지 않는다 — 발동할 때의 값이 기준이다.
-- **수정**(`amend`): 걸려 있는 예약의 수량 · 조건 가격 · %를 바꾼다. 가격 예약에 %를, 시각 예약에 가격을 줄 수 없다(400). 발동 · 취소와 같은 관문
+- **수정**(`amend`): 걸려 있는 예약의 수량 · 조건 가격 · %를 바꾼다. `validDays`를 주면 유효 기간을 지금부터 다시 세고, `groupId`를 주면 그 묶음의 짝이 된다(매도 가격 예약만). 가격 예약에 %를, 시각 예약에 가격을 줄 수 없다(400). 발동 · 취소와 같은 관문
   (`WHERE status = 'active'`)이라 고치는 사이 나갔으면 409다. 감시 크론은 판단할 때 본 조건과 수량 그대로일 때만 발동을 잡는다 — 옛 수량으로 나가지
-  않는다. 방향은 그대로라, 고친 조건이 현재가에 이미 맞으면 409(1분 안에 시장가 주문이 나간다), 시세를 못 읽으면 502다. 앞선 시도의 사유(`note`)는 지운다.
+  않는다. 방향은 그대로라, 고친 조건이 현재가(정규장 밖이면 그 장의 가격 — `tradedPrice`)에 이미 맞으면 409(1분 안에, 닫혀 있으면 열리자마자 시장가 주문이 나간다), 시세를 못 읽으면 502다. 시가 · 전일 종가 기준은 장이 열려 있을 때만 본다(끝난 장의 기준은 다음 장의 것이 아니다). 앞선 시도의 사유(`note`)는 지운다.
 - 감시(`cron/conditions.ts`, `* 13-21 * * 1-5`, 계좌별 틱이 아니다 — 행에 계좌가 있다): 만료 처리 → 정규장이 아니면 끝 → 걸린 조건마다
-  판단. 가격 조건은 **두 번 읽어 둘 다 맞을 때만** 낸다(깨진 한 틱이 실제 주문이 되면 안 된다). 시세를 못 읽으면 그 틱은 넘긴다.
+  판단. 가격 조건은 **두 번 읽어 둘 다 맞을 때만** 낸다(깨진 한 틱이 실제 주문이 되면 안 된다). 시세를 못 읽거나 시세의 시각이 오늘 개장 전이면(열린 직후의 어제 종가) 그 틱은 넘긴다.
+  시간외 가격은 보지 않는다.
+- **예약 매도는 팔 수 있는 만큼만 판다**(`submitManualOrder`의 `upTo`): 거절하면 손절이 아무것도 팔지 않고 끝난다. 걸어 둔 내 지정가 매도가 주식을 묶고 있거나, 걸어 둔 매수 때문에
+  증권사가 거절하면 그것을 취소하고(사유 `canceled-for-exit`) 한 번 더 낸다. **한계**: 봇의 매수가 몫을 잡고 있어 일부만 나갔으면 그 예약은 거기서 끝난다(남은 주식에는 짝만 남는다).
+- **봇의 매도가 나가 있는 동안**(체결됐지만 아직 장부에 오르지 않은 때 포함) 내 수량이 모자라 보이면 409가 아니라 주문 없는 502다 — 증권사는 봇의 주식을 이미 뺐고 장부의
+  봇 포지션은 그대로라 두 번 빠진다. 409면 손절이 거기서 `failed`로 끝난다.
 - **한 조건은 한 번만 나간다**: `resolveConditionalOrder`가 `WHERE status = 'active'`로 `triggered`를 먼저 잡고, 잡은 쪽만 주문을 낸다.
   취소도 같은 관문이라 발동과 취소가 겹치면 하나만 이긴다(늦은 취소는 409). 잡은 뒤 프로세스가 죽으면 그 조건은 `triggered`인 채
   주문 기록(`manual_order_id`)이 없다 — 다시 내지 않는다(화면이 "주문 목록 확인"으로 보여준다).
@@ -428,8 +435,10 @@ in-flight 가드, 손실 한도 기록이 모두 그 계좌의 것이다.
   (`reactivateConditionalOrder`; 30일짜리 손절 조건이 조회 한 번의 실패로 죽으면 안 된다). **결말을 모르면**(주문이 실린 502 — 브로커 호출이
   던졌다, 주문 번호를 못 받았다, 기록 실패) 실패로 적지 않고 `triggered` + `note`로 둔다 — 실패로 보이면 운영자가 다시 걸어 두 번째 주문이
   나간다. 결과 기록 자체의 실패도 주문 실패로 적지 않는다.
-- **짝 조건**(`groupId`, 화면이 만든 UUID — 손절 + 익절): 매도 가격 조건만 묶는다(매수 · `at_close`는 400). 한쪽이 발동해 주문이 **나갔거나 나갔을 수
-  있으면**(체결, 접수, 결말 미확정) 같은 묶음의 걸려 있는 나머지를 취소한다(`cancelConditionGroup`, `note`에 사유). 나가지 않은 것이 확실하면
+- **짝 조건**(`groupId`, UUID — 손절 + 익절): 매도 가격 조건만 묶는다(매수 · `at_close`는 400). 화면이 번호를 주지 않으면 서버가 하나 붙인다(나중에 반대쪽을 걸면 짝이 될 수 있게). 한쪽이 발동해 주문이 **나갔거나 나갔을 수
+  있으면**(체결, 접수, 결말 미확정) 같은 묶음의 걸려 있는 나머지를 **실제로 나간 수량만큼** 줄이고(`upTo`라 건 수량보다 적을 수 있다), 남는 것이 없으면 취소한다(`settleConditionGroup`, `note`에 사유; 같은 계좌와 종목의 것만). 짝이 아니어도 그 종목의 내 주식을
+  다 팔면 남은 가격 예약 매도를 취소한다(`cancelExitsIfSoldOut` — 다시 샀을 때 옛 손절이 나가면 안 된다). 수동 매도가 체결됐을 때와, 앱에서 다시 사기 직전(10분보다 전에 건 것만)에 본다.
+  남은 수량은 브로커의 보유와 매도 가능 수량 가운데 큰 쪽(못 읽은 보유가 0으로 올 수 있다)에서 봇의 열린 포지션과 **체결된 만큼의** 봇 매수를 빼고 센다. 봇의 매도가 나가 있거나 수량을 모르면 손대지 않는다. 나가지 않은 것이 확실하면
   (`failed`, 되돌림) 짝을 남긴다 — 한쪽이 거절됐다고 다른 쪽 보호까지 사라지면 안 된다. 짝 취소가 실패하면 로그만 남긴다: 남은 짝은 나중에
   발동해도 팔 주식이 없어 `failed`로 끝난다(봇의 주식은 `submitManualOrder`가 막는다).
 - `cron_runs` 감사 행을 쓰지 않는다(1분 크론) — 조건 행 자체가 기록이다(`fired_price`, `resolved_at`, `manual_order_id`, `note`).
@@ -443,7 +452,9 @@ in-flight 가드, 손실 한도 기록이 모두 그 계좌의 것이다.
 
 - 요청 안에서 기다리지 않는다: 시작하고 202 `{ status: 'running' }`. 화면이 `GET ?symbol=`으로 끝났는지(`idle`)와 마지막 실패 사유를 묻는다.
 - `symbol: 'MARKET'` + `type: 'news'`는 시장 전체의 요약이다: 하루치 시장 뉴스에서 시장을 말하는 기사 20건을 읽고 core `runMarketNewsDigest`로 정리한다.
-- 진행 상태 · 방금 받은 분석 · 마지막 오류는 **종목 + 종류 + 시간축**마다 따로 본다. 뉴스는 시간축이 없고 review 크론과 같이 `1Day`로 저장한다.
+- `extended: true`면 기술적 분석이 정규장 밖의 봉과 가격까지 본다(`extendedBarsProvider`, core `includesExtendedHours`). `<시간축>+ext`로 저장해 정규장 분석을 찾는 곳(review 크론의
+  재사용, 지난 분석 참고, 정규장 화면)이 집지 않는다. 시간외 시세를 못 읽으면 실패로 끝낸다 — 정규장만 본 결과를 시간외까지 봤다고 저장하지 않는다.
+- 진행 상태 · 방금 받은 분석 · 마지막 오류는 **종목 + 종류 + 시간축 + 시간외 포함 여부**마다 따로 본다. 뉴스는 시간축이 없고 review 크론과 같이 `1Day`로 저장한다.
 - 비용 가드: 30분 안에 받은 같은 시간축의 분석이 있으면 200 `{ status: 'fresh' }`(돌리지 않는다 — `{ force: true }`면 건너뛴다: 화면이 그 답을
   보여준 뒤의 두 번째 누름 = 재분석), 같은 종목이 돌고 있으면 그대로 202,
   동시에 2건까지(429), 설정에서 그 종류의 분석이 꺼져 있으면 409. 런 하나의 시한은 300초.
@@ -502,7 +513,7 @@ was submitted** — a re-entry, not the shares that order sold) is moved to `nee
 | Regime filter | `mr_regime_filter` | on | SPY < SMA200 → no entries that day (`mr_regime_off`). Not a risk breaker, no mail |
 | Soft regime cap (option) | `mr_soft_regime_enabled` / `mr_soft_regime_max_positions` | off / 4 | SPY ≤ SMA50 → new entries only while `open positions < cap` (`mr_skip_soft_regime`). Open = held minus sells that actually went out today + in-flight buys (auto unfilled, semi_auto approvals) + needs_review symbols. A slot is used by an order that went out (filled, accepted, approval queued) or whose call threw after starting; rejected / unaffordable ones do not use one. SPY missing with only the cap on → cap assumed active, entries continue inside the room; the day's first real reading is reused on retried ticks. Existing positions and exits are never touched. Not a risk breaker, no mail |
 | Weekend entry block | `mr_weekend_entry_block` | on | Tomorrow is not a US trading day → one `mr_skip_weekend` row, no RSI(2) entries. Exits and the index track are untouched. Not a risk breaker, no mail |
-| Index orders | `idx_orders_1x` / `idx_orders_3x` (+ `idx_track_enabled`) | on | A live group's symbols belong to the index rule: excluded from RSI(2) candidates, the K price sample, the MA5 / time exits and the stop backfill. Decision tick only. Exit: `holdDays ≥ 5` → `idx_exit` (else `idx_keep`); with no bars the hold is counted on the calendar (`tradingDaysSince`) so a data gap cannot hold a stop-less position. Entry (before the stock loop): `decideIndexDip` = `idx_buy`, ranked by RSI(2), sized by `planEntry` with the group's slot (`indexSleeve`) and the group's own exposure, `stopPrice: null` → `idx_entry`. Same guards as the stock loop: run deadline, close cutoff, `entryBlock` → `idx_skip_breaker` (**except** the daily loss breaker alone does not block the 1x group — `INDEX_DIP_LOSS_BREAKER_EXEMPT`, the row carries `detail.breakerExempt`; a trade-limit hit or an unknown market status on the same tick still blocks it), in-flight / needs_review → `pending_order_in_progress`, unknown equity → `idx_data_error`, quantity 0 → `idx_skip_budget`, kill switch re-read. Missing quote / bars, or a today-bar with no range, for a flat live-group symbol → `idx_data_error` and **no `decisionPhase: 'done'`** (the window retries); too few bars → row only. `summary.allocation` records the shares used |
+| Index orders | `idx_orders_1x` / `idx_orders_3x` (+ `idx_track_enabled`) | on | A live group's symbols belong to the index rule: excluded from RSI(2) candidates, the K price sample, the MA5 / time exits and the stop backfill. Decision tick only. Exit: `holdDays ≥ 5` → `idx_exit` (else `idx_keep`); with no bars **or no live price** (bars then end yesterday and count one day short) the hold is counted on the calendar (`tradingDaysSince`), and `auto` sells at market without a price, so a data gap cannot hold a stop-less position. Entry (before the stock loop): `decideIndexDip` = `idx_buy`, ranked by RSI(2), sized by `planEntry` with the group's slot (`indexSleeve`) and the group's own exposure, `stopPrice: null` → `idx_entry`. Same guards as the stock loop: run deadline, close cutoff, `entryBlock` → `idx_skip_breaker` (**except** the daily loss breaker alone does not block the 1x group — `INDEX_DIP_LOSS_BREAKER_EXEMPT`, the row carries `detail.breakerExempt`; a trade-limit hit or an unknown market status on the same tick still blocks it), in-flight / needs_review → `pending_order_in_progress`, unknown equity → `idx_data_error`, quantity 0 → `idx_skip_budget`, kill switch re-read. Missing quote / bars, or a today-bar with no range, for a flat live-group symbol → `idx_data_error` and **no `decisionPhase: 'done'`** (the window retries); too few bars → row only. `summary.allocation` records the shares used |
 | Cash bracket | `alloc_cash_bracket` | on | Decision tick only. Run-start cash < $1,500 → the 3x group, < $3,000 → the 1x group (`cashBracket`; not applied when that group places no orders or cash is unknown). That cash is treated as a fresh small account: the group's sleeve = run-start cash × 100% (slots by `indexSleeve`), its cap counts only this run's buys (positions already held are outside it), the other group's sleeve is 0 (`idx_skip_budget`, `detail.budget.cashBracket`), and the RSI(2) candidates are dropped with one `mr_skip_cash_bracket` row. Exits, the daily loss limit, K and `summary.allocation` stay on the configured shares; `summary.cashBracket = { group, cash }` records the tick. Not a risk breaker, no mail |
 | Second track ledger (record-only) | `idx_track_enabled` | on | `_index-dip.ts` runs at the end of the decision tick, after every order, and only returns rows: `idx_buy` / `idx_sell` / `idx_hold` / `idx_data_error` (`detail.idx`). They are stored with the run but kept out of `decisionsByAction` and the 'done' check, so a failure there neither blocks nor retries the real decision. No orders, positions, cash or mail. `/api/status` → `indexDip` summarises the virtual book |
 | Budget | — (derived) / cash | slot / equity | `planEntry` quantity 0 → `mr_skip_budget`. Absolute caps $25k / $110k |

@@ -1,4 +1,10 @@
-import type { ModelId, Tier, Timeframe, NewsCardAnalysis } from '@y0ngha/siglens-core';
+import type {
+    MarketDataProvider,
+    ModelId,
+    NewsCardAnalysis,
+    Tier,
+    Timeframe,
+} from '@y0ngha/siglens-core';
 
 export type AnalysisType = 'technical' | 'news' | 'options' | 'fundamental';
 
@@ -183,6 +189,8 @@ export interface RunAnalysisOptions {
      */
     userId?: string | null;
     timeframe?: Timeframe;
+    /** 시간외까지 보는 봉 공급자. 넘기면 technical이 이 봉으로 분석하고, core에 시간외가 섞였다고 알린다. 비우면 정규장 봉이다. */
+    extendedBars?: MarketDataProvider;
     /** core가 저장해 둔 같은 기사 묶음의 결과를 쓰지 않고 새로 돌린다. news만 본다(technical은 늘 새로 돌린다). */
     force?: boolean;
     /** news enrich에 필요. factory가 항상 주입. */

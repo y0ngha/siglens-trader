@@ -1,11 +1,12 @@
 import { render, screen, waitFor } from '@testing-library/react';
-import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { vi, describe, it, expect, beforeEach } from 'vitest';
+import { afterEach, vi, describe, it, expect, beforeEach } from 'vitest';
 import { PendingPage } from '../Pending';
-import { api } from '@/lib/api';
+import { api, ApiError } from '@/lib/api';
+import { humanUser } from '@/test-utils/human-user';
 
-vi.mock('@/lib/api', () => ({
+vi.mock('@/lib/api', async (orig) => ({
+    ...(await orig<typeof import('@/lib/api')>()),
     api: {
         getPending: vi.fn(),
         approveOrder: vi.fn(),
@@ -50,9 +51,17 @@ const mockOrders = [
 ];
 
 describe('PendingPage', () => {
+    afterEach(() => vi.useRealTimers());
     beforeEach(() => {
         vi.clearAllMocks();
     });
+
+    /** 승인하면 바로 시장가로 나간다. 두 번 눌러야 한다. */
+    const approve = async (symbol: string) => {
+        const user = humanUser();
+        await user.click(screen.getByLabelText(`${symbol} 승인`));
+        await user.click(screen.getByLabelText(`${symbol} 승인`));
+    };
 
     it('shows loading skeleton initially', () => {
         mockedApi.getPending.mockReturnValue(new Promise(() => {}));
@@ -80,16 +89,17 @@ describe('PendingPage', () => {
         expect(screen.getByText('매도')).toBeInTheDocument();
         expect(screen.getByText('5')).toBeInTheDocument();
 
-        const approveButtons = screen.getAllByText('승인');
-        const rejectButtons = screen.getAllByText('거부');
-        expect(approveButtons).toHaveLength(2);
-        expect(rejectButtons).toHaveLength(2);
+        // 무엇을 승인하는지, 파는 승인인지 버튼에서 보인다. 신호 때 가격이 있으면 금액도 적는다.
+        expect(screen.getByText('매수 승인')).toHaveClass('bg-green-600');
+        expect(screen.getByText('매도 승인')).toHaveClass('bg-red-600');
+        expect(screen.getByText('$1,500.00')).toBeInTheDocument();
+        expect(screen.getAllByText('거부')).toHaveLength(2);
     });
 
     it('calls approve API when approve button is clicked', async () => {
-        const user = userEvent.setup();
+        const user = humanUser();
         mockedApi.getPending.mockResolvedValue(mockOrders);
-        mockedApi.approveOrder.mockResolvedValue(undefined);
+        mockedApi.approveOrder.mockResolvedValue({});
 
         renderWithQuery(<PendingPage />);
 
@@ -98,12 +108,15 @@ describe('PendingPage', () => {
         });
 
         await user.click(screen.getByLabelText('AAPL 승인'));
+        expect(screen.getByLabelText('AAPL 승인')).toHaveTextContent('한 번 더 누르면 매수');
+        expect(mockedApi.approveOrder).not.toHaveBeenCalled();
+        await user.click(screen.getByLabelText('AAPL 승인'));
 
         expect(mockedApi.approveOrder).toHaveBeenCalledWith(1);
     });
 
     it('calls reject API when reject button is clicked', async () => {
-        const user = userEvent.setup();
+        const user = humanUser();
         mockedApi.getPending.mockResolvedValue(mockOrders);
         mockedApi.rejectOrder.mockResolvedValue(undefined);
 
@@ -141,7 +154,6 @@ describe('PendingPage', () => {
     });
 
     it('shows loading state on approve button while mutation is pending', async () => {
-        const user = userEvent.setup();
         mockedApi.getPending.mockResolvedValue(mockOrders);
         mockedApi.approveOrder.mockReturnValue(new Promise(() => {}));
 
@@ -151,20 +163,19 @@ describe('PendingPage', () => {
             expect(screen.getByText('AAPL')).toBeInTheDocument();
         });
 
-        await user.click(screen.getByLabelText('AAPL 승인'));
+        await approve('AAPL');
 
         await waitFor(() => {
-            expect(screen.getAllByText('처리 중...').length).toBeGreaterThanOrEqual(1);
+            expect(screen.getAllByText('처리 중…').length).toBeGreaterThanOrEqual(1);
         });
     });
 
     // --- Optimistic update tests ---
 
     it('removes order from list immediately after approve (optimistic update)', async () => {
-        const user = userEvent.setup();
         // First call returns both, subsequent refetch after mutation returns only TSLA
         mockedApi.getPending.mockResolvedValueOnce(mockOrders).mockResolvedValue([mockOrders[1]]);
-        mockedApi.approveOrder.mockResolvedValue(undefined);
+        mockedApi.approveOrder.mockResolvedValue({});
 
         renderWithQuery(<PendingPage />);
 
@@ -172,7 +183,7 @@ describe('PendingPage', () => {
             expect(screen.getByText('AAPL')).toBeInTheDocument();
         });
 
-        await user.click(screen.getByLabelText('AAPL 승인'));
+        await approve('AAPL');
 
         await waitFor(() => {
             expect(screen.queryByText('AAPL')).not.toBeInTheDocument();
@@ -182,7 +193,7 @@ describe('PendingPage', () => {
     });
 
     it('removes order from list immediately after reject (optimistic update)', async () => {
-        const user = userEvent.setup();
+        const user = humanUser();
         // First call returns both, subsequent refetch after mutation returns only AAPL
         mockedApi.getPending.mockResolvedValueOnce(mockOrders).mockResolvedValue([mockOrders[0]]);
         mockedApi.rejectOrder.mockResolvedValue(undefined);
@@ -205,9 +216,8 @@ describe('PendingPage', () => {
     // --- Feedback message tests ---
 
     it('shows success feedback after approve', async () => {
-        const user = userEvent.setup();
         mockedApi.getPending.mockResolvedValue(mockOrders);
-        mockedApi.approveOrder.mockResolvedValue(undefined);
+        mockedApi.approveOrder.mockResolvedValue({});
 
         renderWithQuery(<PendingPage />);
 
@@ -215,15 +225,30 @@ describe('PendingPage', () => {
             expect(screen.getByText('AAPL')).toBeInTheDocument();
         });
 
-        await user.click(screen.getByLabelText('AAPL 승인'));
+        await approve('AAPL');
 
         await waitFor(() => {
-            expect(screen.getByText('주문이 승인되었습니다')).toBeInTheDocument();
+            expect(screen.getByText('승인한 주문이 체결됐습니다')).toBeInTheDocument();
         });
     });
 
+    it('승인한 주문이 아직 체결 전이면 그렇게 말한다. 마지막 하나였어도 결과는 남는다', async () => {
+        mockedApi.getPending.mockResolvedValueOnce([mockOrders[0]]).mockResolvedValue([]);
+        mockedApi.approveOrder.mockResolvedValue({
+            accepted: true,
+            message: '체결되면 장부에 자동으로 반영됩니다.',
+        });
+        renderWithQuery(<PendingPage />);
+        await screen.findByText('AAPL');
+        await approve('AAPL');
+        expect(await screen.findByText('승인 대기 중인 주문이 없습니다')).toBeInTheDocument();
+        expect(
+            screen.getByText('주문을 냈습니다. 체결되면 장부에 자동으로 반영됩니다.'),
+        ).toBeInTheDocument();
+    });
+
     it('shows success feedback after reject', async () => {
-        const user = userEvent.setup();
+        const user = humanUser();
         mockedApi.getPending.mockResolvedValue(mockOrders);
         mockedApi.rejectOrder.mockResolvedValue(undefined);
 
@@ -236,14 +261,15 @@ describe('PendingPage', () => {
         await user.click(screen.getByLabelText('TSLA 거부'));
 
         await waitFor(() => {
-            expect(screen.getByText('주문이 거부되었습니다')).toBeInTheDocument();
+            expect(screen.getByText('거부했습니다. 주문은 나가지 않습니다')).toBeInTheDocument();
         });
     });
 
     it('shows error feedback and restores order on approve failure', async () => {
-        const user = userEvent.setup();
         mockedApi.getPending.mockResolvedValue(mockOrders);
-        mockedApi.approveOrder.mockRejectedValue(new Error('Server error'));
+        mockedApi.approveOrder.mockRejectedValue(
+            new ApiError(410, JSON.stringify({ error: 'Order has expired' })),
+        );
 
         renderWithQuery(<PendingPage />);
 
@@ -251,18 +277,35 @@ describe('PendingPage', () => {
             expect(screen.getByText('AAPL')).toBeInTheDocument();
         });
 
-        await user.click(screen.getByLabelText('AAPL 승인'));
+        await approve('AAPL');
 
         await waitFor(() => {
-            expect(screen.getByText('승인 처리에 실패했습니다')).toBeInTheDocument();
+            // 서버의 영문 사유도 말로 바꾼다.
+            expect(
+                screen.getByText('승인하지 못했습니다: 승인할 수 있는 시간이 지났습니다'),
+            ).toBeInTheDocument();
         });
 
         // Order should be restored after rollback
         expect(screen.getByText('AAPL')).toBeInTheDocument();
     });
 
+    it('worst: 체결은 됐는데 장부에 못 적은 승인을 "승인하지 못했다"고 하지 않는다', async () => {
+        const booked =
+            '주문은 체결됐지만 장부에 적지 못했습니다. 다시 승인하지 마세요. 증권사에 물어 장부에 자동으로 반영됩니다.';
+        mockedApi.getPending.mockResolvedValue(mockOrders);
+        mockedApi.approveOrder.mockRejectedValue(
+            new ApiError(500, JSON.stringify({ error: booked })),
+        );
+        renderWithQuery(<PendingPage />);
+        await screen.findByText('AAPL');
+        await approve('AAPL');
+        expect(await screen.findByText(booked)).toBeInTheDocument();
+        expect(screen.queryByText(/승인하지 못했습니다/)).not.toBeInTheDocument();
+    });
+
     it('shows error feedback and restores order on reject failure', async () => {
-        const user = userEvent.setup();
+        const user = humanUser();
         mockedApi.getPending.mockResolvedValue(mockOrders);
         mockedApi.rejectOrder.mockRejectedValue(new Error('Server error'));
 
@@ -275,7 +318,7 @@ describe('PendingPage', () => {
         await user.click(screen.getByLabelText('TSLA 거부'));
 
         await waitFor(() => {
-            expect(screen.getByText('거부 처리에 실패했습니다')).toBeInTheDocument();
+            expect(screen.getByText('거부하지 못했습니다: Server error')).toBeInTheDocument();
         });
 
         // Order should be restored after rollback

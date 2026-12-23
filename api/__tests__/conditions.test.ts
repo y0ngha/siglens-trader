@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { currentBroker } from '../../lib/broker-context';
 
 const m = vi.hoisted(() => ({
+    /** 정규장 밖에서 거래되는 가격. 없으면 정규장 가격이다. */
+    traded: undefined as number | undefined,
     auth: vi.fn(),
     cronAuth: vi.fn(),
     sessionOpen: vi.fn(),
@@ -13,7 +15,7 @@ const m = vi.hoisted(() => ({
     resolve: vi.fn(),
     outcome: vi.fn(),
     reactivate: vi.fn(),
-    cancelGroup: vi.fn(),
+    settleGroup: vi.fn(),
     expire: vi.fn(),
     submit: vi.fn(),
     getOne: vi.fn(),
@@ -42,10 +44,14 @@ vi.mock('../../lib/db/conditional-orders', () => ({
     resolveConditionalOrder: (...a: unknown[]) => m.resolve(...a),
     recordConditionalOutcome: (...a: unknown[]) => m.outcome(...a),
     reactivateConditionalOrder: (...a: unknown[]) => m.reactivate(...a),
-    cancelConditionGroup: (...a: unknown[]) => m.cancelGroup(...a),
+    settleConditionGroup: (...a: unknown[]) => m.settleGroup(...a),
     expireConditionalOrders: (...a: unknown[]) => m.expire(...a),
 }));
 vi.mock('../orders', () => ({ submitManualOrder: (...a: unknown[]) => m.submit(...a) }));
+vi.mock('../_lib/extended-price', () => ({
+    tradedPrice: (_symbol: string, _broker: string, regular: number) =>
+        Promise.resolve(m.traded ?? regular),
+}));
 
 import { GET, POST, MAX_ACTIVE_CONDITIONS } from '../conditions';
 import { GET as cron } from '../cron/conditions';
@@ -88,6 +94,7 @@ afterEach(() => {
 });
 beforeEach(() => {
     vi.resetAllMocks();
+    m.traded = undefined;
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(NOW);
     process.env.BROKER = 'toss,meritz';
@@ -102,7 +109,7 @@ beforeEach(() => {
     m.resolve.mockImplementation(async (_db, id, status) => ({ id, status }));
     m.outcome.mockResolvedValue(undefined);
     m.reactivate.mockResolvedValue(undefined);
-    m.cancelGroup.mockResolvedValue(1);
+    m.settleGroup.mockResolvedValue(undefined);
     m.submit.mockResolvedValue(Response.json({ order: { id: 77, status: 'filled' } }));
     vi.spyOn(console, 'error').mockImplementation(() => {});
 });
@@ -276,6 +283,36 @@ describe('/api/conditions', () => {
             });
         });
 
+        it('유효 기간과 짝도 바꾼다. 오늘까지였던 예약을 손절로 옮기면 30일이 된다', async () => {
+            const groupId = 'c0ffee00-0000-4000-8000-000000000002';
+            const res = await amend({ triggerPrice: 148, validDays: 30, groupId });
+            expect(res.status).toBe(200);
+            expect(m.amend.mock.calls[0][2]).toMatchObject({
+                triggerPrice: 148,
+                groupId,
+                expiresAt: new Date(NOW.getTime() + 30 * 86_400_000),
+            });
+            await amend({ quantity: 1, validDays: 1 });
+            // 당일이면 오늘 마감(16:00 ET)이다.
+            expect(m.amend.mock.calls[1][2].expiresAt).toEqual(new Date('2026-12-22T21:00:00Z'));
+            // 보내지 않으면 그대로 둔다.
+            await amend({ quantity: 1 });
+            expect(m.amend.mock.calls[2][2].expiresAt).toBeUndefined();
+            expect(m.amend.mock.calls[2][2].groupId).toBeUndefined();
+        });
+
+        it.each([
+            ['모르는 기간', { quantity: 1, validDays: 7 }, {}],
+            ['깨진 묶음 번호', { quantity: 1, groupId: 'a b' }, {}],
+            ['매수는 짝이 없다', { quantity: 1, groupId: 'c0ffee00-0000' }, { side: 'buy' }],
+            ['시각 예약의 기간', { quantity: 1, validDays: 30 }, { condition: 'at_close' }],
+            ['시각 예약의 짝', { quantity: 1, groupId: 'c0ffee00-0000' }, { condition: 'at_open' }],
+        ])('%s: 400, 고치지 않는다', async (_name, body, over) => {
+            m.getOne.mockResolvedValue(row(over));
+            expect((await amend(body)).status).toBe(400);
+            expect(m.amend).not.toHaveBeenCalled();
+        });
+
         it('% 조건은 %를 바꾼다. 부호가 바뀌면 방향도 바뀐다', async () => {
             m.getOne.mockResolvedValue(
                 row({ triggerPrice: null, triggerBasis: 'open', triggerPct: '-3' }),
@@ -328,6 +365,37 @@ describe('/api/conditions', () => {
             expect((await amend({ triggerPct: 5 })).status).toBe(409);
             expect((await amend({ triggerPct: 65 })).status).toBe(200);
             expect(m.amend).toHaveBeenCalledTimes(1);
+        });
+
+        it('정규장 밖에서는 지금 거래되는 가격으로 가른다. 종가와 견주면 오른 종목의 손절을 올릴 수 없다', async () => {
+            // 종가 160, 프리장 200. "150 이하"를 170으로 올린다.
+            m.traded = 200;
+            expect((await amend({ triggerPrice: 170 })).status).toBe(200);
+            // 프리장에서 140까지 내렸으면 145로도 이미 맞는다.
+            m.traded = 140;
+            expect((await amend({ triggerPrice: 145 })).status).toBe(409);
+        });
+
+        it('장이 끝났으면 % 예약을 지난 장의 기준으로 막지 않는다. 시가와 전일 종가는 다음 장에 다시 정해진다', async () => {
+            m.getOne.mockResolvedValue(
+                row({
+                    condition: 'price_gte',
+                    triggerPrice: null,
+                    triggerBasis: 'prev_close',
+                    triggerPct: '10',
+                }),
+            );
+            // 오늘 +5%로 끝났다. "전일 종가 +3.5%"는 끝난 장에서는 이미 맞지만 내일 장의 조건이다.
+            const closed = new Date('2026-12-22T22:00:00Z');
+            m.quote.mockResolvedValue({
+                price: 105,
+                previousClose: 100,
+                at: closed.getTime() - 3_600_000,
+            });
+            expect((await amend({ triggerPct: 3.5 })).status).toBe(409);
+            vi.setSystemTime(closed);
+            m.sessionOpen.mockReturnValue(false);
+            expect((await amend({ triggerPct: 3.5 })).status).toBe(200);
         });
 
         it('worst: 시세를 못 읽으면 가격은 고치지 않는다. 수량만 바꾸는 것은 된다', async () => {
@@ -398,7 +466,7 @@ describe('조건 주문 감시 크론', () => {
         );
         expect(m.submit).toHaveBeenCalledWith(
             { fake: 'db' },
-            { broker: 'meritz', symbol: 'AAPL', side: 'sell', quantity: 2 },
+            { broker: 'meritz', symbol: 'AAPL', side: 'sell', quantity: 2, upTo: true },
         );
         expect(m.resolve.mock.invocationCallOrder[0]).toBeLessThan(
             m.submit.mock.invocationCallOrder[0],
@@ -426,6 +494,20 @@ describe('조건 주문 감시 크론', () => {
         });
         expect(await (await tick()).json()).toMatchObject({ active: 2, fired: 0 });
         expect(m.submit).not.toHaveBeenCalled();
+    });
+
+    it('worst: 열린 직후의 어제 시세로는 나가지 않는다. 밤사이 오른 종목에 종가보다 높게 건 손절이 있다', async () => {
+        // 종가 149, 프리장에서 160으로 올라 손절을 155에 걸었다. 개장 직후 FMP는 아직 어제 종가를 준다.
+        vi.setSystemTime(new Date('2026-12-22T14:31:00Z'));
+        m.active.mockResolvedValue([row({ triggerPrice: '155' })]);
+        const yesterday = Date.parse('2026-12-21T21:00:00Z');
+        m.quote.mockResolvedValue({ price: 149, at: yesterday });
+        expect(await (await tick()).json()).toMatchObject({ active: 1, fired: 0 });
+        // 오늘 장의 체결이 오면 그 값으로 본다.
+        m.quote.mockResolvedValue({ price: 160, at: Date.parse('2026-12-22T14:30:30Z') });
+        expect(await (await tick()).json()).toMatchObject({ fired: 0 });
+        m.quote.mockResolvedValue({ price: 154, at: Date.parse('2026-12-22T14:30:40Z') });
+        expect(await (await tick()).json()).toMatchObject({ fired: 1 });
     });
 
     describe('% 조건', () => {
@@ -619,7 +701,7 @@ describe('조건 주문 감시 크론', () => {
     });
 
     describe('짝 조건(손절 + 익절)', () => {
-        it('묶음 번호를 실어 건다. 없으면 null', async () => {
+        it('묶음 번호를 실어 건다. 없어도 매도 가격 예약에는 붙인다. 나중에 반대쪽을 걸면 짝이 된다', async () => {
             await post({
                 ...valid,
                 validDays: 30,
@@ -627,20 +709,35 @@ describe('조건 주문 감시 크론', () => {
             });
             expect(m.insert.mock.calls[0][1].groupId).toBe('c0ffee00-0000-4000-8000-000000000001');
             await post({ ...valid, validDays: 30 });
-            expect(m.insert.mock.calls[1][1].groupId).toBeNull();
+            expect(m.insert.mock.calls[1][1].groupId).toMatch(/^[0-9a-f-]{36}$/);
+            await post({ ...valid, side: 'buy' });
+            expect(m.insert.mock.calls[2][1].groupId).toBeNull();
+            await post({ ...valid, condition: 'at_close', triggerPrice: undefined });
+            expect(m.insert.mock.calls[3][1].groupId).toBeNull();
         });
 
-        it('주문이 나가면 같은 묶음의 나머지를 취소한다', async () => {
+        it('주문이 나가면 같은 묶음의 나머지를 나간 수량만큼 정리한다', async () => {
             m.active.mockResolvedValue([row({ groupId: 'group-0001' })]);
             m.quote.mockResolvedValue({ price: 100 });
             await tick();
-            expect(m.cancelGroup).toHaveBeenCalledWith({ fake: 'db' }, 'group-0001', 1);
+            const fired = expect.objectContaining({ id: 1, groupId: 'group-0001', symbol: 'AAPL' });
+            expect(m.settleGroup).toHaveBeenCalledWith({ fake: 'db' }, fired, 2);
             expect(m.outcome.mock.invocationCallOrder[0]).toBeLessThan(
-                m.cancelGroup.mock.invocationCallOrder[0],
+                m.settleGroup.mock.invocationCallOrder[0],
             );
         });
 
-        it('결말을 모르는 주문(주문이 실린 502)도 나갔을 수 있으니 짝을 취소한다', async () => {
+        it('worst: 건 수량보다 적게 나갔으면 나간 만큼만 정리한다. 남은 주식의 짝까지 지우지 않는다', async () => {
+            m.active.mockResolvedValue([row({ quantity: 10, groupId: 'group-0001' })]);
+            m.quote.mockResolvedValue({ price: 100 });
+            m.submit.mockResolvedValue(
+                Response.json({ order: { id: 8, status: 'filled', quantity: 5 } }),
+            );
+            await tick();
+            expect(m.settleGroup.mock.calls[0]![2]).toBe(5);
+        });
+
+        it('결말을 모르는 주문(주문이 실린 502)도 나갔을 수 있으니 짝을 정리한다', async () => {
             m.active.mockResolvedValue([row({ groupId: 'group-0001' })]);
             m.quote.mockResolvedValue({ price: 100 });
             m.submit.mockResolvedValue(
@@ -650,7 +747,7 @@ describe('조건 주문 감시 크론', () => {
                 ),
             );
             await tick();
-            expect(m.cancelGroup).toHaveBeenCalledTimes(1);
+            expect(m.settleGroup).toHaveBeenCalledTimes(1);
         });
 
         it('나가지 않은 것이 확실하면(거부, 거절, 되돌림) 짝을 남긴다. 한쪽 실패로 다른 쪽 보호가 사라지지 않는다', async () => {
@@ -666,17 +763,17 @@ describe('조건 주문 감시 크론', () => {
                 .mockResolvedValueOnce(Response.json({ error: '조회 실패' }, { status: 502 }));
             await tick();
             expect(m.reactivate).toHaveBeenCalledTimes(1);
-            expect(m.cancelGroup).not.toHaveBeenCalled();
+            expect(m.settleGroup).not.toHaveBeenCalled();
         });
 
         it('묶음이 없는 조건은 아무것도 취소하지 않는다. 짝 취소가 던져도 틱은 끝난다', async () => {
             m.active.mockResolvedValue([row(), row({ id: 2, groupId: 'group-0002' })]);
             m.quote.mockResolvedValue({ price: 100 });
-            m.cancelGroup.mockRejectedValue(new Error('db down'));
+            m.settleGroup.mockRejectedValue(new Error('db down'));
             expect(await (await tick()).json()).toMatchObject({ fired: 2 });
-            expect(m.cancelGroup).toHaveBeenCalledTimes(1);
+            expect(m.settleGroup).toHaveBeenCalledTimes(1);
             expect(console.error).toHaveBeenCalledWith(
-                '[conditions] 짝 조건 취소 실패',
+                '[conditions] 짝 조건 정리 실패',
                 expect.objectContaining({ id: 2 }),
             );
         });

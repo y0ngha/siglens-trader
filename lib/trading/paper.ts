@@ -289,9 +289,12 @@ export const paperBroker: Broker = {
             return { orderId: next.orderId };
         }),
 
-    // 가상 계좌에는 호가가 없다. 잔량을 지어내지 않는다.
+    // 가상 계좌에는 호가도 시간외 시세도 없다. 지어내지 않는다.
     async getOrderbook() {
         return null;
+    },
+    async getExtendedPrice() {
+        return undefined;
     },
 
     getHoldings: () =>

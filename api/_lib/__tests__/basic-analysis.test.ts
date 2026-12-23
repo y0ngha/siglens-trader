@@ -2,6 +2,8 @@ import { calculateIndicators, type Bar } from '@y0ngha/siglens-core';
 import { describe, expect, it } from 'vitest';
 import {
     basicAnalysis,
+    FLOW_BARS,
+    indicatorFlows,
     levelName,
     signalMarkers,
     SIGNAL_LABELS,
@@ -182,6 +184,64 @@ describe('basicAnalysis (계산은 전부 siglens-core)', () => {
 
     it('이름표는 줄표와 가운뎃점 없이 쓴다', () => {
         for (const label of Object.values(SIGNAL_LABELS)) expect(label).not.toMatch(/[—·]/);
+    });
+});
+
+describe('시간외 봉이 섞인 분석: 거래량은 정규장 봉으로 본다', () => {
+    const regular = bars(wave(260, 0.2));
+    // 뒤에 거래량이 거의 없는 시간외 봉이 붙었고, 가격은 크게 내렸다.
+    const wide = [
+        ...regular,
+        ...[1, 2, 3].map((i) => ({
+            ...regular.at(-1)!,
+            time: regular.at(-1)!.time + i * DAY,
+            close: 90,
+            low: 89,
+            volume: 1,
+        })),
+    ];
+    const of = (b: Bar[]) => ({ bars: b, indicators: calculateIndicators(b) });
+    const now = new Date((wide.at(-1)!.time + 30 * DAY) * 1000);
+
+    it('거래량 비율, 매집, 자금 흐름만 정규장 것이다. 추세와 이동평균은 시간외 가격까지 본다', () => {
+        const only = basicAnalysis(regular, of(regular).indicators, '1Hour', now);
+        const all = basicAnalysis(wide, of(wide).indicators, '1Hour', now, of(regular));
+        expect(all.volume).toEqual(only.volume);
+        expect(all.ma['5']).not.toBe(only.ma['5']);
+        // 따로 넘기지 않으면 얇은 시간외 봉이 거래량 급감으로 읽힌다.
+        expect(basicAnalysis(wide, of(wide).indicators, '1Hour', now).volume.ratio).toBeLessThan(
+            0.01,
+        );
+    });
+
+    it('거래량으로 내는 신호도 그 봉에서 찾는다. 판독은 "분산 중"인데 목록에 "매집 전환"이 있으면 안 된다', () => {
+        const volumeTypes = /^(cmf|mfi)_/;
+        const typesOf = (r: ReturnType<typeof basicAnalysis>, volume: boolean) =>
+            r.signals.filter((s) => volumeTypes.test(s.type) === volume);
+        // 시간외의 얇은 봉 셋이 CMF를 뒤집게 만든다: 종가가 저가에 붙고 거래량이 크다.
+        const flipped = wide.map((b, i) =>
+            i >= regular.length ? { ...b, high: 120, low: 90, close: 90, volume: 900_000 } : b,
+        );
+        const only = basicAnalysis(regular, of(regular).indicators, '1Hour', now);
+        const mixed = basicAnalysis(flipped, of(flipped).indicators, '1Hour', now);
+        const all = basicAnalysis(flipped, of(flipped).indicators, '1Hour', now, of(regular));
+        expect(typesOf(mixed, true)).not.toEqual(typesOf(only, true));
+        expect(typesOf(all, true)).toEqual(typesOf(only, true));
+        expect(typesOf(all, false)).toEqual(typesOf(mixed, false));
+        const times = all.signals.map((s) => s.time);
+        expect(times).toEqual([...times].sort((a, b) => b - a));
+    });
+
+    it('며칠째인지도 그렇게 센다', () => {
+        const only = indicatorFlows(regular, of(regular).indicators);
+        const all = indicatorFlows(wide, of(wide).indicators, of(regular));
+        expect([all.cmf, all.mfi]).toEqual([only.cmf, only.mfi]);
+        expect(all.ma['5'].at(-1)).toEqual({ state: 'below', bars: 3 });
+        // 띠를 채울 만큼과, 적어도 지금과 바로 앞의 구간을 준다.
+        for (const runs of [only.trend, only.macd, only.rsi]) {
+            const covered = runs.reduce((sum, r) => sum + r.bars, 0);
+            expect(covered >= FLOW_BARS || runs[0]!.atLeast).toBe(true);
+        }
     });
 });
 

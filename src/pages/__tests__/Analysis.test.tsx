@@ -4,8 +4,8 @@ import { vi, describe, it, expect, beforeEach } from 'vitest';
 import { AnalysisPage } from '../Analysis';
 import { api } from '@/lib/api';
 
-vi.mock('@/lib/api', () => ({
-    MARKET_SYMBOL: 'MARKET',
+vi.mock('@/lib/api', async (orig) => ({
+    ...(await orig<typeof import('@/lib/api')>()),
     api: {
         getAnalysis: vi.fn(),
         triggerAnalysis: vi.fn(),
@@ -30,6 +30,29 @@ describe('AnalysisPage', () => {
         mockedApi.getAnalysis.mockReturnValue(new Promise(() => {}));
         renderWithQuery(<AnalysisPage />);
         expect(screen.getByLabelText('로딩 중')).toBeInTheDocument();
+    });
+
+    it('names the bars each technical analysis read: a five-minute reading is not the daily one', async () => {
+        const entry = (id: number, symbol: string, timeframe?: string) => ({
+            id,
+            symbol,
+            analysisType: 'technical',
+            timeframe,
+            result: { trend: 'bullish' },
+            createdAt: new Date().toISOString(),
+        });
+        mockedApi.getAnalysis.mockResolvedValue([
+            entry(1, 'AAPL', '1Day'),
+            entry(2, 'NVDA', '5Min'),
+            entry(3, 'LAES', '1Hour+ext'),
+            entry(4, 'AMD', '1Month'),
+            entry(5, 'TSLA'),
+        ]);
+        renderWithQuery(<AnalysisPage />);
+        expect(await screen.findByText('기술적 (5분봉)')).toBeInTheDocument();
+        expect(screen.getByText('기술적 (1시간봉, 시간외 포함)')).toBeInTheDocument();
+        expect(screen.getByText('기술적 (1Month)')).toBeInTheDocument();
+        expect(screen.getAllByText('기술적 (일봉)')).toHaveLength(2);
     });
 
     it('displays analysis entries grouped by symbol', async () => {
