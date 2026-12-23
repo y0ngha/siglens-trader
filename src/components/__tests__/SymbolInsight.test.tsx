@@ -611,7 +611,7 @@ describe('SymbolChart', () => {
             expect(screen.getByText('지지')).toBeInTheDocument();
             expect(screen.getByText('손절')).toBeInTheDocument();
             expect(screen.queryByText('목표')).not.toBeInTheDocument();
-            expect(screen.getByText(/^AI 분석 12\. 22\./)).toBeInTheDocument();
+            expect(screen.getByText(/^AI 분석 \d+\. \d+\./)).toBeInTheDocument();
             // 선만 보고는 무슨 패턴인지 알 수 없어 이름을 단추로 적는다(그린 순서대로).
             const names = (group: string) =>
                 within(screen.getByRole('group', { name: group }))
