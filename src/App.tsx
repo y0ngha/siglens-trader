@@ -139,7 +139,7 @@ function LogoutButton() {
 function DesktopNav({ navItems, user }: { navItems: NavItem[]; user: SessionUser }) {
     return (
         <nav
-            className="scrollbar-hide sticky top-0 z-10 hidden gap-1 overflow-x-auto border-b border-[#262626] bg-[#0a0a0a]/80 px-3 py-2 backdrop-blur-sm sm:flex sm:gap-3 sm:px-4 sm:py-3"
+            className="scrollbar-hide sticky top-[env(safe-area-inset-top)] z-10 hidden gap-1 overflow-x-auto border-b border-[#262626] bg-[#0a0a0a]/80 px-3 py-2 backdrop-blur-sm sm:flex sm:gap-3 sm:px-4 sm:py-3"
             aria-label="Main navigation"
         >
             {navItems.map((item) => (

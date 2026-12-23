@@ -111,6 +111,12 @@ export interface Position {
     stopPrice?: string | null;
     /** MA5 회복 청산가 = 직전 4거래일 종가 평균. 시세 조회 실패면 null. */
     targetPrice?: string | null;
+    /** 봇이 파는 규칙: `mr`는 5일선 회복 · 최대 보유 기간 · 재난 손절, `index`는 정해진 거래일째(손절 없음). */
+    exitRule?: 'mr' | 'index';
+    /** 최대 보유 거래일(`index`면 파는 날). */
+    maxHoldDays?: number;
+    /** 산 날을 빼고 오늘이 며칠째 거래일인가. */
+    holdDays?: number | null;
     openedAt: string;
     status: string;
     /** 이 포지션이 있는 증권 계좌. */
@@ -150,6 +156,8 @@ export interface PendingOrder {
 /** 현재가와 전일 대비. 가격을 못 읽으면 null(0이 아니다). */
 export interface Quote {
     symbol: string;
+    /** 회사 이름. 모르면 null. */
+    name?: string | null;
     price: number | null;
     previousClose: number | null;
     change: number | null;
@@ -158,8 +166,24 @@ export interface Quote {
     open: number | null;
     dayHigh: number | null;
     dayLow: number | null;
+    /** 그날 정규장의 누적 거래량. */
+    volume?: number | null;
     /** 미국 정규장이 열려 있는가. 시장가는 이때만 낼 수 있다. */
     marketOpen: boolean;
+    /** 지금 열려 있는 장. */
+    session?: 'day' | 'pre' | 'regular' | 'after' | 'closed';
+    /** 정규장 밖에서 지금 거래되는 가격. 등락은 정규장 종가 대비다. 아직 체결이 없으면 null. */
+    extended?: {
+        price: number;
+        change: number | null;
+        changePct: number | null;
+        /** 그 장의 누적 거래량. 모르면 null. */
+        volume: number | null;
+        /** 가격을 준 곳: 증권사 이름이나 `fmp`. */
+        source: string;
+    } | null;
+    /** 정규장 밖인데 시세를 받지 못했다(체결이 없는 것과 다르다). */
+    extendedFailed?: boolean;
 }
 
 /** 호가. 지금 가격에 가까운 것부터 10단계. */
@@ -223,10 +247,19 @@ export const CHART_TIMEFRAMES = [
 ] as const;
 export type ChartTimeframe = (typeof CHART_TIMEFRAMES)[number][0];
 
+/** 같은 상태가 이어진 구간. `atLeast`면 실제로는 더 길 수 있다(받아 온 봉이 거기서 시작한다). */
+export interface FlowRun {
+    state: string;
+    bars: number;
+    atLeast?: boolean;
+}
+
 /** 차트 + siglens-core 지표 + 봇 규칙의 판독 + 저장된 AI 분석 + 작도. */
 export interface ChartData {
     symbol: string;
     timeframe: ChartTimeframe;
+    /** 시간외까지 보고 읽었는가. 요청했는데 false면 시간외를 읽지 못한 것이다. */
+    extended?: boolean;
     bars: ChartBar[];
     /** 봉과 같은 길이. 기간이 모자란 앞쪽은 null. */
     ma: Record<string, (number | null)[]>;
@@ -238,6 +271,11 @@ export interface ChartData {
         bollingerUpper: number | null;
         bollingerLower: number | null;
     };
+    /** 지표마다 상태가 이어진 구간, 오래된 것부터(마지막이 지금). 판정은 siglens-core의 것이다. 값이 없으면 빈 배열. */
+    flows: Record<'trend' | 'maStack' | 'macd' | 'rsi' | 'bollinger' | 'cmf' | 'mfi', FlowRun[]> & {
+        /** 기간마다 종가가 이동평균 위인가 아래인가. */
+        ma: Record<string, FlowRun[]>;
+    };
     /** 봉이 200개 미만이면 null. */
     rule: {
         rsi2: number | null;
@@ -246,6 +284,12 @@ export interface ChartData {
         sma200: number | null;
         aboveTrend: boolean;
         entrySignal: boolean;
+        /** 봇의 감시 종목인가. 아니면 조건이 맞아도 봇은 사지 않는다. 못 읽었으면 null. */
+        watched?: boolean | null;
+        /** 지수 ETF 규칙이 사고파는 종목. 위의 RSI(2) 조건이 쓰이지 않는다. */
+        byIndex?: boolean;
+        /** 오늘 이 가격 위에서 마감하면 봇이 판다(5일선 회복). `sma5`는 지금 가격을 따라 움직여 문턱이 아니다. */
+        exitPrice?: number | null;
     } | null;
     /** AI 없이 봉만으로 읽은 기본 분석(siglens-core). 계산에 실패하면 null. */
     basic: {
@@ -262,11 +306,6 @@ export interface ChartData {
         };
         /** `ratio`: 마지막으로 끝난 봉 ÷ 앞 20봉 평균. MFI(0 ~ 100), CMF(−1 ~ 1)는 siglens-core 지표. */
         volume: { ratio: number | null; mfi: number | null; cmf: number | null };
-        /** 지금 가격에서 가까운 지지 / 저항(각 3개까지). `label`은 core가 붙인 출처(MA200, POC 등). */
-        levels: {
-            support: Array<{ price: number; label: string }>;
-            resistance: Array<{ price: number; label: string }>;
-        };
         signals: Array<{
             type: string;
             label: string;
@@ -276,6 +315,15 @@ export interface ChartData {
             time: number;
         }>;
     } | null;
+    /**
+     * 분석이 낸 가격. 지지와 저항은 AI가 냈으면 그것, 아니면 기본 분석의 가까운 것 셋씩이고, 진입 · 손절 · 목표는 AI만
+     * 낸다. `note`는 그 가격의 근거(매물대, 이동평균, AI가 적은 이유).
+     */
+    levels: Array<{
+        price: number;
+        kind: 'support' | 'resistance' | 'entry' | 'stop' | 'target';
+        note?: string;
+    }>;
     analysis: Array<{
         type: string;
         signal: string | null;
@@ -484,15 +532,16 @@ export const api = {
     updateConfig: (body: unknown) =>
         fetchJson('/config', { method: 'POST', body: JSON.stringify(body) }),
     getPending: (signal?: AbortSignal) => fetchJson<PendingOrder[]>('/pending', { signal }),
+    /** `accepted`면 주문은 나갔고 체결은 아직 모른다. `message`가 그 설명이다. */
     approveOrder: (id: number) =>
-        fetchJson(`/approve/${id}`, {
+        fetchJson<{ accepted?: boolean; message?: string }>(`/approve/${id}`, {
             method: 'POST',
             body: JSON.stringify({ action: 'approve' }),
         }),
     rejectOrder: (id: number) =>
         fetchJson(`/approve/${id}`, { method: 'POST', body: JSON.stringify({ action: 'reject' }) }),
     closePosition: (id: number, price?: number) =>
-        fetchJson(`/positions/${id}/close`, {
+        fetchJson<{ accepted?: boolean; message?: string }>(`/positions/${id}/close`, {
             method: 'POST',
             body: JSON.stringify(price ? { price } : {}),
         }),
@@ -507,12 +556,18 @@ export const api = {
                 body: JSON.stringify({ hash }),
             },
         ),
-    getQuote: (symbol: string, signal?: AbortSignal) =>
-        fetchJson<Quote>(`/quote?symbol=${encodeURIComponent(symbol)}`, { signal }),
-    getChart: (symbol: string, timeframe: ChartTimeframe, signal?: AbortSignal) =>
-        fetchJson<ChartData>(`/chart?symbol=${encodeURIComponent(symbol)}&timeframe=${timeframe}`, {
-            signal,
-        }),
+    /** `broker`는 시간외 시세를 먼저 물을 계좌다. */
+    getQuote: (symbol: string, broker?: string, signal?: AbortSignal) =>
+        fetchJson<Quote>(
+            `/quote?symbol=${encodeURIComponent(symbol)}${broker ? `&broker=${encodeURIComponent(broker)}` : ''}`,
+            { signal },
+        ),
+    /** `extended`면 정규장 밖의 봉과 가격까지 보고 읽는다. */
+    getChart: (symbol: string, timeframe: ChartTimeframe, extended = false, signal?: AbortSignal) =>
+        fetchJson<ChartData>(
+            `/chart?symbol=${encodeURIComponent(symbol)}&timeframe=${timeframe}${extended ? '&extended=1' : ''}`,
+            { signal },
+        ),
     getNews: (symbol: string, signal?: AbortSignal) =>
         fetchJson<{
             symbol: string;
@@ -542,6 +597,8 @@ export const api = {
         quantity: number;
         /** 없으면 시장가. */
         limitPrice?: number;
+        /** 이 주문의 번호(UUID). 답을 받지 못해 같은 번호로 다시 보내면 서버가 또 내지 않고 앞의 주문을 돌려준다. */
+        requestId?: string;
     }) =>
         fetchJson<{ order: ManualOrder }>('/orders', {
             method: 'POST',
@@ -602,6 +659,8 @@ export const api = {
         symbol: string;
         type: AnalysisKind;
         timeframe: ChartTimeframe;
+        /** 정규장 밖의 봉과 가격까지 본다. */
+        extended?: boolean;
         force?: boolean;
     }) =>
         fetchJson<{ status: 'running' | 'fresh' }>('/analysis/trigger', {
@@ -612,10 +671,11 @@ export const api = {
         symbol: string,
         type: AnalysisKind,
         timeframe: ChartTimeframe,
+        extended = false,
         signal?: AbortSignal,
     ) =>
         fetchJson<{ status: 'running' | 'idle'; error: string | null }>(
-            `/analysis/trigger?symbol=${encodeURIComponent(symbol)}&type=${type}&timeframe=${timeframe}`,
+            `/analysis/trigger?symbol=${encodeURIComponent(symbol)}&type=${type}&timeframe=${timeframe}${extended ? '&extended=1' : ''}`,
             { signal },
         ),
     dismissAlert: (id: number) =>

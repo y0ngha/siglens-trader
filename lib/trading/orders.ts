@@ -11,5 +11,7 @@ export const executeSellOrder: Broker['executeSellOrder'] = (...a) =>
 export const modifyOrder: Broker['modifyOrder'] = (...a) => getBroker().modifyOrder(...a);
 export const getOrder: Broker['getOrder'] = (...a) => getBroker().getOrder(...a);
 export const getOrderbook: Broker['getOrderbook'] = (...a) => getBroker().getOrderbook(...a);
+export const getExtendedPrice: Broker['getExtendedPrice'] = (...a) =>
+    getBroker().getExtendedPrice(...a);
 export const listBrokerOrders: Broker['listBrokerOrders'] = (...a) =>
     getBroker().listBrokerOrders(...a);

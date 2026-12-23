@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { useState, useRef, useEffect } from 'react';
+import { useState } from 'react';
 import { api, brokerLabel } from '@/lib/api';
 import { Badge } from '@/components/Badge';
 import { useOptimisticMutation } from '@/lib/useOptimisticMutation';
@@ -7,6 +7,7 @@ import { EmptyState } from '@/components/EmptyState';
 import { ErrorMessage } from '@/components/ErrorMessage';
 import { LoadingSkeleton } from '@/components/LoadingSkeleton';
 import type { Position } from '@/lib/api';
+import { describeBotExit, errorText, usd } from '@/lib/trade';
 
 /**
  * Compute unrealized P&L percentage based on currentPrice vs avgPrice.
@@ -35,18 +36,10 @@ function pnlColorClass(pnl: number | null): string {
 }
 
 export function PositionsPage() {
-    const [closeError, setCloseError] = useState<string | null>(null);
+    // 결과는 다음 것을 누를 때까지 둔다. 시간으로 지우면 못 보고 지나간다.
+    const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null);
     // Track which position row is awaiting close confirmation (only one at a time).
     const [confirmingId, setConfirmingId] = useState<number | null>(null);
-    // Hold the dismiss timer so repeated failures reset it (no early clear) and it
-    // is cleaned up on unmount (no stray setState / leak).
-    const errorTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-    useEffect(() => {
-        return () => {
-            if (errorTimerRef.current) clearTimeout(errorTimerRef.current);
-        };
-    }, []);
 
     const { data, isLoading, error } = useQuery({
         queryKey: ['positions'],
@@ -55,34 +48,45 @@ export function PositionsPage() {
     });
 
     // Optimistically drop the position from the list on close; restore on error.
-    const closeMutation = useOptimisticMutation<number, Position[]>({
-        mutationFn: (id) => api.closePosition(id),
+    const closeMutation = useOptimisticMutation<
+        Position,
+        Position[],
+        Awaited<ReturnType<typeof api.closePosition>>
+    >({
+        mutationFn: (position) => api.closePosition(position.id),
         queryKey: ['positions'],
-        updater: (old, id) => old?.filter((p) => p.id !== id),
-        onError: () => {
-            setCloseError('포지션 청산에 실패했습니다');
-            if (errorTimerRef.current) clearTimeout(errorTimerRef.current);
-            errorTimerRef.current = setTimeout(() => setCloseError(null), 3000);
-        },
+        updater: (old, position) => old?.filter((p) => p.id !== position.id),
+        onSuccess: ({ accepted, message }, { symbol }) =>
+            setResult({
+                ok: true,
+                text: accepted
+                    ? `${symbol} 매도 주문을 냈습니다. ${message ?? '체결은 아직 확인하지 못했습니다.'}`
+                    : `${symbol} 포지션을 청산했습니다`,
+            }),
+        onError: (err) => setResult({ ok: false, text: `청산하지 못했습니다: ${errorText(err)}` }),
     });
 
     if (isLoading) return <LoadingSkeleton />;
     if (error) return <ErrorMessage error={error as Error} />;
-    if (!data || data.length === 0) return <EmptyState message="활성 포지션이 없습니다" />;
 
     return (
         <div className="space-y-4">
-            <h1 className="text-lg font-semibold">포지션</h1>
-            {closeError && (
+            <h1 className="text-lg font-semibold">봇 포지션</h1>
+            {result && (
                 <div
                     role="status"
-                    className="rounded-lg border border-red-500/20 bg-red-500/5 p-3 text-sm text-red-400"
+                    className={`rounded-lg border p-3 text-sm ${
+                        result.ok
+                            ? 'border-green-500/20 bg-green-500/5 text-green-400'
+                            : 'border-red-500/20 bg-red-500/5 text-red-400'
+                    }`}
                 >
-                    {closeError}
+                    {result.text}
                 </div>
             )}
+            {!data?.length && <EmptyState message="활성 포지션이 없습니다" />}
             <ul className="space-y-2">
-                {data.map((position) => {
+                {data?.map((position) => {
                     const borderColor =
                         position.side === 'long' ? 'border-l-green-500' : 'border-l-red-500';
                     const pnl = computePnlPercent(position);
@@ -148,18 +152,29 @@ export function PositionsPage() {
                                     </span>
                                 </span>
                             </div>
+                            {describeBotExit(position) && (
+                                <p className="mt-1.5 text-xs break-keep text-neutral-400">
+                                    {describeBotExit(position)}
+                                </p>
+                            )}
                             <div className="mt-2">
                                 {confirmingId === position.id ? (
                                     <div className="rounded-lg border border-red-500/20 bg-red-500/5 px-3 py-2">
-                                        <p className="text-xs text-red-400">
-                                            정말 청산하시겠습니까?
+                                        <p className="text-xs break-keep text-red-400">
+                                            {position.broker && `${brokerLabel(position.broker)} `}
+                                            {position.symbol} 봇 {position.quantity}주를 시장가로
+                                            매도합니다
+                                            {position.currentPrice &&
+                                                ` (약 ${usd(Number(position.currentPrice) * position.quantity)})`}
+                                            . 직접 산 주식은 팔지 않습니다.
                                         </p>
                                         <div className="mt-2 flex gap-2">
                                             <button
                                                 type="button"
                                                 onClick={() => {
                                                     setConfirmingId(null);
-                                                    closeMutation.mutate(position.id);
+                                                    setResult(null);
+                                                    closeMutation.mutate(position);
                                                 }}
                                                 className="min-h-[44px] rounded-md bg-red-600 px-4 py-1.5 text-xs font-medium text-white hover:bg-red-500 active:bg-red-700"
                                                 aria-label={`${position.symbol} 포지션 청산`}

@@ -1,6 +1,7 @@
 import {
     classifyMaStack,
     classifyTrend,
+    computeIndicatorStateRuns,
     computeMarketReference,
     computeRelativeVolume,
     detectSignals,
@@ -12,6 +13,7 @@ import {
     type SignalDirection,
     type SignalPhase,
     type SignalType,
+    type StateRun,
     type Timeframe,
     type TrendState,
     type TrendStructure,
@@ -20,7 +22,8 @@ import type { ChartMarker } from './chart-drawings.js';
 
 /**
  * AI 없이 봉만으로 읽는 기본 분석. **계산은 전부 siglens-core다**: 추세 `classifyTrend`, 이동평균 배열
- * `classifyMaStack`, 거래량 `computeRelativeVolume`, 구조와 가격대 `computeMarketReference`, 신호 `detectSignals`.
+ * `classifyMaStack`, 거래량 `computeRelativeVolume`, 구조와 가격대 `computeMarketReference`, 신호 `detectSignals`,
+ * 상태가 며칠째인지 `computeIndicatorStateRuns`.
  * 여기서는 화면이 쓸 모양으로 고르고 이름만 붙인다. 새 판독이 필요하면 core에 더한다. AI 분석은 이 위에 패턴
  * 해석과 가격 레벨을 더한다.
  */
@@ -49,8 +52,8 @@ export const SIGNAL_LABELS: Record<SignalType, string> = {
     cci_bearish_cross: 'CCI 하향 교차',
     dmi_bullish_cross: 'DMI 상향 교차',
     dmi_bearish_cross: 'DMI 하향 교차',
-    cmf_bullish_flip: 'CMF 매수 우위 전환',
-    cmf_bearish_flip: 'CMF 매도 우위 전환',
+    cmf_bullish_flip: 'CMF 매집 전환',
+    cmf_bearish_flip: 'CMF 분산 전환',
     mfi_oversold_bounce: 'MFI 과매도 반등',
     mfi_overbought_reversal: 'MFI 과매수 반락',
     keltner_upper_breakout: '켈트너 상단 돌파',
@@ -160,11 +163,22 @@ const lastOf = (series: (number | null)[] | undefined) => {
     return finite(value) ? value : null;
 };
 
+/** 봉과 그 봉에서 계산한 지표. */
+export interface ReadBars {
+    bars: Bar[];
+    indicators: IndicatorResult;
+}
+
+/**
+ * `regular`는 시간외 봉이 섞인 `bars`를 읽을 때 정규장만의 봉이다. 거래량으로 읽는 것(거래량 비율, 매집, 자금 흐름)은 그것으로 본다: 시간외의
+ * 거래량은 정규장과 견줄 수 없고, 데이장의 봉은 거래량을 모른다.
+ */
 export function basicAnalysis(
     bars: Bar[],
     indicators: IndicatorResult,
     timeframe: Timeframe = '1Day',
     now = new Date(),
+    regular: ReadBars = { bars, indicators },
 ): BasicAnalysis {
     const last = bars.length - 1;
     const ma = Object.fromEntries(
@@ -190,9 +204,9 @@ export function basicAnalysis(
             adx: finite(reference.structure.adx) ? reference.structure.adx : null,
         },
         volume: {
-            ratio: computeRelativeVolume(bars, timeframe, clock),
-            mfi: lastOf(indicators.mfi),
-            cmf: lastOf(indicators.cmf),
+            ratio: computeRelativeVolume(regular.bars, timeframe, clock),
+            mfi: lastOf(regular.indicators.mfi),
+            cmf: lastOf(regular.indicators.cmf),
         },
         levels: {
             support: near(reference.levels.support),
@@ -208,6 +222,54 @@ export function basicAnalysis(
                 time: bars[s.detectedAt].time,
             }))
             .sort((a, b) => b.time - a.time),
+    };
+}
+
+/** 화면이 띠로 그리는 봉 수(일봉이면 약 석 달). */
+export const FLOW_BARS = 60;
+
+/** 같은 상태가 이어진 구간. `atLeast`면 받아 온 봉의 맨 앞에서 시작한 것이라 실제로는 더 길 수 있다. */
+export interface FlowRun {
+    state: string;
+    bars: number;
+    atLeast?: true;
+}
+
+/** 띠에 그릴 만큼만, 적어도 지금과 바로 앞의 구간은 남긴다. 오래된 것부터. */
+function recentRuns(runs: readonly StateRun<string>[]): FlowRun[] {
+    const kept: FlowRun[] = [];
+    let covered = 0;
+    for (let i = runs.length - 1; i >= 0 && (covered < FLOW_BARS || kept.length < 2); i--) {
+        covered += runs[i].bars;
+        kept.unshift({ ...runs[i], ...(i === 0 && { atLeast: true as const }) });
+    }
+    return kept;
+}
+
+/**
+ * 지표마다 지금 상태가 며칠째인지와 그 앞의 상태(마지막이 지금). 상태는 core의 이름 그대로 보내고 화면이 말로 바꾼다.
+ * 값이 없으면(봉이 모자라면) 빈 배열이다.
+ */
+export function indicatorFlows(
+    bars: Bar[],
+    indicators: IndicatorResult,
+    regular: ReadBars = { bars, indicators },
+) {
+    const runsOf = (r: ReadBars) =>
+        computeIndicatorStateRuns(r.bars, r.indicators, BASIC_MA_PERIODS);
+    const runs = runsOf({ bars, indicators });
+    const volume = regular.bars === bars ? runs : runsOf(regular);
+    return {
+        ma: Object.fromEntries(
+            BASIC_MA_PERIODS.map((p) => [String(p), recentRuns(runs.priceVsMa[p])]),
+        ),
+        trend: recentRuns(runs.trend),
+        maStack: recentRuns(runs.maStack),
+        macd: recentRuns(runs.macdHistogram),
+        rsi: recentRuns(runs.rsi),
+        bollinger: recentRuns(runs.bollinger),
+        cmf: recentRuns(volume.cmf),
+        mfi: recentRuns(volume.mfi),
     };
 }
 

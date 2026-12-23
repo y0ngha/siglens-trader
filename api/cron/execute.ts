@@ -78,6 +78,7 @@ import { isUsMarketOpen } from '../../lib/trading/account.js';
 import { makeEmailGate } from '../../lib/notification/gate.js';
 import { createEmailDispatcher } from '../../lib/notification/dispatch.js';
 import { readDigestHour } from '../_lib/digest-hour.js';
+import { tradingDaysSince } from '../_lib/session.js';
 import { acquireLockDetailed, claimOnce, releaseLock } from '../../lib/lock.js';
 import { safeNumber } from '../../lib/validation.js';
 import { executeEntry, executeExit, type OrderOutcome, type TradingMode } from './_orders.js';
@@ -137,16 +138,6 @@ const REGIME_SYMBOL = 'SPY';
 
 /** 같은 ET 날짜에 같은 경보 메일을 한 번만 — 여러 날 보유하는 전략에서는 매 틱 메일이 몇 시간씩 쌓인다(§4.5). */
 const DAILY_MAIL_TTL_SEC = 86_400;
-
-/** 진입 다음 날부터 오늘(ET)까지의 거래일 수 — 일봉 없이 보유 기간을 센다. */
-export function tradingDaysSince(openedAt: Date, now: Date): number {
-    const today = etDateOf(now);
-    let days = 0;
-    for (let t = openedAt.getTime() + 86_400_000; etDateOf(new Date(t)) <= today; t += 86_400_000) {
-        if (isUsTradingDay(new Date(t))) days++;
-    }
-    return days;
-}
 
 /**
  * 지금이 판단 창 안인가 — 거래일이고 마감까지 0분 초과 `DECISION_WINDOW_MIN`분 이하.

@@ -1,4 +1,4 @@
-import { and, desc, eq, lt, ne, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, inArray, lt, lte, ne, sql, type SQL } from 'drizzle-orm';
 import type { Db } from './index.js';
 import { conditionalOrders } from './schema.js';
 import { brokerScope } from './broker-scope.js';
@@ -172,25 +172,57 @@ export async function expireConditionalOrders(db: Db, now: Date): Promise<number
 }
 
 /**
- * 짝 조건(손절 + 익절)의 하나가 발동해 주문이 나갔다. 같은 묶음의 걸려 있는 나머지를 취소한다.
- * `WHERE status = 'active'`라 이미 발동한 짝은 건드리지 않는다. 취소한 행 수를 돌려준다.
+ * 짝 조건(손절 + 익절)의 하나가 발동해 `sold`주의 주문이 나갔다. 같은 묶음의 걸려 있는 나머지는 그만큼 필요 없다: 수량이
+ * `sold` 이하면 취소하고, 더 크면(100주 손절에 50주 익절) 판 만큼만 줄여 남은 주식을 계속 지킨다.
+ * `WHERE status = 'active'`라 이미 발동한 짝은 건드리지 않는다.
  */
-export async function cancelConditionGroup(
+export async function settleConditionGroup(
     db: Db,
     groupId: string,
     exceptId: number,
-): Promise<number> {
-    const rows = await db
+    sold: number,
+): Promise<void> {
+    const partner = (size: SQL) =>
+        and(
+            eq(conditionalOrders.groupId, groupId),
+            ne(conditionalOrders.id, exceptId),
+            eq(conditionalOrders.status, 'active'),
+            size,
+        );
+    await db
         .update(conditionalOrders)
         .set({
             status: 'canceled',
             resolvedAt: new Date(),
             note: '다른 한쪽이 먼저 주문돼 취소했습니다.',
         })
+        .where(partner(lte(conditionalOrders.quantity, sold)));
+    await db
+        .update(conditionalOrders)
+        .set({ quantity: sql`${conditionalOrders.quantity} - ${sold}` })
+        .where(partner(gt(conditionalOrders.quantity, sold)));
+}
+
+/**
+ * 그 계좌, 그 종목에 걸려 있는 **가격** 매도 예약(손절, 익절)을 모두 취소한다. 시각 예약(장 시작, 장 마감)은 두고,
+ * 이미 발동한 것은 건드리지 않는다. 취소한 행 수를 돌려준다.
+ */
+export async function cancelPriceExits(
+    db: Db,
+    broker: string,
+    symbol: string,
+    note: string,
+): Promise<number> {
+    const rows = await db
+        .update(conditionalOrders)
+        .set({ status: 'canceled', resolvedAt: new Date(), note })
         .where(
             and(
-                eq(conditionalOrders.groupId, groupId),
-                ne(conditionalOrders.id, exceptId),
+                // 컨텍스트가 아니라 받은 계좌로 거른다. 컨텍스트 밖에서 불려도 다른 계좌의 예약을 지우면 안 된다.
+                eq(conditionalOrders.broker, broker),
+                eq(conditionalOrders.symbol, symbol),
+                eq(conditionalOrders.side, 'sell'),
+                inArray(conditionalOrders.condition, ['price_gte', 'price_lte']),
                 eq(conditionalOrders.status, 'active'),
             ),
         )

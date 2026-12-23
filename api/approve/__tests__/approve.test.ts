@@ -508,7 +508,7 @@ describe('approve handler', () => {
             expect(res.status).toBe(202);
             expect(body.accepted).toBe(true);
             expect(body.status).toBe('partial');
-            expect(body.message).toContain('부분 체결');
+            expect(body.message).toContain('3주 체결');
             expect(mockInsertTrade).not.toHaveBeenCalled();
             expect(mockOpenPosition).not.toHaveBeenCalled();
             expect(mockRevertPendingOrder).not.toHaveBeenCalled();

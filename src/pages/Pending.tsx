@@ -6,6 +6,8 @@ import { Badge } from '@/components/Badge';
 import { EmptyState } from '@/components/EmptyState';
 import { ErrorMessage } from '@/components/ErrorMessage';
 import { LoadingSkeleton } from '@/components/LoadingSkeleton';
+import { errorText, sideLabel, usd } from '@/lib/trade';
+import { useConfirm } from '@/lib/useConfirm';
 
 function timeRemaining(expiresAt: string): string {
     const diff = new Date(expiresAt).getTime() - Date.now();
@@ -32,9 +34,11 @@ export function PendingPage() {
         refetchInterval: 10_000,
     });
 
+    // 결과는 다음 것을 누를 때까지 둔다. 시간으로 지우면 못 보고 지나간다.
     const approveMutation = useMutation({
         mutationFn: (id: number) => api.approveOrder(id),
         onMutate: async (id) => {
+            setFeedback(null);
             await queryClient.cancelQueries({ queryKey: ['pending'] });
             const previous = queryClient.getQueryData<PendingOrder[]>(['pending']);
             queryClient.setQueryData<PendingOrder[]>(['pending'], (old) =>
@@ -42,16 +46,18 @@ export function PendingPage() {
             );
             return { previous };
         },
-        onSuccess: () => {
-            setFeedback({ type: 'success', message: '주문이 승인되었습니다' });
-            setTimeout(() => setFeedback(null), 3000);
-        },
-        onError: (_err, _id, context) => {
+        onSuccess: ({ accepted, message }) =>
+            setFeedback({
+                type: 'success',
+                message: accepted
+                    ? `주문을 냈습니다. ${message ?? '체결은 아직 확인하지 못했습니다.'}`
+                    : '승인한 주문이 체결됐습니다',
+            }),
+        onError: (err, _id, context) => {
             if (context?.previous) {
                 queryClient.setQueryData(['pending'], context.previous);
             }
-            setFeedback({ type: 'error', message: '승인 처리에 실패했습니다' });
-            setTimeout(() => setFeedback(null), 3000);
+            setFeedback({ type: 'error', message: `승인하지 못했습니다: ${errorText(err)}` });
         },
         onSettled: () => queryClient.invalidateQueries({ queryKey: ['pending'] }),
     });
@@ -59,6 +65,7 @@ export function PendingPage() {
     const rejectMutation = useMutation({
         mutationFn: (id: number) => api.rejectOrder(id),
         onMutate: async (id) => {
+            setFeedback(null);
             await queryClient.cancelQueries({ queryKey: ['pending'] });
             const previous = queryClient.getQueryData<PendingOrder[]>(['pending']);
             queryClient.setQueryData<PendingOrder[]>(['pending'], (old) =>
@@ -66,24 +73,19 @@ export function PendingPage() {
             );
             return { previous };
         },
-        onSuccess: () => {
-            setFeedback({ type: 'success', message: '주문이 거부되었습니다' });
-            setTimeout(() => setFeedback(null), 3000);
-        },
-        onError: (_err, _id, context) => {
+        onSuccess: () =>
+            setFeedback({ type: 'success', message: '거부했습니다. 주문은 나가지 않습니다' }),
+        onError: (err, _id, context) => {
             if (context?.previous) {
                 queryClient.setQueryData(['pending'], context.previous);
             }
-            setFeedback({ type: 'error', message: '거부 처리에 실패했습니다' });
-            setTimeout(() => setFeedback(null), 3000);
+            setFeedback({ type: 'error', message: `거부하지 못했습니다: ${errorText(err)}` });
         },
         onSettled: () => queryClient.invalidateQueries({ queryKey: ['pending'] }),
     });
 
     if (isLoading) return <LoadingSkeleton />;
     if (error) return <ErrorMessage error={error as Error} />;
-    if (!orders || orders.length === 0)
-        return <EmptyState message="승인 대기 중인 주문이 없습니다" />;
 
     return (
         <div className="space-y-4">
@@ -102,8 +104,14 @@ export function PendingPage() {
                 </div>
             )}
 
+            {!orders?.length ? (
+                // 마지막 하나를 승인한 직후에도 그 결과는 위에 남아 있어야 한다.
+                <EmptyState message="승인 대기 중인 주문이 없습니다" />
+            ) : (
+                <p className="text-xs text-neutral-400">승인하면 바로 시장가로 주문합니다.</p>
+            )}
             <ul className="space-y-3">
-                {orders.map((order) => {
+                {orders?.map((order) => {
                     const isExpired = new Date(order.expiresAt) < new Date();
                     const isMutating = approveMutation.isPending || rejectMutation.isPending;
 
@@ -144,12 +152,20 @@ export function PendingPage() {
                                     </div>
                                 )}
                                 {order.priceLimit && (
-                                    <div>
-                                        <span className="block">가격 제한</span>
-                                        <span className="text-sm text-[#fafafa]">
-                                            ${order.priceLimit}
-                                        </span>
-                                    </div>
+                                    <>
+                                        <div>
+                                            <span className="block">신호 때 가격</span>
+                                            <span className="text-sm text-[#fafafa]">
+                                                ${order.priceLimit}
+                                            </span>
+                                        </div>
+                                        <div>
+                                            <span className="block">예상 금액</span>
+                                            <span className="text-sm text-[#fafafa]">
+                                                {usd(Number(order.priceLimit) * order.quantity)}
+                                            </span>
+                                        </div>
+                                    </>
                                 )}
                             </div>
                             {order.analysisSummary && (
@@ -158,27 +174,27 @@ export function PendingPage() {
                                 </p>
                             )}
                             <div className="mt-3 flex gap-2">
-                                <button
-                                    type="button"
-                                    onClick={() => approveMutation.mutate(order.id)}
+                                <ApproveButton
+                                    symbol={order.symbol}
+                                    side={order.side}
+                                    text={
+                                        isExpired
+                                            ? '만료됨'
+                                            : approveMutation.isPending
+                                              ? '처리 중…'
+                                              : `${sideLabel(order.side)} 승인`
+                                    }
                                     disabled={isExpired || isMutating}
-                                    className="min-h-[44px] flex-1 rounded-lg bg-green-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-green-500 disabled:opacity-50"
-                                    aria-label={`${order.symbol} 승인`}
-                                >
-                                    {isExpired
-                                        ? '만료됨'
-                                        : approveMutation.isPending
-                                          ? '처리 중...'
-                                          : '승인'}
-                                </button>
+                                    onApprove={() => approveMutation.mutate(order.id)}
+                                />
                                 <button
                                     type="button"
                                     onClick={() => rejectMutation.mutate(order.id)}
                                     disabled={isExpired || isMutating}
-                                    className="min-h-[44px] flex-1 rounded-lg bg-red-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-red-500 disabled:opacity-50"
+                                    className="min-h-[44px] flex-1 rounded-lg bg-[#262626] px-4 py-2 text-sm font-medium text-neutral-200 transition-colors hover:bg-[#333] disabled:opacity-50"
                                     aria-label={`${order.symbol} 거부`}
                                 >
-                                    {rejectMutation.isPending ? '처리 중...' : '거부'}
+                                    {rejectMutation.isPending ? '처리 중…' : '거부'}
                                 </button>
                             </div>
                         </li>
@@ -186,5 +202,35 @@ export function PendingPage() {
                 })}
             </ul>
         </div>
+    );
+}
+
+/** 승인하면 바로 시장가로 나간다. 거부와 붙어 있으므로 한 번 더 눌러야 한다. */
+function ApproveButton({
+    symbol,
+    side,
+    text,
+    disabled,
+    onApprove,
+}: {
+    symbol: string;
+    side: string;
+    text: string;
+    disabled: boolean;
+    onApprove: () => void;
+}) {
+    const { armed, press } = useConfirm(onApprove);
+    return (
+        <button
+            type="button"
+            onClick={press}
+            disabled={disabled}
+            className={`min-h-[44px] flex-1 rounded-lg px-4 py-2 text-sm font-medium text-white transition-colors disabled:opacity-50 ${
+                side === 'buy' ? 'bg-green-600 hover:bg-green-500' : 'bg-red-600 hover:bg-red-500'
+            } ${armed ? 'ring-2 ring-white' : ''}`}
+            aria-label={`${symbol} 승인`}
+        >
+            {armed ? `한 번 더 누르면 ${sideLabel(side)}` : text}
+        </button>
     );
 }

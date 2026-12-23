@@ -1,4 +1,5 @@
 import { tossFetch, TossApiError } from './client.js';
+import { isWithin, type ExtendedPrice, type SessionWindow } from '../../market-session.js';
 import { parseDecimal } from '../../validation.js';
 import { delay, limitPriceText, mapStatus, positiveOrNull, validateOrderInputs } from '../_util.js';
 import { UnknownOutcomeError } from '../types.js';
@@ -192,6 +193,26 @@ export async function getOrderbook(symbol: string): Promise<Orderbook> {
         asks: levels(raw.asks).sort((a, b) => a.price - b.price),
         bids: levels(raw.bids).sort((a, b) => b.price - a.price),
     };
+}
+
+interface PriceRaw {
+    symbol?: string;
+    lastPrice?: string;
+    /** 데이터 시각. 체결이 없으면 null. */
+    timestamp?: string | null;
+}
+
+/** 토스의 현재가는 어느 장의 것인지 말하지 않는다. 시각이 그 장 안에 있을 때만 그 장의 가격이다. 거래량은 주지 않는다. */
+export async function getExtendedPrice(
+    symbol: string,
+    session: SessionWindow,
+): Promise<ExtendedPrice | null> {
+    const sym = symbol.toUpperCase();
+    const rows = await tossFetch<PriceRaw[]>('GET', '/api/v1/prices', { query: { symbols: sym } });
+    const row = Array.isArray(rows) ? rows.find((r) => r.symbol === sym) : undefined;
+    const price = positiveOrNull(row?.lastPrice);
+    const at = Date.parse(row?.timestamp ?? '');
+    return price != null && isWithin(at, session) ? { price, volume: null, at } : null;
 }
 
 interface OrderListRaw {

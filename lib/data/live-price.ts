@@ -1,13 +1,16 @@
 import { fmpGet } from './fmp-http.js';
 import { isFinitePositive } from '../validation.js';
+import { isWithin, type ExtendedPrice, type SessionWindow } from '../market-session.js';
 
 interface FmpQuote {
     price: number;
     symbol: string;
+    name?: string;
     previousClose?: number;
     open?: number;
     dayHigh?: number;
     dayLow?: number;
+    volume?: number;
     /** 마지막 갱신 시각(초). */
     timestamp?: number;
 }
@@ -29,6 +32,10 @@ export interface LivePriceDetail {
     dayHigh?: number;
     dayLow?: number;
     at?: number;
+    /** 회사 이름. */
+    name?: string;
+    /** 그날 정규장의 누적 거래량. */
+    volume?: number;
     reason?:
         | 'empty_response'
         | 'malformed_response'
@@ -110,7 +117,7 @@ export async function fetchLivePriceDetail(
             quote.previousClose > 0
                 ? quote.previousClose
                 : null;
-        const positive = (key: 'open' | 'dayHigh' | 'dayLow') =>
+        const positive = (key: 'open' | 'dayHigh' | 'dayLow' | 'volume') =>
             isFinitePositive(quote[key]) ? { [key]: quote[key] } : {};
         return {
             source: 'fmp_quote',
@@ -119,7 +126,9 @@ export async function fetchLivePriceDetail(
             ...positive('open'),
             ...positive('dayHigh'),
             ...positive('dayLow'),
+            ...positive('volume'),
             ...(isFinitePositive(quote.timestamp) ? { at: quote.timestamp * 1000 } : {}),
+            ...(typeof quote.name === 'string' && quote.name ? { name: quote.name } : {}),
         };
     } catch (err) {
         return unavailable(
@@ -129,4 +138,24 @@ export async function fetchLivePriceDetail(
             log,
         );
     }
+}
+
+/**
+ * 프리장과 애프터장의 마지막 체결. 그 장의 것이 아니면(장이 열린 직후에는 앞 장의 체결이 온다) null, 조회 실패는 throw한다.
+ * 데이장(주간거래)은 FMP에 없다.
+ */
+export async function fetchAftermarketTrade(
+    symbol: string,
+    session: SessionWindow,
+): Promise<ExtendedPrice | null> {
+    const data = await fmpGet<Array<{ symbol?: string; price?: number; timestamp?: number }>>(
+        'aftermarket-trade',
+        { symbol },
+    );
+    const trade = Array.isArray(data) ? data[0] : undefined;
+    if (trade?.symbol?.toUpperCase() !== symbol.toUpperCase()) return null;
+    const { price, timestamp: at } = trade;
+    return isFinitePositive(price) && isFinitePositive(at) && isWithin(at, session)
+        ? { price, volume: null, at }
+        : null;
 }

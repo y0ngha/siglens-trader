@@ -61,7 +61,7 @@ async function approveOrder(
     if (!isEtRegularSessionOpen(new Date())) {
         return Response.json(
             {
-                error: '현재 미국 정규장이 열려 있지 않아 승인할 수 없습니다 (regular session closed).',
+                error: '정규장이 닫혀 있어 승인할 수 없습니다',
             },
             { status: 409 },
         );
@@ -175,7 +175,7 @@ async function approveOrder(
                         );
                         return Response.json(
                             {
-                                error: `${order.symbol} 매도 가능 수량이 없습니다 (브로커 보유 ${sellable}).`,
+                                error: `증권사에 팔 수 있는 ${order.symbol} 주식이 없습니다.`,
                             },
                             { status: 422 },
                         );
@@ -220,8 +220,8 @@ async function approveOrder(
                 // 접수됐으나 미확정 — 거래는 reconcile cron이 확정/기록. 여기서는 기록하지 않음.
                 const msg =
                     result.status === 'partial'
-                        ? `주문이 부분 체결되었습니다 (${result.filledQuantity ?? '?'}주). 나머지 체결/확정은 reconcile가 처리합니다.`
-                        : '주문이 접수되었으나 아직 체결되지 않았습니다. reconcile가 확정합니다.';
+                        ? `지금까지 ${result.filledQuantity ?? '?'}주 체결됐습니다. 나머지는 체결되면 장부에 자동으로 반영됩니다.`
+                        : '체결되면 장부에 자동으로 반영됩니다.';
                 return Response.json(
                     { accepted: true, status: result.status, message: msg },
                     { status: 202 },
@@ -278,7 +278,7 @@ async function approveOrder(
                 .catch((e) => console.error('[email] send failed:', e));
             return Response.json(
                 {
-                    error: 'Toss API 주문 결과 미확정. 브로커에 주문이 남아 있을 수 있어 거래를 기록하지 않았습니다. 재승인하지 말고 reconcile 결과를 확인하세요.',
+                    error: '주문이 나갔는지 확인하지 못했습니다. 다시 승인하지 마세요. 증권사에 물어 확인되면 장부에 자동으로 반영됩니다.',
                     detail: String(err),
                 },
                 { status: 502 },

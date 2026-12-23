@@ -18,10 +18,12 @@ import {
     getConditionalOrder,
     insertConditionalOrder,
     resolveConditionalOrder,
+    settleConditionGroup,
 } from '../../lib/db/conditional-orders';
 import {
     getLiveManualOrders,
     getManualNetBySymbol,
+    getManualOrderByRequest,
     getUnresolvedManualOrders,
     insertManualOrder,
     replacementKey,
@@ -57,7 +59,7 @@ vi.mock('../../lib/trading/_util', async (importOriginal) => ({
     delay: async () => {},
 }));
 
-import { GET, POST } from '../orders';
+import { GET, POST, submitManualOrder } from '../orders';
 import { GET as conditionsGET, POST as conditionsPOST } from '../conditions';
 
 const msw = setupServer(...handlers);
@@ -620,6 +622,48 @@ describe('장부 쿼리 (실제 DB)', () => {
     });
 });
 
+describe('짝 예약의 정리 (실제 DB)', () => {
+    it('나간 수량 이하인 짝은 취소하고, 더 큰 짝은 그만큼 줄여 남은 주식을 지킨다', async () => {
+        await db.delete(schema.conditionalOrders);
+        const [groupId, other] = ['g-1', 'g-2'];
+        const add = (quantity: number, group: string, status = 'active') =>
+            db
+                .insert(schema.conditionalOrders)
+                .values({
+                    broker: 'paper',
+                    symbol: 'AAPL',
+                    side: 'sell',
+                    quantity,
+                    condition: 'price_lte',
+                    triggerPrice: '90',
+                    expiresAt: new Date(Date.now() + 86_400_000),
+                    groupId: group,
+                    status,
+                })
+                .returning()
+                .then((rows) => rows[0]!.id);
+        const fired = await add(50, groupId, 'triggered');
+        const rows = {
+            smaller: await add(30, groupId),
+            same: await add(50, groupId),
+            larger: await add(100, groupId),
+            stranger: await add(50, other),
+            done: await add(20, groupId, 'expired'),
+        };
+        await settleConditionGroup(db, groupId, fired, 50);
+        const after = async (id: number) => {
+            const { status, quantity } = (await getConditionalOrder(db, id))!;
+            return [status, quantity];
+        };
+        expect(await after(rows.smaller)).toEqual(['canceled', 30]);
+        expect(await after(rows.same)).toEqual(['canceled', 50]);
+        expect(await after(rows.larger)).toEqual(['active', 50]);
+        expect(await after(rows.stranger)).toEqual(['active', 50]);
+        expect(await after(rows.done)).toEqual(['expired', 20]);
+        expect(await after(fired)).toEqual(['triggered', 50]);
+    });
+});
+
 describe('예약의 수정 (실제 DB)', () => {
     const conditions = async (body: Record<string, unknown>) => {
         const res = await conditionsPOST(
@@ -673,6 +717,96 @@ describe('예약의 수정 (실제 DB)', () => {
         await conditions({ action: 'cancel', id: order.id });
         expect((await conditions({ action: 'amend', id: order.id, quantity: 1 })).status).toBe(409);
         expect(await first()).toMatchObject({ status: 'canceled', quantity: 3 });
+    });
+});
+
+describe('응답을 받지 못해 다시 누른 주문 (실제 DB)', () => {
+    it('같은 요청 번호면 한 번만 산다. 번호는 계좌마다 따로 본다', async () => {
+        const requestId = 'a0a0a0a0-0000-4000-8000-00000000000a';
+        const buy = () => limitOrder('paper', { limitPrice: undefined, requestId });
+        const first = await buy();
+        expect(first.body.order.status).toBe('filled');
+        const again = await buy();
+        expect(again.status).toBe(200);
+        expect(again.body.order.id).toBe(first.body.order.id);
+        expect(await list()).toHaveLength(1);
+        expect(await cash('paper')).toBe(9_000);
+        await runWithBroker('meritz', async () =>
+            expect(await getManualOrderByRequest(db, requestId)).toBeUndefined(),
+        );
+    });
+});
+
+describe('다 팔면 손절, 익절 예약을 취소한다 (실제 DB, 가상 계좌)', () => {
+    const reserve = (broker: string, over: Record<string, unknown> = {}) =>
+        runWithBroker(broker, () =>
+            insertConditionalOrder(db, {
+                symbol: 'AAPL',
+                side: 'sell',
+                quantity: 10,
+                condition: 'price_lte',
+                triggerPrice: 90,
+                expiresAt: new Date(Date.now() + 86_400_000),
+                ...over,
+            }),
+        );
+    const statusOf = async (id: number) => {
+        const { status, note } = (await getConditionalOrder(db, id))!;
+        return note ? `${status}: ${note}` : status;
+    };
+    const market = (side: 'buy' | 'sell', quantity: number) =>
+        limitOrder('paper', { side, quantity, limitPrice: undefined });
+    const SOLD_OUT = 'canceled: 주식을 모두 팔아 취소했습니다.';
+
+    beforeEach(async () => {
+        await db.delete(schema.conditionalOrders);
+    });
+
+    it('일부를 팔았으면 그대로, 나머지까지 팔면 그 계좌와 종목의 가격 매도 예약만 취소한다', async () => {
+        await market('buy', 10);
+        const stop = await reserve('paper');
+        const target = await reserve('paper', { condition: 'price_gte', triggerPrice: 120 });
+        const kept = [
+            await reserve('meritz'),
+            await reserve('paper', { symbol: 'MSFT' }),
+            await reserve('paper', { side: 'buy' }),
+            // 시각 예약은 가격이 지나서 나가는 것이 아니라 남겨 둔다.
+            await reserve('paper', { condition: 'at_close', triggerPrice: null }),
+        ];
+        expect((await market('sell', 4)).body.order.status).toBe('filled');
+        expect(await statusOf(stop.id)).toBe('active');
+        expect((await market('sell', 6)).body.order.status).toBe('filled');
+        expect(await statusOf(stop.id)).toBe(SOLD_OUT);
+        expect(await statusOf(target.id)).toBe(SOLD_OUT);
+        for (const { id } of kept) expect(await statusOf(id)).toBe('active');
+    });
+
+    it('손절이 나갈 때 지정가 매도가 주식을 묶고 있으면 그 주문을 취소하고 판다', async () => {
+        await market('buy', 10);
+        const limit = (await limitOrder('paper', { side: 'sell', limitPrice: 110 })).body.order;
+        const res = await submitManualOrder(db, {
+            broker: 'paper',
+            symbol: 'AAPL',
+            side: 'sell',
+            quantity: 10,
+            upTo: true,
+        });
+        expect((await res.json()).order).toMatchObject({ status: 'filled', quantity: 10 });
+        expect(await row(limit.id)).toMatchObject({
+            status: 'canceled',
+            rejectReason: 'canceled-for-exit',
+        });
+    });
+
+    it('걸어 둔 지정가 매도가 나중에 체결돼도 같다', async () => {
+        await market('buy', 10);
+        const stop = await reserve('paper');
+        await limitOrder('paper', { side: 'sell', limitPrice: 110 });
+        await list();
+        expect(await statusOf(stop.id)).toBe('active');
+        ctx.prices.AAPL = 111;
+        await list();
+        expect(await statusOf(stop.id)).toBe(SOLD_OUT);
     });
 });
 

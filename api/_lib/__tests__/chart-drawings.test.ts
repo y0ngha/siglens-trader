@@ -143,13 +143,26 @@ describe('analysisDrawings (저장된 AI 기술적 분석 → 선, 가격선)', 
             { price: 95, label: '지지', kind: 'support' },
             { price: 92, label: '지지', kind: 'support' },
             { price: 90, label: '지지', kind: 'support' },
-            { price: 120, label: '저항', kind: 'resistance' },
+            { price: 120, label: '저항', kind: 'resistance', note: '전고점' },
             { price: 98, label: '진입', kind: 'entry' },
             { price: 100, label: '진입', kind: 'entry' },
             { price: 93, label: '손절', kind: 'stop' },
             { price: 115, label: '목표', kind: 'target' },
         ]);
         expect(d.lines).toEqual([]);
+    });
+
+    it.each([
+        ['피봇 S3 지지선 부근이에요.', '피봇 S3 지지선 부근'],
+        ['20일선 저항 구간입니다.', '20일선 저항 구간'],
+        ['전고점 — **매물대**', '전고점, 매물대'],
+        // 문장의 끝이 아닌 자리의 말은 그대로 둔다.
+        ['이예요 상표의 저항', '이예요 상표의 저항'],
+        ['', undefined],
+        [42, undefined],
+    ])('지지, 저항의 근거는 이름처럼 짧게 적는다: %s', (reason, note) => {
+        const d = analysisDrawings({ keyLevels: { support: [{ price: 95, reason }] } }, times);
+        expect(d.levels[0]!.note).toBe(note);
     });
 
     it('core가 손절, 목표를 고쳤으면(reconciledLevels) 고친 값을 긋는다. AI의 틀린 값을 주문 화면에 긋지 않는다', () => {

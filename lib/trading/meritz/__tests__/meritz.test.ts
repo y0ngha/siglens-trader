@@ -1235,6 +1235,68 @@ describe('meritz orders', () => {
         });
     });
 
+    describe('시간외 시세 (getExtendedPrice)', () => {
+        const session = (kind: 'day' | 'pre' | 'after') => ({ kind, start: 0, end: 1 });
+
+        it('데이장과 애프터장은 각자의 조회에서 가격과 누적 거래량을 읽는다. 시각은 주지 않는다', async () => {
+            state.daytime = { dytm_prpr: '340.4800', dytm_acml_vol: 141046 };
+            state.after = { mkt_aft_prpr: '338.1000', acml_vol: 5200 };
+            const { getExtendedPrice } = await orders();
+            expect(await getExtendedPrice('aapl', session('day'))).toEqual({
+                price: 340.48,
+                volume: 141046,
+                at: null,
+            });
+            expect(await getExtendedPrice('AAPL', session('after'))).toEqual({
+                price: 338.1,
+                volume: 5200,
+                at: null,
+            });
+        });
+
+        it('프리장 시세는 명세에 없다: 묻지 않고 null', async () => {
+            const { getExtendedPrice } = await orders();
+            expect(await getExtendedPrice('AAPL', session('pre'))).toBeNull();
+            expect(state.tokensIssued).toBe(0);
+        });
+
+        it.each([
+            ['가격이 0', { dytm_prpr: '0.0000', dytm_acml_vol: 10 }],
+            ['아직 체결이 없다(거래량 0)', { dytm_prpr: '340.4800', dytm_acml_vol: 0 }],
+            [
+                '데이장 시간이 아니다',
+                { dytm_prpr: '340.4800', dytm_acml_vol: 10, dytm_mkt_yn: '0' },
+            ],
+            [
+                '데이장 시간이 아니다(N)',
+                { dytm_prpr: '340.4800', dytm_acml_vol: 10, dytm_mkt_yn: 'N' },
+            ],
+        ])('worst: %s: null', async (_name, data) => {
+            state.daytime = data;
+            const { getExtendedPrice } = await orders();
+            expect(await getExtendedPrice('AAPL', session('day'))).toBeNull();
+        });
+
+        it('뉴욕 종목은 뉴욕 거래소로 묻는다', async () => {
+            state.daytime = { dytm_prpr: '230.10', dytm_acml_vol: 9 };
+            const { getExtendedPrice } = await orders();
+            expect((await getExtendedPrice('IBM', session('day')))?.price).toBe(230.1);
+        });
+
+        it('worst: 종목을 찾지 못하거나 조회가 실패하면 던진다. 거래 없음과 다르다', async () => {
+            const { getExtendedPrice } = await orders();
+            await expect(getExtendedPrice('NOPE', session('day'))).rejects.toThrow(
+                'exchange not found',
+            );
+            server.use(
+                http.get(`${BASE}/market/v1/overseas/prices/after`, () =>
+                    HttpResponse.json({ rsp_cd: '9999', rsp_msg: '점검' }, { status: 500 }),
+                ),
+            );
+            await expect(getExtendedPrice('AAPL', session('after'))).rejects.toThrow('점검');
+        });
+    });
+
     describe('호가 (getOrderbook)', () => {
         it('거래소 코드를 바꿔 실시간으로 묻고, 가까운 가격부터 정렬한다. 빈 단계는 뺀다', async () => {
             state.book = {

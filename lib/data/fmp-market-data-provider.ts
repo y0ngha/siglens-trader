@@ -120,16 +120,22 @@ function buildBarsQuery(
 }
 
 export class FmpMarketProvider implements MarketDataProvider {
+    /**
+     * `extendedHours`면 분봉이 04:00 ~ 20:00(ET)를 덮는다. FMP가 이때 1시간봉과 4시간봉을 정각에 맞춰 주므로(정규장만이면 09:30부터) 두 응답의
+     * 봉을 섞지 않는다. 일봉에는 시간외가 없다.
+     */
+    constructor(private readonly extendedHours = false) {}
+
     async getBars(options: GetBarsOptions): Promise<Bar[]> {
         const { symbol, timeframe, before, from } = options;
         const fromDate = from?.substring(0, ISO_DATE_PREFIX_LENGTH);
         const endDate = before?.substring(0, ISO_DATE_PREFIX_LENGTH);
         if (timeframe === '1Day') return this.getDailyBars(symbol, fromDate, endDate);
         const fmpTimeframe = FMP_INTRADAY_TIMEFRAME_MAP[timeframe];
-        const raw = await fmpGet<FmpOhlcvBar[]>(
-            `historical-chart/${fmpTimeframe}`,
-            buildBarsQuery(symbol, fromDate, endDate),
-        );
+        const raw = await fmpGet<FmpOhlcvBar[]>(`historical-chart/${fmpTimeframe}`, {
+            ...buildBarsQuery(symbol, fromDate, endDate),
+            ...(this.extendedHours && { extended: 'true' }),
+        });
         if (!Array.isArray(raw)) return [];
         // 벤더 정렬을 가정하지 않는다. FMP `historical-chart`는 최신순으로 내려오지만,
         // 그 전제가 깨지면 `.reverse()`가 조용히 **내림차순**을 만든다 — core의

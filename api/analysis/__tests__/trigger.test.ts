@@ -33,6 +33,8 @@ vi.mock('../../../lib/analysis/run-technical', () => ({
     runTechnicalAnalysis: (...a: unknown[]) => m.run(...a),
 }));
 
+vi.mock('../../_lib/extended-bars', () => ({ extendedBarsProvider: 'extended bars' }));
+
 import { GET, POST } from '../trigger';
 
 const post = (body: unknown) =>
@@ -270,6 +272,66 @@ describe('/api/analysis/trigger', () => {
             }
             expect((await statusOf('MSFT', '5Min')).error).toContain('봉 부족');
             expect((await status('MSFT')).error).toBeNull();
+        });
+    });
+
+    describe('시간외 포함', () => {
+        const extended = (body: object = {}) => post({ symbol: 'AAPL', extended: true, ...body });
+        const statusOf = async (query: string) =>
+            (
+                await GET(
+                    new Request(`https://example.com/api/analysis/trigger?symbol=AAPL${query}`),
+                )
+            ).json();
+
+        it('시간외까지 보는 봉으로 돌려 따로 저장한다. 정규장만이면 그 봉을 넘기지 않는다', async () => {
+            await extended({ timeframe: '1Hour' });
+            await vi.waitFor(() => expect(m.save).toHaveBeenCalledTimes(1));
+            expect(m.run.mock.calls[0][0]).toMatchObject({
+                timeframe: '1Hour',
+                extendedBars: 'extended bars',
+            });
+            expect(m.save.mock.calls[0][1]).toMatchObject({ timeframe: '1Hour+ext' });
+            await post({ symbol: 'AAPL', timeframe: '1Hour' });
+            await vi.waitFor(() => expect(m.save).toHaveBeenCalledTimes(2));
+            expect(m.run.mock.calls[1][0]).not.toHaveProperty('extendedBars');
+            expect(m.save.mock.calls[1][1]).toMatchObject({ timeframe: '1Hour' });
+        });
+
+        it('진행 상태와 방금 받은 분석도 정규장 분석과 따로 본다', async () => {
+            m.rows = [{ type: 'technical', timeframe: '1Day', analyzedAt: new Date() }];
+            let finish = (_: unknown) => {};
+            m.run.mockReturnValue(new Promise((r) => (finish = r)));
+            // 정규장 분석을 방금 받았어도 시간외까지 본 것은 없다.
+            expect(await (await extended()).json()).toEqual({ status: 'running' });
+            expect(await statusOf('&extended=1')).toMatchObject({ status: 'running' });
+            expect(await statusOf('')).toMatchObject({ status: 'idle' });
+            finish({ status: 'done', result: {} });
+            await vi.waitFor(async () =>
+                expect(await statusOf('&extended=1')).toMatchObject({ status: 'idle' }),
+            );
+        });
+
+        it('뉴스는 장과 무관하다', async () => {
+            m.runNews.mockResolvedValue({ status: 'done', result: {} });
+            await extended({ type: 'news' });
+            await vi.waitFor(() => expect(m.save).toHaveBeenCalled());
+            expect(m.save.mock.calls[0][1]).toMatchObject({ timeframe: '1Day' });
+        });
+
+        it('worst: 시간외 시세를 못 읽어 실패하면 사유를 남기고 저장하지 않는다', async () => {
+            m.run.mockResolvedValue({
+                status: 'error',
+                error: 'Error: 시간외 시세를 읽지 못했습니다.',
+            });
+            await extended();
+            await vi.waitFor(async () =>
+                expect(await statusOf('&extended=1')).toEqual({
+                    status: 'idle',
+                    error: '시간외 시세를 읽지 못했습니다.',
+                }),
+            );
+            expect(m.save).not.toHaveBeenCalled();
         });
     });
 

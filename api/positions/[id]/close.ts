@@ -125,7 +125,7 @@ async function closeInAccount(
             if (clamped <= 0) {
                 return Response.json(
                     {
-                        error: `${position.symbol} 매도 가능 수량이 없습니다 (브로커 보유 ${sellable}). 브로커에 실제로 없는 포지션이면 { "force": true }로 장부만 닫으세요.`,
+                        error: `증권사에 팔 수 있는 ${position.symbol} 주식이 없습니다. 이미 판 주식이면 설정의 보유 동기화로 장부를 맞추세요.`,
                     },
                     { status: 409 },
                 );
@@ -153,7 +153,9 @@ async function closeInAccount(
                 resolvedAt: new Date(),
             }).catch(() => {});
             return Response.json(
-                { error: `브로커 주문 실패: ${err instanceof Error ? err.message : String(err)}` },
+                {
+                    error: `주문하지 못했습니다: ${err instanceof Error ? err.message : String(err)}`,
+                },
                 { status: 502 },
             );
         }
@@ -165,7 +167,7 @@ async function closeInAccount(
                 resolvedAt: new Date(),
             });
             return Response.json(
-                { error: `브로커가 주문을 거부했습니다: ${outcome.rejectReason ?? '사유 없음'}` },
+                { error: `증권사가 주문을 거절했습니다: ${outcome.rejectReason ?? '사유 없음'}` },
                 { status: 502 },
             );
         }
@@ -182,7 +184,7 @@ async function closeInAccount(
                 {
                     accepted: true,
                     status: outcome.status,
-                    message: '주문이 접수되었습니다. 체결 확정은 reconcile이 처리합니다.',
+                    message: '체결되면 장부에 자동으로 반영됩니다.',
                 },
                 { status: 202 },
             );

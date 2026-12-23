@@ -3,13 +3,9 @@ import { isEtRegularSessionOpen } from '@y0ngha/siglens-core';
 import { getDb } from './_lib/db.js';
 import { isAuthenticated } from './_lib/auth.js';
 import {
-    getBotClaimedBuyQuantities,
-    getConfigValue,
-    getOpenPositionBySymbol,
-} from '../lib/db/queries.js';
-import {
     getLiveManualOrders,
     getManualOrder,
+    getManualOrderByRequest,
     getRecentManualOrders,
     insertManualOrder,
     isLiveManualOrder,
@@ -18,11 +14,15 @@ import {
     type ManualOrder,
 } from '../lib/db/manual-orders.js';
 import {
+    botShares,
+    cancelExitsIfSoldOut,
     cancelManualOrder,
+    cancelResting,
     inOrderQueue,
     refreshManualOrders,
     syncManualOrder,
 } from './_lib/manual-orders.js';
+import { sellPastRestingBuys } from './_lib/bot-sell.js';
 import { configuredBrokers } from '../lib/broker-context.js';
 import { executeBuyOrder, executeSellOrder, modifyOrder } from '../lib/trading/orders.js';
 import { getSellableQuantity } from '../lib/trading/account.js';
@@ -39,12 +39,11 @@ import { UnknownOutcomeError } from '../lib/trading/types.js';
  *   시간이면 브로커가 거절한다. 주문은 모두 당일 유효다.
  */
 const SYMBOL = /^[A-Z][A-Z0-9.-]{0,9}$/;
+const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const MAX_QUANTITY = 100_000;
 const MAX_PRICE = 1_000_000;
 const DEFAULT_LIST = 30;
 const MAX_LIST = 200;
-/** `needs_review`로 끝난 봇 매수를 봇 몫으로 보는 기간 — 보유 동기화(`positions/sync.ts`)와 같은 7일. */
-const BOT_CLAIM_LOOKBACK_MS = 7 * 24 * 60 * 60 * 1000;
 const CHECK_APP = '다시 누르지 말고 증권사 앱에서 체결 여부를 확인하세요.';
 
 type Db = ReturnType<typeof getDb>;
@@ -63,6 +62,7 @@ async function place(db: Db, body: Record<string, unknown> | null): Promise<Resp
     const side = body?.side;
     const quantity = body?.quantity;
     const limitPrice = body?.limitPrice ?? undefined;
+    const requestId = body?.requestId ?? undefined;
     if (typeof broker !== 'string' || !(configuredBrokers() as string[]).includes(broker)) {
         return json({ error: '설정되지 않은 계좌입니다.' }, 400);
     }
@@ -74,7 +74,10 @@ async function place(db: Db, body: Record<string, unknown> | null): Promise<Resp
     if (limitPrice !== undefined && !validPrice(limitPrice)) {
         return json({ error: '지정가를 확인하세요.' }, 400);
     }
-    return submitManualOrder(db, { broker, symbol, side, quantity, limitPrice });
+    if (requestId !== undefined && !(typeof requestId === 'string' && UUID.test(requestId))) {
+        return json({ error: '요청 번호를 확인하세요.' }, 400);
+    }
+    return submitManualOrder(db, { broker, symbol, side, quantity, limitPrice, requestId });
 }
 
 /**
@@ -90,6 +93,16 @@ export function submitManualOrder(
         quantity: number;
         /** 없으면 시장가. */
         limitPrice?: number;
+        /**
+         * 매도 수량이 팔 수 있는 것보다 많으면 거절하지 않고 팔 수 있는 만큼만 판다(예약 매도). 걸어 둔 뒤 일부를 먼저 팔았을 수
+         * 있는데, 거절하면 손절이 아무것도 팔지 않고 끝난다. 걸어 둔 지정가가 막고 있으면 그것을 취소하고 판다.
+         */
+        upTo?: boolean;
+        /**
+         * 화면이 만든 요청 번호. 같은 번호가 다시 오면(앞의 응답이 화면에 닿지 못해 다시 눌렀다) 또 내지 않고 앞의 주문을
+         * 돌려준다.
+         */
+        requestId?: string;
     },
 ): Promise<Response> {
     if (order.limitPrice === undefined && !isEtRegularSessionOpen(new Date())) {
@@ -102,9 +115,7 @@ export function submitManualOrder(
             ),
         );
     }
-    return inOrderQueue(order.broker, order.symbol, () =>
-        send(db, order.symbol, order.side, order.quantity, order.limitPrice),
-    );
+    return inOrderQueue(order.broker, order.symbol, () => send(db, order));
 }
 
 /**
@@ -115,17 +126,9 @@ async function manualSellable(
     db: Db,
     symbol: string,
 ): Promise<{ quantity: number; botQuantity: number }> {
-    const botIsLive =
-        ((await getConfigValue<string>(db, 'trading_mode')) ?? 'dry_run') !== 'dry_run';
     const sellable = await getSellableQuantity(symbol);
     if (sellable == null) throw new Error('증권사가 수량을 주지 않았습니다');
-    // 봇 몫 = 열린 포지션 + 아직 포지션이 되지 않은 봇 매수(미체결·확인 필요).
-    const botQuantity = botIsLive
-        ? ((await getOpenPositionBySymbol(db, symbol))?.quantity ?? 0) +
-          ((await getBotClaimedBuyQuantities(db, new Date(Date.now() - BOT_CLAIM_LOOKBACK_MS))).get(
-              symbol,
-          ) ?? 0)
-        : 0;
+    const botQuantity = await botShares(db, symbol);
     return { quantity: Math.max(0, Math.floor(sellable + 1e-9) - botQuantity), botQuantity };
 }
 
@@ -133,7 +136,9 @@ const overSellable = (symbol: string, sellable: { quantity: number; botQuantity:
     json(
         {
             error:
-                `${symbol}은(는) ${sellable.quantity}주까지 팔 수 있습니다` +
+                (sellable.quantity > 0
+                    ? `${symbol}은(는) ${sellable.quantity}주까지 팔 수 있습니다`
+                    : `팔 수 있는 ${symbol} 주식이 없습니다`) +
                 (sellable.botQuantity > 0 ? ` (봇 ${sellable.botQuantity}주 제외).` : '.'),
             manualSellable: sellable.quantity,
         },
@@ -169,23 +174,45 @@ async function settleResting(db: Db, symbol: string): Promise<void> {
 
 async function send(
     db: Db,
-    symbol: string,
-    side: 'buy' | 'sell',
-    quantity: number,
-    limitPrice?: number,
+    {
+        symbol,
+        side,
+        quantity: wanted,
+        limitPrice,
+        upTo = false,
+        requestId,
+    }: Omit<Parameters<typeof submitManualOrder>[1], 'broker'>,
 ): Promise<Response> {
+    if (requestId) {
+        const already = await getManualOrderByRequest(db, requestId);
+        if (already) {
+            return already.symbol === symbol && already.side === side && already.quantity === wanted
+                ? json({ order: already })
+                : json({ error: '이미 쓴 요청 번호입니다.' }, 409);
+        }
+    }
+    let quantity = wanted;
     await waitUpTo(settleResting(db, symbol), SETTLE_WAIT_MS);
     if (side === 'sell') {
         let sellable: Awaited<ReturnType<typeof manualSellable>>;
         try {
             sellable = await manualSellable(db, symbol);
+            // 걸어 둔 지정가 매도가 주식을 묶고 있으면 손절이 나갈 수 없다. 그 주문을 취소하고 다시 센다.
+            if (
+                upTo &&
+                sellable.quantity < wanted &&
+                (await cancelResting(db, symbol, 'sell', 'canceled-for-exit'))
+            ) {
+                sellable = await manualSellable(db, symbol);
+            }
         } catch (err) {
             return json({ error: `매도 가능 수량을 확인하지 못했습니다: ${message(err)}` }, 502);
         }
+        if (upTo && sellable.quantity > 0) quantity = Math.min(wanted, sellable.quantity);
         if (quantity > sellable.quantity) return overSellable(symbol, sellable);
     }
 
-    const clientOrderId = crypto.randomUUID();
+    const clientOrderId = requestId ?? crypto.randomUUID();
     let row: ManualOrder;
     try {
         row = await insertManualOrder(db, { symbol, side, quantity, clientOrderId, limitPrice });
@@ -201,6 +228,10 @@ async function send(
             clientOrderId,
             limitPrice,
         );
+        if (side === 'sell' && upTo) {
+            // 토스는 같은 종목에 걸린 매수가 있으면 매도를 거절한다. 예약 매도가 거기서 끝나면 안 된다.
+            outcome = await sellPastRestingBuys(db, symbol, quantity, outcome, 'canceled-for-exit');
+        }
     } catch (err) {
         // 예외는 "주문이 안 나갔다"가 아니라 "결말을 모른다"다 — 거절로 닫지 않는다.
         const order = await updateManualOrder(db, row.id, {
@@ -236,6 +267,9 @@ async function send(
             rejectReason: unresolvable ? 'no-order-id' : outcome.rejectReason,
             resolvedAt: open ? undefined : new Date(),
         });
+        if (side === 'sell' && status === 'filled') {
+            await waitUpTo(cancelExitsIfSoldOut(db, row.broker, symbol), SETTLE_WAIT_MS);
+        }
         if (unresolvable) {
             return json(
                 {
@@ -501,7 +535,7 @@ async function replaceOrder(
     // 취소하는 사이 체결된 만큼은 새 주문에서 뺀다.
     const rest = quantity - (canceled.filledQuantity - order.filledQuantity);
     if (rest <= 0) return json({ order: canceled });
-    const res = await send(db, order.symbol, side, rest, limitPrice);
+    const res = await send(db, { symbol: order.symbol, side, quantity: rest, limitPrice });
     const body = (await res.json()) as { error?: string; order?: ManualOrder };
     // 증권사의 거절은 200으로 온다(주문의 상태로 말한다). 기존 주문은 이미 취소됐으니 "정정했다"로 읽히면 안 된다.
     const refusedNew = body.order && ['rejected', 'canceled'].includes(body.order.status);

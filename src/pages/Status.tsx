@@ -4,6 +4,8 @@ import type { CronRun, IndexDipStats, Position, SizingSnapshot, Trade } from '@/
 import { useOptimisticMutation } from '@/lib/useOptimisticMutation';
 import { ErrorMessage } from '@/components/ErrorMessage';
 import { LoadingSkeleton } from '@/components/LoadingSkeleton';
+import { MyAccounts } from '@/components/MyAccounts';
+import { describeBotExit } from '@/lib/trade';
 
 const MAX_RECENT_TRADES = 10;
 
@@ -36,7 +38,7 @@ function modeLabel(mode: string): string {
     switch (mode) {
         case 'paper':
             return '모의투자';
-        case 'semi-auto':
+        case 'semi_auto':
             return '반자동';
         case 'auto':
             return '자동';
@@ -47,15 +49,11 @@ function modeLabel(mode: string): string {
     }
 }
 
-/**
- * Overall health is determined by system running state + recent activity.
- * Green = running + traded today, Yellow = running but no trades, Red = stopped.
- */
+/** 초록은 실행 중, 빨강은 정지. 거래가 없는 날은 문제가 아니라 신호가 없는 날이다. */
 function getHealthStatus(running: boolean, todayTrades: number) {
     if (!running) return { label: '시스템 정지', color: 'bg-red-500', textColor: 'text-red-400' };
-    if (todayTrades === 0)
-        return { label: '대기 중', color: 'bg-yellow-500', textColor: 'text-yellow-400' };
-    return { label: '정상 운영', color: 'bg-green-500', textColor: 'text-green-400' };
+    const label = todayTrades === 0 ? '정상, 오늘 거래 없음' : '정상 운영';
+    return { label, color: 'bg-green-500', textColor: 'text-green-400' };
 }
 
 function timeAgo(dateStr: string): string {
@@ -198,21 +196,26 @@ export function StatusPage() {
     // 틱의 결정 분포를 보여준다(§7). 그 런이 없으면(아직 판단 전이거나 어제 판단만 있으면)
     // 중립 상태를 보여준다 — 0건도 어제 값도 아니다(C1).
     const todayNy = nyDateString(new Date());
-    const decisionRun = (executeRuns ?? []).find((r) => isTodaysDecisionRun(r, todayNy)) ?? null;
-    const dba = decisionRun ? readDecisionsByAction(decisionRun.summary) : null;
-    const actionCount = (key: string) => dba?.[key] ?? 0;
-    // 매수 집계는 mr_buy(모의투자/반자동 승인대기)뿐 아니라 실주문 체결(auto)까지 포함한다.
-    const mrBuyCount =
-        actionCount('mr_buy') + actionCount('order_submitted') + actionCount('order_partial');
-    // 예산 부족도 마찬가지 — auto의 fail-closed 현금 조회 실패·부족까지 예산 부족으로 센다.
-    const mrSkipBudgetCount =
-        actionCount('mr_skip_budget') +
-        actionCount('skipped_insufficient_cash') +
-        actionCount('skipped_no_buying_power');
-    const mrSkipBreakerCount = actionCount('mr_skip_breaker');
+    // 계좌마다 따로 판단한다. 끝난 판단을 모두 더한다.
+    const decisionRuns = (executeRuns ?? []).filter((r) => isTodaysDecisionRun(r, todayNy));
+    const decided = decisionRuns.map((r) => readDecisionsByAction(r.summary));
+    const actionCount = (...keys: string[]) =>
+        decided.reduce((sum, d) => sum + keys.reduce((n, key) => n + (d?.[key] ?? 0), 0), 0);
+    const buyCount = actionCount('mr_buy', 'idx_entry');
+    const sellCount = actionCount('mr_exit_ma5', 'mr_exit_time', 'idx_exit');
+    // 접수만 된 주문은 매수인지 매도인지 여기 적혀 있지 않다.
+    const waitingCount = actionCount('order_submitted', 'order_partial');
+    // auto에서 현금을 못 읽었거나 모자란 것도 예산 부족으로 센다.
+    const skipBudgetCount = actionCount(
+        'mr_skip_budget',
+        'idx_skip_budget',
+        'skipped_insufficient_cash',
+        'skipped_no_buying_power',
+    );
+    const skipBreakerCount = actionCount('mr_skip_breaker', 'idx_skip_breaker');
     const mrRegimeOff = actionCount('mr_regime_off') > 0;
     const mrSoftRegimeCut = actionCount('mr_skip_soft_regime');
-    const mrDataError = actionCount('mr_data_error') > 0;
+    const mrDataError = actionCount('mr_data_error', 'idx_data_error') > 0;
 
     const configEntries = configData as
         | { config?: { key: string; value: unknown }[]; watchlist?: { symbol: string }[] }
@@ -223,9 +226,11 @@ export function StatusPage() {
         configEntries?.config?.find((c) => c.key === 'mr_max_hold_days')?.value ?? 10,
     );
     const mrStopAtr = Number(
-        configEntries?.config?.find((c) => c.key === 'mr_stop_atr')?.value ?? 5,
+        configEntries?.config?.find((c) => c.key === 'mr_stop_atr')?.value ?? 10,
     );
-    const exitRuleText = `5일선 회복 또는 ${mrMaxHoldDays}거래일`;
+    /** 규칙을 못 읽은 행은 봇의 기본 규칙으로 적는다. */
+    const exitText = (p: Position) =>
+        describeBotExit(p) ?? `5일선 회복 또는 ${mrMaxHoldDays}거래일`;
 
     return (
         <div className="space-y-4">
@@ -242,10 +247,13 @@ export function StatusPage() {
             {data.tradingEnabled === false && (
                 <div className="rounded-lg border border-red-500/30 bg-red-500/5 px-4 py-3">
                     <span className="text-sm font-medium text-red-400">
-                        자동매매가 비활성화되었습니다. 설정에서 다시 활성화할 수 있습니다.
+                        자동매매가 꺼져 있습니다. 봇이 사지도 팔지도 않고, 봇 주식의 손절도 멈춰
+                        있습니다. 설정에서 켤 수 있습니다.
                     </span>
                 </div>
             )}
+
+            <MyAccounts />
 
             <div className="grid grid-cols-1 gap-4 md:grid-cols-[1fr_1fr]">
                 {/* Left column: 상태 지표 + 계좌 상태 + 경고 */}
@@ -272,7 +280,7 @@ export function StatusPage() {
                                 </span>
                             </div>
                             <div className="flex items-center justify-between px-4 py-2.5">
-                                <span className="text-xs text-neutral-400">활성 포지션</span>
+                                <span className="text-xs text-neutral-400">봇 포지션</span>
                                 <span className="font-mono text-sm font-medium">
                                     {data.activePositions}
                                 </span>
@@ -290,7 +298,7 @@ export function StatusPage() {
                                 </span>
                             </div>
                             <div className="flex items-center justify-between px-4 py-2.5">
-                                <span className="text-xs text-neutral-400">오늘 거래</span>
+                                <span className="text-xs text-neutral-400">오늘 봇 거래</span>
                                 <span className="font-mono text-sm font-medium">
                                     {data.todayTrades}
                                     {data.maxTradesPerDay != null && (
@@ -383,7 +391,7 @@ export function StatusPage() {
 
                     {/* 계좌 상태 */}
                     <div className="space-y-2">
-                        <h2 className="text-xs font-medium text-neutral-500">계좌 상태</h2>
+                        <h2 className="text-xs font-medium text-neutral-500">봇의 포지션</h2>
                         <div className="divide-y divide-[#262626] rounded-lg border border-[#262626] bg-[#141414]">
                             <div className="px-4 py-2.5">
                                 <div className="flex items-center justify-between">
@@ -475,7 +483,7 @@ export function StatusPage() {
                                     </div>
                                 ))}
                             <div className="flex items-center justify-between px-4 py-2.5">
-                                <span className="text-xs text-neutral-400">총 자산</span>
+                                <span className="text-xs text-neutral-400">현금 + 봇 주식</span>
                                 <span
                                     className="font-mono text-sm font-medium"
                                     data-testid="total-assets"
@@ -542,8 +550,8 @@ export function StatusPage() {
                                                     <span className="text-neutral-500">
                                                         청산조건
                                                     </span>
-                                                    <span className="text-right text-neutral-300">
-                                                        {exitRuleText}
+                                                    <span className="text-right break-keep text-neutral-300">
+                                                        {exitText(p)}
                                                     </span>
                                                 </div>
                                             </div>
@@ -607,8 +615,8 @@ export function StatusPage() {
                                                         <td className="px-3 py-2 text-right font-mono text-red-400">
                                                             {stopLabel(p.stopPrice, mrStopAtr)}
                                                         </td>
-                                                        <td className="px-3 py-2 text-right text-neutral-400">
-                                                            {exitRuleText}
+                                                        <td className="px-3 py-2 text-right break-keep text-neutral-400">
+                                                            {exitText(p)}
                                                         </td>
                                                     </tr>
                                                 );
@@ -664,17 +672,31 @@ export function StatusPage() {
                     {/* 오늘의 판단 — 오늘(NY) 하루 1회 판단 틱의 결정 분포 (§7, C1). 그 틱이 아직
                         없으면(또는 어제 것뿐이면) 0건이 아니라 중립 상태를 보여준다. */}
                     <section>
-                        <h2 className="text-xs font-medium text-neutral-500">오늘의 판단</h2>
-                        {decisionRun ? (
+                        <h2 className="text-xs font-medium text-neutral-500">
+                            오늘의 판단
+                            {/* 계좌 하나가 아직이면 그렇게 적는다. 합계가 하루치로 읽히면 안 된다. */}
+                            {decisionRuns.length > 0 &&
+                                decisionRuns.length < (data.accounts?.length ?? 1) &&
+                                ` (계좌 ${data.accounts!.length}개 중 ${decisionRuns.length}개)`}
+                        </h2>
+                        {decisionRuns.length > 0 ? (
                             <div className="mt-2 flex flex-wrap gap-2 text-xs">
                                 <span className="rounded bg-green-500/10 px-2 py-1 text-green-400">
-                                    매수 {mrBuyCount}
+                                    매수 {buyCount}
                                 </span>
+                                <span className="rounded bg-red-500/10 px-2 py-1 text-red-400">
+                                    매도 {sellCount}
+                                </span>
+                                {waitingCount > 0 && (
+                                    <span className="rounded bg-neutral-700 px-2 py-1 text-neutral-300">
+                                        체결 대기 {waitingCount}
+                                    </span>
+                                )}
                                 <span className="rounded bg-neutral-700 px-2 py-1 text-neutral-300">
-                                    예산 부족 {mrSkipBudgetCount}
+                                    예산 부족 {skipBudgetCount}
                                 </span>
                                 <span className="rounded bg-orange-500/10 px-2 py-1 text-orange-400">
-                                    한도 차단 {mrSkipBreakerCount}
+                                    한도 차단 {skipBreakerCount}
                                 </span>
                                 {mrRegimeOff && (
                                     <span className="rounded bg-yellow-500/10 px-2 py-1 text-yellow-400">
@@ -701,7 +723,7 @@ export function StatusPage() {
                 {/* Right column: 최근 활동 */}
                 <div className="space-y-2">
                     <h2 className="text-xs font-medium text-neutral-500">
-                        최근 활동
+                        최근 봇 거래
                         {recentTrades.length > 0 && (
                             <span className="ml-1 text-neutral-600">({recentTrades.length})</span>
                         )}

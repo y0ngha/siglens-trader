@@ -25,6 +25,8 @@ html {
      * 차트가 직접 처리하는 것이라 그대로 된다.
      */
     touch-action: pan-x pan-y;
+    /* 화면을 어떤 칸으로 옮길 때(scrollIntoView) 그 칸이 상태바 밑에 들어가지 않게. */
+    scroll-padding-top: env(safe-area-inset-top);
 }
 
 body {
@@ -36,10 +38,22 @@ body {
     -moz-osx-font-smoothing: grayscale;
 }
 
+/*
+ * 홈 화면 앱은 화면 끝까지 그려지고 상태바가 그 위에 겹친다(index.html의 viewport-fit=cover와 black-translucent).
+ * 안전 영역만큼 띄우고, 스크롤한 내용이 시계와 배터리 글자에 겹치지 않게 상태바 자리를 바탕색으로 덮는다.
+ */
 @supports (padding: env(safe-area-inset-top)) {
     body {
-        padding-top: env(safe-area-inset-top);
+        padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
         /* Do NOT apply padding-bottom here — the fixed MobileNav owns safe-area-inset-bottom */
+    }
+    body::before {
+        content: '';
+        position: fixed;
+        inset: 0 0 auto;
+        z-index: 40;
+        height: env(safe-area-inset-top);
+        background: #0a0a0a;
     }
 }
 

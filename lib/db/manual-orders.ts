@@ -43,6 +43,19 @@ export async function insertManualOrder(
     return rows[0];
 }
 
+/** 이 계좌에서 그 요청 번호로 이미 낸 주문. */
+export async function getManualOrderByRequest(
+    db: DbOrTx,
+    clientOrderId: string,
+): Promise<ManualOrder | undefined> {
+    const rows = await db
+        .select()
+        .from(manualOrders)
+        .where(and(eq(manualOrders.clientOrderId, clientOrderId), brokerScope(manualOrders.broker)))
+        .limit(1);
+    return rows[0];
+}
+
 export async function getManualOrder(db: DbOrTx, id: number): Promise<ManualOrder | undefined> {
     const rows = await db.select().from(manualOrders).where(eq(manualOrders.id, id)).limit(1);
     return rows[0];

@@ -77,7 +77,8 @@ const mockFetchDailyBars = vi.fn();
 vi.mock('../../lib/data/live-price', () => ({
     fetchLivePrice: (...args: unknown[]) => mockFetchLivePrice(...args),
 }));
-vi.mock('../../lib/analysis/daily-bars', () => ({
+vi.mock('../../lib/analysis/daily-bars', async (orig) => ({
+    ...(await orig<object>()),
     fetchDailyBars: (...args: unknown[]) => mockFetchDailyBars(...args),
 }));
 const mockGetConfigValue = vi.fn();
@@ -467,6 +468,7 @@ describe('GET /api/positions', () => {
 
     beforeEach(async () => {
         handler = (await import('../positions')).GET;
+        mockGetConfigValue.mockResolvedValue(null);
     });
 
     it('rejects non-GET methods', async () => {
@@ -475,7 +477,16 @@ describe('GET /api/positions', () => {
     });
 
     it('returns open positions with live price and MA5 target', async () => {
-        mockGetOpenPositions.mockResolvedValue([{ id: 1, symbol: 'AAPL', status: 'open' }]);
+        vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-22T17:00:00Z') });
+        mockGetOpenPositions.mockResolvedValue([
+            {
+                id: 1,
+                symbol: 'AAPL',
+                status: 'open',
+                // Friday, so today (Tuesday) is the second trading day of the hold.
+                openedAt: new Date('2026-12-18T20:45:00Z'),
+            },
+        ]);
         mockFetchLivePrice.mockResolvedValue(101.5);
         mockFetchDailyBars.mockResolvedValue(
             [10, 20, 30, 40, 101.5].map((close) => ({
@@ -495,10 +506,37 @@ describe('GET /api/positions', () => {
                 id: 1,
                 symbol: 'AAPL',
                 status: 'open',
+                openedAt: '2026-12-18T20:45:00.000Z',
                 currentPrice: '101.5',
                 targetPrice: '25.00',
+                exitRule: 'mr',
+                maxHoldDays: 10,
+                holdDays: 2,
             },
         ]);
+        vi.useRealTimers();
+    });
+
+    it('says which rule sells each position: index symbols follow the index rule only while their group places orders', async () => {
+        const config: Record<string, unknown> = { mr_max_hold_days: 7, idx_orders_3x: false };
+        mockGetConfigValue.mockImplementation(async (_db: unknown, key: string) => config[key]);
+        mockGetOpenPositions.mockResolvedValue(
+            ['AAPL', 'SPY', 'TQQQ'].map((symbol, id) => ({ id, symbol, status: 'open' })),
+        );
+        mockFetchLivePrice.mockResolvedValue(null);
+        const rules = async () => {
+            const res = await handler(makeRequest('https://example.com/api/positions'));
+            const rows = (await res.json()) as Array<Record<string, unknown>>;
+            return rows.map((r) => [r.symbol, r.exitRule, r.maxHoldDays]);
+        };
+        expect(await rules()).toEqual([
+            ['AAPL', 'mr', 7],
+            ['SPY', 'index', 5],
+            // the 3x group is off, so the RSI(2) exits take its positions over
+            ['TQQQ', 'mr', 7],
+        ]);
+        config.idx_track_enabled = false;
+        expect((await rules()).map((r) => r[1])).toEqual(['mr', 'mr', 'mr']);
     });
 
     it('leaves price/target empty when the quote fails', async () => {
@@ -507,7 +545,17 @@ describe('GET /api/positions', () => {
 
         const res = await handler(makeRequest('https://example.com/api/positions'));
         expect(await res.json()).toEqual([
-            { broker: 'toss', id: 1, symbol: 'AAPL', status: 'open', targetPrice: null },
+            {
+                broker: 'toss',
+                id: 1,
+                symbol: 'AAPL',
+                status: 'open',
+                targetPrice: null,
+                exitRule: 'mr',
+                maxHoldDays: 10,
+                // 산 시각을 모르면 며칠째인지도 모른다.
+                holdDays: null,
+            },
         ]);
         expect(mockFetchDailyBars).not.toHaveBeenCalled();
     });
@@ -1556,7 +1604,7 @@ describe('POST /api/approve/[id]', () => {
         );
         expect(res.status).toBe(502);
         const data = await res.json();
-        expect(data.error).toContain('결과 미확정');
+        expect(data.error).toContain('확인하지 못했습니다');
         // No phantom trade should be recorded
         expect(mockInsertTrade).not.toHaveBeenCalled();
         expect(mockOpenPosition).not.toHaveBeenCalled();
@@ -1813,7 +1861,7 @@ describe('POST /api/approve/[id]', () => {
         );
         expect(res.status).toBe(502);
         const data = await res.json();
-        expect(data.error).toContain('결과 미확정');
+        expect(data.error).toContain('확인하지 못했습니다');
         // No trade should be recorded
         expect(mockInsertTrade).not.toHaveBeenCalled();
         expect(mockOpenPosition).not.toHaveBeenCalled();

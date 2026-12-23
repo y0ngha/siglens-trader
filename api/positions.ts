@@ -1,5 +1,7 @@
 import { getDb } from './_lib/db.js';
 import { isAuthenticated } from './_lib/auth.js';
+import { readExitRules } from './_lib/exit-rules.js';
+import { tradingDaysSince } from './_lib/session.js';
 import { getOpenPositions } from '../lib/db/queries.js';
 import { fetchLivePrice } from '../lib/data/live-price.js';
 import { fetchDailyBars } from '../lib/analysis/daily-bars.js';
@@ -26,9 +28,20 @@ async function handler(req: Request): Promise<Response> {
 
     const db = getDb();
     const openPositions = await getOpenPositions(db);
+    // 규칙을 못 읽었으면 붙이지 않는다. 포지션과 손익은 그대로 보여준다.
+    const ruleOf = await readExitRules(db).catch(() => null);
     const now = new Date();
 
-    return Response.json(await Promise.all(openPositions.map((p) => withMarket(p, now))));
+    return Response.json(
+        await Promise.all(
+            openPositions.map(async (p) => ({
+                ...(await withMarket(p, now)),
+                ...ruleOf?.(p.symbol),
+                // 산 날을 빼고 오늘이 며칠째 거래일인가. 봇이 보유 기간을 세는 것과 같다.
+                holdDays: p.openedAt ? tradingDaysSince(p.openedAt, now) : null,
+            })),
+        ),
+    );
 }
 
 // Vercel Node runtime: expose Web `Request`/`Response` handlers via named HTTP-method

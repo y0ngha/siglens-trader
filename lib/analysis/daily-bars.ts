@@ -1,51 +1,14 @@
 import { getMarketDataProvider } from '../data/fmp-market-data-provider.js';
+import { etDateOf } from '../market-session.js';
 import type { DailyBar } from '../strategy/mean-reversion.js';
+
+export { etDateOf, etDayStart, etMinutesOfDay } from '../market-session.js';
 
 /**
  * SMA(200) + 여유. 400 달력일 ≈ 275 거래일 — Wilder RSI(2)·ATR(14)의 시드 효과도 그 안에서 사라진다.
  */
 const LOOKBACK_DAYS = 400;
 const MS_PER_DAY = 86_400_000;
-
-const ET_DATE = new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'America/New_York',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-});
-
-/** ET 거래일 `YYYY-MM-DD`. 서머타임을 `Intl`이 처리한다. */
-export function etDateOf(d: Date): string {
-    return ET_DATE.format(d);
-}
-
-const ET_CLOCK = new Intl.DateTimeFormat('en-US', {
-    timeZone: 'America/New_York',
-    hour: '2-digit',
-    minute: '2-digit',
-    hourCycle: 'h23',
-});
-
-/** ET 자정부터 지난 분. */
-export function etMinutesOfDay(d: Date): number {
-    const parts = ET_CLOCK.formatToParts(d);
-    const hour = Number(parts.find((p) => p.type === 'hour')?.value);
-    const minute = Number(parts.find((p) => p.type === 'minute')?.value);
-    return hour * 60 + minute;
-}
-
-/**
- * `now`가 속한 ET 날짜의 자정(UTC 시각). 서머타임이면 04:00Z, 아니면 05:00Z.
- * "오늘의 판단"(`hasDecisionPhaseSince`)과 "오늘의 신호"(리뷰 대상)의 시작점이다.
- */
-export function etDayStart(now: Date): Date {
-    const date = etDateOf(now);
-    // ET 자정의 오프셋은 그날 2시 전환 **이전**의 것이다. 04:00Z가 ET 자정이면 EDT, 아니면 EST.
-    const edtMidnight = new Date(Date.parse(`${date}T04:00:00Z`));
-    return etMinutesOfDay(edtMidnight) === 0
-        ? edtMidnight
-        : new Date(Date.parse(`${date}T05:00:00Z`));
-}
 
 const positive = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x) && x > 0;
 

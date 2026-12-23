@@ -1,13 +1,20 @@
 import type { Db } from '../../lib/db/index.js';
+import { cancelPriceExits } from '../../lib/db/conditional-orders.js';
 import {
+    getLiveManualOrders,
     getUnresolvedManualOrders,
     isLiveManualOrder,
     updateManualOrder,
     type ManualOrder,
 } from '../../lib/db/manual-orders.js';
+import {
+    getBotClaimedBuyQuantities,
+    getConfigValue,
+    getOpenPositionBySymbol,
+} from '../../lib/db/queries.js';
 import { runWithBroker } from '../../lib/broker-context.js';
 import { sleep } from '../../lib/sleep.js';
-import { cancelOrder } from '../../lib/trading/account.js';
+import { cancelOrder, getHoldings } from '../../lib/trading/account.js';
 import { getOrder } from '../../lib/trading/orders.js';
 import type { OrderDetail } from '../../lib/trading/types.js';
 
@@ -15,6 +22,43 @@ import type { OrderDetail } from '../../lib/trading/types.js';
 const DAY_ORDER_MS = 24 * 60 * 60 * 1000;
 /** 접수 기록만 있고 주문 번호가 없는 채 이만큼 지났으면 결과를 적기 전에 서버가 멈춘 것이다. */
 const LOST_SUBMIT_MS = 5 * 60 * 1000;
+
+/** `needs_review`로 끝난 봇 매수를 봇 몫으로 보는 기간 — 보유 동기화(`positions/sync.ts`)와 같은 7일. */
+const BOT_CLAIM_LOOKBACK_MS = 7 * 24 * 60 * 60 * 1000;
+/** 이 계좌에서 봇의 것인 이 종목의 주식: 열린 포지션 + 아직 포지션이 되지 않은 봇 매수(미체결, 확인 필요). */
+export async function botShares(db: Db, symbol: string): Promise<number> {
+    // `dry_run`의 포지션은 모의라 계좌에 없다.
+    if (((await getConfigValue<string>(db, 'trading_mode')) ?? 'dry_run') === 'dry_run') return 0;
+    const claimed = await getBotClaimedBuyQuantities(
+        db,
+        new Date(Date.now() - BOT_CLAIM_LOOKBACK_MS),
+    );
+    return (
+        ((await getOpenPositionBySymbol(db, symbol))?.quantity ?? 0) + (claimed.get(symbol) ?? 0)
+    );
+}
+
+/**
+ * 수동 매도가 체결됐다. 이 종목의 내 주식이 남지 않았으면 걸어 둔 손절, 익절을 취소한다: 남겨 두면 나중에 다시 산 주식을 앞
+ * 매매의 손절이 곧바로 판다. 남은 수량을 확실히 알 때만 한다. 못 읽었으면 그대로 둔다(걸어 둔 보호를 짐작으로 지우지 않는다).
+ * 그 주문의 계좌 컨텍스트 안에서 부른다.
+ */
+export async function cancelExitsIfSoldOut(db: Db, broker: string, symbol: string): Promise<void> {
+    try {
+        const held =
+            (await getHoldings()).find((h) => h.symbol === symbol && h.marketCountry === 'US')
+                ?.quantity ?? 0;
+        // 앱은 정수 주만 판다. 1주가 안 되게 남은 것은 팔 수 없다.
+        if (held - (await botShares(db, symbol)) >= 1) return;
+        await cancelPriceExits(db, broker, symbol, '주식을 모두 팔아 취소했습니다.');
+    } catch (err) {
+        console.warn('[manual-orders] 남은 예약을 정리하지 못함', {
+            broker,
+            symbol,
+            error: err instanceof Error ? err.message : String(err),
+        });
+    }
+}
 
 const queues = new Map<string, Promise<unknown>>();
 /**
@@ -88,7 +132,11 @@ export async function syncManualOrder(
         // 상태를 읽었으니 앞선 조회가 남긴 "조회 실패"는 지운다.
         rejectReason: (detail.status === 'CANCELED' && cancelReason) || null,
     };
-    return (await updateManualOrder(db, order.id, update)) ?? order;
+    const latest = (await updateManualOrder(db, order.id, update)) ?? order;
+    if (order.side === 'sell' && order.status !== 'filled' && latest.status === 'filled') {
+        await cancelExitsIfSoldOut(db, order.broker, order.symbol);
+    }
+    return latest;
 }
 
 /** 취소가 확정될 때까지 잠깐 기다려 보는 횟수와 간격. */
@@ -111,6 +159,32 @@ export async function cancelManualOrder(
         latest = await syncManualOrder(db, order, cancelReason).catch(() => latest);
     }
     return latest;
+}
+
+/**
+ * 이 계좌, 이 종목에 걸어 둔 한쪽 방향의 수동 주문을 모두 취소한다. 하나라도 치웠으면 true. 이미 `inOrderQueue` 안에서 부른다:
+ * 정정 중이면 끝난 뒤에 새 주문을 취소하고, 다시 파는 사이 새 주문이 끼지 않는다.
+ */
+export async function cancelResting(
+    db: Db,
+    symbol: string,
+    side: 'buy' | 'sell',
+    reason: string,
+): Promise<boolean> {
+    let cleared = false;
+    try {
+        for (const order of await getLiveManualOrders(db, symbol)) {
+            if (order.side !== side) continue;
+            const latest = await cancelManualOrder(db, order, reason)
+                // 취소를 받지 않았으면 그사이 체결됐거나 끝난 것일 수 있다. 지금 상태로 판단한다.
+                .catch(() => syncManualOrder(db, order))
+                .catch(() => order);
+            cleared ||= !isLiveManualOrder(latest);
+        }
+    } catch (err) {
+        console.error('[manual-orders] 걸린 주문 취소 실패', { symbol, side, error: String(err) });
+    }
+    return cleared;
 }
 
 /** 지금 상태를 알게 됐으면 true. */

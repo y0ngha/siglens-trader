@@ -53,6 +53,9 @@ export const state = {
     marketHours: ['2330', '0600'] as [string, string],
     /** 호가 조회 응답의 data. 없는 칸은 실제처럼 0. */
     book: {} as Record<string, string | number>,
+    /** 데이장(주간거래)과 애프터장 현재가 응답의 data. */
+    daytime: {} as Record<string, string | number>,
+    after: {} as Record<string, string | number>,
     /** 죽은 토큰에 대한 응답. 스펙에 없어 두 형태를 다 둔다: HTTP 401, 또는 500 + 게이트웨이 코드. */
     tokenErrorStatus: 401,
     /** 주문 접수 직후의 체결 동작. 기본은 100.5에 전량 체결. */
@@ -86,6 +89,8 @@ export function resetState(): void {
         marketCode: '004',
         marketHours: ['2330', '0600'],
         book: {},
+        daytime: {},
+        after: {},
         tokenErrorStatus: 401,
         onOrder: (o: FakeOrder) => {
             o.fills.push({ qty: o.qty, price: 100.5 });
@@ -354,6 +359,26 @@ export const handlers = [
             rsp_msg: '주문이 완료되었습니다.',
         });
     }),
+
+    ...(['daytime', 'after'] as const).map((session) =>
+        api('get', `/market/v1/overseas/prices/${session}`, ({ url }) => {
+            const iscd = url.searchParams.get('iscd') ?? '';
+            const hit =
+                url.searchParams.get('mrkt_div_code') === 'OV' &&
+                url.searchParams.get('dely_rltm_cls_code') === '0' &&
+                state.listings[iscd] === url.searchParams.get('mrkt_cls_code');
+            if (!hit) return err('IGW50002', '종목 오류');
+            const zero: Record<string, string | number> =
+                session === 'daytime'
+                    ? { dytm_prpr: '0.0000', dytm_acml_vol: 0, dytm_mkt_yn: '1' }
+                    : { mkt_aft_prpr: '0.0000', acml_vol: 0 };
+            return HttpResponse.json({
+                data: { iscd, ...zero, ...state[session] },
+                rsp_cd: '0000',
+                rsp_msg: '정상 처리 되었습니다.',
+            });
+        }),
+    ),
 
     api('get', '/market/v1/overseas/orderbook', ({ url }) => {
         const iscd = url.searchParams.get('iscd') ?? '';

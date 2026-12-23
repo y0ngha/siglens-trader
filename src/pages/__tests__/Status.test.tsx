@@ -1,3 +1,4 @@
+import { MemoryRouter } from 'react-router';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -5,7 +6,10 @@ import { vi, describe, it, expect, beforeEach } from 'vitest';
 import { StatusPage } from '../Status';
 import { api } from '@/lib/api';
 
-vi.mock('@/lib/api', () => ({
+// 계좌 칸은 자기 테스트가 본다.
+vi.mock('@/components/MyAccounts', () => ({ MyAccounts: () => null }));
+vi.mock('@/lib/api', async (orig) => ({
+    ...(await orig<typeof import('@/lib/api')>()),
     api: {
         getStatus: vi.fn(),
         getPositions: vi.fn(),
@@ -23,7 +27,11 @@ function renderWithQuery(component: React.ReactElement) {
     const queryClient = new QueryClient({
         defaultOptions: { queries: { retry: false } },
     });
-    return render(<QueryClientProvider client={queryClient}>{component}</QueryClientProvider>);
+    return render(
+        <QueryClientProvider client={queryClient}>
+            <MemoryRouter>{component}</MemoryRouter>
+        </QueryClientProvider>,
+    );
 }
 
 const defaultStatus = {
@@ -262,10 +270,10 @@ describe('StatusPage', () => {
         expect(screen.getByText('자동')).toBeInTheDocument();
     });
 
-    it('displays semi-auto mode label', async () => {
+    it('displays semi_auto mode label', async () => {
         mockedApi.getStatus.mockResolvedValue({
             running: true,
-            tradingMode: 'semi-auto',
+            tradingMode: 'semi_auto',
             activePositions: 1,
             todayTrades: 2,
         });
@@ -306,7 +314,7 @@ describe('StatusPage', () => {
         });
     });
 
-    it('shows yellow "대기 중" when system is running but no trades today', async () => {
+    it('a day without trades is not a problem: running, no trades today', async () => {
         mockedApi.getStatus.mockResolvedValue({
             running: true,
             tradingMode: 'paper',
@@ -317,7 +325,7 @@ describe('StatusPage', () => {
         renderWithQuery(<StatusPage />);
 
         await waitFor(() => {
-            expect(screen.getByText('대기 중')).toBeInTheDocument();
+            expect(screen.getByText('정상, 오늘 거래 없음')).toBeInTheDocument();
         });
     });
 
@@ -724,7 +732,7 @@ describe('StatusPage', () => {
         expect(mockedApi.getCronDecisions).not.toHaveBeenCalled();
     });
 
-    it('counts order-level buy/budget outcomes alongside mr_buy/mr_skip_budget', async () => {
+    it('counts orders still waiting apart from buys: the action does not say which side they are', async () => {
         mockedApi.getStatus.mockResolvedValue(defaultStatus);
         mockedApi.getCronRuns.mockResolvedValue({
             runs: [
@@ -743,9 +751,56 @@ describe('StatusPage', () => {
         renderWithQuery(<StatusPage />);
 
         await waitFor(() => {
-            expect(screen.getByText('매수 3')).toBeInTheDocument();
+            expect(screen.getByText('매수 1')).toBeInTheDocument();
         });
+        expect(screen.getByText('체결 대기 2')).toBeInTheDocument();
         expect(screen.getByText('예산 부족 2')).toBeInTheDocument();
+    });
+
+    it('adds up every account, index entries and sells included, and says when one has not decided yet', async () => {
+        const accounts = ['toss', 'meritz'].map((broker) => ({
+            broker,
+            cashBalance: 100,
+            activePositions: 0,
+        }));
+        mockedApi.getStatus.mockResolvedValue({ ...defaultStatus, accounts } as never);
+        const toss = decisionRun({
+            decisionsByAction: { mr_buy: 1, idx_entry: 2, mr_exit_ma5: 1, idx_skip_budget: 1 },
+        });
+        const meritz = decisionRun({
+            decisionsByAction: { mr_buy: 1, mr_exit_time: 1, idx_exit: 1, idx_data_error: 1 },
+        });
+        mockedApi.getCronRuns.mockResolvedValue({ runs: [toss] });
+        const view = renderWithQuery(<StatusPage />);
+        expect(await screen.findByText('매수 3')).toBeInTheDocument();
+        expect(screen.getByRole('heading', { name: /오늘의 판단/ })).toHaveTextContent(
+            '오늘의 판단 (계좌 2개 중 1개)',
+        );
+        view.unmount();
+        mockedApi.getCronRuns.mockResolvedValue({ runs: [meritz, toss] });
+        renderWithQuery(<StatusPage />);
+        expect(await screen.findByText('매수 4')).toBeInTheDocument();
+        for (const text of ['매도 3', '예산 부족 1', '데이터 오류']) {
+            expect(screen.getByText(text)).toBeInTheDocument();
+        }
+        expect(screen.getByRole('heading', { name: '오늘의 판단' })).toBeInTheDocument();
+    });
+
+    it('says that the stops of the bot are off too when trading is off', async () => {
+        mockedApi.getStatus.mockResolvedValue({ ...defaultStatus, tradingEnabled: false });
+        renderWithQuery(<StatusPage />);
+        expect(await screen.findByText(/봇 주식의 손절도 멈춰 있습니다/)).toBeInTheDocument();
+    });
+
+    it('names the rule that sells each position; without it, the default rule', async () => {
+        mockedApi.getStatus.mockResolvedValue(defaultStatus);
+        mockedApi.getPositions.mockResolvedValue([
+            { ...mockPositions[0], symbol: 'SPY', exitRule: 'index', maxHoldDays: 5, holdDays: 2 },
+            mockPositions[1],
+        ] as never);
+        renderWithQuery(<StatusPage />);
+        expect(await screen.findAllByText('5거래일째 매도(오늘 2일째), 손절 없음')).toHaveLength(2);
+        expect(screen.getAllByText('5일선 회복 또는 10거래일')).toHaveLength(2);
     });
 
     it('shows the 국면 필터로 진입 없음 tag when mr_regime_off occurred', async () => {

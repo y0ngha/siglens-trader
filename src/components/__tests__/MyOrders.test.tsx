@@ -1,10 +1,10 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { useState } from 'react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MyOrders, type ListTab } from '../MyOrders';
 import { api, ApiError, type Account, type ConditionalOrder, type ManualOrder } from '@/lib/api';
+import { humanUser } from '@/test-utils/human-user';
 
 vi.mock('@/lib/api', async (orig) => ({
     ...(await orig<typeof import('@/lib/api')>()),
@@ -79,23 +79,46 @@ const account: Account = {
 };
 
 const onPick = vi.fn();
-function Harness({ account: a, tab }: { account: Account; tab: ListTab | null }) {
+function Harness({
+    account: a,
+    accounts,
+    tab,
+}: {
+    account: Account;
+    accounts?: Account[];
+    tab: ListTab | null;
+}) {
     const [chosen, setChosen] = useState<ListTab | null>(tab);
-    return <MyOrders account={a} chosenTab={chosen} onTab={setChosen} onPick={onPick} />;
+    return (
+        <MyOrders
+            account={a}
+            accounts={accounts}
+            chosenTab={chosen}
+            onTab={setChosen}
+            onPick={onPick}
+        />
+    );
 }
-function renderList(over: { account?: Account; tab?: ListTab } = {}) {
+function renderList(over: { account?: Account; accounts?: Account[]; tab?: ListTab } = {}) {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(
         <QueryClientProvider client={client}>
-            <Harness account={over.account ?? account} tab={over.tab ?? null} />
+            <Harness
+                account={over.account ?? account}
+                accounts={over.accounts}
+                tab={over.tab ?? null}
+            />
         </QueryClientProvider>,
     );
-    return userEvent.setup();
+    return humanUser();
 }
 const items = () => screen.getAllByRole('listitem').map((li) => li.textContent);
 
+afterEach(() => vi.useRealTimers());
 beforeEach(() => {
     vi.resetAllMocks();
+    // 지난 24시간의 실패를 센다.
+    vi.setSystemTime(new Date('2026-12-22T18:00:00Z'));
     mocked.getManualOrders.mockResolvedValue([]);
     mocked.getConditions.mockResolvedValue([]);
     mocked.cancelOrder.mockImplementation(async (id) => ({
@@ -123,11 +146,12 @@ describe('MyOrders', () => {
             reservation({ groupId: 'g1', note: '주문 거절: insufficient-cash' }),
             reservation({ id: 2, condition: 'at_open', triggerPrice: null }),
             reservation({ id: 3, status: 'expired' }),
+            reservation({ id: 4, condition: 'price_gte', triggerPrice: '170', groupId: 'g1' }),
         ]);
         renderList();
-        expect(await screen.findByRole('tab', { name: '대기 4', selected: true })).toBeVisible();
+        expect(await screen.findByRole('tab', { name: '대기 5', selected: true })).toBeVisible();
         const rows = items();
-        expect(rows).toHaveLength(4);
+        expect(rows).toHaveLength(5);
         expect(rows[0]).toContain('매수 NVDA 5주$190.00토스, 지정가, 5주 중 2주 체결');
         expect(rows[1]).toContain('시장가토스, 접수 중');
         // 시장가는 정정할 가격이 없다.
@@ -145,16 +169,45 @@ describe('MyOrders', () => {
         const user = renderList();
         await user.click(await screen.findByRole('button', { name: 'NVDA 매수 5주 취소' }));
         expect(mocked.cancelOrder).toHaveBeenCalledWith(1);
+        // 비슷한 줄이 여럿이다. 무엇을 취소했는지 가격까지 말한다.
         expect(await screen.findByRole('status')).toHaveTextContent(
-            'NVDA 5주 매수 주문을 취소했습니다.',
+            'NVDA 5주 매수 주문($190.00)을 취소했습니다.',
         );
-        await user.click(screen.getByRole('button', { name: 'AAPL 매도 3주 취소' }));
+        // 취소하면 아래 줄이 올라온다. 이어서 닿은 손가락이 그 줄까지 취소하지 않는다.
+        const next = screen.getByRole('button', { name: 'AAPL 매도 3주 취소' });
+        expect(next).toBeDisabled();
+        await waitFor(() => expect(next).toBeEnabled(), { timeout: 2000 });
+        await user.click(next);
         expect(mocked.cancelCondition).toHaveBeenCalledWith(1);
         await waitFor(() =>
             expect(screen.getByRole('status')).toHaveTextContent(
-                'AAPL 3주 매도 예약을 취소했습니다.',
+                'AAPL 3주 손절 예약($150.00 이하가 되면)을 취소했습니다.',
             ),
         );
+    });
+
+    it('worst: 취소의 답을 받지 못했으면 실패했다고 하지 않는다', async () => {
+        mocked.getManualOrders.mockResolvedValue([order()]);
+        mocked.cancelOrder.mockRejectedValue(new TypeError('Failed to fetch'));
+        const user = renderList();
+        await user.click(await screen.findByRole('button', { name: 'NVDA 매수 5주 취소' }));
+        expect(await screen.findByRole('alert')).toHaveTextContent(
+            '답을 받지 못했습니다. 취소됐을 수 있으니 목록을 확인하세요.',
+        );
+    });
+
+    it('팔 주식이 없는 매도 예약은 그렇다고 적는다. 보유를 못 읽은 계좌의 것은 적지 않는다', async () => {
+        const none = /지금은 팔 주식이 없습니다/;
+        mocked.getConditions.mockResolvedValue([
+            reservation({ broker: 'toss' }),
+            reservation({ id: 2, broker: 'toss', symbol: 'NVDA' }),
+            reservation({ id: 3, broker: 'meritz', symbol: 'NVDA' }),
+        ]);
+        renderList({
+            accounts: [account, { broker: 'meritz', cash: null, error: '점검', holdings: null }],
+        });
+        await screen.findByRole('tab', { name: '대기 3' });
+        expect(items().map((row) => none.test(row ?? ''))).toEqual([false, true, false]);
     });
 
     it('취소가 아직 확정되지 않았으면 요청했다고 말한다', async () => {
@@ -191,6 +244,26 @@ describe('MyOrders', () => {
             expect(mocked.amendOrder).toHaveBeenCalledWith(1, { limitPrice: 190.1 });
             expect(await screen.findByRole('status')).toHaveTextContent('정정했습니다.');
             expect(screen.queryByLabelText('가격')).not.toBeInTheDocument();
+        });
+
+        it('가격을 10% 넘게 바꾸면 한 번 더 묻는다. 고치는 동안 "취소"는 숨긴다', async () => {
+            mocked.getManualOrders.mockResolvedValue([order()]);
+            const user = renderList();
+            await user.click(await screen.findByRole('button', { name: 'NVDA 매수 5주 정정' }));
+            expect(
+                screen.queryByRole('button', { name: 'NVDA 매수 5주 취소' }),
+            ).not.toBeInTheDocument();
+            field('가격', '19');
+            expect(screen.getByText('지금 걸린 가격보다 90% 낮습니다.')).toBeInTheDocument();
+            await user.click(screen.getByRole('button', { name: '정정하기' }));
+            const again = screen.getByRole('button', { name: '한 번 더 누르면 정정하기' });
+            expect(mocked.amendOrder).not.toHaveBeenCalled();
+            // 그사이 가격을 고치면 처음부터 다시 묻는다.
+            field('가격', '18');
+            expect(again).toHaveTextContent('정정하기');
+            await user.click(screen.getByRole('button', { name: '정정하기' }));
+            await user.click(screen.getByRole('button', { name: '한 번 더 누르면 정정하기' }));
+            expect(mocked.amendOrder).toHaveBeenCalledWith(1, { limitPrice: 18 });
         });
 
         it('수량을 바꾸면 같이 보낸다. 닫으면 고치던 것을 버린다', async () => {
@@ -311,7 +384,10 @@ describe('MyOrders', () => {
             const user = renderList();
             await screen.findByRole('tab', { name: '대기 3' });
             await user.click(all());
-            expect(all()).toHaveTextContent('한 번 더 누르면 3건 모두 취소');
+            // 여러 계좌의 것과 손절까지 지운다는 것을 누르기 전에 말한다.
+            expect(all()).toHaveTextContent(
+                '한 번 더 누르면 3건 모두 취소 (토스, 메리츠, 손절 1건 포함)',
+            );
             expect(mocked.cancelOrder).not.toHaveBeenCalled();
             await user.click(all());
             expect(await screen.findByRole('status')).toHaveTextContent('모두 취소했습니다.');
@@ -340,7 +416,7 @@ describe('MyOrders', () => {
     });
 
     describe('보유', () => {
-        it('평가금액과 손익 합계, 종목마다 손익. 누르면 매도로 연다', async () => {
+        it('평가금액과 손익 합계, 종목마다 손익. 누르면 그 계좌의 그 종목을 연다', async () => {
             const user = renderList();
             // 평가 1,100 + 280, 원가 1,000 + 300.
             expect(await screen.findByText('$1,380.00')).toBeInTheDocument();
@@ -348,7 +424,30 @@ describe('MyOrders', () => {
             expect(items()[0]).toBe('AAPL10주, 평단 $100.00, 봇 4주$110.00+$100.00 (+10.00%)');
             expect(items()[1]).toContain('-$20.00 (-6.67%)');
             await user.click(screen.getByRole('button', { name: 'AAPL 선택' }));
-            expect(onPick).toHaveBeenCalledWith('AAPL', 'sell');
+            expect(onPick).toHaveBeenCalledWith('AAPL', 'toss');
+        });
+
+        it('걸어 둔 손절, 익절을 종목마다 적는다. 다른 계좌의 것과 매수 예약은 빼고', async () => {
+            const mine = (over: Partial<ConditionalOrder>) =>
+                reservation({ broker: 'toss', symbol: 'TSLA', ...over });
+            mocked.getConditions.mockResolvedValue([
+                mine({ condition: 'price_gte', triggerPrice: '330', quantity: 1 }),
+                mine({ id: 2, triggerPrice: '270', quantity: 1 }),
+                mine({ id: 3, side: 'buy', triggerPrice: '250' }),
+                mine({ id: 4, status: 'canceled', triggerPrice: '260' }),
+                reservation({ id: 5, broker: 'meritz', symbol: 'TSLA', triggerPrice: '200' }),
+            ]);
+            renderList({ tab: 'holdings' });
+            await waitFor(() => expect(items()[1]).toContain('손절 $270.00, 익절 $330.00$280.00'));
+            expect(items()[0]).not.toContain('손절');
+        });
+
+        it('손절이 내 주식보다 적게 걸려 있으면 수량을 적고 눈에 띄게 한다', async () => {
+            mocked.getConditions.mockResolvedValue([
+                reservation({ broker: 'toss', symbol: 'AAPL', quantity: 2, triggerPrice: '90' }),
+            ]);
+            renderList({ tab: 'holdings' });
+            expect(await screen.findByText('손절 $90.00 (2주)')).toHaveClass('text-yellow-500');
         });
 
         it('edge: 평단을 모르는 종목은 손익을 내지 않는다', async () => {
@@ -420,12 +519,14 @@ describe('MyOrders', () => {
             ]);
             const user = renderList();
             await screen.findByRole('tab', { name: '대기 2' });
-            await user.click(screen.getByRole('tab', { name: '내역' }));
+            // 지난 하루의 실패는 탭에서부터 보인다.
+            await user.click(screen.getByRole('tab', { name: '내역 (실패 2)' }));
             const rows = items();
             expect(rows).toHaveLength(5);
             expect(rows[0]).toMatch(/매수 NVDA 5주.*토스, 시장가지금은 주문을 받지 않는.*거절/);
             expect(rows[1]).toMatch(/매도 AAPL 3주.*예약, \$150\.00 이하가.*3주까지.*주문 실패/);
-            expect(rows[2]).toMatch(/지정가 \$190\.00체결\$189\.50/);
+            // 예약이 낸 주문은 그 예약의 이름으로 적는다. 내가 낸 적 없는 매도로 읽히면 안 된다.
+            expect(rows[2]).toMatch(/손절 예약으로 나간 시장가체결\$189\.50/);
             expect(rows[3]).toMatch(/5주 중 2주 체결\$190\.00/);
             expect(rows[4]).toContain('주문 확인 필요');
         });
@@ -467,6 +568,6 @@ describe('MyOrders', () => {
         await user.click(
             within(await screen.findByRole('listitem')).getByRole('button', { name: 'NVDA 열기' }),
         );
-        expect(onPick).toHaveBeenCalledWith('NVDA', 'buy');
+        expect(onPick).toHaveBeenCalledWith('NVDA', 'toss');
     });
 });

@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { vi, describe, it, expect, beforeEach } from 'vitest';
 import { SettingsPage } from '../Settings';
 import { api, ApiError } from '@/lib/api';
+import { humanUser } from '@/test-utils/human-user';
 
 // `ApiError` is imported for real (via importOriginal) so Settings.tsx's
 // `err instanceof ApiError` check still works when a mocked call rejects with one (C5).
@@ -943,12 +944,13 @@ describe('SettingsPage', () => {
         });
 
         expect(screen.getByText('자동매매 활성화')).toBeInTheDocument();
-        expect(screen.getByText('OFF 시 모든 자동 매매가 중지됩니다')).toBeInTheDocument();
+        // 끄면 봇 주식의 손절까지 멈춘다는 것을 누르기 전에 말한다.
+        expect(screen.getByText(/봇 주식의 손절과 청산도 멈춥니다/)).toBeInTheDocument();
         expect(screen.getByLabelText('자동매매 비활성화')).toHaveTextContent('ON');
     });
 
     it('toggles kill switch off and calls API', async () => {
-        const user = userEvent.setup();
+        const user = humanUser();
         mockedApi.getConfig.mockResolvedValue(mockConfig);
         mockedApi.updateConfig.mockResolvedValue(undefined);
 
@@ -960,12 +962,15 @@ describe('SettingsPage', () => {
 
         const toggleButton = screen.getByLabelText('자동매매 비활성화');
         await user.click(toggleButton);
+        expect(mockedApi.updateConfig).not.toHaveBeenCalled();
+        await user.click(toggleButton);
 
         expect(mockedApi.updateConfig).toHaveBeenCalledWith({
             type: 'config',
             key: 'trading_enabled',
             value: false,
         });
+        vi.useRealTimers();
     });
 
     it('shows kill switch as OFF when trading_enabled is false', async () => {
@@ -1231,7 +1236,7 @@ describe('SettingsPage', () => {
 
         expect(strategyInput('매수 기준 RSI(2)')).toHaveValue(10);
         expect(strategyInput('최대 보유 거래일')).toHaveValue(10);
-        expect(strategyInput('재난 손절 ATR 배수')).toHaveValue(5);
+        expect(strategyInput('재난 손절 ATR 배수')).toHaveValue(10);
         expect(screen.getByLabelText('시장 국면 필터 비활성화')).toHaveTextContent('ON');
     });
 

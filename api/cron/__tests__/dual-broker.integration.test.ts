@@ -671,11 +671,12 @@ describe('두 계좌 동시 운용 (paper + meritz, 실제 Postgres)', () => {
             ctx.prices.FLAT = 111;
         }, 60_000);
 
-        it('조건이 맞았는데 주문이 거부되면 failed로 남기고 다시 두드리지 않는다 (수동 몫보다 많은 매도)', async () => {
+        it('조건이 맞았는데 주문이 거부되면 failed로 남기고 다시 두드리지 않는다 (팔 주식이 없다)', async () => {
+            ctx.prices.NONE = 111;
             const { order } = await (
                 await conditions({
                     broker: 'paper',
-                    symbol: 'FLAT',
+                    symbol: 'NONE',
                     side: 'sell',
                     quantity: 50,
                     condition: 'price_gte',
@@ -687,7 +688,7 @@ describe('두 계좌 동시 운용 (paper + meritz, 실제 Postgres)', () => {
             expect(await watch()).toMatchObject({ fired: 1 });
             const failed = await condition(order.id);
             expect(failed.status).toBe('failed');
-            expect(failed.note).toContain('3주까지 팔 수 있습니다');
+            expect(failed.note).toContain('팔 수 있는 NONE 주식이 없습니다');
             expect(await watch()).toMatchObject({ active: 0, fired: 0 });
             expect(await manualCount()).toBe(before);
         }, 60_000);
@@ -829,7 +830,7 @@ describe('두 계좌 동시 운용 (paper + meritz, 실제 Postgres)', () => {
         }, 60_000);
 
         it('짝 조건(손절 + 익절): 하나가 나가면 나머지는 취소된다. 나가지 못한 쪽은 짝을 지우지 않는다', async () => {
-            const pair = async (groupId: string, quantity: number) => {
+            const pair = async (groupId: string, quantity: number, symbol = 'FLAT') => {
                 const ids: number[] = [];
                 for (const [condition, triggerPrice] of [
                     ['price_lte', 100],
@@ -837,7 +838,7 @@ describe('두 계좌 동시 운용 (paper + meritz, 실제 Postgres)', () => {
                 ] as const) {
                     const res = await conditions({
                         broker: 'paper',
-                        symbol: 'FLAT',
+                        symbol,
                         side: 'sell',
                         quantity,
                         condition,
@@ -850,13 +851,14 @@ describe('두 계좌 동시 운용 (paper + meritz, 실제 Postgres)', () => {
                 }
                 return ids;
             };
-            // 가진 것보다 많이 파는 짝: 익절이 닿아도 주문이 거부된다(failed). 손절은 걸린 채 남는다.
-            const [bigStop, bigTarget] = await pair('group-too-big', 999);
-            ctx.prices.FLAT = 121;
+            // 팔 주식이 없는 짝: 익절이 닿아도 주문이 거부된다(failed). 손절은 걸린 채 남는다.
+            ctx.prices.NONE = 111;
+            const [emptyStop, emptyTarget] = await pair('group-no-share', 5, 'NONE');
+            ctx.prices.NONE = 121;
             await watch();
-            expect((await condition(bigTarget)).status).toBe('failed');
-            expect((await condition(bigStop)).status).toBe('active');
-            await conditions({ action: 'cancel', id: bigStop });
+            expect((await condition(emptyTarget)).status).toBe('failed');
+            expect((await condition(emptyStop)).status).toBe('active');
+            await conditions({ action: 'cancel', id: emptyStop });
 
             // 팔 수 있는 짝: 익절이 나가면 손절은 취소된다. 다른 묶음과 묶음 없는 조건은 그대로다.
             ctx.prices.FLAT = 111;

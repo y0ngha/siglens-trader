@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api, MARKET_SYMBOL, type MoveDay, type NewsHeadline } from '@/lib/api';
-import { AnalysisHead, AnalyzeButton, SectionHeader } from '@/components/SymbolInsight';
+import { AnalysisHead, AnalyzeButton, READABLE, SectionHeader } from '@/components/SymbolInsight';
 import { shortDateTime, signed, tone } from '@/lib/trade';
 
 const NEWS_STALE_MS = 5 * 60_000;
@@ -30,7 +30,7 @@ export function SymbolNews({ symbol }: { symbol: string }) {
     const [market, setMarket] = useState(false);
     const target = market ? MARKET_SYMBOL : symbol;
     return (
-        <div>
+        <div className={READABLE}>
             <div className="mt-2 flex gap-1" role="radiogroup" aria-label="뉴스 고르기">
                 {[false, true].map((value) => (
                     <button
@@ -65,14 +65,14 @@ function BigMoves({ symbol }: { symbol: string }) {
             : null;
     return (
         <>
-            <h3 className="mt-3 text-sm font-medium">최근 등락과 뉴스</h3>
-            <p className="mt-1 text-[11px] text-neutral-500">
+            <h3 className="mt-4 text-base font-semibold">최근 등락과 뉴스</h3>
+            <p className="mt-1 text-xs text-neutral-400">
                 마지막 거래일과 2주 안에 크게 움직인 날입니다. 날짜는 미국 기준입니다.
             </p>
             {notice ? (
                 <p
                     role={isLoading || data ? undefined : 'alert'}
-                    className={`mt-1 text-xs ${isLoading || data ? 'text-neutral-500' : 'text-yellow-500'}`}
+                    className={`mt-1 text-sm ${isLoading || data ? 'text-neutral-400' : 'text-yellow-500'}`}
                 >
                     {notice}
                 </p>
@@ -101,10 +101,10 @@ function MoveRow({ day, isMarket, open }: { day: MoveDay; isMarket: boolean; ope
                     {signed(day.changePct)}%
                 </span>
                 {isMarket ? (
-                    <span className="text-neutral-500">S&P 500</span>
+                    <span className="text-neutral-400">S&P 500</span>
                 ) : (
                     day.marketPct != null && (
-                        <span className="text-neutral-500">
+                        <span className="text-neutral-400">
                             S&P 500 <span className="font-mono">{signed(day.marketPct)}%</span>
                         </span>
                     )
@@ -118,7 +118,7 @@ function MoveRow({ day, isMarket, open }: { day: MoveDay; isMarket: boolean; ope
             {day.items == null ? (
                 <p className="pb-2 text-yellow-500">뉴스를 불러오지 못했습니다.</p>
             ) : day.items.length === 0 ? (
-                <p className="pb-2 text-neutral-500">이날 나온 뉴스가 없습니다.</p>
+                <p className="pb-2 text-neutral-400">이날 나온 뉴스가 없습니다.</p>
             ) : (
                 <Headlines items={day.items} />
             )}
@@ -127,7 +127,7 @@ function MoveRow({ day, isMarket, open }: { day: MoveDay; isMarket: boolean; ope
             ) : (
                 day.marketItems.length > 0 && (
                     <>
-                        <p className="mt-1 text-[11px] text-neutral-500">시장 뉴스</p>
+                        <p className="mt-1 text-xs text-neutral-400">시장 뉴스</p>
                         <Headlines items={day.marketItems} />
                     </>
                 )
@@ -151,33 +151,35 @@ function LatestNews({ symbol }: { symbol: string }) {
                 <AnalyzeButton symbol={symbol} kind="news" timeframe="1Day" />
             </SectionHeader>
             {analysis ? (
-                <div className="text-xs">
+                <div className="text-sm">
                     <AnalysisHead of={analysis} />
                     {analysis.summary && (
-                        <p className="mt-1 text-neutral-300">{analysis.summary}</p>
+                        <p className="mt-1.5 leading-relaxed text-neutral-200">
+                            {analysis.summary}
+                        </p>
                     )}
                     <Bullets title="주요 내용" items={analysis.events} />
                     <Bullets title="예정된 일정" items={analysis.upcoming} />
                 </div>
             ) : data?.analyses === null ? (
-                <p role="alert" className="text-xs text-yellow-500">
+                <p role="alert" className="text-sm text-yellow-500">
                     저장된 요약을 불러오지 못했습니다.
                 </p>
             ) : (
-                <p className="text-xs text-neutral-500">
+                <p className="text-sm text-neutral-400">
                     최근 뉴스에서 {symbol === MARKET_SYMBOL ? '시장이' : '주가가'} 움직인 이유를
                     정리합니다.
                 </p>
             )}
-            <h3 className="mt-4 text-sm font-medium">최근 뉴스</h3>
+            <h3 className="mt-6 text-base font-semibold">최근 뉴스</h3>
             {isLoading ? (
-                <p className="mt-2 text-xs text-neutral-500">뉴스를 불러오는 중…</p>
+                <p className="mt-2 text-sm text-neutral-400">뉴스를 불러오는 중…</p>
             ) : !data?.items ? (
-                <p role="alert" className="mt-2 text-xs text-yellow-500">
+                <p role="alert" className="mt-2 text-sm text-yellow-500">
                     뉴스를 불러오지 못했습니다.
                 </p>
             ) : data.items.length === 0 ? (
-                <p className="mt-2 text-xs text-neutral-500">최근 7일 동안 뉴스가 없습니다.</p>
+                <p className="mt-2 text-sm text-neutral-400">최근 7일 동안 뉴스가 없습니다.</p>
             ) : (
                 <Headlines items={data.items} />
             )}
@@ -189,7 +191,7 @@ function Headlines({ items }: { items: NewsHeadline[] }) {
     return (
         <ul className="divide-y divide-[#1f1f1f]">
             {items.map((n) => (
-                <li key={n.id} className="text-xs">
+                <li key={n.id} className="text-sm">
                     <a
                         href={n.url}
                         target="_blank"
@@ -197,7 +199,7 @@ function Headlines({ items }: { items: NewsHeadline[] }) {
                         className="flex min-h-11 flex-col justify-center py-2 text-neutral-200 underline-offset-2 hover:underline"
                     >
                         {n.title}
-                        <span className="text-[11px] text-neutral-500">
+                        <span className="text-xs text-neutral-400">
                             {n.source}, {shortDateTime(n.publishedAt)}
                         </span>
                     </a>
@@ -211,8 +213,8 @@ function Bullets({ title, items }: { title: string; items: string[] }) {
     if (items.length === 0) return null;
     return (
         <>
-            <p className="mt-2 text-neutral-500">{title}</p>
-            <ul className="mt-0.5 list-disc space-y-0.5 pl-4 text-neutral-300">
+            <p className="mt-3 text-xs text-neutral-400">{title}</p>
+            <ul className="mt-1 list-disc space-y-1 pl-4 text-neutral-200">
                 {items.map((item) => (
                     <li key={item}>{item}</li>
                 ))}

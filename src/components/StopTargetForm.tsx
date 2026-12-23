@@ -1,21 +1,38 @@
 import { useEffect, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { api } from '@/lib/api';
+import { api, type ChartData, type ConditionalOrder } from '@/lib/api';
+import { LevelChips } from '@/components/PriceLadder';
 import { Choices } from '@/components/Stepper';
-import { decimalInput, errorText, integerInput, usd } from '@/lib/trade';
+import { useConfirm } from '@/lib/useConfirm';
+import {
+    decimalInput,
+    EMPTY_EXIT,
+    errorText,
+    exitPrices,
+    integerInput,
+    isNoAnswer,
+    levelsFor,
+    partnerGroup,
+    planExit,
+    priceText,
+    signed,
+    signedUsd,
+    tone,
+    usd,
+    withExitPrice,
+    type ExitDraft,
+} from '@/lib/trade';
 
-const STOP_PRESETS = [3, 5, 10];
-const TARGET_PRESETS = [5, 10, 20];
-const round2 = (n: number) => Math.round(n * 100) / 100;
-/** 빈칸은 null(그쪽은 걸지 않는다), 숫자가 아니거나 0 이하면 NaN. */
-const parse = (text: string): number | null =>
-    text.trim() === '' ? null : Number(text) > 0 ? Number(text) : NaN;
+const EXIT_NAME = { stop: '손절', target: '익절' } as const;
+export const STOP_PRESETS = [3, 5, 10] as const;
+const TARGET_PRESETS = [5, 10, 20] as const;
 
 /**
- * 보유 종목에 손절, 익절을 한 번에 건다: 내 평단에서 몇 % 또는 가격을 직접 정한다.
+ * 보유 종목에 손절, 익절을 한 번에 건다: 내 평단에서 몇 %, 분석이 낸 가격, 또는 가격을 직접 정한다.
  *
- * 새 주문 종류가 아니라 매도 예약 둘이다(가격이 손절가 이하가 되면, 익절가 이상이 되면). 둘을 같이 걸면 한 짝으로
- * 묶여, 하나가 나가면 서버가 나머지를 취소한다. 30일 동안 유효하고, 시장가로 나가므로 체결가는 정한 가격과 다를 수 있다.
+ * 새 주문 종류가 아니라 매도 예약 둘이다(가격이 손절가 이하가 되면, 익절가 이상이 되면). 같은 수량의 둘은 따로 걸어도 한 짝으로
+ * 묶여, 하나가 나가면 서버가 나머지를 취소한다. 이미 보유 수량만큼 걸려 있으면 하나 더 걸지 않고 그것을 고친다(`planExit`).
+ * 30일 동안 유효하고, 시장가로 나가므로 체결가는 정한 가격과 다를 수 있다.
  */
 export function StopTargetForm({
     broker,
@@ -23,6 +40,11 @@ export function StopTargetForm({
     avgPrice,
     price,
     maxQuantity,
+    exits,
+    levels,
+    draft,
+    onDraft,
+    onDone,
 }: {
     broker: string;
     symbol: string;
@@ -32,33 +54,36 @@ export function StopTargetForm({
     price: number | null;
     /** 수동으로 팔 수 있는 수량(봇 몫 제외). */
     maxQuantity: number;
+    /** 이 종목에 걸려 있는 매도 예약. 아직 못 읽었으면 null이고, 그동안은 걸 수 없다(이미 있는지 모른다). */
+    exits: ConditionalOrder[] | null;
+    levels: ChartData['levels'];
+    /** 적은 것은 부모가 들고 있다: 분석 탭에서 누른 가격도 이 칸에 들어온다. */
+    draft: ExitDraft;
+    onDraft: (draft: ExitDraft) => void;
+    /** 걸었거나 바꿨다. 무엇을 했는지 한 문장으로 넘긴다. */
+    onDone: (text: string) => void;
 }) {
     const queryClient = useQueryClient();
-    const [mode, setMode] = useState<'pct' | 'price'>('pct');
-    const [stopText, setStopText] = useState('');
-    const [targetText, setTargetText] = useState('');
+    const { mode } = draft;
     const [qtyText, setQtyText] = useState(String(maxQuantity));
-    const [armed, setArmed] = useState(false);
-    const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
+    const [failure, setFailure] = useState<string | null>(null);
 
-    useEffect(() => {
-        setStopText('');
-        setTargetText('');
-        setQtyText(String(maxQuantity));
-        setNotice(null);
-    }, [broker, symbol, maxQuantity]);
-    // 확인한 것과 다른 조건이 걸리면 안 된다.
-    useEffect(() => setArmed(false), [mode, stopText, targetText, qtyText, broker, symbol]);
+    useEffect(() => setQtyText(String(maxQuantity)), [maxQuantity]);
 
-    const stopInput = parse(stopText);
-    const targetInput = parse(targetText);
-    const toPrice = (input: number | null, sign: 1 | -1) =>
-        input == null || Number.isNaN(input)
-            ? input
-            : round2(mode === 'pct' ? avgPrice * (1 + (sign * input) / 100) : input);
-    const stop = toPrice(stopInput, -1);
-    const target = toPrice(targetInput, 1);
+    const { stop, target } = exitPrices(draft, avgPrice);
     const quantity = Number(qtyText);
+
+    /** 거는 쪽마다: 새로 걸 것인가, 걸어 둔 것을 고칠 것인가. */
+    const plans = (['stop', 'target'] as const).flatMap((side) => {
+        const at = side === 'stop' ? stop : target;
+        return at != null && at > 0 && exits
+            ? [{ side, at, plan: planExit(side, exits, at, quantity, maxQuantity) }]
+            : [];
+    });
+    const blocked = plans.map((p) => (p.plan.kind === 'blocked' ? p.plan.problem : null));
+    const moved = plans.flatMap(({ side, at, plan }) =>
+        plan.kind === 'replace' ? [{ name: EXIT_NAME[side], at, old: plan.old }] : [],
+    );
 
     const problem =
         price == null
@@ -75,48 +100,46 @@ export function StopTargetForm({
                       ? `손절 가격은 현재가(${usd(price)})보다 낮아야 합니다.`
                       : target != null && target <= price
                         ? `익절 가격은 현재가(${usd(price)})보다 높아야 합니다.`
-                        : null;
-    const ready = problem == null && (stop != null || target != null);
-    const summary = [
-        stop != null && !Number.isNaN(stop) && `손절 ${usd(stop)}`,
-        target != null && !Number.isNaN(target) && `익절 ${usd(target)}`,
-    ]
-        .filter(Boolean)
-        .join(', ');
+                        : !exits
+                          ? '걸어 둔 예약을 확인하고 있습니다.'
+                          : (blocked.find((text) => text != null) ?? null);
+    const ready = problem == null && plans.length > 0;
+    const summary = plans.map(({ side, at }) => `${EXIT_NAME[side]} ${usd(at)}`).join(', ');
+    const verb = moved.length > 0 && moved.length === plans.length ? '바꾸기' : '걸기';
 
     const submit = useMutation({
         mutationFn: async () => {
-            // 둘을 같이 걸 때만 묶는다: 하나가 나가면 서버가 나머지를 취소한다.
-            const groupId = stop != null && target != null ? crypto.randomUUID() : undefined;
-            const base = {
-                broker,
-                symbol,
-                side: 'sell' as const,
-                quantity,
-                validDays: 30,
-                groupId,
-            };
+            const known = exits ?? [];
+            const fresh = plans.filter(({ plan }) => plan.kind === 'new');
+            // 새로 거는 것은 늘 묶음 번호를 갖는다. 나중에 반대쪽을 따로 걸어도 짝이 될 수 있다.
+            const groupId =
+                fresh
+                    .map(({ side }) => partnerGroup(side, known, quantity))
+                    .find((id) => id != null) ?? crypto.randomUUID();
             const done: string[] = [];
             try {
-                if (stop != null) {
-                    await api.createCondition({
-                        ...base,
-                        condition: 'price_lte',
-                        triggerPrice: stop,
-                    });
-                    done.push('손절');
-                }
-                if (target != null) {
-                    await api.createCondition({
-                        ...base,
-                        condition: 'price_gte',
-                        triggerPrice: target,
-                    });
-                    done.push('익절');
+                for (const { side, at, plan } of plans) {
+                    if (plan.kind === 'replace') {
+                        await api.amendCondition(plan.old.id, { triggerPrice: at, quantity });
+                    } else {
+                        await api.createCondition({
+                            broker,
+                            symbol,
+                            side: 'sell',
+                            quantity,
+                            validDays: 30,
+                            groupId,
+                            condition: side === 'stop' ? 'price_lte' : 'price_gte',
+                            triggerPrice: at,
+                        });
+                    }
+                    done.push(EXIT_NAME[side]);
                 }
             } catch (err) {
-                const reason = errorText(err);
-                // 하나만 걸린 채 끝났으면 그렇게 말한다. 걸린 쪽은 아래 목록에 있다.
+                const reason = isNoAnswer(err)
+                    ? '답을 받지 못했습니다. 걸렸을 수 있으니 대기 목록을 확인하세요.'
+                    : errorText(err);
+                // 하나만 걸린 채 끝났으면 그렇게 말한다. 걸린 쪽은 위 목록에 있다.
                 throw new Error(
                     done.length
                         ? `${done.join(', ')}만 걸렸습니다. 나머지는 실패했습니다: ${reason}`
@@ -124,72 +147,100 @@ export function StopTargetForm({
                 );
             }
         },
-        onSuccess: () => {
-            setNotice({
-                ok: true,
-                text: `걸었습니다. ${symbol} ${quantity}주, ${summary}. 30일 동안 유효합니다.`,
-            });
-            setStopText('');
-            setTargetText('');
-        },
-        onError: (err) => setNotice({ ok: false, text: errorText(err) }),
-        onSettled: () => {
-            setArmed(false);
-            void queryClient.invalidateQueries({ queryKey: ['conditions'] });
-        },
+        onMutate: () => setFailure(null),
+        onSuccess: () =>
+            onDone(
+                verb === '바꾸기'
+                    ? `바꿨습니다. ${symbol} ${quantity}주, ${summary}.`
+                    : `걸었습니다. ${symbol} ${quantity}주, ${summary}. 30일 동안 유효합니다.`,
+            ),
+        onError: (err) => setFailure(errorText(err)),
+        onSettled: () => void queryClient.invalidateQueries({ queryKey: ['conditions'] }),
     });
+    const { armed, press, disarm } = useConfirm(() => submit.mutate());
+    // 확인한 것과 다른 조건이 걸리면 안 된다. 그사이 걸어 둔 것이 바뀌어도(무엇을 옮기는지가 달라진다) 다시 확인받는다.
+    useEffect(() => disarm(), [disarm, draft, qtyText, broker, symbol, exits, problem]);
 
+    /** 그 가격에 팔리면 남는 손익과, 지금 가격에서 얼마나 떨어져 있는지. %로 적었으면 가격도 같이 적는다. */
+    const SoldAt = ({ price: at }: { price: number }) => {
+        const pct = signed((at / avgPrice - 1) * 100, 1);
+        return (
+            <span className="min-w-0 text-neutral-200 tabular-nums">
+                {mode === 'pct' && <span>{usd(at)} </span>}
+                <span className={tone(at - avgPrice)}>
+                    {quantity >= 1
+                        ? `${signedUsd((at - avgPrice) * quantity)} (${pct}%)`
+                        : `${pct}%`}
+                </span>
+                {price != null && (
+                    <span className="block text-neutral-400">
+                        현재가에서 {signed((at / price - 1) * 100, 1)}%
+                    </span>
+                )}
+            </span>
+        );
+    };
     const row = (
+        side: 'stop' | 'target',
         label: string,
-        text: string,
-        setText: (v: string) => void,
-        presets: number[],
-        resolved: number | null,
-        sign: '-' | '+',
+        presets: readonly number[],
+        at: number | null,
+        sign: 1 | -1,
     ) => (
         <div className="mt-3">
             <label className="flex items-center gap-2 text-xs text-neutral-400">
                 <span className="w-8 shrink-0">{label}</span>
                 <input
                     inputMode="decimal"
-                    value={text}
+                    value={draft[side]}
                     onFocus={(e) => e.target.select()}
-                    onChange={(e) => setText(decimalInput(e.target.value))}
+                    onChange={(e) => onDraft({ ...draft, [side]: decimalInput(e.target.value) })}
                     placeholder="없음"
                     aria-label={`${label} ${mode === 'pct' ? '퍼센트' : '가격'}`}
-                    className="min-h-11 w-24 rounded border border-[#262626] bg-[#0a0a0a] px-3 font-mono text-neutral-100"
+                    className="min-h-11 w-24 rounded border border-[#333] bg-[#0a0a0a] px-3 font-mono text-neutral-100"
                 />
                 <span>{mode === 'pct' ? '%' : '$'}</span>
-                {mode === 'pct' && resolved != null && !Number.isNaN(resolved) && (
-                    <span className="font-mono text-neutral-300">{usd(resolved)}</span>
-                )}
+                {at != null && at > 0 && <SoldAt price={at} />}
             </label>
-            {mode === 'pct' && (
-                <div className="mt-1 flex gap-1.5 pl-10">
-                    {presets.map((p) => (
+            <div className="scrollbar-hide mt-1.5 flex gap-1.5 overflow-x-auto">
+                {presets.map((p) => {
+                    // %로 적을 때는 평단에서, 가격으로 적을 때는 현재가에서 잰다.
+                    const basis = mode === 'pct' ? avgPrice : price;
+                    if (basis == null) return null;
+                    const to = basis * (1 + (sign * p) / 100);
+                    return (
                         <button
                             key={p}
                             type="button"
-                            onClick={() => setText(String(p))}
-                            className="min-h-11 min-w-14 rounded bg-[#1f1f1f] px-2 text-xs text-neutral-300"
+                            // 현재가가 이미 지난 비율은 걸 수 없다(걸면 곧바로 팔린다).
+                            disabled={price != null && (sign < 0 ? to >= price : to <= price)}
+                            onClick={() =>
+                                onDraft({
+                                    ...draft,
+                                    [side]: mode === 'pct' ? String(p) : priceText(to),
+                                })
+                            }
+                            className="min-h-11 min-w-14 shrink-0 rounded bg-[#262626] px-2 text-xs text-neutral-200 disabled:opacity-30"
                         >
-                            {sign}
+                            {mode === 'price' && '현재가 '}
+                            {sign < 0 ? '-' : '+'}
                             {p}%
                         </button>
-                    ))}
-                </div>
-            )}
+                    );
+                })}
+                <LevelChips
+                    levels={levelsFor(side, levels, price)}
+                    onPick={(picked) => onDraft(withExitPrice(draft, side, picked, avgPrice))}
+                />
+            </div>
         </div>
     );
 
     return (
-        <details className="mt-3 border-t border-[#262626]">
-            <summary className="flex min-h-11 cursor-pointer items-center text-sm font-medium">
-                손절, 익절 걸기
-            </summary>
-            <p className="text-xs text-neutral-500">
-                평단 {usd(avgPrice)}. 가격에 닿으면 시장가로 매도합니다. 둘 다 걸면 한쪽이 주문될 때
-                다른 쪽은 취소됩니다.
+        <>
+            <p className="mt-2 text-xs break-keep text-neutral-400">
+                정규장에서 1분마다 확인해, 가격에 닿으면 시장가로 매도합니다. 체결가는 정한 가격과
+                다를 수 있습니다. 둘 다 걸면 한쪽이 나갈 때 다른 쪽은 취소됩니다.
             </p>
             <Choices
                 label="기준"
@@ -198,15 +249,11 @@ export function StopTargetForm({
                     ['price', '가격'],
                 ]}
                 value={mode}
-                onChange={(next) => {
-                    setMode(next);
-                    setStopText('');
-                    setTargetText('');
-                }}
+                onChange={(next) => onDraft({ ...EMPTY_EXIT, mode: next })}
                 className="mt-2"
             />
-            {row('손절', stopText, setStopText, STOP_PRESETS, stop, '-')}
-            {row('익절', targetText, setTargetText, TARGET_PRESETS, target, '+')}
+            {row('stop', '손절', STOP_PRESETS, stop, -1)}
+            {row('target', '익절', TARGET_PRESETS, target, 1)}
             <label className="mt-3 flex items-center gap-2 text-xs text-neutral-400">
                 <span className="w-8 shrink-0">수량</span>
                 <input
@@ -215,7 +262,7 @@ export function StopTargetForm({
                     onFocus={(e) => e.target.select()}
                     onChange={(e) => setQtyText(integerInput(e.target.value))}
                     aria-label="손절, 익절 수량"
-                    className="min-h-11 w-24 rounded border border-[#262626] bg-[#0a0a0a] px-3 font-mono text-neutral-100"
+                    className="min-h-11 w-24 rounded border border-[#333] bg-[#0a0a0a] px-3 font-mono text-neutral-100"
                 />
                 <span>주 (최대 {maxQuantity}주)</span>
             </label>
@@ -224,28 +271,36 @@ export function StopTargetForm({
                     {problem}
                 </p>
             )}
+            {!problem &&
+                moved.map(({ name, at, old }) => {
+                    const count = (n: number) => (old.quantity === quantity ? '' : ` ${n}주`);
+                    return (
+                        <p key={name} className="mt-2 text-xs text-neutral-200">
+                            걸어 둔 {name}을 바꿉니다: {usd(Number(old.triggerPrice))}
+                            {count(old.quantity)} → {usd(at)}
+                            {count(quantity)}
+                        </p>
+                    );
+                })}
             <button
                 type="button"
                 disabled={!ready || submit.isPending}
-                onClick={() => (armed ? submit.mutate() : setArmed(true))}
+                onClick={press}
                 className={`mt-3 min-h-12 w-full rounded text-sm font-medium disabled:opacity-40 ${
-                    armed ? 'bg-red-600 text-white' : 'bg-[#262626] text-neutral-100'
+                    armed ? 'bg-red-600 text-white' : 'bg-[#333] text-neutral-100'
                 }`}
             >
                 {submit.isPending
                     ? '거는 중…'
                     : ready
-                      ? `${armed ? '한 번 더 누르면 ' : ''}${summary} 걸기`
+                      ? `${armed ? '한 번 더 누르면 ' : ''}${summary} ${verb}`
                       : '손절이나 익절을 정하세요'}
             </button>
-            {notice && (
-                <p
-                    role={notice.ok ? 'status' : 'alert'}
-                    className={`mt-3 text-xs ${notice.ok ? 'text-green-400' : 'text-red-400'}`}
-                >
-                    {notice.text}
+            {failure && (
+                <p role="alert" className="mt-3 text-xs text-red-400">
+                    {failure}
                 </p>
             )}
-        </details>
+        </>
     );
 }

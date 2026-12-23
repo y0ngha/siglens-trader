@@ -14,3 +14,10 @@ export const CHART_TIMEFRAMES: Record<Timeframe, number> = {
     '1Day': 500,
     '1Week': 1830,
 };
+
+/**
+ * 시간외까지 보고 한 분석을 저장하는 시간축 이름. 이름부터 다르므로 정규장 분석을 찾는 곳(봇의 리뷰, 정규장 화면, 다음 분석이 참고하는
+ * 지난 분석)이 모르고 집지 않는다.
+ */
+export const analysisTimeframe = (timeframe: Timeframe, extended: boolean): string =>
+    extended ? `${timeframe}+ext` : timeframe;

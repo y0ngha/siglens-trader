@@ -11,6 +11,8 @@ Fetches market data from external providers. Adapted from siglens app's infrastr
 | `fmp-fundamental.ts` | `FmpFundamentalClient` — implements siglens-core's `FundamentalDataProvider` port |
 | `fmp-news.ts` | `FmpNewsClient` — news articles (a symbol, or the whole market as `MARKET_SYMBOL`) + earnings reports. Handles ET timezone normalization, drops law-firm ads. An article's id is its URL hash; market articles get their own ids, because the AI card stored under the id says what the story means *for that symbol*. `fetchNewsBetween` pages (250 a page; a page can come back a row or two short with more behind it). |
 | `law-firm-ads.ts` | `isLawFirmSolicitation` — class-action solicitation press releases, dozens a day in the FMP feed. Ported from siglens. |
+| `live-price.ts` | `fetchLivePriceDetail` — the regular-session quote (price, previous close, open/high/low, volume, name, time). `fetchAftermarketTrade` — the last pre-market or after-hours trade, only if it happened inside the given session window |
+| `fmp-market-data-provider.ts` | Bars for siglens-core. `new FmpMarketProvider(true)` asks for extended hours: intraday bars then run 04:00 to 20:00 ET and 1Hour/4Hour bars align to the clock, so never mix them with the regular response |
 | `yahoo-normalize.ts` | Pure normalization functions for Yahoo Finance options data |
 | `yahoo-options.ts` | `fetchOptionsSnapshot()` — fetches + normalizes options chain via yahoo-finance2 |
 

@@ -4,10 +4,10 @@ import { getDb } from '../_lib/db.js';
 import {
     expireConditionalOrders,
     getActiveConditionalOrders,
-    cancelConditionGroup,
     reactivateConditionalOrder,
     recordConditionalOutcome,
     resolveConditionalOrder,
+    settleConditionGroup,
     type ConditionalOrder,
 } from '../../lib/db/conditional-orders.js';
 import { fetchLivePriceDetail, type LivePriceDetail } from '../../lib/data/live-price.js';
@@ -23,18 +23,17 @@ import { submitManualOrder } from '../orders.js';
  * - % 조건은 틱마다 그날의 시가 · 전일 종가로 기준 가격을 다시 계산한다. 시가가 확실하지 않은 동안(개장 직후 몇 분)은
  *   판단하지 않는다.
  * - 가격 조건은 **두 번 읽어 둘 다 맞을 때만** 낸다. 깨진 시세 한 틱이 손절 조건을 건드려 실제 주문이 나가면 안 된다
- *   (execute의 재난 손절 재확인과 같은 이유). 시세를 못 읽으면 그 틱은 넘긴다 — 0이나 직전 값으로 판단하지 않는다.
+ *   (execute의 재난 손절 재확인과 같은 이유). 시세를 못 읽거나 오늘 장의 시세가 아니면 그 틱은 넘긴다 — 0이나 직전 값으로
+ *   판단하지 않는다. 시간외 가격은 보지 않는다.
  * - 발동은 `active → triggered`의 원자적 전이를 먼저 잡고 주문을 낸다. 못 잡았으면(다른 틱·취소가 이겼다) 내지 않는다.
- * - 주문이 거부되면(봇의 주식, 잔고 부족) `failed`로 남기고 **다시 시도하지 않는다** — 같은 조건이 매 분
+ * - 매도는 팔 수 있는 만큼만 낸다(`upTo`). 100주에 건 손절이 그사이 50주를 판 뒤에 발동하면 남은 50주를 판다.
+ * - 주문이 거부되면(팔 주식이 없다, 잔고 부족) `failed`로 남기고 **다시 시도하지 않는다** — 같은 조건이 매 분
  *   주문을 두드리는 것보다 운영자가 보고 다시 거는 쪽이 낫다. 주문을 내기 전의 일시 장애(5xx, 주문 없음)만 되돌려 다시 본다.
  * - 주문이 나갔을 수 있는데 결말을 모르면 실패로 적지 않는다(`triggered` + 사유) — 다시 걸면 두 번째 주문이 된다.
  * - 감사 행(`cron_runs`)은 쓰지 않는다. 조건 주문 행 자체가 기록이다(발동 가격·시각·낸 주문·사유).
  * - 알림은 보내지 않는다.
  */
 const MINUTE_MS = 60_000;
-
-const quoteOf = (symbol: string): Promise<LivePriceDetail | null> =>
-    fetchLivePriceDetail(symbol, { log: false }).catch(() => null);
 
 const isTimed = (order: ConditionalOrder) =>
     order.condition === 'at_close' || order.condition === 'at_open';
@@ -52,6 +51,11 @@ async function handler(req: Request): Promise<Response> {
 
     const minutesLeft = minutesUntilUsMarketClose(now, etMinutesOfDay(now));
     const openedAt = new Date(etDayStart(now).getTime() + OPEN_MINUTE * MINUTE_MS);
+    // 열린 직후에는 어제 종가가 그대로 올 수 있다. 밤사이 오른 종목에 어제 종가보다 높게 건 손절이 그 값에 걸리면 안 된다.
+    const quoteOf = async (symbol: string): Promise<LivePriceDetail | null> => {
+        const quote = await fetchLivePriceDetail(symbol, { log: false }).catch(() => null);
+        return quote?.at != null && quote.at < openedAt.getTime() ? null : quote;
+    };
     const symbols = [...new Set(active.filter((o) => !isTimed(o)).map((o) => o.symbol))];
     const quotes = new Map(
         await Promise.all(symbols.map(async (s) => [s, await quoteOf(s)] as const)),
@@ -90,6 +94,7 @@ async function handler(req: Request): Promise<Response> {
                 symbol: order.symbol,
                 side: order.side as 'buy' | 'sell',
                 quantity: order.quantity,
+                upTo: true,
             });
             const body = (await res.json().catch(() => ({}))) as {
                 error?: string;
@@ -128,11 +133,11 @@ async function handler(req: Request): Promise<Response> {
                 error: String(err),
             }),
         );
-        // 짝 조건(손절 + 익절): 주문이 나갔거나 나갔을 수 있으면 나머지를 취소한다. 나가지 않은 것이 확실하면
-        // (failed) 짝을 남긴다. 한쪽이 거절됐다고 다른 쪽 보호까지 사라지면 안 된다.
+        // 짝 조건(손절 + 익절): 주문이 나갔거나 나갔을 수 있으면 나머지를 그 수량만큼 줄인다(다 줄면 취소). 나가지 않은 것이
+        // 확실하면(failed) 짝을 남긴다. 한쪽이 거절됐다고 다른 쪽 보호까지 사라지면 안 된다.
         if (order.groupId && !outcome.failed) {
-            await cancelConditionGroup(db, order.groupId, order.id).catch((err) =>
-                console.error('[conditions] 짝 조건 취소 실패', {
+            await settleConditionGroup(db, order.groupId, order.id, order.quantity).catch((err) =>
+                console.error('[conditions] 짝 조건 정리 실패', {
                     id: order.id,
                     error: String(err),
                 }),
