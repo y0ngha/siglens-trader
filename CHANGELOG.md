@@ -1,5 +1,12 @@
 # Changelog
 
+# [0.50.0](https://github.com/y0ngha/siglens-trader/compare/v0.49.0...v0.50.0) (2026-12-23)
+
+
+### Features
+
+* 보던 화면 위의 주문 창, 정보의 구분, 문구 정리 ([#121](https://github.com/y0ngha/siglens-trader/issues/121)) ([9da2291](https://github.com/y0ngha/siglens-trader/commit/9da22918ea253be03591efb319ad4e76dce5bdd8))
+
 # [0.49.0](https://github.com/y0ngha/siglens-trader/compare/v0.48.0...v0.49.0) (2026-12-23)
 
 
