@@ -560,9 +560,9 @@ describe('planExit, partnerGroup: 걸어 둔 것과 새로 거는 것', () => {
         expect(plan([old], 95, 10)).toEqual({ kind: 'replace', old });
     });
 
-    it('worst: 고칠 것을 하나로 정할 수 없거나 바뀌는 것이 없으면 막는다', () => {
+    it('worst: 고칠 것을 하나로 정할 수 없으면 막는다. 걸어 둔 그대로면 할 일이 없다', () => {
+        expect(plan([stop()], 95)).toEqual({ kind: 'same' });
         for (const exits of [
-            [stop()],
             [stop({ quantity: 5 }), stop({ quantity: 5, triggerPrice: '80' })],
             [stop({ triggerPrice: null, triggerBasis: 'open' })],
         ]) {
@@ -702,11 +702,11 @@ describe('손절, 익절칸', () => {
         }
     });
 
-    it('분석의 가격을 넣으면 가격 입력이 된다. 다른 쪽에 %로 적은 것은 가격으로 남는다', () => {
+    it('분석의 가격을 넣으면 가격 입력이 된다. 다른 쪽에 %로 적은 것은 가격으로 남고, 손대지 않은 것은 그대로다', () => {
         expect(withExitPrice(EMPTY_EXIT, 'stop', 2.37, 2.9)).toEqual({
             mode: 'price',
             stop: '2.37',
-            target: '',
+            target: null,
         });
         expect(withExitPrice(draft({ target: '10' }), 'stop', 2.37, 2.9)).toEqual({
             mode: 'price',

@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/react';
+import { cleanup, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -129,10 +129,14 @@ describe('MyPosition', () => {
         });
     });
 
-    it('평단에서 멀지 않으면 평단 대비 %로 정하는 칸이 열린다', async () => {
+    it('평단에서 멀지 않으면 평단 대비 %로 정하는 칸이 열린다. 걸어 둔 것이 있으면 그 가격이 보이게 연다', async () => {
         const box = renderPosition({ price: 2.88 });
         await userEvent.click(within(box).getByRole('button'));
         expect(onExit).toHaveBeenCalledWith(EMPTY_EXIT);
+        cleanup();
+        const placed = renderPosition({ price: 2.88, exits: [exit()] });
+        await userEvent.click(within(placed).getByRole('button', { name: /수정$/ }));
+        expect(onExit).toHaveBeenLastCalledWith({ ...EMPTY_EXIT, mode: 'price' });
     });
 
     it('손절이 내 주식보다 적게 걸려 있으면 수량을 적고 눈에 띄게 한다', () => {

@@ -36,7 +36,7 @@ export function MyPosition({
     const pnl = price != null && h.avgPrice > 0 ? (price - h.avgPrice) * h.quantity : null;
     const canSell = h.manualQuantity > 0 && h.avgPrice > 0;
     const placed = exits?.length ? exits : null;
-    // 이미 손실이 커서 평단 대비 손절이 지난 가격이면 현재가를 기준으로 시작한다.
+    // 걸어 둔 것은 가격으로 보여준다. 이미 손실이 커서 평단 대비 손절이 지난 가격일 때도 현재가를 기준으로 시작한다.
     const passed = price != null && price <= h.avgPrice * (1 - STOP_PRESETS[0] / 100);
     const row = 'border-t border-[#262626]';
     return (
@@ -72,7 +72,9 @@ export function MyPosition({
             {canSell && (
                 <button
                     type="button"
-                    onClick={() => onExit({ ...EMPTY_EXIT, mode: passed ? 'price' : 'pct' })}
+                    onClick={() =>
+                        onExit({ ...EMPTY_EXIT, mode: placed || passed ? 'price' : 'pct' })
+                    }
                     className={`${row} mt-2 flex min-h-11 w-full items-center justify-between gap-2 text-left text-xs`}
                 >
                     <span

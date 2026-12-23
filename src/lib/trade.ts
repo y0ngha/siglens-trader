@@ -232,18 +232,19 @@ export function levelsFor(
 /** 손절, 익절칸에 적은 것. */
 export interface ExitDraft {
     mode: 'pct' | 'price';
-    stop: string;
-    target: string;
+    /** 적은 글자. 아직 손대지 않은 칸은 null이고, 걸어 둔 가격이 보인다(`withPlaced`). */
+    stop: string | null;
+    target: string | null;
 }
-export const EMPTY_EXIT: ExitDraft = { mode: 'pct', stop: '', target: '' };
+export const EMPTY_EXIT: ExitDraft = { mode: 'pct', stop: null, target: null };
 
 /** 적은 것을 가격으로 읽는다. 빈칸은 null(그쪽은 걸지 않는다), 숫자가 아니거나 0 이하면 NaN. */
 export function exitPrices(
     { mode, stop, target }: ExitDraft,
     avgPrice: number,
 ): { stop: number | null; target: number | null } {
-    const read = (text: string, sign: 1 | -1) => {
-        if (text.trim() === '') return null;
+    const read = (text: string | null, sign: 1 | -1) => {
+        if (!text?.trim()) return null;
         const n = Number(text);
         if (!(n > 0)) return NaN;
         return mode === 'pct' ? Number(priceText(avgPrice * (1 + (sign * n) / 100))) : n;
@@ -251,7 +252,7 @@ export function exitPrices(
     return { stop: read(stop, -1), target: read(target, 1) };
 }
 
-/** 분석의 가격을 한쪽에 넣는다. 다른 쪽에 %로 적어 둔 것은 가격으로 바꿔 남긴다. */
+/** 분석의 가격을 한쪽에 넣는다. 다른 쪽에 %로 적어 둔 것은 가격으로 바꿔 남기고, 손대지 않은 것은 그대로 둔다. */
 export function withExitPrice(
     draft: ExitDraft,
     side: 'stop' | 'target',
@@ -259,11 +260,14 @@ export function withExitPrice(
     avgPrice: number,
 ): ExitDraft {
     const prices = exitPrices(draft, avgPrice);
-    const kept = (n: number | null) => (n == null || !(n > 0) ? '' : priceText(n));
+    const kept = (of: 'stop' | 'target') => {
+        const n = prices[of];
+        return draft[of] == null ? null : n != null && n > 0 ? priceText(n) : '';
+    };
     return {
         mode: 'price',
-        stop: kept(prices.stop),
-        target: kept(prices.target),
+        stop: kept('stop'),
+        target: kept('target'),
         [side]: priceText(price),
     };
 }
@@ -271,11 +275,37 @@ export function withExitPrice(
 /** 손절이나 익절 하나를 새로 걸 것인가, 걸어 둔 것을 고칠 것인가. */
 export type ExitPlan =
     | { kind: 'new' }
+    /** 걸어 둔 그대로다. 할 일이 없다. */
+    | { kind: 'same' }
     | { kind: 'replace'; old: ConditionalOrder }
     | { kind: 'blocked'; problem: string };
 
-const sameSide = (side: 'stop' | 'target', exits: ConditionalOrder[]) =>
+export const sameSide = (side: 'stop' | 'target', exits: ConditionalOrder[]) =>
     exits.filter((o) => o.condition === (side === 'stop' ? 'price_lte' : 'price_gte'));
+
+/**
+ * 손대지 않은 칸에 걸어 둔 가격을 채운다. 비워 두면 걸려 있는데 없는 것처럼 보인다. 여럿이거나, 보유의 일부에만 걸었거나, 가격이
+ * 없는 것(시가 대비 %)이면 어느 것을 고칠지 정할 수 없어 비워 둔다.
+ */
+export function withPlaced(
+    draft: ExitDraft,
+    exits: ConditionalOrder[],
+    maxQuantity: number,
+): ExitDraft {
+    if (draft.mode === 'pct') return draft;
+    const placed = (side: 'stop' | 'target') => {
+        const [old, ...more] = sameSide(side, exits);
+        if (old?.triggerPrice == null || more.length > 0 || old.quantity < maxQuantity) return null;
+        const price = Number(old.triggerPrice);
+        const text = priceText(price);
+        return Number(text) === price ? text : String(price);
+    };
+    return {
+        ...draft,
+        stop: draft.stop ?? placed('stop'),
+        target: draft.target ?? placed('target'),
+    };
+}
 
 /**
  * 걸어 둔 것과 합쳐 보유보다 많아지면 더 걸지 않는다. 가격을 옮기려는 것이므로 하나뿐이면 그것을 고친다. 그대로 하나 더 걸면
@@ -298,9 +328,7 @@ export function planExit(
         const problem = `${name}이 이미 보유 수량만큼 걸려 있습니다. 위에서 고치거나 취소하세요.`;
         return { kind: 'blocked', problem };
     }
-    if (Number(old.triggerPrice) === price && old.quantity === quantity) {
-        return { kind: 'blocked', problem: `같은 ${name}이 이미 걸려 있습니다.` };
-    }
+    if (Number(old.triggerPrice) === price && old.quantity === quantity) return { kind: 'same' };
     return { kind: 'replace', old };
 }
 
