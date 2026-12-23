@@ -15,12 +15,14 @@ import {
     partnerGroup,
     planExit,
     priceText,
+    sameSide,
     signed,
     signedUsd,
     tone,
     unpaired,
     usd,
     withExitPrice,
+    withPlaced,
     type ExitDraft,
 } from '@/lib/trade';
 
@@ -33,7 +35,8 @@ const TARGET_PRESETS = [5, 10, 20] as const;
  * 보유 종목에 손절, 익절을 한 번에 건다: 내 평단에서 몇 %, 분석이 낸 가격, 또는 가격을 직접 정한다.
  *
  * 새 주문 종류가 아니라 매도 예약 둘이다(가격이 손절가 이하가 되면, 익절가 이상이 되면). 같은 수량의 둘은 따로 걸어도 한 짝으로
- * 묶여, 하나가 나가면 서버가 나머지를 취소한다. 이미 보유 수량만큼 걸려 있으면 하나 더 걸지 않고 그것을 고친다(`planExit`).
+ * 묶여, 하나가 나가면 서버가 나머지를 취소한다. 이미 보유 수량만큼 걸려 있으면 그 가격을 칸에 채워 두고, 바꾸면 하나 더 걸지 않고
+ * 그것을 고친다(`withPlaced`, `planExit`). 비운 칸은 그쪽을 건드리지 않는다는 뜻이다. 취소는 위 목록에서 한다.
  * 30일 동안 유효하고, 시장가로 나가므로 체결가는 정한 가격과 다를 수 있다.
  */
 export function StopTargetForm({
@@ -72,15 +75,16 @@ export function StopTargetForm({
 
     useEffect(() => setQtyText(String(maxQuantity)), [maxQuantity]);
 
-    const { stop, target } = exitPrices(draft, avgPrice);
+    const shown = withPlaced(draft, exits ?? [], maxQuantity);
+    const { stop, target } = exitPrices(shown, avgPrice);
     const quantity = Number(qtyText);
 
-    /** 거는 쪽마다: 새로 걸 것인가, 걸어 둔 것을 고칠 것인가. */
+    /** 걸거나 바꿀 쪽: 새로 걸 것인가, 걸어 둔 것을 고칠 것인가. 걸어 둔 그대로인 쪽은 빠진다. */
     const plans = (['stop', 'target'] as const).flatMap((side) => {
         const at = side === 'stop' ? stop : target;
-        return at != null && at > 0 && exits
-            ? [{ side, at, plan: planExit(side, exits, at, quantity, maxQuantity) }]
-            : [];
+        if (at == null) return [];
+        const plan = planExit(side, exits ?? [], at, quantity, maxQuantity);
+        return plan.kind === 'same' ? [] : [{ side, at, plan }];
     });
     const blocked = plans.map((p) => (p.plan.kind === 'blocked' ? p.plan.problem : null));
     const moved = plans.flatMap(({ side, at, plan }) =>
@@ -90,17 +94,17 @@ export function StopTargetForm({
     const problem =
         price == null
             ? '시세를 읽지 못해 걸 수 없습니다.'
-            : stop == null && target == null
+            : plans.length === 0
               ? null
-              : Number.isNaN(stop) || Number.isNaN(target) || (stop != null && stop <= 0)
+              : plans.some(({ at }) => !(at > 0))
                 ? '가격을 확인하세요.'
                 : !(quantity >= 1)
                   ? '수량을 입력하세요.'
                   : quantity > maxQuantity
                     ? `${maxQuantity}주까지 걸 수 있습니다.`
-                    : stop != null && stop >= price
+                    : plans.some(({ side, at }) => side === 'stop' && at >= price)
                       ? `손절 가격은 현재가(${usd(price)})보다 낮아야 합니다.`
-                      : target != null && target <= price
+                      : plans.some(({ side, at }) => side === 'target' && at <= price)
                         ? `익절 가격은 현재가(${usd(price)})보다 높아야 합니다.`
                         : !exits
                           ? '걸어 둔 예약을 확인하고 있습니다.'
@@ -209,10 +213,12 @@ export function StopTargetForm({
                 <span className="w-8 shrink-0">{label}</span>
                 <input
                     inputMode="decimal"
-                    value={draft[side]}
+                    value={shown[side] ?? ''}
                     onFocus={(e) => e.target.select()}
                     onChange={(e) => onDraft({ ...draft, [side]: decimalInput(e.target.value) })}
-                    placeholder="없음"
+                    placeholder={
+                        !exits ? '확인 중' : sameSide(side, exits).length > 0 ? '그대로' : '없음'
+                    }
                     aria-label={`${label} ${mode === 'pct' ? '퍼센트' : '가격'}`}
                     className="min-h-11 w-24 rounded border border-[#333] bg-[#0a0a0a] px-3 font-mono text-neutral-100"
                 />
@@ -279,7 +285,7 @@ export function StopTargetForm({
                 />
                 <span>주 (최대 {maxQuantity}주)</span>
             </label>
-            {problem && (stop != null || target != null || price == null) && (
+            {problem && (
                 <p role="alert" className="mt-2 text-xs text-red-400">
                     {problem}
                 </p>
@@ -313,7 +319,9 @@ export function StopTargetForm({
                     ? '거는 중…'
                     : ready
                       ? `${armed ? '한 번 더 누르면 ' : ''}${summary} ${verb}`
-                      : '손절이나 익절을 정하세요'}
+                      : exits?.length && plans.length === 0
+                        ? '바꾼 것이 없습니다'
+                        : '손절이나 익절을 정하세요'}
             </button>
         </>
     );

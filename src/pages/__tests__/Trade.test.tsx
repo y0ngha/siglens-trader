@@ -660,7 +660,7 @@ describe('TradePage: 화면', () => {
         ]);
         const user = renderPage('/trade?symbol=AAPL');
         await user.click(await screen.findByRole('button', { name: '손절 $90.00 수정' }));
-        expect(popup().getByTestId('stop-target')).toHaveTextContent('pct /');
+        expect(popup().getByTestId('stop-target')).toHaveTextContent('price /');
         // 매수 예약은 이 창의 것이 아니다.
         const row = popup().getByRole('listitem');
         expect(row).toHaveTextContent('$90.00 이하가 되면');
