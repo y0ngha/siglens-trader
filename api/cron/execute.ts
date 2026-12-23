@@ -715,6 +715,22 @@ async function handler(req: Request): Promise<Response> {
                         continue;
                     }
 
+                    // 손절가를 채우기 전에 본다. 평단은 옛 기준인데 일봉은 이미 새 기준일 수 있다.
+                    if (splits.hold.has(position.symbol)) {
+                        // 시세가 없는 것이 아니다. 한도를 넘긴 날의 강제 청산이 이것을 시세 공백으로 세면 안 된다.
+                        decisions.push({
+                            symbol: position.symbol,
+                            action: 'skipped_split',
+                            score: 0,
+                        });
+                        await notifyOncePerDay(
+                            `split-${position.symbol}`,
+                            `분할 확인 중: ${position.symbol}`,
+                            `${position.symbol} 가격이 하룻밤에 크게 바뀌었는데 주식 분할인지 아직 확인하지 못했습니다. 확인되거나 개장 뒤 30분이 지날 때까지 손절을 판단하지 않습니다. 오늘 거래가 없는 종목이면 첫 거래까지 기다립니다.`,
+                        );
+                        continue;
+                    }
+
                     // 재난 손절가가 비어 있으면 채운다 — 승인·복구 경로로 열린 포지션이다(§4.2).
                     // `params.stopAtr > 0` 가드가 없으면 손절 없는 포지션(`mr_stop_atr = 0`)까지
                     // 매 틱 일봉을 받아 온다 — 어차피 `stopPriceFor`가 배수 0이면 null을 주므로 헛수고다.
@@ -762,20 +778,6 @@ async function handler(req: Request): Promise<Response> {
                         }
                     }
 
-                    if (splits.hold.has(position.symbol)) {
-                        // 시세가 없는 것이 아니다. 한도를 넘긴 날의 강제 청산이 이것을 시세 공백으로 세면 안 된다.
-                        decisions.push({
-                            symbol: position.symbol,
-                            action: 'skipped_split',
-                            score: 0,
-                        });
-                        await notifyOncePerDay(
-                            `split-${position.symbol}`,
-                            `분할 확인 중: ${position.symbol}`,
-                            `${position.symbol} 가격이 하룻밤에 크게 바뀌었는데 주식 분할인지 아직 확인하지 못했습니다. 개장 뒤 30분까지 손절을 판단하지 않고 기다립니다.`,
-                        );
-                        continue;
-                    }
                     const price = priceOf(position.symbol);
                     if (price <= 0) {
                         // auto는 시장가라 가격 없이도 청산할 수 있다 — 한도 초과 중이면 평가할 수 없는

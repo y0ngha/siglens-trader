@@ -14,7 +14,7 @@ import { fetchLivePriceDetail, type LivePriceDetail } from '../../lib/data/live-
 import { etDayStart, etMinutesOfDay } from '../../lib/analysis/daily-bars.js';
 import { isConditionMet } from '../_lib/condition-trigger.js';
 import { OPEN_MINUTE } from '../_lib/session.js';
-import { NO_SPLITS, settleSplits, withPriorClose } from '../_lib/stock-splits.js';
+import { isSplitPending, NO_SPLITS, settleSplits, withPriorClose } from '../_lib/stock-splits.js';
 import { AT_CLOSE_MINUTES } from '../conditions.js';
 import { submitManualOrder } from '../orders.js';
 
@@ -92,6 +92,11 @@ async function handler(req: Request): Promise<Response> {
                     // 밤사이 분할이 있었으면 수량이 다르다. 오늘 체결을 보고 낸다.
                     const known = !unclear && todays(quotes.get(order.symbol));
                     if (!known && sinceOpen < QUOTE_WAIT_MS) continue;
+                    // 오늘 체결을 못 봤으면 가격으로는 모른다. 오늘로 적힌 분할이 있으면 사지 않는다.
+                    if (!known && order.side === 'buy') {
+                        const { symbol } = order;
+                        if (await isSplitPending(db, symbol, now).catch(() => false)) continue;
+                    }
                 }
                 // 끝내 모르면 파는 것은 내고 사는 것은 내지 않는다. 1:10 병합이면 열 배를 산다.
                 if (unclear && order.side === 'buy') continue;

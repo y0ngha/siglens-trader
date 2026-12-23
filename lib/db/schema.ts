@@ -495,7 +495,7 @@ export const conditionalOrders = pgTable(
          */
         groupId: text('group_id'),
         createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
-        /** 지금의 조건을 정한 시각. null이면 건 때(`created_at`)다. 주식 분할 앞의 것만 새 기준으로 바꾼다. */
+        /** 마지막으로 고친 시각. null이면 건 때(`created_at`) 그대로다. 주식 분할 앞의 것만 새 기준으로 바꾼다. */
         setAt: timestamp('set_at', { withTimezone: true }),
         resolvedAt: timestamp('resolved_at', { withTimezone: true }),
         userId: ownerUserId(),

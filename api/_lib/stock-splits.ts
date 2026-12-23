@@ -223,8 +223,9 @@ export async function settleSplits(
         const { price, previousClose } = q;
         let mark = marks.get(symbol);
         if (q.at == null || q.at < openedAt) {
-            // 오늘 체결이 아닌데 우리가 본 가격과 크게 다르면, 공급자가 첫 체결 전에 새 기준으로 바꿔 놓은 것이다.
-            if (early && mark && isJump(mark.price, price)) hold.add(symbol);
+            // 오늘 체결이 아닌데 우리가 본 가격과 크게 다르면, 공급자가 첫 체결 전에 새 기준으로 바꿔 놓은 것이다. 거래가 없었으니
+            // 진짜로 움직였을 수 없어 첫 체결까지 기다린다. 시각을 모르는 시세는 거래가 있었는지 알 수 없어 30분까지만 기다린다.
+            if (mark && isJump(mark.price, price) && (early || q.at != null)) hold.add(symbol);
             continue;
         }
         let prior = mark?.priorClose ?? null;
@@ -320,9 +321,11 @@ function isUnsplit(
     if (!holding || holding.quantity <= 0) return true;
     const traded = ledger - before.ledger * factor;
     const split = before.quantity * factor + traded;
-    // 나누어떨어지지 않는 몫은 증권사가 현금으로 준다.
-    if (Math.abs(holding.quantity - split) < 1) return false;
-    return Math.abs(traded) < 1 && before.avgPrice > 0 && holding.avgPrice > 0
+    // 나누어떨어지지 않는 몫은 증권사가 현금으로 준다. 몇 주뿐이면 옛 수량과도 한 주 안이라 이것으로는 모른다.
+    const fits = (quantity: number) => Math.abs(holding.quantity - quantity) < 1;
+    if (fits(split) && !fits(before.quantity)) return false;
+    // 봇 몫과 내 몫에서 따로 버린 소수 때문에, 사고판 것이 없어도 두 주까지 어긋난다.
+    return Math.abs(traded) < 2 && before.avgPrice > 0 && holding.avgPrice > 0
         ? nearer(holding.avgPrice, before.avgPrice / factor, before.avgPrice)
         : nearer(holding.quantity, split, before.quantity + traded);
 }
@@ -445,6 +448,17 @@ export async function isAwaitingSplit(db: Db, symbol: string, mixed = false): Pr
     return (await settleSplitsByHoldings(db, holdings, now, symbol)).has(symbol);
 }
 
+/** 이 무렵으로 목록에 적혔는데 아직 장부에 반영하지 않은 분할이 있는가. 목록을 제때 못 읽으면 던진다. */
+export async function isSplitPending(db: Db, symbol: string, now: Date): Promise<boolean> {
+    if (await recentSplit(db, symbol, now)) return false;
+    const next = isEtRegularSessionOpen(now) ? now : nextSession(now, 'open');
+    // 목록의 날짜는 하루 다르기도 하다. 앞 장의 날짜부터 다음 장의 이튿날까지 본다.
+    const from = etDateOf(closeBefore(next));
+    const to = dayAfter(next, LISTED_LATE_DAYS);
+    const listed = await withDeadline(fetchStockSplits(symbol), LIST_WAIT_MS);
+    return listed.some((s) => s.date >= from && s.date <= to && isJump(1, priceFactor(s)));
+}
+
 const NEAR_SPLIT = '주식 분할 전후입니다. 예약은 개장 30분 뒤부터 걸거나 고칠 수 있습니다.';
 
 /**
@@ -468,15 +482,7 @@ export async function splitRefusal(
             return side === 'sell' && (await isAwaitingSplit(db, symbol)) ? AWAITING_SPLIT : null;
         }
         if (open && now.getTime() >= regularSession(now).start + HOLD_MS) return null;
-        const listed = await withDeadline(fetchStockSplits(symbol), LIST_WAIT_MS);
-        // 목록의 날짜는 하루 다르기도 하다. 앞 장의 날짜부터 다음 장의 이튿날까지 본다.
-        const next = open ? now : nextSession(now, 'open');
-        const from = etDateOf(closeBefore(next));
-        const to = dayAfter(next, LISTED_LATE_DAYS);
-        const near = listed.some(
-            (s) => s.date >= from && s.date <= to && isJump(1, priceFactor(s)),
-        );
-        return near ? NEAR_SPLIT : null;
+        return (await isSplitPending(db, symbol, now)) ? NEAR_SPLIT : null;
     } catch (err) {
         console.warn('[splits] 예약을 받아도 되는지 확인하지 못함', symbol, String(err));
         // 장중에는 화면의 가격이 새 기준이다. 확인 하나가 실패했다고 손절을 못 걸게 하지 않는다. 장이 닫혀 있으면 어차피 다음

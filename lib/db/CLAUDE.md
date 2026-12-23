@@ -45,7 +45,7 @@ no provider SDK. Result objects keep `{ rows, rowCount }` (`partialClosePosition
 | `news_cards` | Per-news LLM summary cards (keyed by news id) |
 | `notification_queue` | Notifications deferred during quiet hours, drained by the morning digest cron |
 | `manual_orders` | 매매 화면에서 운영자가 직접 낸 주문(계좌별). `limit_price`가 있으면 지정가. 가격 정정은 원주문을 `replaced`로 닫고 **새 행**을 만든다(브로커의 주문 번호가 바뀐다). `resolved_at`이 null이면 아직 살아 있다. `fills`는 체결을 알게 된 시각과 그때 늘어난 수량의 목록이다(`updateManualOrder`가 적는다) — 지정가는 낸 순서와 체결된 순서가 다르고 나눠 체결된다. **봇의 장부와 섞지 않는다** — 체결이 `trades`에 들어가면 봇의 일일 한도·손실 차단기를 먹고, `positions`에 들어가면 봇이 그 주식을 제 규칙으로 판다. 체결 수량의 종목별 순합이 "수동 몫" |
-| `conditional_orders` | 예약(조건 주문) — 조건이 맞으면 서버가 수동 주문을 낸다. 조건 가격은 `trigger_price`이거나 `trigger_basis`(시가 / 전일 종가) + `trigger_pct`(날마다 다시 계산)다. `status`: active → triggered(`manual_order_id`) / failed(`note`) / canceled / expired. `group_id`가 같은 행은 한 짝(손절 + 익절)이다. `set_at`은 조건을 마지막으로 고친 시각이다(없으면 `created_at`; 가격이 있는 예약의 수량만 고친 것은 세지 않는다) — 주식 분할의 새 기준이 시작되기 전에 정한 것만 바꾼다 |
+| `conditional_orders` | 예약(조건 주문) — 조건이 맞으면 서버가 수동 주문을 낸다. 조건 가격은 `trigger_price`이거나 `trigger_basis`(시가 / 전일 종가) + `trigger_pct`(날마다 다시 계산)다. `status`: active → triggered(`manual_order_id`) / failed(`note`) / canceled / expired. `group_id`가 같은 행은 한 짝(손절 + 익절)이다. `set_at`은 마지막으로 고친 시각이다(없으면 `created_at`) — 주식 분할의 새 기준이 시작되기 전에 정한 것만 바꾼다 |
 | `price_marks` | 종목마다 정규장에서 본 마지막 가격과 앞 장의 끝 가격. 다음 장의 첫 가격과 견주어 주식 분할을 알아본다 |
 | `stock_splits` | 장부에 반영한 주식 분할. `effective_at` 앞의 체결은 옛 기준이다. `detail`은 무엇을 어떻게 바꿨는가(잘못 반영했을 때 되돌릴 근거), `settled_brokers`는 새 수량을 반영한 것을 본 증권사 |
 

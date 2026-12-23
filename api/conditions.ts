@@ -190,11 +190,7 @@ async function amend(id: number, body: Record<string, unknown>): Promise<Respons
         triggerPrice,
         groupId,
         expiresAt: validDays === undefined ? undefined : priceExpiry(validDays, now),
-        // 가격이 없는 예약은 수량이 전부라, 수량만 고쳐도 새로 정한 것이다.
-        setAt:
-            triggerPrice !== undefined || triggerPct !== undefined || row.triggerPrice == null
-                ? now
-                : undefined,
+        setAt: now,
         ...(triggerPct === undefined
             ? {}
             : { triggerPct: round2(triggerPct), condition: directionOf(triggerPct) }),

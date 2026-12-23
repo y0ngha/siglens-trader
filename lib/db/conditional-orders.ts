@@ -119,7 +119,7 @@ export async function amendConditionalOrder(
         condition?: Condition;
         expiresAt?: Date;
         groupId?: string;
-        /** 조건을 새로 정한 시각. 가격이 있는 예약의 수량만 고쳤으면 비워 둔다. */
+        /** 고친 시각. */
         setAt?: Date;
     },
 ): Promise<ConditionalOrder | undefined> {

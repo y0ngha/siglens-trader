@@ -59,6 +59,7 @@ vi.mock('../_lib/stock-splits', () => {
         withPriorClose: (quote: unknown) => quote,
         markPrice: (...a: unknown[]) => m.mark(...a),
         splitRefusal: async () => m.refusal,
+        isSplitPending: async () => false,
     };
 });
 vi.mock('../_lib/extended-price', () => ({
@@ -323,12 +324,6 @@ describe('/api/conditions', () => {
                 triggerPrice: 148.5,
                 setAt: NOW,
             });
-            // 수량만 고쳤으면 조건을 정한 것은 여전히 건 때다. 가격이 없는 예약은 수량이 전부다.
-            await amend({ quantity: 1 });
-            expect(m.amend.mock.calls[1][2].setAt).toBeUndefined();
-            m.getOne.mockResolvedValue(row({ condition: 'at_open', triggerPrice: null }));
-            await amend({ quantity: 1 });
-            expect(m.amend.mock.calls[2][2].setAt).toEqual(NOW);
         });
 
         it('유효 기간과 짝도 바꾼다. 오늘까지였던 예약을 손절로 옮기면 30일이 된다', async () => {
