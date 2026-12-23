@@ -60,9 +60,12 @@ const round2 = (n: number) => Math.round(n * 100) / 100;
 /** 오르면(+) "이상이 되면", 내리면(−) "이하가 되면". */
 const directionOf = (pct: number): Condition => (pct > 0 ? 'price_gte' : 'price_lte');
 
-/** 가격 예약의 끝: 30일, 아니면 지금 열려 있는 장이나 다음에 열리는 장의 마감. */
+/**
+ * 가격 예약의 끝은 늘 정규장 마감이다: 지금 열려 있거나 다음에 열리는 장, 30일이면 30일 뒤의 장. 30일 뒤 같은 시각에 끝내면 한국
+ * 낮에 건 손절은 화면에 적힌 마지막 날의 밤 장을 보지 않는다.
+ */
 const priceExpiry = (validDays: unknown, now: Date) =>
-    validDays === 30 ? new Date(now.getTime() + 30 * DAY_MS) : nextSession(now, 'close');
+    nextSession(validDays === 30 ? new Date(now.getTime() + 30 * DAY_MS) : now, 'close');
 
 const BAD_PCT = `비율은 ${PCT_MIN}%에서 ${PCT_MAX}% 사이로 입력하세요(0 제외).`;
 

@@ -211,7 +211,17 @@ describe('/api/conditions', () => {
 
     it('30일 조건', async () => {
         expect((await post({ ...valid, validDays: 30 })).status).toBe(200);
-        expect(inserted().expiresAt).toEqual(new Date(NOW.getTime() + 30 * 86_400_000));
+        // 30일 뒤에 열려 있는 장의 마감.
+        expect(inserted().expiresAt).toEqual(new Date('2027-01-21T21:00:00Z'));
+    });
+
+    it.each([
+        ['한국 낮에 걸면 30일 뒤 밤의 장까지', '2026-12-23T05:00:00Z', '2027-01-22T21:00:00Z'],
+        ['30일 뒤가 주말이면 월요일 장까지', '2026-12-24T05:00:00Z', '2027-01-25T21:00:00Z'],
+    ])('worst: %s 본다. 적힌 마지막 날의 장을 빠뜨리지 않는다', async (_name, at, expiresAt) => {
+        vi.setSystemTime(new Date(at));
+        expect((await post({ ...valid, validDays: 30 })).status).toBe(200);
+        expect(inserted().expiresAt).toEqual(new Date(expiresAt));
     });
 
     it('장이 닫혀 있으면 "이번 장"은 다음에 열리는 장이다: 한국 낮에 오늘 밤 장을 예약한다', async () => {
@@ -333,7 +343,7 @@ describe('/api/conditions', () => {
             expect(m.amend.mock.calls[0][2]).toMatchObject({
                 triggerPrice: 148,
                 groupId,
-                expiresAt: new Date(NOW.getTime() + 30 * 86_400_000),
+                expiresAt: new Date('2027-01-21T21:00:00Z'),
             });
             await amend({ quantity: 1, validDays: 1 });
             // 당일이면 오늘 마감(16:00 ET)이다.
