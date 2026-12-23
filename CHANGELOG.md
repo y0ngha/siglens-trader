@@ -1,5 +1,13 @@
 # Changelog
 
+# [0.52.0](https://github.com/y0ngha/siglens-trader/compare/v0.51.0...v0.52.0) (2026-12-23)
+
+
+### Features
+
+* 나눠 걸기를 회차마다 고치고, 화면이 때와 내 몫을 분명히 적는다 ([#127](https://github.com/y0ngha/siglens-trader/issues/127)) ([83e2097](https://github.com/y0ngha/siglens-trader/commit/83e2097b211e4ea73a358cd200ac173c6eeeb060))
+* 직접 산 주식을 봇과 나누고, 라이트 모드와 짧은 매매 화면을 넣는다 ([#126](https://github.com/y0ngha/siglens-trader/issues/126)) ([9e8ad7f](https://github.com/y0ngha/siglens-trader/commit/9e8ad7f449c85901effdfd857321c2ced87cafb9))
+
 # [0.51.0](https://github.com/y0ngha/siglens-trader/compare/v0.50.1...v0.51.0) (2026-12-23)
 
 
