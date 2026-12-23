@@ -502,14 +502,6 @@ export function SettingsPage() {
                 </div>
             </section>
 
-            {status?.accounts?.length ? (
-                status.accounts.map((account) => (
-                    <HoldingsSync key={account.broker} broker={account.broker} />
-                ))
-            ) : (
-                <HoldingsSync />
-            )}
-
             <section className="rounded-lg border border-[#262626] bg-[#141414] p-4">
                 <h2 className="text-sm font-semibold">전략 트랙</h2>
                 {tracks.map(({ key, label, helper, on }) => (
@@ -544,9 +536,9 @@ export function SettingsPage() {
                         value={currentMode}
                         onChange={(e) => setPendingMode(e.target.value)}
                     >
-                        <option value="dry_run">모의투자 (DRY_RUN)</option>
-                        <option value="semi_auto">반자동 (SEMI_AUTO)</option>
-                        <option value="auto">자동 (AUTO)</option>
+                        <option value="dry_run">모의투자</option>
+                        <option value="semi_auto">반자동</option>
+                        <option value="auto">자동</option>
                     </select>
                     <p className="mt-1.5 text-[11px] leading-relaxed text-neutral-500">
                         {currentMode === 'dry_run' &&
@@ -1163,6 +1155,15 @@ export function SettingsPage() {
                     </div>
                 </div>
             </section>
+
+            {/* 가끔 쓰는 일이라 맨 아래에 둔다. 계좌마다 하나씩이라 위에 두면 전략 설정이 멀어진다. */}
+            {status?.accounts?.length ? (
+                status.accounts.map((account) => (
+                    <HoldingsSync key={account.broker} broker={account.broker} />
+                ))
+            ) : (
+                <HoldingsSync />
+            )}
         </div>
     );
 }

@@ -231,7 +231,7 @@ export function OrderPanel({
             : kind === 'limit'
               ? `${symbol} ${quantity}주 ${usd(limitPrice)} 지정가 ${label}`
               : tranches
-                ? `${tranches.length}번에 나눠 ${label}: ${tranches
+                ? `${symbol} ${tranches.length}번에 나눠 ${label}: ${tranches
                       .map((t) => `${usd(t.price)} ${t.quantity}주`)
                       .join(', ')}`
                 : `${conditionText} ${symbol} ${quantity}주 시장가 ${label}`;

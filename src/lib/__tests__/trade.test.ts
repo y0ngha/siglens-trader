@@ -34,6 +34,7 @@ import {
     splitLevels,
     splitPlan,
     stopFallsShort,
+    unpaired,
     usd,
     withExitPrice,
 } from '../trade';
@@ -86,6 +87,11 @@ describe('숫자와 글자', () => {
     it('거절 사유: 아는 코드는 말로, 모르는 것은 증권사가 준 그대로', () => {
         expect(reasonText('insufficient-buying-power')).toBe('주문 가능 금액이 부족합니다');
         expect(reasonText('[3179] 매도 가능 수량 부족')).toBe('[3179] 매도 가능 수량 부족');
+        // 표에 없는 코드로 끝나면 무엇을 할지 적는다. 글 가운데의 낱말은 두고 본다.
+        expect(reasonText('주문 거절: not-found')).toBe(
+            '주문 거절: 증권사 앱에서 확인하세요 (not-found)',
+        );
+        expect(reasonText('pre-market orders are closed')).toBe('pre-market orders are closed');
         expect(reasonText(null)).toBeNull();
         expect(reasonText('주문 거절: insufficient-holdings')).toBe(
             '주문 거절: 팔 수 있는 수량이 부족합니다',
@@ -395,7 +401,7 @@ describe('걸어 둔 매도 예약', () => {
 
     it('edge: 셋까지만 적고 나머지는 건수로. 없으면 빈 글자', () => {
         expect(describeExits(['3', '4', '5', '6', '7'].map(target), 10)).toBe(
-            '익절 $3.00, 익절 $4.00, 익절 $5.00 외 2건',
+            '익절 $3.00, 익절 $4.00, 익절 $5.00 외 2건, 손절 없음',
         );
         expect(describeExits([], 10)).toBe('');
     });
@@ -415,7 +421,7 @@ describe('describeBotExit: 봇이 언제 파는가', () => {
     it('5일선, 최대 보유 기간, 재난 손절', () => {
         expect(
             describeBotExit(position({ targetPrice: '104.2', stopPrice: '90', holdDays: 3 })),
-        ).toBe('마감 전 $104.20(5일선) 위면 매도, 늦어도 10거래일째(오늘 3일째), 손절 $90.00');
+        ).toBe('마감 전 $104.20(5일선) 위면 매도, 늦어도 10거래일째(지금 3일째), 손절 $90.00');
         // 모르는 값은 뺀다. 숫자를 지어내지 않는다.
         expect(describeBotExit(position({ targetPrice: null }))).toBe(
             '마감 전 5일선 위면 매도, 늦어도 10거래일째',
@@ -423,7 +429,7 @@ describe('describeBotExit: 봇이 언제 파는가', () => {
     });
     it('지수 규칙은 정해진 날에 판다. 손절이 없다는 것까지 적는다', () => {
         expect(describeBotExit(position({ exitRule: 'index', maxHoldDays: 5, holdDays: 0 }))).toBe(
-            '5거래일째 매도(오늘 0일째), 손절 없음',
+            '5거래일째 매도(지금 0일째), 손절 없음',
         );
     });
     it('worst: 규칙을 못 읽었으면 아무 말도 하지 않는다', () => {
@@ -529,6 +535,25 @@ describe('planExit, partnerGroup: 걸어 둔 것과 새로 거는 것', () => {
         ]) {
             expect(plan(exits, 95).kind).toBe('blocked');
         }
+    });
+
+    it('worst: 이미 짝이 있는 것과는 묶지 않는다. 셋이 한 묶음이면 하나가 나갈 때 남은 주식의 손절까지 취소된다', () => {
+        const pair = [stop({ groupId: 'g1' }), target({ groupId: 'g1' })];
+        expect(partnerGroup('stop', pair, 10)).toBeNull();
+        expect(partnerGroup('target', pair, 10)).toBeNull();
+        // 짝이 없는 것이 하나 더 있으면 그것과 묶는다.
+        expect(partnerGroup('target', [...pair, stop({ groupId: 'g2' })], 10)).toBe('g2');
+    });
+
+    it('옮기는 것 가운데 다른 예약과 짝인 것은 새로 짝짓지 않는다', () => {
+        const s = stop({ id: 1, groupId: 'g1' });
+        const t = target({ id: 2, groupId: 'g1' });
+        const alone = stop({ id: 3, groupId: 'g3' });
+        const legacy = stop({ id: 4, groupId: null });
+        expect(unpaired([s], [s, t])).toEqual([]);
+        // 둘을 같이 옮기면 둘 다 이번 것이다.
+        expect(unpaired([s, t], [s, t])).toEqual([s, t]);
+        expect(unpaired([alone, legacy], [alone, legacy, t])).toEqual([alone, legacy]);
     });
 
     it('짝: 반대쪽에 같은 수량으로 하나만 있을 때 그 묶음을 쓴다', () => {

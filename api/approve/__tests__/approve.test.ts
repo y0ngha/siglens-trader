@@ -449,7 +449,7 @@ describe('approve handler', () => {
             const body = await res.json();
 
             expect(res.status).toBe(422);
-            expect(body.error).toContain('canceled');
+            expect(body.error).toBe('증권사에서 취소된 주문입니다.');
             expect(mockRevertPendingOrder).toHaveBeenCalledWith(fakeDb, 1);
             expect(mockInsertTrade).not.toHaveBeenCalled();
         });
@@ -458,6 +458,40 @@ describe('approve handler', () => {
     // -----------------------------------------------------------------------
     // pending / partial: accepted (202), reconcile owns confirmation
     // -----------------------------------------------------------------------
+
+    describe('booking fails after the approval', () => {
+        it('worst: a filled live order is never put back to pending. A second approval would be a second real order', async () => {
+            mockGetConfigValue.mockImplementation((_: unknown, key: string) =>
+                key === 'trading_mode' ? 'semi_auto' : null,
+            );
+            mockExecuteBuyOrder.mockResolvedValue({
+                orderId: 'broker-1',
+                status: 'filled',
+                filledQuantity: 5,
+                avgFilledPrice: 151,
+            });
+            mockInsertTrade.mockRejectedValueOnce(new Error('connection lost'));
+            const res = await handler(makeApproveRequest(1, 'approve'));
+            expect(res.status).toBe(500);
+            expect((await res.json()).error).toContain('다시 승인하지 마세요');
+            expect(mockRevertPendingOrder).not.toHaveBeenCalled();
+            // reconcile이 이 번호로 증권사에 물어 장부에 올린다.
+            expect(mockUpdateOrderTracking).toHaveBeenLastCalledWith(fakeDb, 'approve-1', {
+                tossOrderId: 'broker-1',
+            });
+        });
+
+        it('a simulated approval goes back to pending so it can be approved again', async () => {
+            mockGetConfigValue.mockImplementation((_: unknown, key: string) =>
+                key === 'trading_mode' ? 'dry_run' : null,
+            );
+            mockInsertTrade.mockRejectedValueOnce(new Error('connection lost'));
+            const res = await handler(makeApproveRequest(1, 'approve'));
+            expect(res.status).toBe(500);
+            expect(mockRevertPendingOrder).toHaveBeenCalledWith(fakeDb, 1);
+            expect(mockExecuteBuyOrder).not.toHaveBeenCalled();
+        });
+    });
 
     describe('unconfirmed outcomes (pending/partial)', () => {
         it('returns 202 and records no trade when pending (not reverted)', async () => {

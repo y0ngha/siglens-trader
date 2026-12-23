@@ -317,12 +317,14 @@ describe('StopTargetForm', () => {
                 expect(mockedApi.amendCondition).toHaveBeenCalledWith(7, {
                     triggerPrice: 95,
                     quantity: 3,
+                    // 주문칸에서 오늘까지로 건 것이어도 여기서 옮기면 30일이다.
+                    validDays: 30,
                 }),
             );
             expect(mockedApi.createCondition).not.toHaveBeenCalled();
             await waitFor(() =>
                 expect(onDone).toHaveBeenCalledWith(
-                    expect.stringContaining('바꿨습니다. AAPL 3주, 손절 $95.00.'),
+                    '바꿨습니다. AAPL 3주, 손절 $95.00. 30일 동안 유효합니다.',
                 ),
             );
             expect(invalidate).toHaveBeenCalledWith({ queryKey: ['conditions'] });
@@ -373,7 +375,83 @@ describe('StopTargetForm', () => {
             expect(submitButton()).toHaveTextContent(/손절 \$95\.00, 익절 \$120\.00 걸기$/);
             await user.click(submitButton());
             await waitFor(() => expect(mockedApi.createCondition).toHaveBeenCalledTimes(1));
-            expect(mockedApi.amendCondition).toHaveBeenCalledTimes(1);
+            // 수량이 달랐어도 이번에 같이 건 둘은 짝이다. 하나가 나가면 나머지는 취소된다.
+            expect(mockedApi.createCondition.mock.calls[0]![0].groupId).toBe('group-aaaa');
+            expect(mockedApi.amendCondition.mock.calls).toEqual([
+                [7, { triggerPrice: 95, quantity: 3, validDays: 30 }],
+            ]);
+        });
+
+        const setBoth = async () => {
+            const user = await put('손절', '95');
+            await user.type(screen.getByRole('textbox', { name: '익절 가격' }), '120');
+            return user;
+        };
+        const confirm = async (user: Awaited<ReturnType<typeof put>>) => {
+            await user.click(submitButton());
+            await user.click(submitButton());
+            await waitFor(() => expect(onDone).toHaveBeenCalled());
+        };
+
+        it('worst: 이미 한 짝이 있는데 또 한 짝을 걸면 새 묶음이다. 한 묶음에 넷이면 하나가 나갈 때 남은 주식의 손절까지 취소된다', async () => {
+            const pair = [
+                placed({ quantity: 1 }),
+                placed({ id: 8, quantity: 1, condition: 'price_gte', triggerPrice: '130' }),
+            ];
+            renderForm({ exits: pair });
+            const quantity = screen.getByRole('textbox', { name: '손절, 익절 수량' });
+            const user = await setBoth();
+            await user.clear(quantity);
+            await user.type(quantity, '1');
+            await confirm(user);
+            const groups = mockedApi.createCondition.mock.calls.map(([o]) => o.groupId);
+            expect(groups).toHaveLength(2);
+            expect(groups[0]).toBe(groups[1]);
+            expect(groups[0]).not.toBe('group-aaaa');
+        });
+
+        it('짝이 아니던 둘을 같은 수량으로 옮기면 한 짝이 된다. 이미 짝이면 묶음은 그대로다', async () => {
+            renderForm({
+                exits: [
+                    placed({ quantity: 2 }),
+                    placed({ id: 8, condition: 'price_gte', triggerPrice: '130', groupId: null }),
+                ],
+            });
+            await confirm(await setBoth());
+            expect(mockedApi.amendCondition.mock.calls).toEqual([
+                [7, { triggerPrice: 95, quantity: 3, validDays: 30 }],
+                [8, { triggerPrice: 120, quantity: 3, validDays: 30, groupId: 'group-aaaa' }],
+            ]);
+        });
+
+        it('worst: 옮기는 손절이 다른 익절과 이미 짝이면 새 익절을 그 묶음에 넣지 않는다', async () => {
+            renderForm({
+                maxQuantity: 10,
+                exits: [
+                    placed({ quantity: 6 }),
+                    placed({ id: 8, quantity: 4, condition: 'price_gte', triggerPrice: '130' }),
+                ],
+            });
+            const quantity = screen.getByRole('textbox', { name: '손절, 익절 수량' });
+            const user = await setBoth();
+            await user.clear(quantity);
+            await user.type(quantity, '6');
+            await confirm(user);
+            expect(mockedApi.amendCondition.mock.calls).toEqual([
+                [7, { triggerPrice: 95, quantity: 6, validDays: 30 }],
+            ]);
+            expect(mockedApi.createCondition.mock.calls[0]![0].groupId).not.toBe('group-aaaa');
+        });
+
+        it('worst: 시세가 와서 화면이 다시 그려져도 확인이 풀리지 않는다. 걸어 둔 것이 바뀌면 풀린다', async () => {
+            const { rerender } = renderForm({ exits: [placed()] });
+            const user = await put('손절', '95');
+            await user.click(submitButton());
+            // 부모는 그려질 때마다 새 배열을 넘긴다.
+            rerender({ exits: [placed()], price: 104.2 });
+            expect(submitButton()).toHaveTextContent('한 번 더 누르면');
+            rerender({ exits: [placed({ triggerPrice: '96' })] });
+            expect(submitButton()).not.toHaveTextContent('한 번 더 누르면');
         });
 
         it.each([

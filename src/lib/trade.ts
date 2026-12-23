@@ -123,13 +123,21 @@ function describeExit(o: ConditionalOrder): string {
         : usd(Number(o.triggerPrice));
     return `${exitName(o)} ${at}`;
 }
-/** 걸어 둔 매도 예약을 한 줄로: "손절 $2.37, 익절 $2.90". 내 주식(`held`)과 수량이 다르면 몇 주인지도 적는다. */
+/**
+ * 걸어 둔 매도 예약을 한 줄로: "손절 $2.37, 익절 $2.90". 내 주식(`held`)과 수량이 다르면 몇 주인지도 적는다. 익절만 있으면
+ * 손절이 없다고 적는다(손절만 취소한 뒤에는 익절이 걸린 것이 다 걸린 것처럼 보인다).
+ */
 export function describeExits(exits: ConditionalOrder[], held: number): string {
     const shown = exits
         .slice(0, MAX_EXITS_SHOWN)
         .map((o) => describeExit(o) + (o.quantity === held ? '' : ` (${o.quantity}주)`));
     const rest = exits.length - shown.length;
-    return shown.join(', ') + (rest > 0 ? ` 외 ${rest}건` : '');
+    const has = (condition: OrderCondition) => exits.some((o) => o.condition === condition);
+    return (
+        shown.join(', ') +
+        (rest > 0 ? ` 외 ${rest}건` : '') +
+        (has('price_gte') && !has('price_lte') ? ', 손절 없음' : '')
+    );
 }
 
 /** 손절이 걸려 있는데 내 주식을 다 지키지 못한다(산 뒤에 더 샀다). 같은 가격대에 나눠 건 것은 합쳐서 센다. */
@@ -286,15 +294,29 @@ export function planExit(
     return { kind: 'replace', old };
 }
 
-/** 새로 거는 것의 짝: 반대쪽에 같은 수량으로 하나만 걸려 있으면 그것과 묶는다. 하나가 나가면 나머지가 취소된다. */
+/**
+ * 하나만 새로 거는 것의 짝: 반대쪽에 아직 짝이 없는 같은 수량이 하나뿐이면 그것의 묶음에 들어간다. 이미 짝이 있는 것과
+ * 묶으면 안 된다: 셋이 한 묶음이면 하나가 나갈 때 남은 주식의 손절까지 취소된다.
+ */
 export function partnerGroup(
     side: 'stop' | 'target',
     exits: ConditionalOrder[],
     quantity: number,
 ): string | null {
-    const other = sameSide(side === 'stop' ? 'target' : 'stop', exits);
-    return other.length === 1 && other[0]!.quantity === quantity ? other[0]!.groupId : null;
+    const paired = new Set(sameSide(side, exits).map((o) => o.groupId));
+    const free = sameSide(side === 'stop' ? 'target' : 'stop', exits).filter(
+        (o) => o.quantity === quantity && !paired.has(o.groupId),
+    );
+    return free.length === 1 ? free[0]!.groupId : null;
 }
+
+/** 옮기는 것(`moving`) 가운데 다른 예약과 짝이 아닌 것. 이것만 이번에 거는 것과 새로 짝지을 수 있다. */
+export const unpaired = (moving: ConditionalOrder[], exits: ConditionalOrder[]) =>
+    moving.filter(
+        (old) =>
+            old.groupId == null ||
+            !exits.some((o) => o.groupId === old.groupId && !moving.some((m) => m.id === o.id)),
+    );
 
 const LIVE = ['submitted', 'pending', 'partial'];
 /** 아직 살아 있는 주문인가. 일부만 체결되고 끝난 주문은 상태가 `partial`이어도 끝난 것이다. */
@@ -344,13 +366,21 @@ const SENTENCES: Record<string, string> = {
     'Order was already processed': '이미 처리된 주문입니다',
     'Position already closed': '이미 청산된 포지션입니다',
     'Position not found': '이미 청산된 포지션입니다',
+    'Order has no valid price limit': '주문 가격이 없어 승인할 수 없습니다',
 };
-/** 문장 안에 섞인 코드도 바꾼다("주문 거절: insufficient-cash"). */
+/** 문장 안에 섞인 코드도 바꾼다("주문 거절: insufficient-cash"). 표에 없는 코드로 끝나면 어디서 볼지를 같이 적는다. */
 export const reasonText = (reason: string | null) =>
     reason == null
         ? null
         : (SENTENCES[reason] ??
-          reason.replace(/[a-z]+(?:-[a-z]+)+/g, (code) => REASONS[code] ?? code));
+          reason.replace(
+              /[a-z]+(?:-[a-z]+)+/g,
+              (code, at: number) =>
+                  REASONS[code] ??
+                  (at + code.length === reason.length
+                      ? `증권사 앱에서 확인하세요 (${code})`
+                      : code),
+          ));
 
 /** 예약의 기준. `now`와 `avg`는 걸 때 가격으로 바꾸고, `open`과 `prev_close`는 서버가 날마다 다시 계산한다. */
 export type When = 'price' | 'now' | 'avg' | TriggerBasis | 'at_open' | 'at_close';
@@ -524,7 +554,7 @@ function store(key: string, value: string): void {
 /** 봇이 이 포지션을 언제 파는가. 규칙을 못 읽었으면 null. 봇은 하루 한 번, 마감 전에 판단한다(손절만 수시로 본다). */
 export function describeBotExit(p: Position): string | null {
     if (!p.exitRule || !p.maxHoldDays) return null;
-    const today = p.holdDays == null ? '' : `(오늘 ${p.holdDays}일째)`;
+    const today = p.holdDays == null ? '' : `(지금 ${p.holdDays}일째)`;
     if (p.exitRule === 'index') return `${p.maxHoldDays}거래일째 매도${today}, 손절 없음`;
     const average = p.targetPrice ? `${usd(Number(p.targetPrice))}(5일선)` : '5일선';
     const stop = p.stopPrice ? `, 손절 ${usd(Number(p.stopPrice))}` : '';

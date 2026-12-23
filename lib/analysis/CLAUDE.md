@@ -7,11 +7,11 @@ Calls siglens-core's direct `run*` functions (no polling loop) with per-symbol A
 | File | Responsibility |
 |------|---------------|
 | `types.ts` | `RunAnalysisOptions`, `AnalysisRunResult`, ports (`NewsCardStore`, `PriorAnalysisStore`), `ANALYSIS_TIER` |
-| `run-technical.ts` | Calls `runAnalysis` from siglens-core (single await, `force = true`, default timeframe **1Day**) |
+| `run-technical.ts` | Calls `runAnalysis` from siglens-core (single await, `force = true`, default timeframe **1Day**). `extendedBars` (a provider that also reads pre-market, after-hours and day-market prices) makes it an extended-hours analysis and tells core so (`includesExtendedHours`); without it, regular-session bars only. The review cron never passes it |
 | `run-news.ts` | Fetches news from FMP → `runNewsAnalysis`; for `MARKET_SYMBOL`, a day of market news → `runMarketNewsDigest` |
 | `telling-news.ts` | `tellingFirst` — puts headlines that talk about a move (symbol) or the whole market (`MARKET`) first. A title heuristic; used by the market digest, `/api/news` (market only) and `/api/moves` |
 | `run-fundamental.ts` | Injects `FmpFundamentalClient` → `runFundamentalAnalysis` |
-| `daily-bars.ts` | FMP daily bars (400 calendar days) with today's bar set to the live price; `etDateOf` / `etMinutesOfDay` / `etDayStart` (ET clock helpers shared by execute and review) |
+| `daily-bars.ts` | FMP daily bars (400 calendar days) with today's bar set to the live price; re-exports the ET clock helpers (`etDateOf` / `etMinutesOfDay` / `etDayStart`) from `lib/market-session.ts` |
 | `entry-review.ts` | **Record-only** AI review of a rule signal: prompt build → `callAnalysisAi` → JSON parse (`fraction`, `dropCause`, `confidence`, `reason`). Never throws. Formerly the AI sizing gate (`trade-gate.ts`); its formatters, sanitizer and `<analysis>` fence (prompt-injection defense) are kept |
 | `enrich-news-cards.ts` | Per-symbol news card enrichment via fixed worker pool (see below) |
 | `prior-analysis.ts` | Maps stored technical rows to core's `priorAnalyses` |

@@ -117,6 +117,8 @@ export async function amendConditionalOrder(
         triggerPrice?: number;
         triggerPct?: number;
         condition?: Condition;
+        expiresAt?: Date;
+        groupId?: string;
     },
 ): Promise<ConditionalOrder | undefined> {
     const rows = await db
@@ -124,6 +126,8 @@ export async function amendConditionalOrder(
         .set({
             quantity: changes.quantity,
             condition: changes.condition,
+            expiresAt: changes.expiresAt,
+            groupId: changes.groupId,
             triggerPrice: changes.triggerPrice == null ? undefined : String(changes.triggerPrice),
             triggerPct: changes.triggerPct == null ? undefined : String(changes.triggerPct),
             // 앞선 시도의 사유("다시 시도합니다")는 고친 조건의 것이 아니다.

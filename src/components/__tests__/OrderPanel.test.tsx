@@ -539,7 +539,7 @@ describe('OrderPanel: 예약', () => {
             renderPanel();
             split('3', '190', '170', '10');
             expect(summary()).toBe(
-                '토스에서 3번에 나눠 매수: $190.00 4주, $180.00 3주, $170.00 3주',
+                '토스에서 NVDA 3번에 나눠 매수: $190.00 4주, $180.00 3주, $170.00 3주',
             );
             expect(screen.getByText('$1,810.00')).toBeInTheDocument();
             await press();

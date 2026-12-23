@@ -403,9 +403,9 @@ const EXTENDED_PRICE = {
 export async function getExtendedPrice(
     symbol: string,
     session: SessionWindow,
-): Promise<ExtendedPrice | null> {
+): Promise<ExtendedPrice | null | undefined> {
     const spec = EXTENDED_PRICE[session.kind];
-    if (!spec) return null;
+    if (!spec) return undefined;
     const data = await marketData(spec.path, symbol);
     const price = positiveOrNull(data?.[spec.price]);
     const volume = positiveOrNull(data?.[spec.volume]);

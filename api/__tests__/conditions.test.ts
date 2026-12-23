@@ -283,6 +283,36 @@ describe('/api/conditions', () => {
             });
         });
 
+        it('유효 기간과 짝도 바꾼다. 오늘까지였던 예약을 손절로 옮기면 30일이 된다', async () => {
+            const groupId = 'c0ffee00-0000-4000-8000-000000000002';
+            const res = await amend({ triggerPrice: 148, validDays: 30, groupId });
+            expect(res.status).toBe(200);
+            expect(m.amend.mock.calls[0][2]).toMatchObject({
+                triggerPrice: 148,
+                groupId,
+                expiresAt: new Date(NOW.getTime() + 30 * 86_400_000),
+            });
+            await amend({ quantity: 1, validDays: 1 });
+            // 당일이면 오늘 마감(16:00 ET)이다.
+            expect(m.amend.mock.calls[1][2].expiresAt).toEqual(new Date('2026-12-22T21:00:00Z'));
+            // 보내지 않으면 그대로 둔다.
+            await amend({ quantity: 1 });
+            expect(m.amend.mock.calls[2][2].expiresAt).toBeUndefined();
+            expect(m.amend.mock.calls[2][2].groupId).toBeUndefined();
+        });
+
+        it.each([
+            ['모르는 기간', { quantity: 1, validDays: 7 }, {}],
+            ['깨진 묶음 번호', { quantity: 1, groupId: 'a b' }, {}],
+            ['매수는 짝이 없다', { quantity: 1, groupId: 'c0ffee00-0000' }, { side: 'buy' }],
+            ['시각 예약의 기간', { quantity: 1, validDays: 30 }, { condition: 'at_close' }],
+            ['시각 예약의 짝', { quantity: 1, groupId: 'c0ffee00-0000' }, { condition: 'at_open' }],
+        ])('%s: 400, 고치지 않는다', async (_name, body, over) => {
+            m.getOne.mockResolvedValue(row(over));
+            expect((await amend(body)).status).toBe(400);
+            expect(m.amend).not.toHaveBeenCalled();
+        });
+
         it('% 조건은 %를 바꾼다. 부호가 바뀌면 방향도 바뀐다', async () => {
             m.getOne.mockResolvedValue(
                 row({ triggerPrice: null, triggerBasis: 'open', triggerPct: '-3' }),
@@ -649,7 +679,7 @@ describe('조건 주문 감시 크론', () => {
     });
 
     describe('짝 조건(손절 + 익절)', () => {
-        it('묶음 번호를 실어 건다. 없으면 null', async () => {
+        it('묶음 번호를 실어 건다. 없어도 매도 가격 예약에는 붙인다. 나중에 반대쪽을 걸면 짝이 된다', async () => {
             await post({
                 ...valid,
                 validDays: 30,
@@ -657,7 +687,11 @@ describe('조건 주문 감시 크론', () => {
             });
             expect(m.insert.mock.calls[0][1].groupId).toBe('c0ffee00-0000-4000-8000-000000000001');
             await post({ ...valid, validDays: 30 });
-            expect(m.insert.mock.calls[1][1].groupId).toBeNull();
+            expect(m.insert.mock.calls[1][1].groupId).toMatch(/^[0-9a-f-]{36}$/);
+            await post({ ...valid, side: 'buy' });
+            expect(m.insert.mock.calls[2][1].groupId).toBeNull();
+            await post({ ...valid, condition: 'at_close', triggerPrice: undefined });
+            expect(m.insert.mock.calls[3][1].groupId).toBeNull();
         });
 
         it('주문이 나가면 같은 묶음의 나머지를 나간 수량만큼 정리한다', async () => {

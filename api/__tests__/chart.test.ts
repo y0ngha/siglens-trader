@@ -294,8 +294,18 @@ describe('GET /api/chart', () => {
         const rule = async (symbol: string) => (await (await get(symbol)).json()).rule;
         expect((await rule('aapl')).byIndex).toBe(false);
         expect((await rule('spy')).byIndex).toBe(true);
-        // 오늘 봉을 뺀 앞 네 종가의 평균.
+        // 오늘(12-22) 봉을 뺀 앞 네 종가의 평균.
+        const lastDay = Date.parse('2026-12-22T00:00:00Z') / 1000;
+        m.getBars.mockResolvedValue(
+            series(260).map((b, i) => ({ ...b, time: lastDay - (259 - i) * DAY })),
+        );
         expect((await rule('aapl')).exitPrice).toBeCloseTo(100 + 256.5 * 0.2, 2);
+        // 장이 끝난 뒤와 다음 날 개장 전에는 그 종가까지 센다. 보유 칸(`/api/positions`)과 같은 값이어야 한다.
+        for (const later of ['2026-12-22T22:00:00Z', '2026-12-23T13:00:00Z']) {
+            vi.setSystemTime(new Date(later));
+            expect((await rule('aapl')).exitPrice).toBeCloseTo(100 + 257.5 * 0.2, 2);
+        }
+        vi.setSystemTime(new Date('2026-12-22T17:00:00Z'));
         // 규칙을 못 읽어도 나머지 판독은 준다.
         m.config.mockRejectedValue(new Error('db down'));
         expect(await rule('aapl')).toMatchObject({ rsiEntry: 10, byIndex: false });
@@ -411,6 +421,12 @@ describe('GET /api/chart', () => {
             };
             expect(await levels('')).toEqual([140]);
             expect(await levels('&extended=1')).toEqual([150]);
+            // 한쪽에만 있으면 반대쪽에 있다고 알린다. 다른 시간축의 것은 세지 않는다.
+            m.analysis.mockResolvedValue([row('1Day', 140), row('1Hour+ext', 150)]);
+            const other = async (extended: string) =>
+                (await (await ask('1Day', extended)).json()).otherAnalysis;
+            expect(await other('&extended=1')).toBe(true);
+            expect(await other('')).toBe(false);
         });
 
         it('worst: 시간외를 읽지 못하면 정규장만으로 주고, 그렇다고 알린다', async () => {

@@ -294,7 +294,7 @@ export const paperBroker: Broker = {
         return null;
     },
     async getExtendedPrice() {
-        return null;
+        return undefined;
     },
 
     getHoldings: () =>

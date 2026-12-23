@@ -25,17 +25,20 @@ const LOST_SUBMIT_MS = 5 * 60 * 1000;
 
 /** `needs_review`로 끝난 봇 매수를 봇 몫으로 보는 기간 — 보유 동기화(`positions/sync.ts`)와 같은 7일. */
 const BOT_CLAIM_LOOKBACK_MS = 7 * 24 * 60 * 60 * 1000;
-/** 이 계좌에서 봇의 것인 이 종목의 주식: 열린 포지션 + 아직 포지션이 되지 않은 봇 매수(미체결, 확인 필요). */
-export async function botShares(db: Db, symbol: string): Promise<number> {
+/**
+ * 이 계좌에서 봇의 것인 이 종목의 주식: 열린 포지션 + 아직 포지션이 되지 않은 봇 매수(미체결, 확인 필요). `withClaims`가
+ * false면 열린 포지션만 센다.
+ */
+export async function botShares(db: Db, symbol: string, withClaims = true): Promise<number> {
     // `dry_run`의 포지션은 모의라 계좌에 없다.
     if (((await getConfigValue<string>(db, 'trading_mode')) ?? 'dry_run') === 'dry_run') return 0;
+    const held = (await getOpenPositionBySymbol(db, symbol))?.quantity ?? 0;
+    if (!withClaims) return held;
     const claimed = await getBotClaimedBuyQuantities(
         db,
         new Date(Date.now() - BOT_CLAIM_LOOKBACK_MS),
     );
-    return (
-        ((await getOpenPositionBySymbol(db, symbol))?.quantity ?? 0) + (claimed.get(symbol) ?? 0)
-    );
+    return held + (claimed.get(symbol) ?? 0);
 }
 
 /**
@@ -48,8 +51,9 @@ export async function cancelExitsIfSoldOut(db: Db, broker: string, symbol: strin
         const held =
             (await getHoldings()).find((h) => h.symbol === symbol && h.marketCountry === 'US')
                 ?.quantity ?? 0;
-        // 앱은 정수 주만 판다. 1주가 안 되게 남은 것은 팔 수 없다.
-        if (held - (await botShares(db, symbol)) >= 1) return;
+        // 앱은 정수 주만 판다. 1주가 안 되게 남은 것은 팔 수 없다. 봇의 미체결 매수는 빼지 않는다: 아직 계좌에 없는 주식까지
+        // 봇 것으로 치면 내 주식이 남았는데도 손절을 지운다.
+        if (held - (await botShares(db, symbol, false)) >= 1) return;
         await cancelPriceExits(db, broker, symbol, '주식을 모두 팔아 취소했습니다.');
     } catch (err) {
         console.warn('[manual-orders] 남은 예약을 정리하지 못함', {

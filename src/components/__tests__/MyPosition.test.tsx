@@ -166,7 +166,7 @@ describe('MyPosition', () => {
             const box = renderPosition({ holding: mixed });
             expect(
                 await within(box).findByText(
-                    '봇 40주: 마감 전 $2.75(5일선) 위면 매도, 늦어도 10거래일째(오늘 3일째), 손절 $2.10',
+                    '봇 40주: 마감 전 $2.75(5일선) 위면 매도, 늦어도 10거래일째(지금 3일째), 손절 $2.10',
                 ),
             ).toBeInTheDocument();
         });

@@ -158,7 +158,7 @@ describe('SettingsPage', () => {
             expect(screen.getByText('설정')).toBeInTheDocument();
         });
 
-        const select = screen.getByDisplayValue('모의투자 (DRY_RUN)');
+        const select = screen.getByDisplayValue('모의투자');
         await user.selectOptions(select, 'semi_auto');
 
         expect(mockedApi.updateConfig).not.toHaveBeenCalled();
@@ -179,7 +179,7 @@ describe('SettingsPage', () => {
         expect(screen.queryByText('저장')).not.toBeInTheDocument();
         expect(screen.queryByText('취소')).not.toBeInTheDocument();
 
-        const select = screen.getByDisplayValue('모의투자 (DRY_RUN)');
+        const select = screen.getByDisplayValue('모의투자');
         await user.selectOptions(select, 'semi_auto');
 
         // Save/cancel buttons appear
@@ -198,7 +198,7 @@ describe('SettingsPage', () => {
             expect(screen.getByText('설정')).toBeInTheDocument();
         });
 
-        const select = screen.getByDisplayValue('모의투자 (DRY_RUN)');
+        const select = screen.getByDisplayValue('모의투자');
         await user.selectOptions(select, 'semi_auto');
 
         const saveButton = screen.getByText('저장');
@@ -222,7 +222,7 @@ describe('SettingsPage', () => {
             expect(screen.getByText('설정')).toBeInTheDocument();
         });
 
-        const select = screen.getByDisplayValue('모의투자 (DRY_RUN)');
+        const select = screen.getByDisplayValue('모의투자');
         await user.selectOptions(select, 'semi_auto');
 
         // Buttons visible
@@ -357,7 +357,7 @@ describe('SettingsPage', () => {
         });
 
         // Use semi_auto to test error without confirmation step
-        const select = screen.getByDisplayValue('모의투자 (DRY_RUN)');
+        const select = screen.getByDisplayValue('모의투자');
         await user.selectOptions(select, 'semi_auto');
 
         const saveButton = screen.getByText('저장');
@@ -379,7 +379,7 @@ describe('SettingsPage', () => {
             expect(screen.getByText('설정')).toBeInTheDocument();
         });
 
-        const select = screen.getByDisplayValue('모의투자 (DRY_RUN)');
+        const select = screen.getByDisplayValue('모의투자');
         await user.selectOptions(select, 'semi_auto');
 
         const saveButton = screen.getByText('저장');
@@ -405,7 +405,7 @@ describe('SettingsPage', () => {
             expect(screen.getByText('설정')).toBeInTheDocument();
         });
 
-        const select = screen.getByDisplayValue('모의투자 (DRY_RUN)');
+        const select = screen.getByDisplayValue('모의투자');
         await user.selectOptions(select, 'auto');
 
         const saveButton = screen.getByText('저장');
@@ -430,7 +430,7 @@ describe('SettingsPage', () => {
             expect(screen.getByText('설정')).toBeInTheDocument();
         });
 
-        const select = screen.getByDisplayValue('모의투자 (DRY_RUN)');
+        const select = screen.getByDisplayValue('모의투자');
         await user.selectOptions(select, 'auto');
 
         await user.click(screen.getByText('저장'));
@@ -456,7 +456,7 @@ describe('SettingsPage', () => {
             expect(screen.getByText('설정')).toBeInTheDocument();
         });
 
-        const select = screen.getByDisplayValue('모의투자 (DRY_RUN)');
+        const select = screen.getByDisplayValue('모의투자');
         await user.selectOptions(select, 'auto');
 
         await user.click(screen.getByText('저장'));
@@ -482,7 +482,7 @@ describe('SettingsPage', () => {
             expect(screen.getByText('설정')).toBeInTheDocument();
         });
 
-        const select = screen.getByDisplayValue('모의투자 (DRY_RUN)');
+        const select = screen.getByDisplayValue('모의투자');
         await user.selectOptions(select, 'semi_auto');
 
         await user.click(screen.getByText('저장'));

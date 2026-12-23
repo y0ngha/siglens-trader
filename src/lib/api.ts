@@ -258,6 +258,8 @@ export interface FlowRun {
 export interface ChartData {
     symbol: string;
     timeframe: ChartTimeframe;
+    /** 이 시간축의 AI 분석을 "정규장만"의 반대쪽으로 받아 둔 것이 있다. */
+    otherAnalysis?: boolean;
     /** 시간외까지 보고 읽었는가. 요청했는데 false면 시간외를 읽지 못한 것이다. */
     extended?: boolean;
     bars: ChartBar[];
@@ -648,7 +650,15 @@ export const api = {
         }),
     amendCondition: (
         id: number,
-        changes: { quantity?: number; triggerPrice?: number; triggerPct?: number },
+        changes: {
+            quantity?: number;
+            triggerPrice?: number;
+            triggerPct?: number;
+            /** 지금부터 다시 센 유효 기간. 빼면 그대로다. */
+            validDays?: number;
+            /** 짝이 될 예약의 묶음 번호. 빼면 그대로다. */
+            groupId?: string;
+        },
     ) =>
         fetchJson<{ order: ConditionalOrder }>('/conditions', {
             method: 'POST',

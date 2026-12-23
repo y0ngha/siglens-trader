@@ -266,6 +266,22 @@ describe('MyOrders', () => {
             expect(mocked.amendOrder).toHaveBeenCalledWith(1, { limitPrice: 18 });
         });
 
+        it('수량을 늘리면 한 번 더 묻는다. 0을 하나 더 친 것이 그대로 나가지 않는다', async () => {
+            mocked.getManualOrders.mockResolvedValue([order()]);
+            const user = renderList();
+            await user.click(await screen.findByRole('button', { name: 'NVDA 매수 5주 정정' }));
+            field('바꿀 수량', '50');
+            expect(screen.getByText('수량을 5주에서 50주로 늘립니다.')).toBeInTheDocument();
+            await user.click(screen.getByRole('button', { name: '정정하기' }));
+            expect(mocked.amendOrder).not.toHaveBeenCalled();
+            await user.click(screen.getByRole('button', { name: '한 번 더 누르면 정정하기' }));
+            expect(mocked.amendOrder).toHaveBeenCalledWith(1, {
+                limitPrice: 190,
+                quantity: 50,
+                remaining: 5,
+            });
+        });
+
         it('수량을 바꾸면 같이 보낸다. 닫으면 고치던 것을 버린다', async () => {
             mocked.getManualOrders.mockResolvedValue([order()]);
             const user = renderList();

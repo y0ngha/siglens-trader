@@ -154,7 +154,11 @@ const analysisRow = (
 
 function renderIn(ui: React.ReactElement) {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    return render(<QueryClientProvider client={client}>{ui}</QueryClientProvider>);
+    return render(ui, {
+        wrapper: ({ children }) => (
+            <QueryClientProvider client={client}>{children}</QueryClientProvider>
+        ),
+    });
 }
 
 beforeEach(() => {
@@ -611,7 +615,6 @@ describe('SymbolChart', () => {
             // 선만 보고는 무슨 패턴인지 알 수 없어 이름을 단추로 적는다(그린 순서대로).
             const chips = screen.getByRole('group', { name: '지표와 작도 고르기' });
             expect(Array.from(chips.querySelectorAll('button')).map((b) => b.textContent)).toEqual([
-                '정규장만 ON',
                 'RSI',
                 'MACD',
                 '헤드앤숄더',
@@ -673,7 +676,7 @@ describe('SymbolChart', () => {
             await user.click(screen.getByRole('button', { name: '작도 끄기' }));
             // 지표 창은 작도가 아니다. 그 단추는 남는다.
             const chips = screen.getByRole('group', { name: '지표와 작도 고르기' });
-            expect(chips).toHaveTextContent(/^정규장만 ONRSIMACD$/);
+            expect(chips).toHaveTextContent(/^RSIMACD$/);
         });
 
         it('끄면 작도만 지운다. 차트는 다시 만들지 않는다(보던 위치 유지). 다시 켜면 다시 그린다', async () => {
@@ -1229,6 +1232,42 @@ describe('SymbolAnalysis', () => {
             mockedApi.getChart.mockResolvedValue(chartData({ timeframe: '1Hour', extended: true }));
             renderIn(<SymbolAnalysis symbol="NVDA" timeframe="1Hour" regularOnly={false} />);
             expect(await screen.findByText(/^프리장과 애프터장의 봉까지 보고/)).toBeInTheDocument();
+        });
+
+        it('정규장 밖이면 지금 가격이 아니라 어느 종가로 읽었는지 적는다', async () => {
+            mockedApi.getChart.mockResolvedValue(chartData());
+            const { rerender } = renderIn(
+                <SymbolAnalysis symbol="NVDA" livePrice={137.36} regularPrice={134.93} />,
+            );
+            expect(
+                await screen.findByText('정규장만 보고 분석합니다. 종가 $134.93 기준입니다.'),
+            ).toBeInTheDocument();
+            rerender(<SymbolAnalysis symbol="NVDA" livePrice={134.93} regularPrice={134.93} />);
+            expect(screen.getByText('정규장만 보고 분석합니다.')).toBeInTheDocument();
+        });
+
+        it('스위치 반대쪽으로 받아 둔 분석이 있으면 어디 있는지 말하고, 누르면 그쪽으로 간다', async () => {
+            mockedApi.getChart.mockImplementation(async (_s, _t, extended) =>
+                chartData({ extended, analysis: [], otherAnalysis: extended }),
+            );
+            renderIn(<Switchable start={false} />);
+            const user = userEvent.setup();
+            await user.click(
+                await screen.findByRole('button', { name: '정규장만 ON으로 받은 분석 보기' }),
+            );
+            expect(toggle()).toHaveTextContent('정규장만 ON');
+            await waitFor(() =>
+                expect(
+                    screen.queryByRole('button', { name: /받은 분석 보기/ }),
+                ).not.toBeInTheDocument(),
+            );
+        });
+
+        it('차트 탭에서도 시간축 바로 아래에 있고, 불러오는 동안에도 남는다', () => {
+            mockedApi.getChart.mockReturnValue(new Promise(() => {}));
+            renderIn(<SymbolChart symbol="NVDA" livePrice={null} />);
+            expect(toggle()).toBeInTheDocument();
+            expect(screen.getByText('차트를 불러오는 중…')).toBeInTheDocument();
         });
 
         it('worst: 시간외를 읽지 못했으면 정규장만 보고 분석했다고 말한다', async () => {

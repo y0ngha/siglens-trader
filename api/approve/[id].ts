@@ -206,7 +206,12 @@ async function approveOrder(
                 });
                 await revertPendingOrder(db, id).catch(() => {});
                 return Response.json(
-                    { error: `Order ${result.status}: ${result.rejectReason ?? 'unknown'}` },
+                    {
+                        error:
+                            result.status === 'rejected'
+                                ? `증권사가 주문을 거절했습니다: ${result.rejectReason ?? '사유 없음'}`
+                                : '증권사에서 취소된 주문입니다.',
+                    },
                     { status: 422 },
                 );
             }
@@ -425,13 +430,28 @@ async function approveOrder(
                 note: 'position_already_closed',
             });
         }
-        // Transaction rolled back — revert order status so user can retry
-        await revertPendingOrder(db, id).catch(() => {});
+        // Transaction rolled back.
+        if (shouldPlaceLiveOrder) {
+            // 주문은 이미 체결됐다. 대기로 되돌려 다시 승인하면 두 번째 실주문이 나간다(메리츠에는 멱등 키가 없고 토스의
+            // 것은 10분뿐이다). 주문 번호를 남기면 reconcile이 증권사에 물어 장부에 올린다.
+            await updateOrderTracking(db, idempotencyKey, {
+                tossOrderId: filledTossOrderId,
+            }).catch(() => {});
+        } else {
+            await revertPendingOrder(db, id).catch(() => {});
+        }
         // Email alert about failure — A3: gated on master toggle + 'error' event.
         await dispatcher
             .notifyError(`승인 후 거래 기록 실패: ${order.symbol}`, String(err))
             .catch((emailErr) => console.error('[email] send failed:', emailErr));
-        return Response.json({ error: 'Trade recording failed after approval' }, { status: 500 });
+        return Response.json(
+            {
+                error: shouldPlaceLiveOrder
+                    ? '주문은 체결됐지만 장부에 적지 못했습니다. 다시 승인하지 마세요. 증권사에 물어 장부에 자동으로 반영됩니다.'
+                    : '장부에 적지 못했습니다. 다시 승인하세요.',
+            },
+            { status: 500 },
+        );
     }
 
     // A4: notify operator of every successfully booked fill, gated on 'trade_executed'.

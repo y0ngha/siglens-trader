@@ -23,7 +23,9 @@ export function MyAccounts() {
     const count = (n: number | undefined) => (n == null ? '확인 못 함' : `${n}건`);
     return (
         <section className="space-y-2">
-            <h2 className="text-xs font-medium text-neutral-500">내 계좌</h2>
+            <h2 className="text-xs font-medium text-neutral-500">
+                내 계좌 <span className="font-normal">(증권사 평가 기준)</span>
+            </h2>
             <div className="divide-y divide-[#262626] rounded-lg border border-[#262626] bg-[#141414]">
                 {accounts.error && (
                     <p role="alert" className="px-4 py-2.5 text-xs text-yellow-500">

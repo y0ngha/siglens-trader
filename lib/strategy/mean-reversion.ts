@@ -287,12 +287,12 @@ export function holdDays(bars: readonly DailyBar[], entryDate: string): number {
 export type RuleExit = { kind: 'ma5' | 'time'; reason: string } | null;
 
 /**
- * MA5 회복 청산이 켜지는 오늘 종가 — `P > (직전 4종가 합 + P) / 5` ⇔ `P > 직전 4종가 평균`.
- * 마지막 봉 = 오늘(`readSymbol`과 같은 전제). 봉이 모자라면 null.
+ * MA5 회복 청산이 켜지는 종가 — `P > (직전 4종가 합 + P) / 5` ⇔ `P > 직전 4종가 평균`. `date`는 그 종가가 나올 날(ET)이다.
+ * 그 앞의 봉만 쓴다: 오늘 봉이 있는지 없는지, 끝났는지에 따라 답이 달라지면 안 된다. 봉이 모자라면 null.
  */
-export function ma5ExitPrice(bars: readonly DailyBar[]): number | null {
+export function ma5ExitPrice(bars: readonly DailyBar[], date: string): number | null {
     return sma(
-        bars.slice(0, -1).map((b) => b.close),
+        bars.filter((b) => b.date < date).map((b) => b.close),
         EXIT_MA_PERIOD - 1,
     );
 }

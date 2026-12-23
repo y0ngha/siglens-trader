@@ -212,18 +212,33 @@ export function basicAnalysis(
             support: near(reference.levels.support),
             resistance: near(reference.levels.resistance),
         },
-        signals: detectSignals(bars, indicators)
-            .filter((s) => bars[s.detectedAt] !== undefined)
-            .map((s) => ({
-                type: s.type,
-                label: SIGNAL_LABELS[s.type] ?? s.type,
-                direction: s.direction,
-                phase: s.phase,
-                time: bars[s.detectedAt].time,
-            }))
-            .sort((a, b) => b.time - a.time),
+        signals: (regular.bars === bars
+            ? signalsOf(regular)
+            : [
+                  ...signalsOf({ bars, indicators }).filter((s) => !VOLUME_SIGNALS.has(s.type)),
+                  ...signalsOf(regular).filter((s) => VOLUME_SIGNALS.has(s.type)),
+              ]
+        ).sort((a, b) => b.time - a.time),
     };
 }
+
+/** 거래량으로 내는 신호. 거래량 판독과 같은 봉에서 찾아야 목록과 판독이 어긋나지 않는다. */
+const VOLUME_SIGNALS: ReadonlySet<SignalType> = new Set([
+    'cmf_bullish_flip',
+    'cmf_bearish_flip',
+    'mfi_oversold_bounce',
+    'mfi_overbought_reversal',
+]);
+const signalsOf = ({ bars, indicators }: ReadBars): BasicSignal[] =>
+    detectSignals(bars, indicators)
+        .filter((s) => bars[s.detectedAt] !== undefined)
+        .map((s) => ({
+            type: s.type,
+            label: SIGNAL_LABELS[s.type] ?? s.type,
+            direction: s.direction,
+            phase: s.phase,
+            time: bars[s.detectedAt].time,
+        }));
 
 /** 화면이 띠로 그리는 봉 수(일봉이면 약 석 달). */
 export const FLOW_BARS = 60;

@@ -34,7 +34,7 @@ async function read(
     broker: string,
     session: SessionWindow,
 ): Promise<ExtendedQuote | null> {
-    const asks: Array<readonly [string, () => Promise<ExtendedPrice | null>]> = [
+    const asks: Array<readonly [string, () => Promise<ExtendedPrice | null | undefined>]> = [
         ...new Set([broker, ...configuredBrokers()]),
     ].map((name) => [name, () => runWithBroker(name, () => getExtendedPrice(symbol, session))]);
     if (session.kind !== 'day') asks.push(['fmp', () => fetchAftermarketTrade(symbol, session)]);
@@ -43,8 +43,10 @@ async function read(
         a.status === 'fulfilled' && a.value ? [{ ...a.value, source: asks[i][0] }] : [],
     );
     if (quotes.length === 0) {
+        // undefined는 그 장의 시세를 아예 주지 않는 곳이다. "체결이 없다"는 답으로 치지 않는다.
+        const noTrade = answers.some((a) => a.status === 'fulfilled' && a.value === null);
         const failure = answers.find((a) => a.status === 'rejected');
-        if (failure && answers.every((a) => a.status === 'rejected')) throw failure.reason;
+        if (failure && !noTrade) throw failure.reason;
         return null;
     }
     const timed = quotes.filter((q) => q.at != null);

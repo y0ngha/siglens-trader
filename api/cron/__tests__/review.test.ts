@@ -155,6 +155,8 @@ describe('review cron', () => {
         }
         expect(runners.technical.mock.calls[0]![0]).toHaveProperty('priorAnalysisStore');
         expect(runners.news.mock.calls[0]![0].priorAnalysisStore).toBeUndefined();
+        // 봇의 리뷰는 정규장 봉만 본다. 화면의 "정규장만 OFF"와 무관하다.
+        expect(runners.technical.mock.calls[0]![0]).not.toHaveProperty('extendedBars');
         const [input] = mockRunEntryReview.mock.calls[0]!;
         expect(input).toMatchObject({
             symbol: 'NVDA',
@@ -188,21 +190,24 @@ describe('review cron', () => {
         expect(q.insertCronDecisions.mock.calls[0]![2]).toBe('review');
     });
 
-    it('reuses today’s analyses (technical only when it is 1Day)', async () => {
-        q.getLatestAnalysisResult.mockImplementation(
-            async (_db: unknown, _s: string, type: string) => ({
-                result: { t: type },
-                analyzedAt: new Date('2026-01-05T15:00:00Z'),
-                sourceAnalyzedAt: null,
-                modelId: 'm',
-                timeframe: type === 'technical' ? '1Hour' : '1Day',
-            }),
-        );
-        await run();
-        expect(runners.news).not.toHaveBeenCalled();
-        expect(runners.fundamental).not.toHaveBeenCalled();
-        expect(runners.technical).toHaveBeenCalled(); // yesterday's 1Hour row is not today's daily read
-    });
+    it.each(['1Hour', '1Day+ext'])(
+        'reuses today’s analyses (technical only when it is 1Day, not %s)',
+        async (timeframe) => {
+            q.getLatestAnalysisResult.mockImplementation(
+                async (_db: unknown, _s: string, type: string) => ({
+                    result: { t: type },
+                    analyzedAt: new Date('2026-01-05T15:00:00Z'),
+                    sourceAnalyzedAt: null,
+                    modelId: 'm',
+                    timeframe: type === 'technical' ? timeframe : '1Day',
+                }),
+            );
+            await run();
+            expect(runners.news).not.toHaveBeenCalled();
+            expect(runners.fundamental).not.toHaveBeenCalled();
+            expect(runners.technical).toHaveBeenCalled(); // neither is today's regular-session daily read
+        },
+    );
 
     it('a failing analysis axis does not stop the review', async () => {
         runners.news.mockResolvedValue({ status: 'error', error: 'x' });

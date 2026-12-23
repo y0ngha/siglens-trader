@@ -26,8 +26,11 @@ const ask = async (kind: SessionWindow['kind'], broker = 'toss', window = sessio
 const answers = (by: Record<string, unknown>) =>
     m.broker.mockImplementation(async () => {
         const answer = by[currentBroker()!];
+        if (answer === NOT_OFFERED) return undefined;
         return typeof answer === 'function' ? answer() : (answer ?? null);
     });
+/** 그 장의 시세를 아예 주지 않는 증권사(메리츠의 프리장, 가상 계좌). */
+const NOT_OFFERED = 'not offered';
 const fail = (why: string) => () => {
     throw new Error(why);
 };
@@ -113,6 +116,18 @@ describe('extendedPrice', () => {
         expect(await ask('day')).toBeNull();
         answers({ toss: fail('403'), meritz: fail('점검') });
         await expect(ask('day')).rejects.toThrow('403');
+    });
+
+    it('worst: 줄 수 있는 곳이 다 실패했으면 실패다. 그 장의 시세를 주지 않는 곳의 빈 답을 "체결 없음"으로 읽지 않는다', async () => {
+        answers({ toss: fail('403'), meritz: NOT_OFFERED });
+        m.fmp.mockRejectedValue(new Error('429'));
+        await expect(ask('pre')).rejects.toThrow('403');
+        // FMP가 체결이 없다고 답했으면 없는 것이다.
+        m.fmp.mockResolvedValue(null);
+        expect(await ask('pre')).toBeNull();
+        // 줄 수 있는 곳이 하나도 없고 실패도 없으면 보여줄 것이 없을 뿐이다.
+        answers({ toss: NOT_OFFERED, meritz: NOT_OFFERED });
+        expect(await ask('day')).toBeNull();
     });
 
     it('worst: 멈춘 증권사를 끝까지 기다리지 않는다', async () => {

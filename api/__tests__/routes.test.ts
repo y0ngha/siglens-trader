@@ -489,8 +489,8 @@ describe('GET /api/positions', () => {
         ]);
         mockFetchLivePrice.mockResolvedValue(101.5);
         mockFetchDailyBars.mockResolvedValue(
-            [10, 20, 30, 40, 101.5].map((close) => ({
-                date: 'd',
+            [10, 20, 30, 40, 101.5].map((close, i) => ({
+                date: ['2026-12-16', '2026-12-17', '2026-12-18', '2026-12-21', '2026-12-22'][i],
                 open: close,
                 high: close,
                 low: close,
@@ -514,6 +514,16 @@ describe('GET /api/positions', () => {
                 holdDays: 2,
             },
         ]);
+
+        // After the close the next decision is Wednesday's: today's close joins the average and the hold is a day
+        // longer. In Korea that is already Wednesday morning, and tonight is the night it matters.
+        for (const later of ['2026-12-22T21:30:00Z', '2026-12-23T03:00:00Z']) {
+            vi.setSystemTime(new Date(later));
+            const [row] = await (
+                await handler(makeRequest('https://example.com/api/positions'))
+            ).json();
+            expect(row).toMatchObject({ targetPrice: '47.88', holdDays: 3 });
+        }
         vi.useRealTimers();
     });
 
@@ -1677,7 +1687,7 @@ describe('POST /api/approve/[id]', () => {
         );
         expect(res.status).toBe(500);
         const data = await res.json();
-        expect(data.error).toBe('Trade recording failed after approval');
+        expect(data.error).toBe('장부에 적지 못했습니다. 다시 승인하세요.');
         expect(mockSendErrorEmail).toHaveBeenCalledWith(
             expect.stringContaining('GOOG'),
             expect.stringContaining('DB write failed'),

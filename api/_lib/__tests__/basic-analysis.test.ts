@@ -214,6 +214,24 @@ describe('시간외 봉이 섞인 분석: 거래량은 정규장 봉으로 본�
         );
     });
 
+    it('거래량으로 내는 신호도 그 봉에서 찾는다. 판독은 "분산 중"인데 목록에 "매집 전환"이 있으면 안 된다', () => {
+        const volumeTypes = /^(cmf|mfi)_/;
+        const typesOf = (r: ReturnType<typeof basicAnalysis>, volume: boolean) =>
+            r.signals.filter((s) => volumeTypes.test(s.type) === volume);
+        // 시간외의 얇은 봉 셋이 CMF를 뒤집게 만든다: 종가가 저가에 붙고 거래량이 크다.
+        const flipped = wide.map((b, i) =>
+            i >= regular.length ? { ...b, high: 120, low: 90, close: 90, volume: 900_000 } : b,
+        );
+        const only = basicAnalysis(regular, of(regular).indicators, '1Hour', now);
+        const mixed = basicAnalysis(flipped, of(flipped).indicators, '1Hour', now);
+        const all = basicAnalysis(flipped, of(flipped).indicators, '1Hour', now, of(regular));
+        expect(typesOf(mixed, true)).not.toEqual(typesOf(only, true));
+        expect(typesOf(all, true)).toEqual(typesOf(only, true));
+        expect(typesOf(all, false)).toEqual(typesOf(mixed, false));
+        const times = all.signals.map((s) => s.time);
+        expect(times).toEqual([...times].sort((a, b) => b - a));
+    });
+
     it('며칠째인지도 그렇게 센다', () => {
         const only = indicatorFlows(regular, of(regular).indicators);
         const all = indicatorFlows(wide, of(wide).indicators, of(regular));

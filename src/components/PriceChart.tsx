@@ -113,15 +113,35 @@ function isNamedOnPhone(
     return true;
 }
 
-/** 같은 봉의 같은 쪽 표식은 하나로 합친다. 겹쳐 찍힌 글자는 읽을 수 없다. */
-function oneMarkerPerBar(markers: ChartDrawings['markers']): ChartDrawings['markers'] {
+/** 이보다 가까운 봉의 표식은 이름이 서로 겹친다(처음 보여주는 크기에서). */
+const LABEL_GAP_BARS = 20;
+
+/**
+ * 같은 봉의 같은 쪽 표식은 하나로 합치고, 같은 쪽에 가까이 붙은 표식은 최근 것만 이름을 적는다(앞의 것은 화살표만). 겹쳐 찍힌
+ * 글자는 읽을 수 없다.
+ */
+function readableMarkers(
+    markers: ChartDrawings['markers'],
+    bars: ChartBar[],
+): ChartDrawings['markers'] {
     const merged = new Map<string, ChartDrawings['markers'][number]>();
     for (const m of markers) {
         const key = `${m.time}:${m.position}`;
         const first = merged.get(key);
         merged.set(key, first ? { ...first, label: `${first.label}, ${m.label}` } : m);
     }
-    return [...merged.values()];
+    const all = [...merged.values()];
+    const at = (m: { time: number }) => bars.findIndex((b) => b.time === m.time);
+    return all.map((m) =>
+        all.some(
+            (later) =>
+                later.position === m.position &&
+                at(later) > at(m) &&
+                at(later) - at(m) < LABEL_GAP_BARS,
+        )
+            ? { ...m, label: '' }
+            : m,
+    );
 }
 
 /**
@@ -428,7 +448,7 @@ export function PriceChart({
         });
         const markers = createSeriesMarkers(
             candles,
-            oneMarkerPerBar(drawings.markers).map((m) => ({
+            readableMarkers(drawings.markers, bars).map((m) => ({
                 time: m.time as UTCTimestamp,
                 position: m.position === 'below' ? ('belowBar' as const) : ('aboveBar' as const),
                 shape: TONE[m.tone].shape,
@@ -443,7 +463,7 @@ export function PriceChart({
             for (const level of levels) candles.removePriceLine(level);
             for (const series of lines) chart.removeSeries(series);
         };
-    }, [drawings]);
+    }, [drawings, bars]);
 
     // 내 평단과 대기 주문은 작도와 따로 둔다 — 작도를 꺼도 남는다.
     useEffect(() => {

@@ -799,7 +799,7 @@ describe('StatusPage', () => {
             mockPositions[1],
         ] as never);
         renderWithQuery(<StatusPage />);
-        expect(await screen.findAllByText('5거래일째 매도(오늘 2일째), 손절 없음')).toHaveLength(2);
+        expect(await screen.findAllByText('5거래일째 매도(지금 2일째), 손절 없음')).toHaveLength(2);
         expect(screen.getAllByText('5일선 회복 또는 10거래일')).toHaveLength(2);
     });
 

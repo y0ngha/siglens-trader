@@ -66,12 +66,12 @@ describe('PositionsPage', () => {
         });
 
         expect(screen.getByText('AAPL')).toBeInTheDocument();
-        expect(screen.getByText('롱')).toBeInTheDocument();
+        expect(screen.getByText('매수')).toBeInTheDocument();
         expect(screen.getByText('10')).toBeInTheDocument();
         expect(screen.getByText('$150.00')).toBeInTheDocument();
 
         expect(screen.getByText('TSLA')).toBeInTheDocument();
-        expect(screen.getByText('숏')).toBeInTheDocument();
+        expect(screen.getByText('매도')).toBeInTheDocument();
         expect(screen.getByText('5')).toBeInTheDocument();
         expect(screen.getByText('$200.00')).toBeInTheDocument();
     });
@@ -272,10 +272,10 @@ describe('PositionsPage', () => {
         renderWithQuery(<PositionsPage />);
         expect(
             await screen.findByText(
-                '마감 전 $168.20(5일선) 위면 매도, 늦어도 10거래일째(오늘 3일째), 손절 $121.00',
+                '마감 전 $168.20(5일선) 위면 매도, 늦어도 10거래일째(지금 3일째), 손절 $121.00',
             ),
         ).toBeInTheDocument();
-        expect(screen.getByText('5거래일째 매도(오늘 1일째), 손절 없음')).toBeInTheDocument();
+        expect(screen.getByText('5거래일째 매도(지금 1일째), 손절 없음')).toBeInTheDocument();
         expect(screen.getAllByText(/거래일째/)).toHaveLength(2);
     });
 

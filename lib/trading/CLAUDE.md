@@ -57,8 +57,8 @@ The bot sends market orders only. The 매매 screen (`api/orders.ts`) also uses:
 
 OAuth2 `client_credentials` flow via `POST /oauth2/token`:
 - **`getExtendedPrice(symbol, session)`** — the price trading right now outside the regular session (`lib/market-session.ts` names the
-  session and its window). `null` when nothing traded in it yet, when the price belongs to an earlier session, or when this account
-  cannot say; a failed call throws. Toss gives one last price with a time, so it counts only if that time is inside the window (no
+  session and its window). `null` when nothing traded in it yet or the price belongs to an earlier session; `undefined` when this
+  account does not quote that session at all (Meritz pre-market, `paper`), so its silence is never read as "no trades"; a failed call throws. Toss gives one last price with a time, so it counts only if that time is inside the window (no
   volume). Meritz gives no time: day market (`prices/daytime`) and after-hours (`prices/after`) have their own endpoints, a
   cumulative volume of 0 means no trade yet, and there is no pre-market endpoint in the spec.
 - `TOSS_APP_KEY` = `client_id`, `TOSS_SECRET_KEY` = `client_secret`.

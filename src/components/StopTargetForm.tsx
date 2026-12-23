@@ -18,12 +18,14 @@ import {
     signed,
     signedUsd,
     tone,
+    unpaired,
     usd,
     withExitPrice,
     type ExitDraft,
 } from '@/lib/trade';
 
 const EXIT_NAME = { stop: '손절', target: '익절' } as const;
+const VALID_DAYS = 30;
 export const STOP_PRESETS = [3, 5, 10] as const;
 const TARGET_PRESETS = [5, 10, 20] as const;
 
@@ -110,24 +112,37 @@ export function StopTargetForm({
     const submit = useMutation({
         mutationFn: async () => {
             const known = exits ?? [];
-            const fresh = plans.filter(({ plan }) => plan.kind === 'new');
-            // 새로 거는 것은 늘 묶음 번호를 갖는다. 나중에 반대쪽을 따로 걸어도 짝이 될 수 있다.
+            // 손절과 익절을 같이 적었으면 그 둘이 짝이다. 하나만 적었으면 걸어 둔 반대쪽과 짝이 될 수 있다.
+            const free = unpaired(
+                moved.map(({ old }) => old),
+                known,
+            );
             const groupId =
-                fresh
-                    .map(({ side }) => partnerGroup(side, known, quantity))
-                    .find((id) => id != null) ?? crypto.randomUUID();
+                (plans.length === 1
+                    ? partnerGroup(plans[0]!.side, known, quantity)
+                    : free.find((o) => o.groupId != null)?.groupId) ?? crypto.randomUUID();
             const done: string[] = [];
             try {
                 for (const { side, at, plan } of plans) {
                     if (plan.kind === 'replace') {
-                        await api.amendCondition(plan.old.id, { triggerPrice: at, quantity });
+                        const joins =
+                            plans.length > 1 &&
+                            free.includes(plan.old) &&
+                            plan.old.groupId !== groupId;
+                        await api.amendCondition(plan.old.id, {
+                            triggerPrice: at,
+                            quantity,
+                            // 오늘까지였던 예약도 여기서 고치면 새로 건 것과 같은 기간이다.
+                            validDays: VALID_DAYS,
+                            ...(joins && { groupId }),
+                        });
                     } else {
                         await api.createCondition({
                             broker,
                             symbol,
                             side: 'sell',
                             quantity,
-                            validDays: 30,
+                            validDays: VALID_DAYS,
                             groupId,
                             condition: side === 'stop' ? 'price_lte' : 'price_gte',
                             triggerPrice: at,
@@ -150,16 +165,18 @@ export function StopTargetForm({
         onMutate: () => setFailure(null),
         onSuccess: () =>
             onDone(
-                verb === '바꾸기'
-                    ? `바꿨습니다. ${symbol} ${quantity}주, ${summary}.`
-                    : `걸었습니다. ${symbol} ${quantity}주, ${summary}. 30일 동안 유효합니다.`,
+                `${verb === '바꾸기' ? '바꿨습니다' : '걸었습니다'}. ${symbol} ${quantity}주, ${summary}. ${VALID_DAYS}일 동안 유효합니다.`,
             ),
         onError: (err) => setFailure(errorText(err)),
         onSettled: () => void queryClient.invalidateQueries({ queryKey: ['conditions'] }),
     });
     const { armed, press, disarm } = useConfirm(() => submit.mutate());
     // 확인한 것과 다른 조건이 걸리면 안 된다. 그사이 걸어 둔 것이 바뀌어도(무엇을 옮기는지가 달라진다) 다시 확인받는다.
-    useEffect(() => disarm(), [disarm, draft, qtyText, broker, symbol, exits, problem]);
+    // 목록은 화면이 다시 그려질 때마다 새 배열이라 내용으로 견준다. 그러지 않으면 시세가 올 때마다 확인이 풀린다.
+    const placed = exits
+        ?.map((o) => [o.id, o.triggerPrice, o.triggerPct, o.quantity].join(':'))
+        .join();
+    useEffect(() => disarm(), [disarm, draft, qtyText, broker, symbol, placed, problem]);
 
     /** 그 가격에 팔리면 남는 손익과, 지금 가격에서 얼마나 떨어져 있는지. %로 적었으면 가격도 같이 적는다. */
     const SoldAt = ({ price: at }: { price: number }) => {
@@ -240,7 +257,8 @@ export function StopTargetForm({
         <>
             <p className="mt-2 text-xs break-keep text-neutral-400">
                 정규장에서 1분마다 확인해, 가격에 닿으면 시장가로 매도합니다. 체결가는 정한 가격과
-                다를 수 있습니다. 둘 다 걸면 한쪽이 나갈 때 다른 쪽은 취소됩니다.
+                다를 수 있습니다. 둘 다 걸면 한쪽이 나갈 때 다른 쪽은 취소됩니다. {VALID_DAYS}일
+                동안 유효합니다.
             </p>
             <Choices
                 label="기준"

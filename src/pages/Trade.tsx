@@ -1,7 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router';
-import { api, brokerLabel, CHART_TIMEFRAMES, type ChartTimeframe, type Quote } from '@/lib/api';
+import {
+    type AccountHolding,
+    api,
+    brokerLabel,
+    CHART_TIMEFRAMES,
+    type ChartTimeframe,
+    type Quote,
+} from '@/lib/api';
 import { TickerSearch } from '@/components/TickerSearch';
 import { MyPosition } from '@/components/MyPosition';
 import { SymbolAnalysis, SymbolChart } from '@/components/SymbolInsight';
@@ -189,6 +196,9 @@ export function TradePage() {
     const regularPrice = quote.data?.price ?? null;
     /** 지금 거래되는 가격: 정규장 밖이면 그 장의 가격, 아니면 정규장 가격. */
     const price = quote.data?.extended?.price ?? regularPrice;
+    /** 보고 있는 종목은 머리의 가격으로 센다. 바로 아래의 내 보유와 숫자가 달라지면 안 된다. */
+    const nowOf = (h: AccountHolding) =>
+        h.symbol === symbol ? (price ?? h.currentPrice) : h.currentPrice;
     const avgPrice = holding && holding.avgPrice > 0 ? holding.avgPrice : null;
     const canSell = avgPrice != null && holding!.manualQuantity > 0;
     const levels = chart.data?.levels ?? [];
@@ -270,6 +280,10 @@ export function TradePage() {
                     role="group"
                     aria-label="보유 종목"
                 >
+                    {/* 오늘의 등락으로 읽지 않게 무엇의 %인지 적는다. */}
+                    <span className="flex shrink-0 items-center text-xs text-neutral-500">
+                        내 손익
+                    </span>
                     {account.holdings!.map((h) => (
                         <button
                             key={h.symbol}
@@ -284,8 +298,8 @@ export function TradePage() {
                         >
                             {h.symbol}{' '}
                             {h.avgPrice > 0 && (
-                                <span className={tone(h.currentPrice - h.avgPrice)}>
-                                    {signed((h.currentPrice / h.avgPrice - 1) * 100, 1)}%
+                                <span className={tone(nowOf(h) - h.avgPrice)}>
+                                    {signed((nowOf(h) / h.avgPrice - 1) * 100, 1)}%
                                 </span>
                             )}
                         </button>
@@ -384,6 +398,7 @@ export function TradePage() {
                             regularOnly={regularOnly}
                             onRegularOnly={chooseRegularOnly}
                             livePrice={price}
+                            regularPrice={regularPrice}
                             mine={{
                                 avgPrice,
                                 quantity: holding?.quantity ?? 0,
@@ -533,6 +548,8 @@ function QuoteHeader({
                 </p>
             )}
             <dl className="mt-1 flex flex-wrap gap-x-3 text-xs text-neutral-400">
+                {/* 정규장 밖에서는 끝난 장의 값이다. 지금 장의 고가로 읽으면 안 된다. */}
+                {isOutside && facts.some(([, value]) => value != null) && <div>정규장</div>}
                 {facts.map(
                     ([name, value, format]) =>
                         value != null && (

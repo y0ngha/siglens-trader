@@ -541,7 +541,9 @@ function EditForm({
             nextQuantity === from ? null : { from, to: nextQuantity },
         );
     const change = field && !field.step ? value / Number(field.value) - 1 : 0;
-    const big = Math.abs(change) >= BIG_CHANGE;
+    // 잘못 친 숫자가 그대로 나가지 않게: 가격이 크게 바뀌거나 수량이 늘면 두 번 누른다.
+    const far = Math.abs(change) >= BIG_CHANGE;
+    const more = nextQuantity > from;
     const { armed, press, disarm } = useConfirm(save);
     useEffect(() => disarm(), [disarm, valueText, quantityText]);
     return (
@@ -575,16 +577,17 @@ function EditForm({
                     }
                 />
             </div>
-            {valid && big && (
+            {valid && (far || more) && (
                 <p className="col-span-2 text-xs text-yellow-500">
-                    지금 걸린 가격보다 {Math.round(Math.abs(change) * 100)}%{' '}
-                    {change > 0 ? '높습니다' : '낮습니다'}.
+                    {far &&
+                        `지금 걸린 가격보다 ${Math.round(Math.abs(change) * 100)}% ${change > 0 ? '높습니다' : '낮습니다'}. `}
+                    {more && `수량을 ${from}주에서 ${nextQuantity}주로 늘립니다.`}
                 </p>
             )}
             <button
                 type="button"
                 disabled={!valid || busy}
-                onClick={big ? press : save}
+                onClick={far || more ? press : save}
                 className="col-span-2 min-h-11 rounded bg-neutral-200 text-sm font-semibold text-black disabled:opacity-40"
             >
                 {busy ? '처리 중…' : armed ? `한 번 더 누르면 ${submitLabel}` : submitLabel}
@@ -625,6 +628,8 @@ function Holdings({
                 <span>
                     {brokerLabel(account.broker)} 평가금액{' '}
                     <span className="font-mono text-neutral-100">{usd(value)}</span>
+                    {/* 정규장 밖에서는 종목 머리의 가격과 다를 수 있다. */}
+                    <span className="block text-neutral-500">증권사 평가 기준</span>
                 </span>
                 {cost > 0 && (
                     <span className={`font-mono ${tone(value - cost)}`} data-testid="total-pnl">

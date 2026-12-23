@@ -50,7 +50,8 @@ describe('PriceLadder', () => {
             '진입$2.55-2.7%매수',
             '매수$2.50-4.6%3주',
             '손절 예약$2.40-8.4%100주',
-            '지지$2.37-9.5%매물대 하단손절',
+            // 들고 있어도 지지선에서 더 살 수 있다.
+            '지지$2.37-9.5%매물대 하단매수손절',
             '손절$2.05-21.8%손절',
         ]);
     });
@@ -61,13 +62,16 @@ describe('PriceLadder', () => {
         });
         const user = userEvent.setup();
         const buttons = screen.getAllByRole('button');
-        expect(buttons).toHaveLength(levels.length);
+        expect(buttons).toHaveLength(levels.length + 1);
+        // 한 줄에 둘이면 버튼마다 무엇을 얼마에 하는지 이름을 갖는다.
+        expect(screen.getByRole('button', { name: '지지 $2.37 매수' })).toBeVisible();
         for (const button of buttons) await user.click(button);
         expect(onPick.mock.calls).toEqual([
             ['target', 3.2],
             ['target', 3.01],
             ['target', 2.75],
             ['buy', 2.55],
+            ['buy', 2.37],
             ['stop', 2.37],
             ['stop', 2.05],
         ]);
@@ -86,7 +90,7 @@ describe('PriceLadder', () => {
 
     it('평단보다 높은 지지에서 파는 것은 손절이 아니다', () => {
         const { rows } = renderLadder({ avgPrice: 2, levels: [levels[0]!] });
-        expect(rows).toContain('지지$2.37-9.5%매물대 하단매도');
+        expect(rows).toContain('지지$2.37-9.5%매물대 하단매수매도');
     });
 
     it('edge: 이미 지난 진입가, 손절가, 목표가로는 할 수 있는 것이 없다', () => {

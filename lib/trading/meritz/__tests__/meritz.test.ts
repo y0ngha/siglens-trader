@@ -1254,9 +1254,9 @@ describe('meritz orders', () => {
             });
         });
 
-        it('프리장 시세는 명세에 없다: 묻지 않고 null', async () => {
+        it('프리장 시세는 명세에 없다: 묻지 않고, 체결이 없다(null)가 아니라 주지 않는다(undefined)고 답한다', async () => {
             const { getExtendedPrice } = await orders();
-            expect(await getExtendedPrice('AAPL', session('pre'))).toBeNull();
+            expect(await getExtendedPrice('AAPL', session('pre'))).toBeUndefined();
             expect(state.tokensIssued).toBe(0);
         });
 

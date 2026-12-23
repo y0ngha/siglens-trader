@@ -31,7 +31,7 @@ no provider SDK. Result objects keep `{ rows, rowCount }` (`partialClosePosition
 | `sessions` | Login sessions (cookie value = row id, expiry enforced on read) |
 | `watchlist` | Symbols to monitor |
 | `analysis_model_config` | Per-analysis-type model + BYOK settings |
-| `analysis_results` | Latest analysis snapshots (JSONB). `app_version`은 이 결과를 만든 **프롬프트 세대**(배포 태그) — 프롬프트 원문은 저장하지 않으므로 전후 비교의 유일한 축이다 |
+| `analysis_results` | Latest analysis snapshots (JSONB). `timeframe` is the bar size (`1Day`, `1Hour`, …); an analysis that also read extended hours is stored as `<timeframe>+ext`, so an equality filter on `1Day` never picks it up. `app_version`은 이 결과를 만든 **프롬프트 세대**(배포 태그) — 프롬프트 원문은 저장하지 않으므로 전후 비교의 유일한 축이다 |
 | `positions` | Open/closed positions (unique index on broker+symbol+open status — one position per symbol **per account**). `stop_price` = disaster stop (NULL: no stop, or opened via approval/recovery — execute fills it) |
 | `trades` | Execution history (with reason + mode + cronRunId) |
 | `trade_audit` | AI 호출 1건의 **원문** — 나간 프롬프트와 받은 응답. 지금은 `kind = 'entry_review'`(기록 전용 리뷰, `correlation_id = review-<cron_decisions.id>`)만 쓰고, `entry`/`exit`는 2026-09-24 이전 사이징 게이트의 기록이다 |

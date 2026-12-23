@@ -301,6 +301,19 @@ describe('TradePage: 계좌와 종목', () => {
             },
         );
 
+        it('끝난 장의 시가와 고가에는 정규장이라고 적고, 보는 종목의 손익은 지금 가격으로 센다', async () => {
+            mockedApi.getQuote.mockResolvedValue(
+                quote({ symbol: 'AAPL', marketOpen: false, session: 'pre', extended: outside }),
+            );
+            renderPage('/trade?symbol=AAPL');
+            const facts = (await screen.findByText('시가')).closest('dl')!;
+            expect(facts).toHaveTextContent(/^정규장/);
+            // 평단 100, 증권사가 준 가격은 110(+10.0%), 프리장은 210이다. 바로 아래의 내 보유와 같은 숫자여야 한다.
+            const chips = screen.getByRole('group', { name: '보유 종목' });
+            expect(chips).toHaveTextContent('내 손익AAPL +110.0%');
+            expect(screen.getByRole('region', { name: '내 보유' })).toHaveTextContent('+110.00%');
+        });
+
         it('아직 체결이 없는 것과 못 읽은 것을 가른다. 가격은 정규장 종가다', async () => {
             await open({ session: 'day', extended: null });
             expect(await screen.findByText('아직 체결 없음', { exact: false })).toBeInTheDocument();

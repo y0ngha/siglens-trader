@@ -84,7 +84,7 @@ export function HoldingsSync({ broker }: { broker?: string } = {}) {
         <section className="rounded-lg border border-[#262626] bg-[#141414] p-4">
             <h2 className="text-sm font-semibold">{name} 보유 동기화</h2>
             <p className="mt-1 text-[10px] text-neutral-600">
-                봇이 다루는 종목의 DB 포지션(수량, 평단)을 {name} 실제 보유에 맞춥니다. 거래 내역과
+                봇이 다루는 종목의 장부(수량, 평단)를 {name} 실제 보유에 맞춥니다. 거래 내역과
                 손익에는 기록하지 않습니다.
             </p>
 

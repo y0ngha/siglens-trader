@@ -146,7 +146,16 @@ export function SymbolChart({
         ],
         [avgPrice, orderLines, picked],
     );
-    const picker = <TimeframePicker value={timeframe} onChange={onTimeframe} />;
+    const picker = (
+        <ReadingBar
+            timeframe={timeframe}
+            onTimeframe={onTimeframe}
+            regularOnly={regularOnly}
+            onRegularOnly={onRegularOnly}
+            failed={!regularOnly && chart.data?.extended === false}
+            close={regularPrice === livePrice ? null : regularPrice}
+        />
+    );
     if (chart.isLoading) {
         return (
             // 불러오는 중, 실패, 성공 모두 같은 틀(div)이다: 시간축 버튼이 다시 만들어지면 누르던 손가락이 헛돈다.
@@ -242,7 +251,6 @@ export function SymbolChart({
                 role="group"
                 aria-label="지표와 작도 고르기"
             >
-                <RegularOnly on={regularOnly} onChange={onRegularOnly} />
                 {PANE_NAMES.map((name) => (
                     <Toggle key={name} on={panes.includes(name)} onClick={() => togglePane(name)}>
                         {name}
@@ -406,6 +414,7 @@ export function SymbolAnalysis({
     regularOnly = true,
     onRegularOnly = () => {},
     livePrice = null,
+    regularPrice = livePrice,
     mine = NOTHING_MINE,
     onPick = () => {},
 }: {
@@ -416,6 +425,8 @@ export function SymbolAnalysis({
     regularOnly?: boolean;
     onRegularOnly?: (on: boolean) => void;
     livePrice?: number | null;
+    /** 정규장의 가격. 지금 가격과 다르면 정규장 밖이다. */
+    regularPrice?: number | null;
     mine?: MyLines;
     /** 가격표의 줄을 눌렀다: 그 가격으로 손절, 익절, 매수를 연다. */
     onPick?: (action: LevelAction, price: number) => void;
@@ -431,15 +442,14 @@ export function SymbolAnalysis({
     const close = data?.bars.at(-1)?.close ?? null;
     return (
         <div className={READABLE}>
-            <TimeframePicker value={timeframe} onChange={onTimeframe} />
-            <div className="mt-1 flex items-center justify-between gap-2">
-                <SessionNote
-                    timeframe={timeframe}
-                    regularOnly={regularOnly}
-                    failed={!regularOnly && data?.extended === false}
-                />
-                <RegularOnly on={regularOnly} onChange={onRegularOnly} />
-            </div>
+            <ReadingBar
+                timeframe={timeframe}
+                onTimeframe={onTimeframe}
+                regularOnly={regularOnly}
+                onRegularOnly={onRegularOnly}
+                failed={!regularOnly && data?.extended === false}
+                close={regularPrice === livePrice ? null : regularPrice}
+            />
             <SectionHeader title="AI 분석">
                 <AnalyzeButton
                     symbol={symbol}
@@ -460,9 +470,21 @@ export function SymbolAnalysis({
                     {technical ? (
                         <TechnicalReading symbol={symbol} analysis={technical} />
                     ) : (
-                        <p className="text-sm text-neutral-400">
-                            차트 패턴과 진입가, 손절가, 목표가를 찾아 줍니다.
-                        </p>
+                        <>
+                            <p className="text-sm text-neutral-400">
+                                차트 패턴과 진입가, 손절가, 목표가를 찾아 줍니다.
+                            </p>
+                            {/* 스위치를 바꾸면 받아 둔 분석이 사라진 것처럼 보인다. 어디에 있는지 말한다. */}
+                            {data.otherAnalysis && (
+                                <button
+                                    type="button"
+                                    onClick={() => onRegularOnly(!regularOnly)}
+                                    className="min-h-11 text-xs text-blue-400"
+                                >
+                                    정규장만 {regularOnly ? 'OFF로' : 'ON으로'} 받은 분석 보기
+                                </button>
+                            )}
+                        </>
                     )}
                     {others.map((a) => (
                         <div key={a.type} className="mt-3 text-sm">
@@ -503,17 +525,37 @@ export function SymbolAnalysis({
     );
 }
 
-/** 무엇을 보고 분석했는지 한 줄. */
-function SessionNote({
-    timeframe,
-    regularOnly,
-    failed,
-}: {
+interface SessionReading {
     timeframe: ChartTimeframe;
     regularOnly: boolean;
     /** 시간외까지 보려 했는데 읽지 못했다. */
     failed: boolean;
+    /** 정규장 밖이라 지금 가격과 다른 정규장 종가. 정규장 가격이 지금 가격이면 null. */
+    close: number | null;
+}
+
+/** 차트와 분석이 같이 쓰는 머리: 시간축과, 정규장만 볼지. 불러오는 동안에도 같은 자리에 있다. */
+function ReadingBar({
+    onTimeframe,
+    onRegularOnly,
+    ...reading
+}: SessionReading & {
+    onTimeframe: (timeframe: ChartTimeframe) => void;
+    onRegularOnly: (on: boolean) => void;
 }) {
+    return (
+        <>
+            <TimeframePicker value={reading.timeframe} onChange={onTimeframe} />
+            <div className="mt-1 flex items-center justify-between gap-2">
+                <SessionNote {...reading} />
+                <RegularOnly on={reading.regularOnly} onChange={onRegularOnly} />
+            </div>
+        </>
+    );
+}
+
+/** 무엇을 보고 분석했는지 한 줄. */
+function SessionNote({ timeframe, regularOnly, failed, close }: SessionReading) {
     if (failed) {
         return (
             <p role="alert" className="text-xs text-yellow-500">
@@ -523,9 +565,9 @@ function SessionNote({
     }
     const bars = timeframe !== '1Day' && timeframe !== '1Week';
     return (
-        <p className="text-xs text-neutral-400">
+        <p className="text-xs break-keep text-neutral-400">
             {regularOnly
-                ? '정규장만 보고 분석합니다.'
+                ? `정규장만 보고 분석합니다.${close == null ? '' : ` 종가 ${usd(close)} 기준입니다.`}`
                 : `${bars ? '프리장과 애프터장의 봉까지' : '시간외에 거래되는 가격까지'} 보고 분석합니다. 거래량은 정규장만 봅니다.`}
         </p>
     );

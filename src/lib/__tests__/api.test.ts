@@ -225,6 +225,89 @@ describe('api', () => {
         });
     });
 
+    describe('매매 화면의 요청 주소', () => {
+        const urlOf = async (call: Promise<unknown>) => {
+            await call;
+            return mockFetch.mock.lastCall![0] as string;
+        };
+        const bodyOf = () => JSON.parse(mockFetch.mock.lastCall![1].body as string);
+        beforeEach(() => {
+            mockFetch.mockResolvedValue({ ok: true, json: () => Promise.resolve({}) });
+        });
+
+        it('시세는 시간외 시세를 먼저 물을 계좌를 같이 보낸다', async () => {
+            expect(await urlOf(api.getQuote('BRK.B', 'toss'))).toBe(
+                '/api/quote?symbol=BRK.B&broker=toss',
+            );
+            expect(await urlOf(api.getQuote('AAPL'))).toBe('/api/quote?symbol=AAPL');
+            expect(await urlOf(api.getOrderbook('AAPL', 'meritz'))).toBe(
+                '/api/orderbook?symbol=AAPL&broker=meritz',
+            );
+        });
+
+        it('시간외까지 볼 때만 extended를 붙인다', async () => {
+            expect(await urlOf(api.getChart('AAPL', '1Hour'))).toBe(
+                '/api/chart?symbol=AAPL&timeframe=1Hour',
+            );
+            expect(await urlOf(api.getChart('AAPL', '1Hour', true))).toBe(
+                '/api/chart?symbol=AAPL&timeframe=1Hour&extended=1',
+            );
+            expect(await urlOf(api.getAnalysisStatus('AAPL', 'technical', '1Day', true))).toBe(
+                '/api/analysis/trigger?symbol=AAPL&type=technical&timeframe=1Day&extended=1',
+            );
+            expect(await urlOf(api.getAnalysisStatus('AAPL', 'news', '1Day'))).toBe(
+                '/api/analysis/trigger?symbol=AAPL&type=news&timeframe=1Day',
+            );
+            await api.triggerAnalysis({
+                symbol: 'AAPL',
+                type: 'technical',
+                timeframe: '1Day',
+                extended: true,
+            });
+            expect(bodyOf()).toMatchObject({ extended: true });
+        });
+
+        it('주문, 정정, 취소, 예약은 고른 값을 그대로 싣는다', async () => {
+            const order = { broker: 'toss', symbol: 'AAPL', side: 'buy', quantity: 1 } as const;
+            expect(await urlOf(api.placeOrder({ ...order, requestId: 'r' }))).toBe('/api/orders');
+            expect(bodyOf()).toEqual({ ...order, requestId: 'r' });
+            await api.cancelOrder(3);
+            expect(bodyOf()).toEqual({ action: 'cancel', id: 3 });
+            await api.amendOrder(3, { limitPrice: 9, quantity: 2, remaining: 5 });
+            expect(bodyOf()).toEqual({
+                action: 'amend',
+                id: 3,
+                limitPrice: 9,
+                quantity: 2,
+                remaining: 5,
+            });
+            expect(await urlOf(api.createCondition({ ...order, condition: 'at_open' }))).toBe(
+                '/api/conditions',
+            );
+            await api.cancelCondition(4);
+            expect(bodyOf()).toEqual({ action: 'cancel', id: 4 });
+            await api.amendCondition(4, { triggerPct: -3 });
+            expect(bodyOf()).toEqual({ action: 'amend', id: 4, triggerPct: -3 });
+        });
+
+        it('목록과 조회', async () => {
+            expect(await urlOf(api.getManualOrders(30))).toBe('/api/orders?limit=30');
+            expect(await urlOf(api.getConditions())).toBe('/api/conditions');
+            expect(await urlOf(api.getAccounts())).toBe('/api/accounts');
+            expect(await urlOf(api.getNews('MARKET'))).toBe('/api/news?symbol=MARKET');
+            expect(await urlOf(api.getMoves('AAPL'))).toBe('/api/moves?symbol=AAPL');
+            expect(await urlOf(api.searchTickers('a b'))).toBe('/api/search?q=a%20b');
+            await api.closePosition(5, 101.5);
+            expect(bodyOf()).toEqual({ price: 101.5 });
+            await api.closePosition(5);
+            expect(bodyOf()).toEqual({});
+            expect(await urlOf(api.previewHoldingsSync('meritz'))).toBe(
+                '/api/positions/sync?broker=meritz',
+            );
+            expect(await urlOf(api.applyHoldingsSync('h'))).toBe('/api/positions/sync');
+        });
+    });
+
     describe('getCronRuns', () => {
         it('builds URL with no filters', async () => {
             mockOk({ runs: [] });

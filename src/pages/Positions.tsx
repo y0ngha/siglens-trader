@@ -112,7 +112,7 @@ export function PositionsPage() {
                                                 : 'bg-red-500/10 text-red-400'
                                         }`}
                                     >
-                                        {position.side === 'long' ? '롱' : '숏'}
+                                        {position.side === 'long' ? '매수' : '매도'}
                                     </span>
                                 </div>
                                 <div className="text-right">

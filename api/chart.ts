@@ -26,10 +26,12 @@ import {
 } from './_lib/chart-drawings.js';
 import { readExitRules } from './_lib/exit-rules.js';
 import { extendedBarsProvider } from './_lib/extended-bars.js';
+import { nextSession } from './_lib/session.js';
 import { readMrParams } from './_lib/mr-config.js';
 import { analysisTimeframe, CHART_TIMEFRAMES } from './_lib/timeframes.js';
 import { getEnabledWatchlist, getLatestAnalysisResults } from '../lib/db/queries.js';
 import { getMarketDataProvider } from '../lib/data/fmp-market-data-provider.js';
+import { etDateOf } from '../lib/market-session.js';
 import { ma5ExitPrice, readSymbol } from '../lib/strategy/mean-reversion.js';
 
 const SYMBOL = /^[A-Z][A-Z0-9.-]{0,9}$/;
@@ -241,6 +243,12 @@ async function handler(req: Request): Promise<Response> {
         timeframe,
         /** 시간외까지 보고 읽었는가. 요청했는데 false면 시간외를 읽지 못해 정규장만으로 읽은 것이다. */
         extended,
+        /** 스위치 반대쪽으로 받아 둔 이 시간축의 AI 분석이 있는가. */
+        otherAnalysis: analysisRows.some(
+            (r) =>
+                r.analysisType === 'technical' &&
+                r.timeframe === analysisTimeframe(timeframe, !extended),
+        ),
         bars: bars.slice(start).map((b) => ({
             time: b.time,
             open: b.open,
@@ -281,8 +289,10 @@ async function handler(req: Request): Promise<Response> {
                       watched,
                       // 이 종목을 봇이 사고파는 규칙. 지수 규칙의 종목에는 위의 RSI(2) 조건이 쓰이지 않는다.
                       byIndex: exitRuleOf?.(symbol).exitRule === 'index',
-                      // 오늘 이 가격 위에서 마감하면 5일선을 넘은 것이다. `sma5`는 지금 가격을 따라 움직여 문턱이 아니다.
-                      exitPrice: round(ma5ExitPrice(dailyBars)),
+                      // 다음 마감이 이 가격 위면 5일선을 넘은 것이다. `sma5`는 지금 가격을 따라 움직여 문턱이 아니다.
+                      exitPrice: round(
+                          ma5ExitPrice(dailyBars, etDateOf(nextSession(new Date(), 'close'))),
+                      ),
                   }
                 : null,
         basic: basic && {

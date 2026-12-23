@@ -26,11 +26,13 @@ const actionLabel = (action: LevelAction, price: number, avgPrice: number | null
 };
 const colorOf = (kind: PriceLevel['kind']) => LEVEL_LEGEND.find((l) => l.kind === kind)?.color;
 
-/** 그 줄을 눌러 할 수 있는 것 하나. 팔 주식이 있으면 위는 익절, 아래는 손절이고, 없으면 아래에서 매수다. */
-function actionFor(kind: PriceLevel['kind'], canSell: boolean): LevelAction | null {
-    if (kind === 'resistance' || kind === 'target') return canSell ? 'target' : null;
-    if (kind === 'stop') return canSell ? 'stop' : null;
-    return canSell && kind === 'support' ? 'stop' : 'buy';
+/** 그 가격에서 할 수 있는 것. 위에서는 익절만, 아래에서는 매수와 손절만이다(이미 지난 가격으로는 걸 수 없다). */
+function actionsFor(kind: PriceLevel['kind'], isAbove: boolean, canSell: boolean): LevelAction[] {
+    if (isAbove) return canSell && (kind === 'resistance' || kind === 'target') ? ['target'] : [];
+    if (kind === 'entry') return ['buy'];
+    if (kind === 'stop') return canSell ? ['stop'] : [];
+    if (kind === 'support') return canSell ? ['buy', 'stop'] : ['buy'];
+    return [];
 }
 
 /**
@@ -57,9 +59,23 @@ export function PriceLadder({
     onPick: (action: LevelAction, price: number) => void;
 }) {
     const { above, below } = splitLevels(levels, price);
-    const rows = [
-        ...above.map((l) => ({ ...l, color: colorOf(l.kind), action: rowAction(l, true) })),
-        ...below.map((l) => ({ ...l, color: colorOf(l.kind), action: rowAction(l, false) })),
+    const rows: Array<{
+        price: number;
+        name: string;
+        note?: string;
+        color?: string;
+        actions: LevelAction[];
+    }> = [
+        ...above.map((l) => ({
+            ...l,
+            color: colorOf(l.kind),
+            actions: actionsFor(l.kind, true, canSell),
+        })),
+        ...below.map((l) => ({
+            ...l,
+            color: colorOf(l.kind),
+            actions: actionsFor(l.kind, false, canSell),
+        })),
         ...(avgPrice == null
             ? []
             : [
@@ -68,7 +84,7 @@ export function PriceLadder({
                       name: '내 평단',
                       note: `${quantity}주`,
                       color: MY_LINE_COLOR,
-                      action: null,
+                      actions: [],
                   },
               ]),
         ...orders.map((o) => ({
@@ -76,16 +92,10 @@ export function PriceLadder({
             name: o.text,
             note: `${o.quantity}주`,
             color: MY_LINE_COLOR,
-            action: null,
+            actions: [],
         })),
-        { price, name: '현재가', note: undefined, color: undefined, action: null },
+        { price, name: '현재가', note: undefined, color: undefined, actions: [] },
     ].sort((a, b) => b.price - a.price);
-
-    function rowAction(level: PriceLevel, isAbove: boolean): LevelAction | null {
-        const action = actionFor(level.kind, canSell);
-        // 위에서는 익절만, 아래에서는 손절과 매수만. 이미 지난 목표가나 손절가로는 걸 수 없다.
-        return (action === 'target') === isAbove ? action : null;
-    }
 
     return (
         <ul className="mt-1" aria-label="지지와 저항">
@@ -106,19 +116,39 @@ export function PriceLadder({
                         </span>
                     </>
                 );
-                const line = 'flex w-full items-center gap-2 text-left';
+                const line = 'flex w-full items-center gap-1.5 text-left';
+                const chip = (action: LevelAction) => (
+                    <span className="block w-11 shrink-0 rounded bg-[#2a2a2a] py-1.5 text-center text-xs text-neutral-100">
+                        {actionLabel(action, row.price, avgPrice)}
+                    </span>
+                );
+                const [only, second] = row.actions;
                 return (
                     <li key={`${row.name}:${row.price}:${i}`}>
-                        {row.action ? (
+                        {second ? (
+                            <div className={`${line} min-h-11`}>
+                                {cells}
+                                {row.actions.map((action) => (
+                                    <button
+                                        key={action}
+                                        type="button"
+                                        aria-label={`${row.name} ${usd(row.price)} ${actionLabel(action, row.price, avgPrice)}`}
+                                        onClick={() => onPick(action, row.price)}
+                                        className="flex min-h-11 shrink-0 items-center"
+                                    >
+                                        {chip(action)}
+                                    </button>
+                                ))}
+                            </div>
+                        ) : only ? (
+                            // 할 수 있는 것이 하나면 줄 전체가 버튼이다.
                             <button
                                 type="button"
-                                onClick={() => onPick(row.action!, row.price)}
+                                onClick={() => onPick(only, row.price)}
                                 className={`${line} min-h-11`}
                             >
                                 {cells}
-                                <span className="w-11 shrink-0 rounded bg-[#2a2a2a] py-1.5 text-center text-xs text-neutral-100">
-                                    {actionLabel(row.action, row.price, avgPrice)}
-                                </span>
+                                {chip(only)}
                             </button>
                         ) : (
                             <div
