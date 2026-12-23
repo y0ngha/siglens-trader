@@ -1424,7 +1424,6 @@ export const handlers = [
                 entrySignal: true,
                 watched: true,
                 byIndex: false,
-                exitPrice: base * 0.99,
             },
             analysis: [
                 {

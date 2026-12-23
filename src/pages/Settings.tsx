@@ -270,32 +270,32 @@ export function SettingsPage() {
         {
             key: 'mr_enabled',
             label: 'RSI(2) 눌림매수',
-            helper: '감시 종목을 실제로 매매합니다. OFF면 신규 매수만 멈추고 보유 종목의 손절, 청산은 계속합니다',
+            helper: 'OFF면 신규 매수만 멈춥니다. 보유분의 손절과 청산은 계속합니다',
         },
         {
             key: 'mr_weekend_entry_block',
             label: '휴장 전날 신규 매수 금지',
-            helper: '다음 날이 주말, 공휴일이면 RSI(2) 신규 매수를 내지 않습니다. 청산은 그대로 합니다',
+            helper: '',
         },
         {
             key: 'idx_track_enabled',
             label: '지수 저가 마감',
-            helper: '지수 ETF 8종의 신호와 가상 손익을 기록합니다. OFF면 아래 두 주문도 함께 멈춥니다(보유분은 RSI(2) 청산 규칙이 넘겨받습니다)',
+            helper: 'OFF면 아래 두 주문도 멈춥니다. 보유분은 RSI(2) 규칙이 팝니다',
         },
         {
             key: 'idx_orders_1x',
             label: '지수 주문: 1배 ETF',
-            helper: 'SPY, QQQ, IWM, SMH를 실제로 매매합니다. 200일선 위 저가 마감에 사서 5거래일째에 팝니다',
+            helper: 'SPY, QQQ, IWM, SMH',
         },
         {
             key: 'idx_orders_3x',
             label: '지수 주문: 3배 ETF',
-            helper: 'UPRO, TQQQ, TNA, SOXL을 실제로 매매합니다. 손절이 없어 낙폭이 큽니다',
+            helper: 'UPRO, TQQQ, TNA, SOXL. 손절이 없습니다',
         },
         {
             key: 'alloc_cash_bracket',
             label: '현금 구간 자동 배분',
-            helper: '매수 가능 현금이 $3,000 미만이면 그 현금을 1배 지수 ETF에만, $1,500 미만이면 3배 지수 ETF에만 씁니다. 그 이상이면 아래 몫대로 나눕니다. 청산은 그대로 합니다',
+            helper: '현금이 $3,000 미만이면 1배 ETF만, $1,500 미만이면 3배 ETF만 삽니다',
         },
     ].map((t) => ({ ...t, on: getConfigValue(configData.config, t.key, true) !== false }));
 
@@ -479,9 +479,8 @@ export function SettingsPage() {
                     <div>
                         <span className="text-xs text-neutral-400">자동매매 활성화</span>
                         <p className="text-xs break-keep text-neutral-500">
-                            OFF면 봇이 사지도 팔지도 않습니다. 봇 주식의 손절과 청산도 멈춥니다.
-                            직접 낸 주문과 예약은 그대로 나갑니다. 새로 사는 것만 멈추려면 아래에서
-                            전략을 끄세요.
+                            OFF면 봇 주식의 손절과 청산도 멈춥니다. 직접 낸 주문과 예약은 그대로
+                            나갑니다.
                         </p>
                     </div>
                     <button
@@ -508,7 +507,7 @@ export function SettingsPage() {
                     <div key={key} className="mt-3 flex items-center justify-between gap-3">
                         <div>
                             <span className="text-xs text-neutral-400">{label}</span>
-                            <p className="text-[10px] text-neutral-600">{helper}</p>
+                            {helper && <p className="text-[10px] text-neutral-600">{helper}</p>}
                         </div>
                         <button
                             type="button"
@@ -540,13 +539,12 @@ export function SettingsPage() {
                         <option value="semi_auto">반자동</option>
                         <option value="auto">자동</option>
                     </select>
-                    <p className="mt-1.5 text-[11px] leading-relaxed text-neutral-500">
-                        {currentMode === 'dry_run' &&
-                            '실제 주문 없이 가상 거래만 기록합니다. 전략 검증에 적합합니다.'}
-                        {currentMode === 'semi_auto' &&
-                            `봇의 매수와 매도를 승인 화면에서 직접 승인해야 주문합니다. 손절도 15분 안에 승인하지 않으면 나가지 않고, 밤 12시부터 ${digestHour}시까지는 메일도 오지 않습니다.`}
-                        {currentMode === 'auto' && '매매 신호 발생 시 즉시 주문을 실행합니다.'}
-                    </p>
+                    {currentMode === 'semi_auto' && (
+                        <p className="mt-1.5 text-[11px] leading-relaxed text-neutral-500">
+                            손절도 15분 안에 승인하지 않으면 나가지 않습니다. 밤 12시부터{' '}
+                            {digestHour}시까지는 메일도 오지 않습니다.
+                        </p>
+                    )}
                     {modeChanged && !confirmAutoMode && (
                         <div className="mt-2 flex items-center gap-2">
                             <button
@@ -578,10 +576,7 @@ export function SettingsPage() {
                     )}
                     {confirmAutoMode && (
                         <div className="mt-2 rounded-lg border border-red-500/20 bg-red-500/5 p-3">
-                            <p className="text-sm text-red-400">
-                                자동 모드에서는 매매 신호 발생 시 즉시 주문이 실행됩니다.
-                                계속하시겠습니까?
-                            </p>
+                            <p className="text-sm text-red-400">승인 없이 실제 주문이 나갑니다.</p>
                             <div className="mt-2 flex gap-2">
                                 <button
                                     type="button"
@@ -618,49 +613,24 @@ export function SettingsPage() {
                 (docs/specs/2026-09-24-daily-mean-reversion-design.md §3, §6) */}
             <section className="rounded-lg border border-[#262626] bg-[#141414] p-4">
                 <h2 className="text-sm font-semibold">전략 설정</h2>
-                <p className="mt-0.5 text-[10px] text-neutral-600">
-                    일봉 RSI(2) 눌림매수: 200일선 위에서 단기 과매도를 사고, 5일선 회복, 보유 기간,
-                    재난 손절로 판다
-                </p>
                 <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
                     {(
                         [
-                            [
-                                'mr_rsi_entry',
-                                '매수 기준 RSI(2)',
-                                'RSI(2)가 이 값 미만이면 매수 후보 (기본 10)',
-                                1,
-                                50,
-                                1,
-                            ],
-                            [
-                                'mr_max_hold_days',
-                                '최대 보유 거래일',
-                                '이 거래일 수가 지나면 청산 (기본 10)',
-                                1,
-                                60,
-                                1,
-                            ],
+                            ['mr_rsi_entry', '매수 기준 RSI(2)', '기본 10', 1, 50, 1],
+                            ['mr_max_hold_days', '최대 보유 거래일', '기본 10', 1, 60, 1],
                             [
                                 'mr_stop_atr',
                                 '재난 손절 ATR 배수',
-                                '진입가 − 배수 × ATR(14)에 손절. 0이면 손절 없음 (기본 10)',
+                                '기본 10. 0이면 손절 없음',
                                 0,
                                 20,
                                 0.5,
                             ],
-                            [
-                                'alloc_etf_pct',
-                                '1배 ETF 몫 (%)',
-                                '총자산 중 1배 지수 ETF에 쓰는 비율. 남는 몫이 개별종목입니다 (기본 50)',
-                                0,
-                                100,
-                                1,
-                            ],
+                            ['alloc_etf_pct', '1배 ETF 몫 (%)', '기본 50', 0, 100, 1],
                             [
                                 'alloc_lev_pct',
                                 '3배 ETF 몫 (%)',
-                                '총자산 중 3배 지수 ETF에 쓰는 비율. 두 몫의 합은 100 이하 (기본 15)',
+                                '기본 15. 나머지는 개별종목',
                                 0,
                                 100,
                                 1,
@@ -676,7 +646,7 @@ export function SettingsPage() {
                                 <label htmlFor={fieldId} className="text-xs text-neutral-400">
                                     {label}
                                 </label>
-                                <p className="text-[10px] text-neutral-600">{helper}</p>
+                                {helper && <p className="text-[10px] text-neutral-600">{helper}</p>}
                                 <input
                                     id={fieldId}
                                     type="number"
@@ -708,11 +678,8 @@ export function SettingsPage() {
                 <div className="mt-3 flex items-center justify-between rounded border border-[#262626] bg-[#0a0a0a] p-3">
                     <div>
                         <span className="text-xs text-neutral-400">
-                            시장 국면 필터 (SPY 200일선)
+                            SPY 200일선 아래면 신규 매수 금지
                         </span>
-                        <p className="text-[10px] text-neutral-600">
-                            ON이면 SPY가 200일선 아래인 동안 신규 매수를 하지 않습니다
-                        </p>
                     </div>
                     <button
                         type="button"
@@ -728,7 +695,7 @@ export function SettingsPage() {
                                 ? 'border-green-500/30 bg-green-500/10 text-green-400'
                                 : 'border-[#262626] bg-[#0a0a0a] text-neutral-500'
                         }`}
-                        aria-label={`시장 국면 필터 ${mrRegimeFilter ? '비활성화' : '활성화'}`}
+                        aria-label={`SPY 200일선 신규 매수 금지 ${mrRegimeFilter ? '비활성화' : '활성화'}`}
                     >
                         {mrRegimeFilter ? 'ON' : 'OFF'}
                     </button>
@@ -742,11 +709,6 @@ export function SettingsPage() {
                             <span className="text-xs text-neutral-400">
                                 SPY 50일선 아래면 동시 보유 제한
                             </span>
-                            <p className="text-[10px] text-neutral-600">
-                                ON이면 SPY가 50일선 이하인 동안 열린 포지션이 최대 보유 수에 닿으면
-                                신규 매수를 하지 않습니다. 이미 보유한 포지션과 청산에는 영향이
-                                없습니다
-                            </p>
                         </div>
                         <button
                             type="button"
@@ -777,10 +739,7 @@ export function SettingsPage() {
                                 <label htmlFor={`risk-${key}`} className="text-xs text-neutral-400">
                                     최대 보유 수
                                 </label>
-                                <p className="text-[10px] text-neutral-600">
-                                    50일선 아래일 때 동시에 보유할 수 있는 최대 포지션 수, 1~8 (기본
-                                    4)
-                                </p>
+                                <p className="text-[10px] text-neutral-600">기본 4, 1~8</p>
                                 <input
                                     id={`risk-${key}`}
                                     type="number"
@@ -816,12 +775,9 @@ export function SettingsPage() {
                 EXECUTE_INTERVALS와 같아야 한다(src/는 lib/를 import하지 않는 것이 이 저장소
                 규칙이라 값을 복제한다) — 창 안에 재시도 틱이 최소 하나 있어야 해서 5·10분뿐이다. */}
             <section className="rounded-lg border border-[#262626] bg-[#141414] p-4">
-                <h2 className="text-sm font-semibold">매매 실행 주기</h2>
-                <p className="mt-0.5 text-[10px] text-neutral-600">
-                    가격 조건을 다시 판정하는 간격: 손절 반응 지연의 상한
-                </p>
+                <h2 className="text-sm font-semibold">손절 확인 주기</h2>
                 <select
-                    aria-label="매매 실행 주기"
+                    aria-label="손절 확인 주기"
                     className="mt-3 w-full rounded-lg border border-[#262626] bg-[#0a0a0a] px-3 py-2 text-sm outline-none focus:border-neutral-500"
                     value={String(executeIntervalMin)}
                     onChange={(e) =>
@@ -838,10 +794,6 @@ export function SettingsPage() {
                         </option>
                     ))}
                 </select>
-                <p className="mt-2 text-[11px] leading-relaxed text-neutral-500">
-                    손절가 도달을 확인하는 간격입니다. 매수, 청산 판단은 장 마감 20분 전에 하루 한
-                    번만 합니다.
-                </p>
             </section>
 
             {/* Watchlist */}
@@ -909,7 +861,7 @@ export function SettingsPage() {
             <section className="rounded-lg border border-[#262626] bg-[#141414] p-4">
                 <h2 className="text-sm font-semibold">분석 설정</h2>
                 <p className="mt-0.5 text-[10px] text-neutral-600">
-                    분석은 매수 신호가 난 종목에만, 장 마감 직후 실행됩니다 (기록 전용)
+                    매수 신호가 난 종목만, 장 마감 직후
                 </p>
                 <ul className="mt-3 space-y-3">
                     {(configData.analysis.length > 0
@@ -948,8 +900,7 @@ export function SettingsPage() {
                             </div>
                             {ac.analysisType === 'entry_review' && (
                                 <p className="mt-0.5 text-[10px] text-neutral-600">
-                                    신호가 난 종목의 하락 원인을 판단해 기록만 합니다. 주문에는
-                                    영향을 주지 않습니다
+                                    기록만 하고 주문에는 쓰지 않습니다
                                 </p>
                             )}
                             <div className="mt-2 flex items-center gap-2">
@@ -992,29 +943,16 @@ export function SettingsPage() {
             {/* Investment Limits */}
             <section className="rounded-lg border border-[#262626] bg-[#141414] p-4">
                 <h2 className="text-sm font-semibold">투자 관리</h2>
-                <p className="mt-1 text-[11px] text-neutral-500" data-testid="auto-sizing-note">
-                    칸 수, 종목당 금액, 전체 투자 한도, 일일 손실 한도는 설정하지 않습니다. 매
-                    실행마다 계좌 총자산(현금 + 보유 평가액)에서 자동 계산되고, 현재 값은 상태
-                    화면의 &lsquo;자동 사이징&rsquo;에 표시됩니다.
-                </p>
                 <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
                     {(
                         [
                             [
                                 'max_trades_per_day',
                                 '일일 최대 거래 횟수',
-                                '하루 최대 거래 횟수 (초과 시 신규 진입만 중단)',
+                                '넘으면 신규 매수만 멈춥니다',
                             ],
-                            [
-                                'dry_run_cash_usd',
-                                '모의 계좌 예치금 ($)',
-                                'dry_run 모드의 가상 입금액. 칸 수와 한도는 이 금액 + 모의 손익에서 자동 계산된다',
-                            ],
-                            [
-                                'dry_run_cost_bps',
-                                '모의 체결 비용 (bp, 편도)',
-                                'dry_run 체결가에 붙이는 수수료, 슬리피지. 10bp = 0.1%',
-                            ],
+                            ['dry_run_cash_usd', '모의 계좌 예치금 ($)', ''],
+                            ['dry_run_cost_bps', '모의 체결 비용 (bp, 편도)', '10bp = 0.1%'],
                         ] as const
                     ).map(([key, label, helper]) => {
                         const fieldId = `risk-${key}`;
@@ -1026,7 +964,7 @@ export function SettingsPage() {
                                 <label htmlFor={fieldId} className="text-xs text-neutral-400">
                                     {label}
                                 </label>
-                                <p className="text-[10px] text-neutral-600">{helper}</p>
+                                {helper && <p className="text-[10px] text-neutral-600">{helper}</p>}
                                 <input
                                     id={fieldId}
                                     type="number"
@@ -1139,18 +1077,8 @@ export function SettingsPage() {
                             </select>
                         </label>
                         <p className="mt-2 text-xs leading-5 text-neutral-500">
-                            수면 모드:{' '}
-                            <span className="text-neutral-400">
-                                00:00~{pad2(digestHour - 1)}:59
-                            </span>
-                            에 발생한 알림은 발송하지 않고 모아뒀다가{' '}
-                            <span className="text-neutral-400">매일 {pad2(digestHour)}:00</span>에
+                            00:00~{pad2(digestHour - 1)}:59의 알림은 모아서 {pad2(digestHour)}:00에
                             한 통으로 보냅니다.
-                            <br />
-                            조용한 밤에는 메일이 오지 않습니다. 단
-                            <span className="text-neutral-400"> 시스템 이상 감지</span>가 켜져
-                            있으면, 보낼 이벤트가 없더라도 크론이 실패했거나 72시간 이상 멈춘 경우,
-                            또는 매매 판단 단계가 100시간 동안 돌지 않은 경우에는 알려줍니다.
                         </p>
                     </div>
                 </div>

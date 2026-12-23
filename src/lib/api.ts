@@ -294,8 +294,6 @@ export interface ChartData {
         watched?: boolean | null;
         /** 지수 ETF 규칙이 사고파는 종목. 위의 RSI(2) 조건이 쓰이지 않는다. */
         byIndex?: boolean;
-        /** 오늘 이 가격 위에서 마감하면 봇이 판다(5일선 회복). `sma5`는 지금 가격을 따라 움직여 문턱이 아니다. */
-        exitPrice?: number | null;
     } | null;
     /** AI 없이 봉만으로 읽은 기본 분석(siglens-core). 계산에 실패하면 null. */
     basic: {

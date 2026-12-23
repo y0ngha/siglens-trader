@@ -1,3 +1,4 @@
+import { Fragment } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api, brokerLabel } from '@/lib/api';
 import type {
@@ -12,7 +13,7 @@ import { useOptimisticMutation } from '@/lib/useOptimisticMutation';
 import { ErrorMessage } from '@/components/ErrorMessage';
 import { LoadingSkeleton } from '@/components/LoadingSkeleton';
 import { MyAccounts } from '@/components/MyAccounts';
-import { describeBotExit } from '@/lib/trade';
+import { botExitFacts, usd } from '@/lib/trade';
 
 const MAX_RECENT_TRADES = 10;
 
@@ -113,6 +114,8 @@ function indexDipLabel(s: IndexDipStats): string {
     return `${s.closed}건, 승률 ${(s.winRate * 100).toFixed(0)}%, 평균 ${signedPct(s.avgReturn)}`;
 }
 
+const EXIT_COLUMNS = ['종가 목표', '손절', '보유'] as const;
+
 function computePositionView(p: Position) {
     const avg = parseFloat(p.avgPrice);
     const current = p.currentPrice != null ? parseFloat(p.currentPrice) : null;
@@ -120,23 +123,6 @@ function computePositionView(p: Position) {
     const cur = current ?? avg;
     const profitable = current == null ? null : isLong ? current >= avg : current <= avg;
     return { avg, cur, profitable };
-}
-
-/**
- * 재난 손절가 표시. stopPrice가 null인 이유는 둘 중 하나다 — `mr_stop_atr = 0`(손절 없음,
- * 설정으로 끈 것) 또는 승인·복구 경로로 열린 포지션이 아직 채워지지 않은 것(집행 다음
- * 틱에서 채워진다, §4.2). 후자를 "손절 없음"으로 보이면 재난 손절이 꺼진 줄 오인한다.
- */
-function stopLabel({ stopPrice, exitRule }: Position, mrStopAtr: number): string {
-    // 지수 규칙에는 손절도 목표가도 없다. 묶음을 껐다 켠 포지션에는 앞 규칙의 손절가가 남아 있을 수 있다.
-    if (exitRule === 'index') return '손절 없음';
-    if (stopPrice != null) return `손절 $${Number(stopPrice).toFixed(2)}`;
-    return mrStopAtr > 0 ? '손절 계산 전' : '손절 없음';
-}
-
-/** MA5 회복 청산가(직전 4종가 평균) — 판단 틱에 현재가가 이 값을 넘으면 전량 청산. */
-function targetLabel({ targetPrice, exitRule }: Position): string {
-    return targetPrice != null && exitRule !== 'index' ? `$${Number(targetPrice).toFixed(2)}` : '-';
 }
 
 function computePortfolio(positions: Position[]) {
@@ -249,9 +235,19 @@ export function StatusPage() {
     const mrStopAtr = Number(
         configEntries?.config?.find((c) => c.key === 'mr_stop_atr')?.value ?? 10,
     );
-    /** 규칙을 못 읽은 행은 봇의 기본 규칙으로 적는다. */
-    const exitText = (p: Position) =>
-        describeBotExit(p) ?? `5일선 회복 또는 ${mrMaxHoldDays}거래일`;
+    /**
+     * 규칙을 못 읽은 행은 봇의 기본 규칙으로 적는다. 손절가가 비어 있는 이유는 둘이다: 설정에서 껐거나, 방금 열려 아직 채워지지
+     * 않았다(다음 틱이 채운다). 뒤의 것을 "없음"으로 보이면 손절이 꺼진 줄 안다.
+     */
+    const exitOf = (p: Position) =>
+        botExitFacts(
+            {
+                ...p,
+                exitRule: p.exitRule ?? 'mr',
+                maxHoldDays: p.maxHoldDays || mrMaxHoldDays || 10,
+            },
+            mrStopAtr > 0 ? '계산 전' : '없음',
+        )!;
 
     return (
         <div className="space-y-4">
@@ -268,8 +264,7 @@ export function StatusPage() {
             {data.tradingEnabled === false && (
                 <div className="rounded-lg border border-red-500/30 bg-red-500/5 px-4 py-3">
                     <span className="text-sm font-medium text-red-400">
-                        자동매매가 꺼져 있습니다. 봇이 사지도 팔지도 않고, 봇 주식의 손절도 멈춰
-                        있습니다. 설정에서 켤 수 있습니다.
+                        자동매매가 꺼져 있습니다. 봇 주식의 손절도 멈춰 있습니다.
                     </span>
                 </div>
             )}
@@ -568,33 +563,24 @@ export function StatusPage() {
                                                 <div className="mt-1.5 grid grid-cols-2 gap-x-4 gap-y-1 text-xs">
                                                     <span className="text-neutral-500">매수가</span>
                                                     <span className="text-right font-mono text-neutral-300">
-                                                        ${avg.toFixed(2)}
+                                                        {usd(avg)}
                                                     </span>
                                                     <span className="text-neutral-500">현재가</span>
                                                     <span
                                                         className={`text-right font-mono ${curColor}`}
                                                     >
-                                                        ${cur.toFixed(2)}
+                                                        {usd(cur)}
                                                     </span>
-                                                    {p.exitRule !== 'index' && (
-                                                        <>
+                                                    {exitOf(p).map(([name, value]) => (
+                                                        <Fragment key={name}>
                                                             <span className="text-neutral-500">
-                                                                목표가
+                                                                {name}
                                                             </span>
-                                                            <span className="text-right font-mono text-green-400">
-                                                                {targetLabel(p)}
+                                                            <span className="text-right font-mono text-neutral-300">
+                                                                {value}
                                                             </span>
-                                                            <span className="col-span-2 font-mono text-red-400">
-                                                                {stopLabel(p, mrStopAtr)}
-                                                            </span>
-                                                        </>
-                                                    )}
-                                                    <span className="text-neutral-500">
-                                                        청산조건
-                                                    </span>
-                                                    <span className="text-right break-keep text-neutral-300">
-                                                        {exitText(p)}
-                                                    </span>
+                                                        </Fragment>
+                                                    ))}
                                                 </div>
                                             </div>
                                         );
@@ -617,15 +603,14 @@ export function StatusPage() {
                                                 <th className="px-3 py-2 text-right font-medium">
                                                     현재가
                                                 </th>
-                                                <th className="px-3 py-2 text-right font-medium">
-                                                    목표가
-                                                </th>
-                                                <th className="px-3 py-2 text-right font-medium">
-                                                    손절
-                                                </th>
-                                                <th className="px-3 py-2 text-right font-medium">
-                                                    청산조건
-                                                </th>
+                                                {EXIT_COLUMNS.map((name) => (
+                                                    <th
+                                                        key={name}
+                                                        className="px-3 py-2 text-right font-medium"
+                                                    >
+                                                        {name}
+                                                    </th>
+                                                ))}
                                             </tr>
                                         </thead>
                                         <tbody className="divide-y divide-[#262626]">
@@ -651,15 +636,16 @@ export function StatusPage() {
                                                         >
                                                             ${cur.toFixed(2)}
                                                         </td>
-                                                        <td className="px-3 py-2 text-right font-mono text-green-400">
-                                                            {targetLabel(p)}
-                                                        </td>
-                                                        <td className="px-3 py-2 text-right font-mono text-red-400">
-                                                            {stopLabel(p, mrStopAtr)}
-                                                        </td>
-                                                        <td className="px-3 py-2 text-right break-keep text-neutral-400">
-                                                            {exitText(p)}
-                                                        </td>
+                                                        {EXIT_COLUMNS.map((name) => (
+                                                            <td
+                                                                key={name}
+                                                                className="px-3 py-2 text-right font-mono text-neutral-300"
+                                                            >
+                                                                {exitOf(p).find(
+                                                                    ([n]) => n === name,
+                                                                )?.[1] ?? '-'}
+                                                            </td>
+                                                        ))}
                                                     </tr>
                                                 );
                                             })}

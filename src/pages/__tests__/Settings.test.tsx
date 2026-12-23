@@ -126,7 +126,7 @@ describe('SettingsPage', () => {
         expect(screen.getByText('시스템 제어')).toBeInTheDocument();
         expect(screen.getByText('일반')).toBeInTheDocument();
         expect(screen.getByText('전략 설정')).toBeInTheDocument();
-        expect(screen.getByText('매매 실행 주기')).toBeInTheDocument();
+        expect(screen.getByText('손절 확인 주기')).toBeInTheDocument();
         expect(screen.getByText('감시 종목')).toBeInTheDocument();
         expect(screen.getByText('분석 설정')).toBeInTheDocument();
         expect(screen.getByText('투자 관리')).toBeInTheDocument();
@@ -237,8 +237,13 @@ describe('SettingsPage', () => {
         expect(mockedApi.updateConfig).not.toHaveBeenCalled();
     });
 
-    it('shows mode description for current trading mode', async () => {
-        mockedApi.getConfig.mockResolvedValue(mockConfig);
+    it('says what semi-auto costs: an unapproved stop never goes out', async () => {
+        mockedApi.getConfig.mockResolvedValue({
+            ...mockConfig,
+            config: mockConfig.config.map((c) =>
+                c.key === 'trading_mode' ? { ...c, value: 'semi_auto' } : c,
+            ),
+        });
 
         renderWithQuery(<SettingsPage />);
 
@@ -247,7 +252,7 @@ describe('SettingsPage', () => {
         });
 
         expect(
-            screen.getByText('실제 주문 없이 가상 거래만 기록합니다. 전략 검증에 적합합니다.'),
+            screen.getByText(/손절도 15분 안에 승인하지 않으면 나가지 않습니다/),
         ).toBeInTheDocument();
     });
 
@@ -412,9 +417,7 @@ describe('SettingsPage', () => {
         await user.click(saveButton);
 
         // Should show confirmation dialog, not save yet
-        expect(
-            screen.getByText(/자동 모드에서는 매매 신호 발생 시 즉시 주문이 실행됩니다/),
-        ).toBeInTheDocument();
+        expect(screen.getByText('승인 없이 실제 주문이 나갑니다.')).toBeInTheDocument();
         expect(screen.getByText('확인, 자동 모드 활성화')).toBeInTheDocument();
         expect(mockedApi.updateConfig).not.toHaveBeenCalled();
     });
@@ -634,9 +637,7 @@ describe('SettingsPage', () => {
         expect(entryReviewItem).not.toBeNull();
 
         expect(
-            within(entryReviewItem!).getByText(
-                '신호가 난 종목의 하락 원인을 판단해 기록만 합니다. 주문에는 영향을 주지 않습니다',
-            ),
+            within(entryReviewItem!).getByText('기록만 하고 주문에는 쓰지 않습니다'),
         ).toBeInTheDocument();
 
         const modelSelect = within(entryReviewItem!).getByRole('combobox');
@@ -1014,7 +1015,6 @@ describe('SettingsPage', () => {
         });
 
         expect(screen.getByText('일일 최대 거래 횟수')).toBeInTheDocument();
-        expect(screen.getByTestId('auto-sizing-note')).toHaveTextContent('자동 계산');
         for (const label of [
             '일일 최대 손실 한도 ($)',
             '종목당 최대 투자 금액 ($)',
@@ -1119,7 +1119,7 @@ describe('SettingsPage', () => {
 
         renderWithQuery(<SettingsPage />);
 
-        const select = await screen.findByLabelText('매매 실행 주기');
+        const select = await screen.findByLabelText('손절 확인 주기');
         const options = Array.from((select as HTMLSelectElement).options).map((option) => ({
             label: option.textContent,
             value: option.value,
@@ -1143,7 +1143,7 @@ describe('SettingsPage', () => {
 
         renderWithQuery(<SettingsPage />);
 
-        const select = await screen.findByLabelText('매매 실행 주기');
+        const select = await screen.findByLabelText('손절 확인 주기');
         expect(select).toHaveValue('5');
 
         await user.selectOptions(select, '10');
@@ -1167,8 +1167,9 @@ describe('SettingsPage', () => {
         const select = await screen.findByLabelText('아침 요약 발송 시각');
         expect(select).toHaveValue('10');
         expect((select as HTMLSelectElement).options).toHaveLength(23);
-        expect(screen.getByText('00:00~09:59')).toBeInTheDocument();
-        expect(screen.getByText('매일 10:00')).toBeInTheDocument();
+        expect(
+            screen.getByText('00:00~09:59의 알림은 모아서 10:00에 한 통으로 보냅니다.'),
+        ).toBeInTheDocument();
     });
 
     it('발송 시각은 저장된 값을 보여주고, 바꾸면 즉시 저장한다', async () => {
@@ -1186,7 +1187,7 @@ describe('SettingsPage', () => {
 
         const select = await screen.findByLabelText('아침 요약 발송 시각');
         expect(select).toHaveValue('7');
-        expect(screen.getByText('00:00~06:59')).toBeInTheDocument();
+        expect(screen.getByText(/^00:00~06:59의 알림은 모아서 07:00에/)).toBeInTheDocument();
 
         await user.selectOptions(select, '8');
 
@@ -1205,7 +1206,7 @@ describe('SettingsPage', () => {
 
         renderWithQuery(<SettingsPage />);
 
-        expect(await screen.findByLabelText('매매 실행 주기')).toHaveValue('10');
+        expect(await screen.findByLabelText('손절 확인 주기')).toHaveValue('10');
     });
 
     // -----------------------------------------------------------------------
@@ -1237,7 +1238,9 @@ describe('SettingsPage', () => {
         expect(strategyInput('매수 기준 RSI(2)')).toHaveValue(10);
         expect(strategyInput('최대 보유 거래일')).toHaveValue(10);
         expect(strategyInput('재난 손절 ATR 배수')).toHaveValue(10);
-        expect(screen.getByLabelText('시장 국면 필터 비활성화')).toHaveTextContent('ON');
+        expect(screen.getByLabelText('SPY 200일선 신규 매수 금지 비활성화')).toHaveTextContent(
+            'ON',
+        );
     });
 
     it('전략 설정 입력을 바꾸고 저장 버튼으로 저장한다', async () => {
@@ -1279,14 +1282,14 @@ describe('SettingsPage', () => {
         expect(stopAtrInput).toHaveAttribute('step', '0.5');
     });
 
-    it('시장 국면 필터 토글은 즉시 저장된다', async () => {
+    it('SPY 200일선 필터 토글은 즉시 저장된다', async () => {
         const user = userEvent.setup();
         mockedApi.getConfig.mockResolvedValue(mockConfig);
         mockedApi.updateConfig.mockResolvedValue(undefined);
 
         renderWithQuery(<SettingsPage />);
 
-        const toggle = await screen.findByLabelText('시장 국면 필터 비활성화');
+        const toggle = await screen.findByLabelText('SPY 200일선 신규 매수 금지 비활성화');
         await user.click(toggle);
 
         expect(mockedApi.updateConfig).toHaveBeenCalledWith({
@@ -1296,7 +1299,7 @@ describe('SettingsPage', () => {
         });
     });
 
-    it('시장 국면 필터가 꺼져 있으면 OFF로 표시된다', async () => {
+    it('SPY 200일선 필터가 꺼져 있으면 OFF로 표시된다', async () => {
         mockedApi.getConfig.mockResolvedValue({
             ...mockConfig,
             config: mockConfig.config.map((c) =>
@@ -1306,7 +1309,9 @@ describe('SettingsPage', () => {
 
         renderWithQuery(<SettingsPage />);
 
-        expect(await screen.findByLabelText('시장 국면 필터 활성화')).toHaveTextContent('OFF');
+        expect(await screen.findByLabelText('SPY 200일선 신규 매수 금지 활성화')).toHaveTextContent(
+            'OFF',
+        );
     });
 
     // -----------------------------------------------------------------------
@@ -1493,32 +1498,12 @@ describe('SettingsPage', () => {
     // 분석 설정 섹션 helper copy
     // -----------------------------------------------------------------------
 
-    it('분석 설정 섹션에 기록 전용 안내 문구가 보인다', async () => {
+    it('분석 설정에 언제 도는지 적는다', async () => {
         mockedApi.getConfig.mockResolvedValue(mockConfig);
 
         renderWithQuery(<SettingsPage />);
 
-        expect(
-            await screen.findByText(
-                '분석은 매수 신호가 난 종목에만, 장 마감 직후 실행됩니다 (기록 전용)',
-            ),
-        ).toBeInTheDocument();
-    });
-
-    // -----------------------------------------------------------------------
-    // Notifications footnote mentions the 100h decision-silence check
-    // -----------------------------------------------------------------------
-
-    it('알림 안내 문구에 매매 판단 단계 100시간 무응답 조건이 포함된다', async () => {
-        mockedApi.getConfig.mockResolvedValue(mockConfig);
-
-        renderWithQuery(<SettingsPage />);
-
-        expect(
-            await screen.findByText(
-                /크론이 실패했거나 72시간 이상 멈춘 경우, 또는 매매 판단 단계가 100시간 동안 돌지 않은 경우/,
-            ),
-        ).toBeInTheDocument();
+        expect(await screen.findByText('매수 신호가 난 종목만, 장 마감 직후')).toBeInTheDocument();
     });
 
     // -----------------------------------------------------------------------

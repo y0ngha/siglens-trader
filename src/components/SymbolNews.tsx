@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api, MARKET_SYMBOL, type MoveDay, type NewsHeadline } from '@/lib/api';
-import { AnalysisHead, AnalyzeButton, READABLE, SectionHeader } from '@/components/SymbolInsight';
+import { Panel } from '@/components/Panel';
+import { AnalysisHead, AnalyzeButton, READABLE } from '@/components/SymbolInsight';
 import { shortDateTime, signed, tone } from '@/lib/trade';
 
 const NEWS_STALE_MS = 5 * 60_000;
@@ -30,8 +31,8 @@ export function SymbolNews({ symbol }: { symbol: string }) {
     const [market, setMarket] = useState(false);
     const target = market ? MARKET_SYMBOL : symbol;
     return (
-        <div className={READABLE}>
-            <div className="mt-2 flex gap-1" role="radiogroup" aria-label="뉴스 고르기">
+        <div className={`flex flex-col gap-5 ${READABLE}`}>
+            <div className="flex gap-1" role="radiogroup" aria-label="뉴스 고르기">
                 {[false, true].map((value) => (
                     <button
                         key={String(value)}
@@ -64,20 +65,20 @@ function BigMoves({ symbol }: { symbol: string }) {
             ? '최근 2주의 일봉이 없습니다.'
             : null;
     return (
-        <>
-            <h3 className="mt-4 text-base font-semibold">최근 등락과 뉴스</h3>
-            <p className="mt-1 text-xs text-neutral-400">
-                마지막 거래일과 2주 안에 크게 움직인 날입니다. 날짜는 미국 기준입니다.
-            </p>
+        <Panel
+            title="최근 등락과 뉴스"
+            // 뉴스의 시각은 한국 시간이다.
+            aside={<span className="text-xs text-neutral-500">미국 날짜</span>}
+        >
             {notice ? (
                 <p
                     role={isLoading || data ? undefined : 'alert'}
-                    className={`mt-1 text-sm ${isLoading || data ? 'text-neutral-400' : 'text-yellow-500'}`}
+                    className={`text-sm ${isLoading || data ? 'text-neutral-400' : 'text-yellow-500'}`}
                 >
                     {notice}
                 </p>
             ) : (
-                <ul className="mt-1 divide-y divide-[#262626]">
+                <ul className="divide-y divide-[#262626]">
                     {data!.days.map((day, i) => (
                         <li key={day.date}>
                             <MoveRow day={day} isMarket={symbol === MARKET_SYMBOL} open={i === 0} />
@@ -85,7 +86,7 @@ function BigMoves({ symbol }: { symbol: string }) {
                     ))}
                 </ul>
             )}
-        </>
+        </Panel>
     );
 }
 
@@ -147,42 +148,42 @@ function LatestNews({ symbol }: { symbol: string }) {
     const analysis = data?.analyses?.[0];
     return (
         <>
-            <SectionHeader title="AI 뉴스 요약">
-                <AnalyzeButton symbol={symbol} kind="news" timeframe="1Day" />
-            </SectionHeader>
-            {analysis ? (
-                <div className="text-sm">
-                    <AnalysisHead of={analysis} />
-                    {analysis.summary && (
-                        <p className="mt-1.5 leading-relaxed text-neutral-200">
-                            {analysis.summary}
+            <Panel
+                title="AI 뉴스 요약"
+                aside={<AnalyzeButton symbol={symbol} kind="news" timeframe="1Day" />}
+            >
+                {analysis ? (
+                    <div className="text-sm">
+                        <AnalysisHead of={analysis} />
+                        {analysis.summary && (
+                            <p className="mt-1.5 leading-relaxed text-neutral-200">
+                                {analysis.summary}
+                            </p>
+                        )}
+                        <Bullets title="주요 내용" items={analysis.events} />
+                        <Bullets title="예정된 일정" items={analysis.upcoming} />
+                    </div>
+                ) : (
+                    data?.analyses === null && (
+                        <p role="alert" className="text-sm text-yellow-500">
+                            저장된 요약을 불러오지 못했습니다.
                         </p>
-                    )}
-                    <Bullets title="주요 내용" items={analysis.events} />
-                    <Bullets title="예정된 일정" items={analysis.upcoming} />
-                </div>
-            ) : data?.analyses === null ? (
-                <p role="alert" className="text-sm text-yellow-500">
-                    저장된 요약을 불러오지 못했습니다.
-                </p>
-            ) : (
-                <p className="text-sm text-neutral-400">
-                    최근 뉴스에서 {symbol === MARKET_SYMBOL ? '시장이' : '주가가'} 움직인 이유를
-                    정리합니다.
-                </p>
-            )}
-            <h3 className="mt-6 text-base font-semibold">최근 뉴스</h3>
-            {isLoading ? (
-                <p className="mt-2 text-sm text-neutral-400">뉴스를 불러오는 중…</p>
-            ) : !data?.items ? (
-                <p role="alert" className="mt-2 text-sm text-yellow-500">
-                    뉴스를 불러오지 못했습니다.
-                </p>
-            ) : data.items.length === 0 ? (
-                <p className="mt-2 text-sm text-neutral-400">최근 7일 동안 뉴스가 없습니다.</p>
-            ) : (
-                <Headlines items={data.items} />
-            )}
+                    )
+                )}
+            </Panel>
+            <Panel title="최근 뉴스">
+                {isLoading ? (
+                    <p className="text-sm text-neutral-400">뉴스를 불러오는 중…</p>
+                ) : !data?.items ? (
+                    <p role="alert" className="text-sm text-yellow-500">
+                        뉴스를 불러오지 못했습니다.
+                    </p>
+                ) : data.items.length === 0 ? (
+                    <p className="text-sm text-neutral-400">최근 7일 동안 뉴스가 없습니다.</p>
+                ) : (
+                    <Headlines items={data.items} />
+                )}
+            </Panel>
         </>
     );
 }

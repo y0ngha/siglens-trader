@@ -808,8 +808,9 @@ describe('StatusPage', () => {
             mockPositions[1],
         ] as never);
         renderWithQuery(<StatusPage />);
-        expect(await screen.findAllByText('5거래일째 매도(지금 2일째), 손절 없음')).toHaveLength(2);
-        expect(screen.getAllByText('5일선 회복 또는 10거래일')).toHaveLength(2);
+        const mobile = await screen.findByTestId('position-targets-mobile');
+        expect(mobile.children[0]).toHaveTextContent(/손절없음보유2 \/ 5거래일$/);
+        expect(mobile.children[1]).toHaveTextContent(/종가 목표5일선손절계산 전보유최대 10거래일$/);
         expect(screen.queryByText(/684\.20/)).not.toBeInTheDocument();
         expect(screen.queryByText(/610\.00/)).not.toBeInTheDocument();
     });
@@ -1084,7 +1085,8 @@ describe('StatusPage', () => {
         expect(mobileSection).toHaveTextContent('NVDA');
         expect(mobileSection).toHaveTextContent('매수가');
         expect(mobileSection).toHaveTextContent('현재가');
-        expect(mobileSection).toHaveTextContent('청산조건');
+        expect(mobileSection).toHaveTextContent('종가 목표');
+        expect(mobileSection).toHaveTextContent('보유');
     });
 
     it('lists every open position in the targets section, not just the first five', async () => {
@@ -1125,10 +1127,10 @@ describe('StatusPage', () => {
             expect(screen.getByTestId('position-targets-mobile')).toBeInTheDocument();
         });
 
-        expect(screen.getAllByText('손절 $180.00').length).toBeGreaterThanOrEqual(1);
+        expect(screen.getAllByText('$180.00')).toHaveLength(2);
     });
 
-    it('shows "손절 계산 전" for a null stopPrice when mr_stop_atr > 0 (C3)', async () => {
+    it('shows "계산 전" for a null stopPrice when mr_stop_atr > 0 (C3)', async () => {
         mockedApi.getStatus.mockResolvedValue(defaultStatus);
         mockedApi.getPositions.mockResolvedValue(mockPositions);
         mockedApi.getConfig.mockResolvedValue({
@@ -1150,11 +1152,11 @@ describe('StatusPage', () => {
         // NVDA has a null stopPrice but the disaster stop is still on — it's a position
         // opened via approval/recovery awaiting the next tick's backfill (§4.2), not one
         // where the stop is turned off.
-        expect(screen.getAllByText('손절 계산 전').length).toBeGreaterThanOrEqual(1);
-        expect(screen.queryByText('손절 없음')).not.toBeInTheDocument();
+        expect(screen.getAllByText('계산 전')).toHaveLength(2);
+        expect(screen.getByTestId('position-targets-table')).not.toHaveTextContent('없음');
     });
 
-    it('shows "손절 없음" for a null stopPrice only when mr_stop_atr = 0 (C3)', async () => {
+    it('shows "없음" for a null stopPrice only when mr_stop_atr = 0 (C3)', async () => {
         mockedApi.getStatus.mockResolvedValue(defaultStatus);
         mockedApi.getPositions.mockResolvedValue(mockPositions);
         mockedApi.getConfig.mockResolvedValue({
@@ -1173,11 +1175,13 @@ describe('StatusPage', () => {
             expect(screen.getByTestId('position-targets-mobile')).toBeInTheDocument();
         });
 
-        expect(screen.getAllByText('손절 없음').length).toBeGreaterThanOrEqual(1);
-        expect(screen.queryByText('손절 계산 전')).not.toBeInTheDocument();
+        await waitFor(() =>
+            expect(screen.getByTestId('position-targets-table')).toHaveTextContent('없음'),
+        );
+        expect(screen.queryByText('계산 전')).not.toBeInTheDocument();
     });
 
-    it('shows the exit rule text using mr_max_hold_days from config', async () => {
+    it('shows the longest hold using mr_max_hold_days from config', async () => {
         mockedApi.getStatus.mockResolvedValue(defaultStatus);
         mockedApi.getPositions.mockResolvedValue(mockPositions);
         mockedApi.getConfig.mockResolvedValue({
@@ -1190,7 +1194,7 @@ describe('StatusPage', () => {
         renderWithQuery(<StatusPage />);
 
         await waitFor(() => {
-            expect(screen.getAllByText('5일선 회복 또는 7거래일').length).toBeGreaterThanOrEqual(1);
+            expect(screen.getAllByText('최대 7거래일').length).toBeGreaterThanOrEqual(1);
         });
     });
 

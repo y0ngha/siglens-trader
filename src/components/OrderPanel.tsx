@@ -66,8 +66,7 @@ export function OrderPanel({
     pendingSell,
     reservedSell = 0,
     quote,
-    side,
-    onSide,
+    firstSide = 'buy',
     onPlaced,
     onShowOpen,
     levels = [],
@@ -81,10 +80,10 @@ export function OrderPanel({
     /** 걸어 둔 매도 예약의 수량 합. */
     reservedSell?: number;
     quote: Quote | undefined;
-    side: Side;
-    onSide: (side: Side) => void;
-    /** 주문이나 예약이 걸렸다. `open`이면 대기 목록에 남아 있다. */
-    onPlaced: (open: boolean) => void;
+    /** 처음에 고른 쪽. */
+    firstSide?: Side;
+    /** 주문이나 예약을 냈다. `open`이면 대기 목록에 남아 있다. 결과가 거절일 수도 있다. */
+    onPlaced: (open: boolean, result: Notice) => void;
     /** 대기 목록으로 간다. */
     onShowOpen?: () => void;
     /** 분석이 낸 가격. 누르면 주문 가격이 된다. */
@@ -93,6 +92,7 @@ export function OrderPanel({
     start?: OrderStart | null;
 }) {
     const queryClient = useQueryClient();
+    const [side, setSide] = useState(firstSide);
     const [chosenKind, setKind] = useState<Kind | null>(start?.kind ?? null);
     // 시장가는 정규장에서만 낼 수 있다. 처음 받은 시세로 지금 낼 수 있는 쪽을 골라 두고, 그 뒤로는 저절로 바꾸지 않는다 —
     // 가격을 적는 사이 장이 열려 지정가가 시장가로 바뀌면, 같은 버튼이 다른 주문을 낸다.
@@ -274,12 +274,12 @@ export function OrderPanel({
                 // 답을 못 받은 앞의 주문이다. 이번에 새로 나간 것처럼 말하면 한 번 더 산 줄 안다.
                 return setNotice({
                     ...result,
-                    text: `앞에서 이미 나간 주문입니다. ${result.text} 한 번 더 내려면 다시 누르세요.`,
+                    text: `앞에서 이미 나간 주문입니다. ${result.text}`,
                 });
             }
             setNotice(result);
             setQuantityText('1');
-            onPlaced(order.resolvedAt == null && order.status !== 'filled');
+            onPlaced(order.resolvedAt == null && order.status !== 'filled', result);
         },
         onError: (err) => {
             if (!isNoAnswer(err)) {
@@ -335,12 +335,13 @@ export function OrderPanel({
         },
         onMutate: () => setNotice(null),
         onSuccess: () => {
-            setNotice({ ok: true, open: true, text: `예약했습니다. ${summary}` });
+            const result = { ok: true, open: true, text: `예약했습니다. ${summary}` };
+            setNotice(result);
             setTriggerText('');
             setPctText('');
             setSplits(1);
             setSplitEndText('');
-            onPlaced(true);
+            onPlaced(true, result);
         },
         onError: (err) =>
             setNotice(
@@ -381,19 +382,19 @@ export function OrderPanel({
         when === 'open' || when === 'prev_close'
             ? reading.at != null
                 ? `오늘 기준 ${usd(reading.at)}`
-                : '가격은 장이 열리면 정해집니다.'
+                : null
             : (when === 'now' || when === 'avg') && reading.at != null
               ? `조건 가격 ${usd(reading.at)}`
               : when === 'at_open'
-                ? '장이 열리고 1분 뒤에 주문합니다.'
+                ? '개장 1분 뒤'
                 : when === 'at_close'
-                  ? '장 마감 5분 전에 주문합니다.'
+                  ? '마감 5분 전'
                   : null;
 
     const chips = levelsFor(side === 'buy' ? 'buy' : 'target', levels, price);
 
     return (
-        <div className="mt-3">
+        <div>
             <div onPointerDownCapture={clearNotice} onChangeCapture={clearNotice}>
                 {chips.length > 0 && (
                     <div
@@ -423,7 +424,7 @@ export function OrderPanel({
                                     type="button"
                                     role="radio"
                                     aria-checked={side === s}
-                                    onClick={() => onSide(s)}
+                                    onClick={() => setSide(s)}
                                     className={`min-h-11 flex-1 rounded text-sm font-semibold ${
                                         side !== s
                                             ? 'bg-[#1a1a1a] text-neutral-500'
@@ -607,28 +608,31 @@ export function OrderPanel({
                 )}
                 {side === 'sell' && reservedSell > 0 && (
                     <p className="mt-2 text-[11px] break-keep text-neutral-500">
-                        매도 예약 {reservedSell}주가 걸려 있습니다. 예약은 그때 남은 주식까지만
-                        팝니다.
+                        매도 예약 {reservedSell}주가 걸려 있습니다.
                     </p>
                 )}
                 {holdingsUnknown && (
                     <p className="mt-2 text-[11px] text-yellow-500">
-                        보유 수량을 확인하지 못했습니다. 주문할 때 다시 확인합니다.
+                        보유 수량을 확인하지 못했습니다.
                     </p>
                 )}
                 {kind === 'reserve' && side === 'buy' && overCash && (
                     <p className="mt-2 text-[11px] text-yellow-500">
-                        지금 현금({usd(account.cash!)})보다 많습니다. 나갈 때 모자라면 거절됩니다.
+                        지금 현금({usd(account.cash!)})보다 많습니다.
                     </p>
                 )}
-                {kind === 'reserve' && !problem && when !== 'at_open' && when !== 'at_close' && (
-                    <p className="mt-2 text-[11px] text-neutral-500">
-                        정규장에서 1분마다 확인합니다. 체결가는 조건 가격과 다를 수 있습니다.
-                    </p>
-                )}
+                {/* 머리의 가격은 시간외 가격인데 예약은 그것을 보지 않는다. */}
+                {kind === 'reserve' &&
+                    when !== 'at_open' &&
+                    when !== 'at_close' &&
+                    quote?.extended && (
+                        <p className="mt-2 text-[11px] text-neutral-500">
+                            예약은 정규장 가격으로 봅니다.
+                        </p>
+                    )}
             </div>
             {/* 주문 버튼과 그 결과는 늘 보여야 한다. 다른 탭의 매도 / 매수 버튼과 같은 자리에 붙는다. */}
-            <div className="sticky bottom-[calc(3.25rem+env(safe-area-inset-bottom))] z-10 -mx-3 mt-3 -mb-3 rounded-b-lg border-t border-[#262626] bg-[#141414] px-3 pt-2 pb-3 sm:bottom-0">
+            <div className="sticky bottom-(--dock) z-10 -mx-3 mt-3 -mb-3 rounded-b-lg border-t border-[#262626] bg-[#141414] px-3 pt-2 pb-3">
                 {/* 안내는 버튼 위에 놓는다. 생기고 사라져도 버튼은 제자리다. */}
                 {notice && (
                     <div className="mb-2 flex items-center justify-between gap-2 text-xs break-keep">
@@ -649,19 +653,19 @@ export function OrderPanel({
                         )}
                     </div>
                 )}
-                {quote?.marketOpen === false && !(kind === 'reserve' && when === 'at_open') && (
+                {quote?.marketOpen === false && kind !== 'reserve' && (
                     <div className="mb-1 flex items-center justify-between gap-2 text-xs text-neutral-400">
-                        {quote.session && quote.session !== 'closed'
-                            ? `지금은 ${SESSION_NAMES[quote.session]}입니다.`
-                            : '지금은 장이 닫혀 있습니다.'}
-                        {kind === 'limit' && ' 거절될 수 있습니다.'}
+                        {kind === 'limit' &&
+                            (quote.session && quote.session !== 'closed'
+                                ? `${SESSION_NAMES[quote.session]}이라 거절될 수 있습니다.`
+                                : '장이 닫혀 있어 거절될 수 있습니다.')}
                         <button
                             type="button"
                             onClick={() => {
                                 setKind('reserve');
                                 setWhen('at_open');
                             }}
-                            className="min-h-9 shrink-0 rounded bg-[#262626] px-3 text-neutral-100"
+                            className="ml-auto min-h-9 shrink-0 rounded bg-[#262626] px-3 text-neutral-100"
                         >
                             장 시작에 예약
                         </button>
@@ -747,10 +751,6 @@ function describeResult(order: ManualOrder): Notice {
     return {
         ok: true,
         open: order.limitPrice != null,
-        text: `${order.symbol} ${order.quantity}주 ${sideLabel(order.side)} 주문을 냈습니다. ${
-            order.limitPrice
-                ? '대기 목록에서 정정하거나 취소할 수 있습니다.'
-                : '체결되면 내역에 표시됩니다.'
-        }`,
+        text: `${order.symbol} ${order.quantity}주 ${sideLabel(order.side)} 주문을 냈습니다.`,
     };
 }
