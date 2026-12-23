@@ -1285,6 +1285,8 @@ export const handlers = [
             volume: 12_345_678,
             marketOpen: true,
             session: 'regular',
+            opensAt: new Date(Date.now() + 20 * 3_600_000).toISOString(),
+            closesAt: new Date(Date.now() + 3 * 3_600_000).toISOString(),
             extended: null,
             extendedFailed: false,
         });
@@ -1336,9 +1338,9 @@ export const handlers = [
                 levels: [
                     { price: base * 0.94, label: '지지', kind: 'support' },
                     { price: base * 1.03, label: '저항', kind: 'resistance' },
-                    { price: base * 0.98, label: '진입', kind: 'entry' },
-                    { price: base * 0.92, label: '손절', kind: 'stop' },
-                    { price: base * 1.06, label: '목표', kind: 'target' },
+                    { price: base * 0.98, label: 'AI 진입', kind: 'entry' },
+                    { price: base * 0.92, label: 'AI 손절', kind: 'stop' },
+                    { price: base * 1.06, label: 'AI 목표', kind: 'target' },
                 ],
                 analyzedAt: new Date().toISOString(),
             },
@@ -1518,7 +1520,10 @@ export const handlers = [
             triggerBasis: body.triggerBasis ?? null,
             triggerPct: body.triggerPct == null ? null : String(body.triggerPct),
             status: 'active',
-            expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+            // 실제 서버와 같이 30일이 아니면 오늘 장의 마감까지다.
+            expiresAt: new Date(
+                Date.now() + (body.validDays === 30 ? 30 * 86_400_000 : 3 * 3_600_000),
+            ).toISOString(),
             firedPrice: null,
             manualOrderId: null,
             note: null,

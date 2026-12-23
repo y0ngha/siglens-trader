@@ -6,6 +6,7 @@ import {
     botExitFacts,
     describeExits,
     EMPTY_EXIT,
+    myShare,
     signed,
     signedUsd,
     stopFallsShort,
@@ -33,39 +34,32 @@ export function MyPosition({
     /** 손절, 익절 창을 연다. */
     onExit: (draft: ExitDraft) => void;
 }) {
-    const pnl = price != null && h.avgPrice > 0 ? (price - h.avgPrice) * h.quantity : null;
-    const canSell = h.manualQuantity > 0 && h.avgPrice > 0;
+    const mine = myShare(h);
+    // 평단을 따로 셀 수 없으면 계좌 전체로 센다. 내 몫의 손익이라고 지어내지 않는다.
+    const { quantity, avgPrice } = mine.blended ? h : mine;
+    const pnl = price != null && avgPrice > 0 ? (price - avgPrice) * quantity : null;
+    const canSell = h.manualQuantity > 0 && avgPrice > 0;
     const placed = exits?.length ? exits : null;
     // 걸어 둔 것은 가격으로 보여준다. 이미 손실이 커서 평단 대비 손절이 지난 가격일 때도 현재가를 기준으로 시작한다.
-    const passed = price != null && price <= h.avgPrice * (1 - STOP_PRESETS[0] / 100);
+    const passed = price != null && price <= avgPrice * (1 - STOP_PRESETS[0] / 100);
     const row = 'border-t border-line';
     return (
         <section aria-label="내 보유" className={CARD}>
-            <div className="flex items-start justify-between gap-2">
-                <div>
-                    <p className="text-sm">
-                        {brokerLabel(broker)} <span className="font-semibold">{h.quantity}주</span>
-                        {h.botQuantity > 0 && (
-                            <span className="text-xs text-neutral-400">
-                                {' '}
-                                (봇 {h.botQuantity}주)
-                            </span>
-                        )}
-                    </p>
-                    {h.avgPrice > 0 && (
-                        <p className="text-xs text-neutral-400">
-                            {/* 증권사가 주는 평단은 계좌 전체의 것이다. */}
-                            {h.botQuantity > 0 && h.manualQuantity > 0
-                                ? '봇 포함 평단'
-                                : '평단'}{' '}
-                            {usd(h.avgPrice)}
-                        </p>
-                    )}
-                </div>
+            {/* 한 줄로 적는다. 이 카드가 두꺼워지면 차트와 주문칸이 화면 밖으로 밀린다. */}
+            <div className="flex flex-wrap items-baseline justify-between gap-x-2">
+                <p className="text-sm">
+                    {brokerLabel(broker)} <span className="font-semibold">{quantity}주</span>
+                    <span className="text-xs text-neutral-400">
+                        {mine.blended
+                            ? ` (내 ${mine.quantity}주, 봇 ${h.botQuantity}주)`
+                            : h.botQuantity > 0 && quantity === h.quantity && ' (봇)'}
+                        {avgPrice > 0 && `, ${mine.blended ? '봇 포함 ' : ''}평단 ${usd(avgPrice)}`}
+                    </span>
+                </p>
                 {pnl != null && (
-                    <p className={`text-right tabular-nums ${tone(pnl)}`}>
-                        <span className="block text-sm font-semibold">{signedUsd(pnl)}</span>
-                        <span className="text-xs">{signed((price! / h.avgPrice - 1) * 100)}%</span>
+                    <p className={`ml-auto text-sm tabular-nums ${tone(pnl)}`}>
+                        <span className="font-semibold">{signedUsd(pnl)}</span>{' '}
+                        <span className="text-xs">({signed((price! / avgPrice - 1) * 100)}%)</span>
                     </p>
                 )}
             </div>
@@ -86,6 +80,8 @@ export function MyPosition({
                                   : 'text-neutral-200'
                         }
                     >
+                        {/* 아래 봇의 줄에도 손절이 있다. 섞여 있으면 누구의 것인지 적는다. */}
+                        {h.botQuantity > 0 && `내 ${h.manualQuantity}주: `}
                         {placed
                             ? describeExits(placed, h.manualQuantity)
                             : exits

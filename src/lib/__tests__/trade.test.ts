@@ -1,19 +1,22 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-    decimalInput,
     botExitFacts,
+    clockText,
+    decimalInput,
     describeCondition,
     describeExits,
     EMPTY_EXIT,
     errorText,
-    failureText,
+    exitHints,
     exitPrices,
     exitsOf,
+    failureText,
+    fillsNow,
     integerInput,
     isLiveOrder,
     isNoAnswer,
     levelsFor,
-    MAX_SPLITS,
+    myShare,
     orderStart,
     orderStatus,
     partnerGroup,
@@ -25,15 +28,18 @@ import {
     readRecent,
     readRegularOnly,
     readReservation,
+    readSplits,
     reasonText,
-    recentOutcomes,
+    recentEvents,
     rememberAccount,
     rememberRegularOnly,
     rememberSymbol,
     reservationName,
+    reservedShares,
+    shortDate,
     signedUsd,
     splitLevels,
-    splitPlan,
+    splitRows,
     stopFallsShort,
     unpaired,
     usd,
@@ -291,45 +297,144 @@ describe('기기에 남기는 것', () => {
     });
 });
 
-describe('splitPlan', () => {
+describe('나눠 걸기', () => {
+    const brief = (...args: Parameters<typeof splitRows>) =>
+        splitRows(...args).map((r) => `${r.price} ${r.quantity}`);
+
     it('수량을 고르게 나누고 가격을 같은 간격으로 놓는다. 나머지는 앞 회차부터', () => {
-        expect(splitPlan(10, 190, 170, 3)).toEqual([
-            { quantity: 4, price: 190 },
-            { quantity: 3, price: 180 },
-            { quantity: 3, price: 170 },
-        ]);
-        // 올라가는 쪽(분할 매도)도 같다.
-        expect(splitPlan(4, 210, 220, 2)).toEqual([
-            { quantity: 2, price: 210 },
-            { quantity: 2, price: 220 },
-        ]);
+        expect(brief(10, 190, 170, 3)).toEqual(['190.00 4', '180.00 3', '170.00 3']);
+        // 올라가는 쪽(분할 매도)도 같다. 가격은 센트로 맞추고 수량의 합은 그대로다.
+        expect(brief(7, 100, 101, 4)).toEqual(['100.00 2', '100.33 2', '100.67 2', '101.00 1']);
+        // 1달러 미만은 넷째 자리까지다.
+        expect(brief(2, 0.5, 0.45, 2)).toEqual(['0.5000 1', '0.4500 1']);
     });
 
-    it('가격은 센트로 맞추고 수량의 합은 그대로다', () => {
-        const plan = splitPlan(7, 100, 101, 4)!;
-        expect(plan.map((t) => t.price)).toEqual([100, 100.33, 100.67, 101]);
-        expect(plan.reduce((sum, t) => sum + t.quantity, 0)).toBe(7);
-        expect(plan.map((t) => t.quantity)).toEqual([2, 2, 2, 1]);
+    it('마지막 가격이 아직 없으면 첫 회차만 채운다. 나머지는 직접 적는다', () => {
+        expect(brief(4, 190, 0, 3)).toEqual(['190.00 2', ' 1', ' 1']);
+        expect(brief(1, 0, 170, 2)).toEqual([' 1', ' ']);
     });
 
-    it('edge: 회차마다 1주씩(수량 = 횟수), 첫 가격과 끝 가격이 같아도 된다', () => {
-        expect(splitPlan(5, 50, 50, MAX_SPLITS)).toEqual(
-            Array.from({ length: 5 }, () => ({ quantity: 1, price: 50 })),
-        );
+    it('회차를 읽는다: 모두 현재가보다 낮으면 이하, 높으면 이상이 될 때 나간다', () => {
+        const rows = [
+            { price: '190', quantity: '1' },
+            { price: '185', quantity: '3' },
+        ];
+        expect(readSplits(rows, 200)).toEqual({
+            tranches: [
+                { price: 190, quantity: 1 },
+                { price: 185, quantity: 3 },
+            ],
+            condition: 'price_lte',
+            problem: null,
+        });
+        expect(readSplits(rows, 180)).toMatchObject({ condition: 'price_gte', problem: null });
     });
 
     it.each([
-        ['한 회차가 1주 미만', 2, 100, 90, 3],
-        ['횟수 1', 10, 100, 90, 1],
-        ['횟수 과대', 10, 100, 90, MAX_SPLITS + 1],
-        ['횟수 소수', 10, 100, 90, 2.5],
-        ['수량 소수', 2.5, 100, 90, 2],
-        ['첫 가격 0', 10, 0, 90, 2],
-        ['끝 가격 음수', 10, 100, -1, 2],
-        ['끝 가격 NaN', 10, 100, NaN, 2],
-        ['첫 가격 무한', 10, Infinity, 90, 2],
-    ])('worst: %s이면 나누지 않는다(null)', (_name, quantity, from, to, count) => {
-        expect(splitPlan(quantity, from, to, count)).toBeNull();
+        [
+            '가격이 빈 회차',
+            [
+                ['190', '1'],
+                ['', '1'],
+            ],
+            200,
+            '회차마다 가격을 입력하세요',
+        ],
+        [
+            '회차보다 적은 주식',
+            [
+                ['190', '1'],
+                ['180', ''],
+            ],
+            200,
+            '2번에 나누려면 2주 이상',
+        ],
+        [
+            '한 회차가 0주',
+            [
+                ['190', '3'],
+                ['180', ''],
+            ],
+            200,
+            '회차마다 1주 이상',
+        ],
+        [
+            '현재가 양쪽',
+            [
+                ['190', '1'],
+                ['210', '1'],
+            ],
+            200,
+            '모두 낮아야 합니다',
+        ],
+        [
+            '현재가와 같은 회차',
+            [
+                ['200', '1'],
+                ['190', '1'],
+            ],
+            200,
+            '모두 낮아야 합니다',
+        ],
+        [
+            '시세를 모른다',
+            [
+                ['190', '1'],
+                ['180', '1'],
+            ],
+            null,
+            '시세를 읽지 못해',
+        ],
+    ])('worst: %s이면 걸 수 없다', (_name, rows, price, problem) => {
+        const read = readSplits(
+            rows.map(([p, quantity]) => ({ price: p!, quantity: quantity! })),
+            price,
+        );
+        expect(read.problem).toContain(problem);
+    });
+});
+
+describe('내 몫', () => {
+    const held = (over: object) => ({
+        quantity: 13,
+        avgPrice: 80,
+        botQuantity: 10,
+        manualQuantity: 3,
+        manualAvgPrice: 50,
+        ...over,
+    });
+    it.each([
+        ['섞였으면 내 수량과 내 평단', held({}), [3, 50, false]],
+        ['소수 주도 내 것이다', held({ quantity: 13.6 }), [3.6, 50, false]],
+        ['내 평단을 못 셌으면 전체 평단', held({ manualAvgPrice: null }), [3, 80, true]],
+        ['내 것뿐', held({ botQuantity: 0, manualQuantity: 13 }), [13, 80, false]],
+        ['봇의 것뿐', held({ botQuantity: 13, manualQuantity: 0 }), [13, 80, false]],
+    ])('%s', (_name, h, [quantity, avgPrice, blended]) => {
+        expect(myShare(h)).toEqual({ quantity, avgPrice, blended });
+    });
+});
+
+describe('바로 체결될 지정가', () => {
+    it.each([
+        ['buy', 201, 200, true],
+        ['buy', 200, 200, false],
+        // 시세가 한 칸 내려왔다고 말을 바꾸지 않는다.
+        ['buy', 200, 199.95, false],
+        ['buy', 190, 200, false],
+        ['sell', 199, 200, true],
+        ['sell', 210, 200, false],
+        ['sell', 199, null, false],
+    ] as const)('%s %s, 현재가 %s', (side, limit, now, expected) => {
+        expect(fillsNow(side, limit, now)).toBe(expected);
+    });
+});
+
+describe('시각', () => {
+    const now = new Date(2026, 11, 23, 19, 0).getTime();
+    it('하루 안이면 시각만, 그보다 멀면 날짜까지', () => {
+        expect(clockText(new Date(2026, 11, 24, 6, 0).toISOString(), now)).toBe('06:00');
+        expect(clockText(new Date(2026, 11, 28, 23, 30).getTime(), now)).toBe('12. 28. 23:30');
+        expect(shortDate(new Date(2027, 0, 22).getTime())).toBe('1. 22.');
     });
 });
 
@@ -343,6 +448,7 @@ describe('걸어 둔 매도 예약', () => {
             triggerPrice: '2.37',
             triggerBasis: null,
             triggerPct: null,
+            expiresAt: '2100-01-01T00:00:00Z',
             ...over,
         }) as ConditionalOrder;
     const target = (price: string) => exit({ condition: 'price_gte', triggerPrice: price });
@@ -400,6 +506,19 @@ describe('걸어 둔 매도 예약', () => {
         expect(stopFallsShort([], 10)).toBe(false);
     });
 
+    it('곧 끝나는 것은 언제까지인지 적는다. 오늘 밤 사라질 손절이 30일짜리와 똑같이 보이면 안 된다', () => {
+        const now = new Date(2026, 11, 23, 19, 0).getTime();
+        const until = (day: number) => new Date(2026, 11, day, 6, 0).toISOString();
+        const say = (over: Partial<ConditionalOrder>) => describeExits([exit(over)], 10, now);
+        expect(say({ expiresAt: until(24) })).toBe('손절 $2.37 (06:00까지)');
+        expect(say({ expiresAt: until(28), quantity: 4 })).toBe(
+            '손절 $2.37 (4주, 12. 28. 06:00까지)',
+        );
+        expect(say({ expiresAt: until(31) })).toBe('손절 $2.37');
+        // 장 시작 매도는 그때 끝나는 것이 당연하다.
+        expect(say({ condition: 'at_open', expiresAt: until(24) })).toBe('장 시작에 매도');
+    });
+
     it('edge: 셋까지만 적고 나머지는 건수로. 없으면 빈 글자', () => {
         expect(describeExits(['3', '4', '5', '6', '7'].map(target), 10)).toBe(
             '익절 $3.00, 익절 $4.00, 익절 $5.00 외 2건, 손절 없음',
@@ -433,6 +552,19 @@ describe('botExitFacts: 봇이 언제 파는가', () => {
             ['보유 기한', '최대 10거래일'],
         ]);
     });
+    it('서버가 시각을 주면 언제 팔지를 시각으로 적는다', () => {
+        const now = Date.now();
+        const facts = botExitFacts(
+            position({
+                targetPrice: '104.2',
+                holdDays: 3,
+                decidesAt: new Date(now + 3_600_000).toISOString(),
+                sellBy: new Date(2027, 0, 7, 5, 40).toISOString(),
+            }),
+        )!;
+        expect(facts[0]![1]).toBe(`${clockText(now + 3_600_000)}에 $104.20 넘으면`);
+        expect(facts[1]).toEqual(['보유 기한', '1. 7. 05:40까지']);
+    });
     it('손절가가 비어 있는 이유를 아는 화면은 그 말을 적는다. 손절가가 있으면 그것이 먼저다', () => {
         const stopOf = (over: Partial<Position>) => botExitFacts(position(over), '계산 전')![1];
         expect(stopOf({ stopPrice: null })).toEqual(['손절', '계산 전']);
@@ -457,58 +589,130 @@ describe('botExitFacts: 봇이 언제 파는가', () => {
     });
 });
 
-describe('recentOutcomes: 자는 사이 어떻게 됐나', () => {
-    it('증권사 앱에서 판 것도 체결이다. 봇의 주식이어도 센다', () => {
-        const at = '2026-12-22T15:00:00Z';
-        const sale = { status: 'outside', filledQuantity: 0, createdAt: at, resolvedAt: at };
-        expect(recentOutcomes([sale as ManualOrder], [], Date.parse(at) + 1000).filled).toBe(1);
-    });
-
+describe('recentEvents: 자는 사이 어떻게 됐나', () => {
     const now = Date.parse('2026-12-22T18:00:00Z');
     const order = (over: Partial<ManualOrder>) =>
         ({
+            id: 1,
+            symbol: 'AAPL',
+            side: 'sell',
+            quantity: 20,
             status: 'filled',
-            filledQuantity: 1,
-            createdAt: '2026-12-22T15:00:00Z',
+            filledQuantity: 20,
+            filledPrice: '177.6',
+            createdAt: '2026-12-22T14:00:00Z',
             resolvedAt: '2026-12-22T15:00:00Z',
             ...over,
         }) as ManualOrder;
-    const failed = (over: Partial<ConditionalOrder> = {}) =>
+    const reserved = (over: Partial<ConditionalOrder> = {}) =>
         ({
+            id: 9,
+            symbol: 'TSLA',
+            side: 'buy',
+            quantity: 5,
+            condition: 'price_lte',
             status: 'failed',
             manualOrderId: null,
             createdAt: '2026-12-01T15:00:00Z',
-            resolvedAt: '2026-12-22T15:00:00Z',
+            resolvedAt: '2026-12-22T16:00:00Z',
             ...over,
         }) as ConditionalOrder;
-    it('지난 24시간의 체결과 실패만 센다', () => {
+    const say = (orders: ManualOrder[], conditions: ConditionalOrder[] = []) =>
+        recentEvents(orders, conditions, now).map((e) => `${e.kind}: ${e.text}`);
+
+    it('최신순으로 무엇이 얼마에 어떻게 됐는지. 예약이 낸 주문은 손절, 익절로 적는다', () => {
         expect(
-            recentOutcomes(
+            say(
                 [
                     order({}),
-                    order({ status: 'partial' }),
-                    order({ status: 'rejected', filledQuantity: 0 }),
-                    order({ status: 'error', filledQuantity: 0, resolvedAt: null }),
-                    order({ status: 'canceled', filledQuantity: 0 }),
-                    order({ resolvedAt: '2026-12-21T15:00:00Z' }),
+                    order({ id: 2, side: 'buy', resolvedAt: '2026-12-22T17:00:00Z' }),
+                    order({
+                        id: 3,
+                        status: 'partial',
+                        filledQuantity: 4,
+                        resolvedAt: '2026-12-22T14:30:00Z',
+                    }),
                 ],
                 [
-                    failed(),
-                    failed({ status: 'expired' }),
-                    failed({ resolvedAt: '2026-12-20T00:00:00Z' }),
+                    reserved({ manualOrderId: 1, side: 'sell', status: 'triggered' }),
+                    reserved({ id: 10 }),
+                    reserved({
+                        id: 11,
+                        side: 'sell',
+                        status: 'expired',
+                        resolvedAt: '2026-12-22T15:30:00Z',
+                    }),
                 ],
-                now,
             ),
-        ).toEqual({ filled: 2, failed: 3 });
+        ).toEqual([
+            'filled: AAPL 20주 매수 $177.60',
+            'failed: TSLA 5주 매수 예약 실패',
+            'expired: TSLA 5주 손절 예약 기간 만료',
+            'filled: AAPL 20주 손절 $177.60',
+            'filled: AAPL 4주 매도 $177.60',
+        ]);
     });
-    it('거절된 예약은 그 주문에도 적혀 있어 한 번만 센다', () => {
+
+    it('증권사 앱에서 판 것도 체결이다. 판 수량은 주문 수량에 있다', () => {
+        const sale = order({
+            status: 'outside',
+            filledQuantity: 0,
+            quantity: 7,
+            filledPrice: null,
+        });
+        expect(say([sale])).toEqual(['filled: AAPL 7주 매도 (증권사 앱)']);
+        // 장부에 올린 때가 아니라 판 때다. 금요일에 판 것이 월요일의 일로 나오면 안 된다.
+        expect(recentEvents([sale], [], now)[0]!.at).toBe(sale.createdAt);
+        expect(say([{ ...sale, createdAt: '2026-12-19T00:00:00Z' }])).toEqual([]);
+    });
+
+    it('거절되거나 확인이 필요한 주문은 실패다. 거절된 예약은 그 주문에도 적혀 있어 한 번만 센다', () => {
         expect(
-            recentOutcomes(
-                [order({ status: 'rejected', filledQuantity: 0 })],
-                [failed({ manualOrderId: 7 })],
-                now,
-            ).failed,
-        ).toBe(1);
+            say(
+                [
+                    order({ id: 7, status: 'rejected', filledQuantity: 0 }),
+                    order({ id: 8, status: 'error', filledQuantity: 0, resolvedAt: null }),
+                ],
+                [reserved({ manualOrderId: 7, side: 'sell' })],
+            ),
+        ).toEqual(['failed: AAPL 20주 손절 거절', 'failed: AAPL 20주 매도 확인 필요']);
+    });
+
+    it('체결되지 않고 하루가 끝난 지정가와, 앱이 대신 취소한 주문도 적는다', () => {
+        const none = { filledQuantity: 0, filledPrice: null };
+        expect(
+            say([
+                order({ ...none, status: 'expired' }),
+                order({ ...none, id: 2, status: 'canceled', rejectReason: 'canceled-for-bot' }),
+            ]),
+        ).toEqual([
+            'expired: AAPL 20주 매도 만료',
+            'expired: AAPL 20주 매도 취소 (봇의 매도를 위해 취소했습니다)',
+        ]);
+    });
+
+    it('하루가 지난 것, 내가 취소한 것, 아직 걸려 있는 것은 적지 않는다', () => {
+        expect(
+            say(
+                [
+                    order({ resolvedAt: '2026-12-21T15:00:00Z' }),
+                    order({ status: 'canceled', filledQuantity: 0 }),
+                    order({ status: 'pending', filledQuantity: 0, resolvedAt: null }),
+                ],
+                [
+                    reserved({ resolvedAt: '2026-12-20T00:00:00Z' }),
+                    reserved({ status: 'canceled' }),
+                    reserved({ status: 'active' }),
+                    reserved({ status: 'triggered', manualOrderId: 3 }),
+                ],
+            ),
+        ).toEqual([]);
+    });
+
+    it('나갔는데 이어진 주문 기록이 없는 예약은 확인이 필요하다', () => {
+        expect(say([], [reserved({ status: 'triggered', side: 'sell' })])).toEqual([
+            'failed: TSLA 5주 손절 예약 확인 필요',
+        ]);
     });
 });
 
@@ -623,14 +827,14 @@ describe('분석이 낸 가격', () => {
         const { above, below } = splitLevels(levels, 2.62);
         expect(brief(above)).toEqual([
             ['저항', 2.9, '라운드 피겨'],
-            // 목표가가 저항과 같은 가격이면 한 줄이다: 이름은 목표, 근거는 저항의 것.
-            ['목표', 3, '최대 매물대'],
+            // 목표가가 저항과 같은 가격이면 한 줄이다: 이름은 AI 목표, 근거는 저항의 것.
+            ['AI 목표', 3, '최대 매물대'],
         ]);
         expect(brief(below)).toEqual([
-            ['진입', 2.5, undefined],
+            ['AI 진입', 2.5, undefined],
             ['지지', 2.37, '매물대 하단'],
             ['지지', 2.32, '피보나치 61.8%'],
-            ['손절', 2.05, undefined],
+            ['AI 손절', 2.05, undefined],
         ]);
     });
 
@@ -643,7 +847,7 @@ describe('분석이 낸 가격', () => {
             [target, resistance],
             [resistance, target],
         ]) {
-            expect(brief(splitLevels(pair, 2).above)).toEqual([['목표', 3, '전고점']]);
+            expect(brief(splitLevels(pair, 2).above)).toEqual([['AI 목표', 3, '전고점']]);
         }
     });
 
@@ -652,6 +856,20 @@ describe('분석이 낸 가격', () => {
         expect(brief(splitLevels(levels, 2.95).below)[0]).toEqual(['지지', 2.9, '라운드 피겨']);
         const at = splitLevels(levels, 2.9);
         expect([...at.above, ...at.below].some((l) => l.price === 2.9)).toBe(false);
+    });
+
+    it('사려는 가격에서 팔 가격: 가까운 것부터 둘씩, 근거와 함께', () => {
+        const hints = (buyAt: number | null) =>
+            exitHints(levels, buyAt).map((h) => `${h.name} ${h.price}`);
+        expect(hints(2.62)).toEqual([
+            '익절 (저항) 2.9',
+            '익절 (AI) 3',
+            '손절 (지지) 2.37',
+            '손절 (지지) 2.32',
+        ]);
+        // 저항을 뚫을 때 사면 그 저항이 1% 아래의 "손절"로 나온다. 너무 가까운 것은 뺀다.
+        expect(hints(2.905)).toEqual(['익절 (AI) 3', '손절 (지지) 2.37', '손절 (지지) 2.32']);
+        expect(hints(null)).toEqual([]);
     });
 
     it('일마다 쓸 가격만: 매수는 진입과 지지, 손절은 지지와 손절, 익절은 저항과 목표', () => {
@@ -724,5 +942,19 @@ describe('손절, 익절칸', () => {
         expect(
             withExitPrice(draft({ mode: 'price', stop: '2.3', target: '3' }), 'target', 2.95, 2.9),
         ).toEqual({ mode: 'price', stop: '2.30', target: '2.95' });
+    });
+});
+
+describe('reservedShares', () => {
+    const c = (over: Partial<ConditionalOrder>) =>
+        ({ id: 1, side: 'sell', quantity: 20, groupId: null, ...over }) as ConditionalOrder;
+    it('손절과 익절 한 쌍은 한 번만 센다. 따로 건 것은 더하고, 매수는 뺀다', () => {
+        expect(reservedShares([c({ groupId: 'a' }), c({ id: 2, groupId: 'a' })])).toBe(20);
+        expect(reservedShares([c({ groupId: 'a' }), c({ id: 2, groupId: 'a', quantity: 5 })])).toBe(
+            20,
+        );
+        expect(reservedShares([c({}), c({ id: 2, quantity: 5 })])).toBe(25);
+        expect(reservedShares([c({ side: 'buy' })])).toBe(0);
+        expect(reservedShares([])).toBe(0);
     });
 });

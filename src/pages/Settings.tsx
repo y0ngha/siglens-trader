@@ -529,7 +529,7 @@ export function SettingsPage() {
             <section className="border-line bg-card rounded-lg border p-4">
                 <h2 className="text-sm font-semibold">일반</h2>
                 <div className="mt-3">
-                    <label className="text-xs text-neutral-400">트레이딩 모드</label>
+                    <label className="text-xs text-neutral-400">봇 모드</label>
                     <select
                         className="border-line bg-page mt-1 w-full rounded-lg border px-3 py-2 text-sm outline-none focus:border-neutral-500"
                         value={currentMode}

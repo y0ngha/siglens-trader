@@ -16,14 +16,17 @@ import {
     describeExits,
     errorText,
     exitsOf,
+    hasNoStop,
     isNoAnswer,
     isLiveOrder,
+    myShare,
     orderStatus,
     priceStep,
     priceText,
     reasonText,
-    recentOutcomes,
+    recentEvents,
     reservationName,
+    reservedAction,
     shortDateTime,
     sideLabel,
     sideTone,
@@ -66,7 +69,9 @@ export function MyOrders({
     const reserved = (conditions.data ?? []).filter((c) => c.status === 'active');
     const waiting = live.length + reserved.length;
     const tab = chosenTab ?? (waiting > 0 ? 'open' : 'holdings');
-    const failures = recentOutcomes(orders.data ?? [], conditions.data ?? []).failed;
+    const failures = recentEvents(orders.data ?? [], conditions.data ?? []).filter(
+        (e) => e.kind === 'failed',
+    ).length;
     const failed = [
         orders.isError && '주문 내역을 불러오지 못했습니다.',
         conditions.isError && '예약을 불러오지 못했습니다.',
@@ -117,7 +122,9 @@ export function MyOrders({
             {tab === 'holdings' && (
                 <Holdings
                     account={account}
-                    reserved={reserved.filter((c) => c.broker === account.broker)}
+                    reserved={
+                        conditions.data ? reserved.filter((c) => c.broker === account.broker) : null
+                    }
                     onPick={(symbol) => onPick(symbol, account.broker)}
                 />
             )}
@@ -323,6 +330,7 @@ export function Waiting({
                                         label: '가격',
                                         value: priceText(Number(o.limitPrice)),
                                     }}
+                                    toward={o.side === 'buy' ? 1 : -1}
                                     quantity={rest}
                                     submitLabel="정정하기"
                                     busy={busy}
@@ -342,6 +350,7 @@ export function Waiting({
                             <WaitingRow
                                 symbol={r.symbol}
                                 side={r.side}
+                                what={reservedAction(r)}
                                 quantity={r.quantity}
                                 main={describeCondition(r)}
                                 sub={[
@@ -429,6 +438,7 @@ export function Waiting({
 function WaitingRow({
     symbol,
     side,
+    what = sideLabel(side),
     quantity,
     main,
     sub,
@@ -442,6 +452,8 @@ function WaitingRow({
 }: {
     symbol: string;
     side: string;
+    /** 매수, 매도, 손절, 익절. */
+    what?: string;
     quantity: number;
     main: string;
     sub: Array<string | null>;
@@ -453,12 +465,12 @@ function WaitingRow({
     onPick?: () => void;
     busy: boolean;
 }) {
-    const name = `${symbol} ${sideLabel(side)} ${quantity}주`;
+    const name = `${symbol} ${what} ${quantity}주`;
     const button = 'min-h-11 min-w-12 shrink-0 rounded px-2 text-xs disabled:opacity-40';
     const facts = (
         <>
             <span className="block text-sm">
-                <span className={sideTone(side)}>{sideLabel(side)}</span>{' '}
+                <span className={sideTone(side)}>{what}</span>{' '}
                 <span className="font-medium">{symbol}</span> {quantity}주
             </span>
             <span className="block text-neutral-200 tabular-nums">{main}</span>
@@ -511,10 +523,16 @@ function WaitingRow({
 
 /** 가격을 이만큼 넘게 바꾸면 잘못 친 것일 수 있어 한 번 더 확인받는다. */
 const BIG_CHANGE = 0.1;
+/** 지정가가 체결되는 쪽으로 이만큼 움직이면 묻는다. 한두 칸 따라가는 정정은 한 번에 나가야 한다. */
+const SOONER_CHANGE = 0.01;
 
-/** 대기 주문과 예약을 그 자리에서 고친다. 열어서 고치고 누르는 것이 두 단계라, 가격이 크게 바뀔 때만 확인을 또 받는다. */
+/**
+ * 대기 주문과 예약을 그 자리에서 고친다. 열어서 고치고 누르는 것이 두 단계라, 가격이 크게 바뀌거나 수량이 늘거나 지정가가
+ * 체결되는 쪽으로 움직일 때만 확인을 또 받는다.
+ */
 function EditForm({
     field,
+    toward,
     quantity,
     submitLabel,
     busy,
@@ -522,6 +540,8 @@ function EditForm({
 }: {
     /** 가격이나 %. 장 시작, 장 마감 예약은 고칠 것이 수량뿐이라 null이다. */
     field: { label: string; value: string; step?: number } | null;
+    /** 지정가가 어느 쪽으로 움직이면 바로 체결될 수 있나: 매수는 위(1), 매도는 아래(-1). 예약은 서버가 막아 준다. */
+    toward?: 1 | -1;
     quantity: number;
     submitLabel: string;
     busy: boolean;
@@ -544,6 +564,8 @@ function EditForm({
     // 잘못 친 숫자가 그대로 나가지 않게: 가격이 크게 바뀌거나 수량이 늘면 두 번 누른다.
     const far = Math.abs(change) >= BIG_CHANGE;
     const more = nextQuantity > from;
+    const sooner = toward != null && change * toward >= SOONER_CHANGE;
+    const ask = far || more || sooner;
     const { armed, press, disarm } = useConfirm(save);
     useEffect(() => disarm(), [disarm, valueText, quantityText]);
     return (
@@ -577,17 +599,18 @@ function EditForm({
                     }
                 />
             </div>
-            {valid && (far || more) && (
+            {valid && ask && (
                 <p className="col-span-2 text-xs text-yellow-500">
                     {far &&
                         `지금 걸린 가격보다 ${Math.round(Math.abs(change) * 100)}% ${change > 0 ? '높습니다' : '낮습니다'}. `}
-                    {more && `수량을 ${from}주에서 ${nextQuantity}주로 늘립니다.`}
+                    {more && `수량을 ${from}주에서 ${nextQuantity}주로 늘립니다. `}
+                    {sooner && '현재가를 지나면 바로 체결됩니다.'}
                 </p>
             )}
             <button
                 type="button"
                 disabled={!valid || busy}
-                onClick={far || more ? press : save}
+                onClick={ask ? press : save}
                 className="bg-ink text-page col-span-2 min-h-11 rounded text-sm font-semibold disabled:opacity-40"
             >
                 {busy ? '처리 중…' : armed ? `한 번 더 누르면 ${submitLabel}` : submitLabel}
@@ -603,8 +626,8 @@ export function Holdings({
     onPick,
 }: {
     account: Account;
-    /** 이 계좌에 걸려 있는 예약. */
-    reserved: ConditionalOrder[];
+    /** 이 계좌에 걸려 있는 예약. 아직 못 읽었으면 null이다("손절 없음"이라고 하지 않는다). */
+    reserved: ConditionalOrder[] | null;
     onPick: (symbol: string) => void;
 }) {
     if (account.holdings == null) {
@@ -626,6 +649,11 @@ export function Holdings({
     const known = account.holdings.filter((h) => h.avgPrice > 0);
     const cost = known.reduce((sum, h) => sum + h.avgPrice * h.quantity, 0);
     const pnl = known.reduce((sum, h) => sum + h.currentPrice * h.quantity, 0) - cost;
+    const unprotected = reserved
+        ? account.holdings.filter(
+              (h) => h.manualQuantity > 0 && hasNoStop(exitsOf(reserved, h.symbol)),
+          ).length
+        : 0;
     return (
         <>
             <p className="mt-2 flex items-baseline justify-between text-xs text-neutral-400">
@@ -633,7 +661,10 @@ export function Holdings({
                     {brokerLabel(account.broker)} 평가금액{' '}
                     <span className="font-mono text-neutral-100">{usd(value)}</span>
                     {/* 정규장 밖에서는 종목 머리의 가격과 다를 수 있다. */}
-                    <span className="block text-neutral-500">증권사 평가 기준</span>
+                    <span className="block text-neutral-500">
+                        증권사 평가 기준
+                        {unprotected > 0 && `, 손절 없음 ${unprotected}종목`}
+                    </span>
                 </span>
                 {cost > 0 && (
                     <span className={`font-mono ${tone(pnl)}`} data-testid="total-pnl">
@@ -646,7 +677,7 @@ export function Holdings({
                     <HoldingRow
                         key={h.symbol}
                         holding={h}
-                        exits={exitsOf(reserved, h.symbol)}
+                        exits={reserved && exitsOf(reserved, h.symbol)}
                         onPick={() => onPick(h.symbol)}
                     />
                 ))}
@@ -661,8 +692,8 @@ function HoldingRow({
     onPick,
 }: {
     holding: AccountHolding;
-    /** 이 종목에 걸어 둔 매도 예약. */
-    exits: ConditionalOrder[];
+    /** 이 종목에 걸어 둔 매도 예약. 못 읽었으면 null이다. */
+    exits: ConditionalOrder[] | null;
     onPick: () => void;
 }) {
     const pnl = (h.currentPrice - h.avgPrice) * h.quantity;
@@ -676,10 +707,13 @@ function HoldingRow({
                 <span>
                     <span className="text-sm font-medium">{h.symbol}</span>
                     <span className="text-2xs block text-neutral-500">
-                        {h.quantity}주{h.avgPrice > 0 && `, 평단 ${usd(h.avgPrice)}`}
+                        {h.quantity}주{/* 계좌 전체의 평단이다. 머리의 카드는 내 몫만 센다. */}
+                        {h.avgPrice > 0 &&
+                            `, ${myShare(h).quantity === h.quantity ? '' : '봇 포함 '}평단 ${usd(h.avgPrice)}`}
                         {h.botQuantity > 0 && `, 봇 ${h.botQuantity}주`}
+                        {h.manualQuantity > 0 && exits?.length === 0 && ', 손절 없음'}
                     </span>
-                    {exits.length > 0 && (
+                    {exits != null && exits.length > 0 && (
                         <span
                             className={`text-2xs block ${
                                 stopFallsShort(exits, h.manualQuantity)

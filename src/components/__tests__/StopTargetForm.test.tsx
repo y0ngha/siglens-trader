@@ -4,7 +4,7 @@ import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { StopTargetForm } from '../StopTargetForm';
 import { api, ApiError, type ConditionalOrder } from '@/lib/api';
-import { EMPTY_EXIT, withExitPrice, type ExitDraft } from '@/lib/trade';
+import { EMPTY_EXIT, shortDate, withExitPrice, type ExitDraft } from '@/lib/trade';
 import { humanUser } from '@/test-utils/human-user';
 
 vi.mock('lightweight-charts', () => ({}));
@@ -74,7 +74,9 @@ describe('StopTargetForm', () => {
         await user.click(submitButton());
         // 첫 누름은 확인 단계다. 아직 아무것도 걸리지 않았다.
         expect(mockedApi.createCondition).not.toHaveBeenCalled();
-        expect(submitButton()).toHaveTextContent('한 번 더 누르면 손절 $95.00, 익절 $110.00 걸기');
+        expect(submitButton()).toHaveTextContent(
+            '한 번 더 누르면 3주 손절 $95.00, 익절 $110.00 걸기',
+        );
         await user.click(submitButton());
 
         await waitFor(() => expect(mockedApi.createCondition).toHaveBeenCalledTimes(2));
@@ -98,6 +100,52 @@ describe('StopTargetForm', () => {
             ),
         );
         expect(invalidate).toHaveBeenCalledWith({ queryKey: ['conditions'] });
+    });
+
+    it('worst: 확인하는 사이 평단이 바뀌면 다시 확인받는다. %로 적은 손절의 가격이 달라진다', async () => {
+        const user = humanUser();
+        const { rerender } = renderForm();
+        await user.click(screen.getByRole('button', { name: '-10%' }));
+        await user.click(submitButton());
+        expect(submitButton()).toHaveTextContent('한 번 더 누르면 3주 손절 $90.00 걸기');
+        rerender({ avgPrice: 90, blended: true });
+        expect(submitButton()).toHaveTextContent(/^3주 손절 \$81\.00 걸기$/);
+        expect(screen.getByRole('radio', { name: '봇 포함 평단 대비 %' })).toBeChecked();
+        expect(mockedApi.createCondition).not.toHaveBeenCalled();
+    });
+
+    it('worst: 하나만 걸린 뒤 다시 누르면 나머지만 건다. 걸린 손절이 두 개가 되면 정한 것의 두 배가 팔린다', async () => {
+        const user = humanUser();
+        mockedApi.createCondition
+            .mockResolvedValueOnce({ order: {} as never })
+            .mockRejectedValueOnce(new ApiError(409, JSON.stringify({ error: '한도 초과' })));
+        renderForm({ maxQuantity: 4 });
+        await user.click(screen.getByRole('button', { name: '절반' }));
+        await user.click(screen.getByRole('button', { name: '-5%' }));
+        await user.click(screen.getByRole('button', { name: '+10%' }));
+        await user.click(submitButton());
+        await user.click(submitButton());
+        expect(await screen.findByRole('alert')).toHaveTextContent(
+            '손절만 걸렸습니다. 나머지는 실패했습니다: 한도 초과',
+        );
+        expect(submitButton()).toHaveTextContent(/^2주 익절 \$110\.00 걸기$/);
+        await user.click(submitButton());
+        await user.click(submitButton());
+        await waitFor(() => expect(onDone).toHaveBeenCalled());
+        expect(mockedApi.createCondition.mock.calls.map(([c]) => c.condition)).toEqual([
+            'price_lte',
+            'price_gte',
+            'price_gte',
+        ]);
+    });
+
+    it('언제까지인지와 정규장에서만 나간다는 것을 적는다', () => {
+        renderForm();
+        expect(
+            screen.getByText(
+                `${shortDate(Date.now() + 30 * 86_400_000)}까지, 정규장에서만 나갑니다.`,
+            ),
+        ).toBeInTheDocument();
     });
 
     it('하나만 걸 수도 있다. 나중에 반대쪽과 짝이 될 수 있게 묶음 번호는 갖는다', async () => {
@@ -142,9 +190,9 @@ describe('StopTargetForm', () => {
         renderForm();
         await user.click(screen.getByRole('button', { name: '-5%' }));
         await user.click(submitButton());
-        expect(submitButton()).toHaveTextContent('한 번 더 누르면 손절 $95.00 걸기');
+        expect(submitButton()).toHaveTextContent('한 번 더 누르면 3주 손절 $95.00 걸기');
         await user.click(screen.getByRole('button', { name: '-10%' }));
-        expect(submitButton()).toHaveTextContent(/^손절 \$90\.00 걸기$/);
+        expect(submitButton()).toHaveTextContent(/^3주 손절 \$90\.00 걸기$/);
         expect(mockedApi.createCondition).not.toHaveBeenCalled();
     });
 
@@ -310,7 +358,7 @@ describe('StopTargetForm', () => {
             const { invalidate } = renderForm({ exits: [placed()] });
             const user = await put('손절', '95');
             expect(screen.getByText('걸어 둔 손절을 바꿉니다: $97.00 → $95.00')).toBeVisible();
-            await user.click(screen.getByRole('button', { name: '손절 $95.00 바꾸기' }));
+            await user.click(screen.getByRole('button', { name: '3주 손절 $95.00 바꾸기' }));
             await user.click(screen.getByRole('button', { name: /한 번 더 누르면/ }));
             await waitFor(() =>
                 expect(mockedApi.amendCondition).toHaveBeenCalledWith(7, {
@@ -493,7 +541,7 @@ describe('StopTargetForm', () => {
 
                 await user.type(box('익절'), '125');
                 expect(screen.getAllByText(/바꿉니다/)).toHaveLength(1);
-                await user.click(screen.getByRole('button', { name: '익절 $125.00 바꾸기' }));
+                await user.click(screen.getByRole('button', { name: '3주 익절 $125.00 바꾸기' }));
                 await user.click(submitButton());
                 await waitFor(() => expect(onDone).toHaveBeenCalled());
                 expect(mockedApi.amendCondition.mock.calls).toEqual([
@@ -506,20 +554,43 @@ describe('StopTargetForm', () => {
                 renderForm({ exits: pair, first: withExitPrice(EMPTY_EXIT, 'stop', 95, 100) });
                 expect(box('손절')).toHaveValue('95.00');
                 expect(box('익절')).toHaveValue('120.50');
-                expect(submitButton()).toHaveTextContent(/^손절 \$95\.00 바꾸기$/);
+                expect(submitButton()).toHaveTextContent(/^3주 손절 \$95\.00 바꾸기$/);
             });
 
-            it('수량만 줄이면 둘 다 그 수량이 된다', async () => {
+            it('worst: 절반만 익절하려고 수량을 줄여도, 손대지 않은 손절은 그대로다. 같이 줄면 남은 주식에 손절이 없다', async () => {
                 const user = humanUser();
-                renderForm({ exits: pair, first: inPrice });
-                await user.type(screen.getByRole('textbox', { name: '손절, 익절 수량' }), '2');
-                expect(screen.getByText(/\$97\.00 3주 → \$97\.00 2주/)).toBeVisible();
+                renderForm({ exits: [pair[0]!], first: inPrice });
+                await user.click(screen.getByRole('button', { name: '절반' }));
+                // 손절의 예상 손익은 걸어 둔 3주의 것이다: (97 - 100) × 3.
+                expect(screen.getByText('-$9.00 (-3.0%)')).toBeVisible();
+                expect(submitButton()).toHaveTextContent('걸어 둔 수량은 위에서 수정하세요');
+                expect(submitButton()).toBeDisabled();
+                await user.type(box('익절'), '125');
+                expect(screen.getByText('걸어 둔 손절 $97.00 3주는 그대로입니다.')).toBeVisible();
+                expect(screen.getByText('+$25.00 (+25.0%)')).toBeVisible();
+                expect(submitButton()).toHaveTextContent(/^1주 익절 \$125\.00 걸기$/);
                 await user.click(submitButton());
                 await user.click(submitButton());
                 await waitFor(() => expect(onDone).toHaveBeenCalled());
-                expect(mockedApi.amendCondition.mock.calls.map(([id, to]) => [id, to])).toEqual([
-                    [7, { triggerPrice: 97, quantity: 2, validDays: 30 }],
-                    [8, { triggerPrice: 120.5, quantity: 2, validDays: 30 }],
+                expect(mockedApi.amendCondition).not.toHaveBeenCalled();
+                const [sent] = mockedApi.createCondition.mock.calls[0]!;
+                expect(sent).toMatchObject({ condition: 'price_gte', quantity: 1 });
+                // 수량이 다르면 짝이 아니다. 익절이 나가도 남은 주식의 손절은 남는다.
+                expect(sent.groupId).not.toBe('group-aaaa');
+            });
+
+            it('수량을 줄여 손절을 직접 고치면 그 손절은 그 수량이 된다', async () => {
+                const user = humanUser();
+                renderForm({ exits: pair, first: inPrice });
+                await user.type(screen.getByRole('textbox', { name: '손절, 익절 수량' }), '2');
+                await user.type(box('손절'), '96');
+                expect(screen.getByText(/\$97\.00 3주 → \$96\.00 2주/)).toBeVisible();
+                expect(screen.getByText('걸어 둔 익절 $120.50 3주는 그대로입니다.')).toBeVisible();
+                await user.click(submitButton());
+                await user.click(submitButton());
+                await waitFor(() => expect(onDone).toHaveBeenCalled());
+                expect(mockedApi.amendCondition.mock.calls).toEqual([
+                    [7, { triggerPrice: 96, quantity: 2, validDays: 30 }],
                 ]);
             });
 
@@ -530,7 +601,7 @@ describe('StopTargetForm', () => {
                 expect(box('손절')).toHaveValue('');
                 expect(box('손절')).toHaveAttribute('placeholder', '없음');
                 await user.type(box('익절'), '125');
-                expect(submitButton()).toHaveTextContent(/^익절 \$125\.00 바꾸기$/);
+                expect(submitButton()).toHaveTextContent(/^3주 익절 \$125\.00 바꾸기$/);
             });
 
             it('worst: 바꾸지 않은 쪽은 따지지 않는다. 시간외에 손절가 아래로 내려온 가격이 익절을 고치는 것을 막으면 안 된다', async () => {
@@ -610,9 +681,9 @@ describe('StopTargetForm', () => {
             const names = screen.getAllByRole('button').map((b) => b.textContent);
             expect(names.filter((n) => n!.includes('$'))).toEqual([
                 '지지 $98.00',
-                '손절 $91.00',
+                'AI 손절 $91.00',
                 '저항 $112.50',
-                '목표 $120.00',
+                'AI 목표 $120.00',
             ]);
         });
 
@@ -626,7 +697,7 @@ describe('StopTargetForm', () => {
             expect(screen.getByRole('textbox', { name: '익절 가격' })).toHaveValue('110.00');
             await user.click(submitButton());
             expect(submitButton()).toHaveTextContent(
-                '한 번 더 누르면 손절 $98.00, 익절 $110.00 걸기',
+                '한 번 더 누르면 3주 손절 $98.00, 익절 $110.00 걸기',
             );
             await user.click(submitButton());
             await waitFor(() => expect(mockedApi.createCondition).toHaveBeenCalledTimes(2));

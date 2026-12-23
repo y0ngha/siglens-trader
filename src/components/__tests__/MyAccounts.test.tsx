@@ -1,5 +1,5 @@
 import { MemoryRouter } from 'react-router';
-import { render, screen, waitFor } from '@testing-library/react';
+import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { MyAccounts } from '../MyAccounts';
@@ -30,8 +30,12 @@ const account = (over: Partial<Account> = {}): Account => ({
 const order = (over: Partial<ManualOrder>) =>
     ({
         id: 1,
+        symbol: 'AAPL',
+        side: 'sell',
+        quantity: 20,
         status: 'filled',
-        filledQuantity: 1,
+        filledQuantity: 20,
+        filledPrice: '177.6',
         createdAt: new Date().toISOString(),
         resolvedAt: new Date().toISOString(),
         ...over,
@@ -71,18 +75,45 @@ describe('MyAccounts', () => {
         expect(meritz).not.toHaveTextContent('%');
     });
 
-    it('대기와 예약의 건수, 지난 하루의 체결과 실패를 적고 내역으로 잇는다', async () => {
+    it('대기와 예약의 건수, 지난 하루에 무엇이 어떻게 됐는지를 적고 내역으로 잇는다', async () => {
         mocked.getManualOrders.mockResolvedValue([
             order({}),
             order({ id: 2, status: 'pending', filledQuantity: 0, resolvedAt: null }),
             order({ id: 3, status: 'rejected', filledQuantity: 0 }),
         ]);
-        mocked.getConditions.mockResolvedValue([{ status: 'active' } as ConditionalOrder]);
+        mocked.getConditions.mockResolvedValue([
+            { id: 1, status: 'active' } as ConditionalOrder,
+            // 앞의 체결은 이 손절이 낸 것이다.
+            {
+                id: 2,
+                status: 'triggered',
+                manualOrderId: 1,
+                side: 'sell',
+                condition: 'price_lte',
+                createdAt: '2026-12-01T00:00:00Z',
+            } as ConditionalOrder,
+        ]);
         renderCard();
         const link = await screen.findByRole('link', { name: /주문 내역/ });
         await waitFor(() => expect(link).toHaveTextContent('대기 주문 1건, 예약 1건'));
-        expect(link).toHaveTextContent('지난 24시간 체결 1건, 실패 1건');
+        expect(link).toHaveTextContent('지난 24시간 2건');
+        expect(screen.getByText(/AAPL 20주 손절 \$177\.60$/)).toHaveTextContent(/^\d\d:\d\d AAPL/);
+        expect(screen.getByText(/AAPL 20주 매도 거절$/)).toHaveClass('text-red-400');
         expect(link).toHaveAttribute('href', '/trade?list=history');
+    });
+
+    it('많으면 최근 넷만 적는다. 없으면 없다고 적는다', async () => {
+        mocked.getManualOrders.mockResolvedValue(
+            Array.from({ length: 6 }, (_, i) => order({ id: i, symbol: `S${i}` })),
+        );
+        renderCard();
+        const link = await screen.findByRole('link', { name: /주문 내역/ });
+        await waitFor(() => expect(link).toHaveTextContent('지난 24시간 6건'));
+        expect(screen.getAllByText(/매도 \$177\.60$/)).toHaveLength(4);
+        cleanup();
+        mocked.getManualOrders.mockResolvedValue([]);
+        renderCard();
+        expect(await screen.findByText('지난 24시간에 끝난 것이 없습니다.')).toBeInTheDocument();
     });
 
     it('worst: 하나라도 못 읽은 계좌는 합계를 지어내지 않는다', async () => {

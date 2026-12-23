@@ -1,7 +1,7 @@
 import { isEtRegularSessionOpen } from '@y0ngha/siglens-core';
 import { isAuthenticated } from './_lib/auth.js';
 import { extendedPrice } from './_lib/extended-price.js';
-import { sessionOpen } from './_lib/session.js';
+import { nextSession, sessionOpen } from './_lib/session.js';
 import { configuredBrokers } from '../lib/broker-context.js';
 import { fetchLivePriceDetail } from '../lib/data/live-price.js';
 import { regularSession, sessionAt } from '../lib/market-session.js';
@@ -81,6 +81,9 @@ async function handler(req: Request): Promise<Response> {
         marketOpen: isEtRegularSessionOpen(now),
         /** 지금 열려 있는 장: `day`(데이장) · `pre` · `regular` · `after` · `closed`. */
         session: session.kind,
+        /** 다음 정규장의 개장과 마감. 장중의 마감은 오늘 마감이다. 화면이 "당일"이 언제까지인지 시각으로 적는다. */
+        opensAt: nextSession(now, 'open').toISOString(),
+        closesAt: nextSession(now, 'close').toISOString(),
         /** 정규장 밖에서 지금 거래되는 가격. 등락은 정규장 종가 대비다. 아직 체결이 없으면 null. */
         extended: outside.found && {
             price: outside.found.price,

@@ -3,7 +3,7 @@ import {
     nextRegularSessionBoundaryMs,
     US_EQUITY_SESSION,
 } from '@y0ngha/siglens-core';
-import { etDateOf, etMinutesOfDay } from '../../lib/analysis/daily-bars.js';
+import { etDateOf, etDayStart, etMinutesOfDay } from '../../lib/analysis/daily-bars.js';
 import type { LivePriceDetail } from '../../lib/data/live-price.js';
 
 const SESSION = US_EQUITY_SESSION as Extract<typeof US_EQUITY_SESSION, { kind: 'scheduled' }>;
@@ -43,6 +43,22 @@ export function sessionOpen(quote: LivePriceDetail | null | undefined, now: Date
     const { open, dayHigh, dayLow } = quote;
     if (dayHigh == null || dayLow == null || open > dayHigh || open < dayLow) return null;
     return open;
+}
+
+/** 봇이 판단하는 때 — 마감까지 이 분 이하로 남은 창의 첫 틱(반일장은 12:40 ET). */
+export const DECISION_WINDOW_MIN = 20;
+/** `close`에 마감하는 장에서 봇이 판단하는 시각. */
+export const decisionTimeOf = (close: Date): Date =>
+    new Date(close.getTime() - DECISION_WINDOW_MIN * 60_000);
+
+/** 진입 뒤 `days`번째 거래일의 마감. 봇이 보유 기간을 세는 방식(`tradingDaysSince`)과 같다. */
+export function closeAfterTradingDays(openedAt: Date, days: number): Date {
+    let at = openedAt.getTime();
+    for (let left = days; left > 0; ) {
+        at += 86_400_000;
+        if (isUsTradingDay(new Date(at))) left--;
+    }
+    return nextSession(etDayStart(new Date(at)), 'close');
 }
 
 /** 진입 다음 날부터 오늘(ET)까지의 거래일 수 — 일봉 없이 보유 기간을 센다. */

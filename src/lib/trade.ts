@@ -1,10 +1,12 @@
 import {
     ApiError,
+    type AccountHolding,
     type ChartData,
     type ConditionalOrder,
     type ManualOrder,
     type OrderCondition,
     type Position,
+    type Quote,
     type TriggerBasis,
 } from '@/lib/api';
 
@@ -19,6 +21,9 @@ export const SESSION_NAMES = {
     after: '애프터장',
     closed: '장 마감',
 } as const;
+
+export const sessionOf = (quote: Quote | undefined) =>
+    quote?.session ?? (quote?.marketOpen ? 'regular' : 'closed');
 
 export const sideLabel = (side: string) => (side === 'buy' ? '매수' : '매도');
 
@@ -111,8 +116,22 @@ export function describeCondition(
 /** 예약을 이름으로. 매도 예약은 가격이 내려가면 손절, 올라가면 익절이다. */
 const exitName = (o: Pick<ConditionalOrder, 'condition'>) =>
     o.condition === 'price_lte' ? '손절' : o.condition === 'price_gte' ? '익절' : '매도';
+/** 무엇을 하는 예약인가: 매수, 손절, 익절, 매도. */
+export const reservedAction = (o: Pick<ConditionalOrder, 'side' | 'condition'>) =>
+    o.side === 'buy' ? '매수' : exitName(o);
 export const reservationName = (o: Pick<ConditionalOrder, 'side' | 'condition'>) =>
-    `${o.side === 'buy' ? '매수' : exitName(o)} 예약`;
+    `${reservedAction(o)} 예약`;
+
+/** 매도 예약이 묶고 있는 수량. 손절과 익절 한 쌍은 하나만 나가므로 한 번만 센다. */
+export function reservedShares(reserved: ConditionalOrder[]): number {
+    const byPair = new Map<string, number>();
+    for (const c of reserved) {
+        if (c.side !== 'sell') continue;
+        const pair = c.groupId ?? `alone-${c.id}`;
+        byPair.set(pair, Math.max(byPair.get(pair) ?? 0, c.quantity));
+    }
+    return [...byPair.values()].reduce((sum, quantity) => sum + quantity, 0);
+}
 
 /** 예약 가운데 이 종목의 매도 예약만. 낮은 가격(손절)부터, 가격이 없는 것은 뒤에. */
 export const exitsOf = (reserved: ConditionalOrder[], symbol: string): ConditionalOrder[] => {
@@ -124,6 +143,9 @@ export const exitsOf = (reserved: ConditionalOrder[], symbol: string): Condition
 };
 
 const MAX_EXITS_SHOWN = 3;
+const DAY_MS = 86_400_000;
+/** 이보다 일찍 끝나는 예약은 언제까지인지 적는다. 오늘 밤 사라질 손절이 30일짜리와 똑같이 보이면 안 된다. */
+const ENDS_SOON_MS = 7 * DAY_MS;
 /** 걸어 둔 매도 예약 하나: "손절 $2.37". */
 function describeExit(o: ConditionalOrder): string {
     if (o.condition === 'at_open') return '장 시작에 매도';
@@ -134,21 +156,36 @@ function describeExit(o: ConditionalOrder): string {
     return `${exitName(o)} ${at}`;
 }
 /**
- * 걸어 둔 매도 예약을 한 줄로: "손절 $2.37, 익절 $2.90". 내 주식(`held`)과 수량이 다르면 몇 주인지도 적는다. 익절만 있으면
- * 손절이 없다고 적는다(손절만 취소한 뒤에는 익절이 걸린 것이 다 걸린 것처럼 보인다).
+ * 걸어 둔 매도 예약을 한 줄로: "손절 $2.37, 익절 $2.90". 내 주식(`held`)과 수량이 다르면 몇 주인지, 곧 끝나면 언제까지인지도
+ * 적는다. 익절만 있으면 손절이 없다고 적는다(손절만 취소한 뒤에는 익절이 걸린 것이 다 걸린 것처럼 보인다).
  */
-export function describeExits(exits: ConditionalOrder[], held: number): string {
-    const shown = exits
-        .slice(0, MAX_EXITS_SHOWN)
-        .map((o) => describeExit(o) + (o.quantity === held ? '' : ` (${o.quantity}주)`));
+export function describeExits(
+    exits: ConditionalOrder[],
+    held: number,
+    now: number = Date.now(),
+): string {
+    const shown = exits.slice(0, MAX_EXITS_SHOWN).map((o) => {
+        const timed = o.condition === 'at_open' || o.condition === 'at_close';
+        const extras = [
+            o.quantity !== held && `${o.quantity}주`,
+            !timed &&
+                Date.parse(o.expiresAt) - now < ENDS_SOON_MS &&
+                `${clockText(o.expiresAt, now)}까지`,
+        ].filter(Boolean);
+        return describeExit(o) + (extras.length > 0 ? ` (${extras.join(', ')})` : '');
+    });
     const rest = exits.length - shown.length;
-    const has = (condition: OrderCondition) => exits.some((o) => o.condition === condition);
+    const hasTarget = exits.some((o) => o.condition === 'price_gte');
     return (
         shown.join(', ') +
         (rest > 0 ? ` 외 ${rest}건` : '') +
-        (has('price_gte') && !has('price_lte') ? ', 손절 없음' : '')
+        (hasTarget && hasNoStop(exits) ? ', 손절 없음' : '')
     );
 }
+
+/** 가격이 내려가면 파는 예약이 하나도 없다. */
+export const hasNoStop = (exits: ConditionalOrder[]) =>
+    !exits.some((o) => o.condition === 'price_lte');
 
 /** 손절이 걸려 있는데 내 주식을 다 지키지 못한다(산 뒤에 더 샀다). 같은 가격대에 나눠 건 것은 합쳐서 센다. */
 export const stopFallsShort = (exits: ConditionalOrder[], held: number) => {
@@ -166,9 +203,10 @@ export interface PriceLevel {
 const LEVEL_NAMES: Record<PriceLevel['kind'], string> = {
     support: '지지',
     resistance: '저항',
-    entry: '진입',
-    stop: '손절',
-    target: '목표',
+    // 내가 건 손절과 같은 이름이면 걸려 있는 줄 안다.
+    entry: 'AI 진입',
+    stop: 'AI 손절',
+    target: 'AI 목표',
 };
 /**
  * 분석이 낸 가격을 지금 가격의 위와 아래로 가른다(가까운 것부터). 지지인지 저항인지는 지금 가격이 정한다: 깨진 지지는
@@ -227,6 +265,58 @@ export function levelsFor(
         price,
     );
     return action === 'target' ? above : below;
+}
+
+/** 산 가격에 이보다 가까우면 팔 가격이 아니다. 저항을 뚫을 때 사면 그 저항이 바로 아래의 "손절"로 나온다. */
+const EXIT_GAP = 0.01;
+/** 이 가격에 사면 어디서 팔지: 분석이 낸 가격을 가까운 것부터 둘씩. 근거(지지, 저항, AI)를 이름에 적는다. */
+export const exitHints = (
+    levels: ChartData['levels'],
+    buyAt: number | null,
+): Array<{ name: string; price: number }> =>
+    buyAt == null
+        ? []
+        : (
+              [
+                  ['target', '익절'],
+                  ['stop', '손절'],
+              ] as const
+          ).flatMap(([action, name]) =>
+              levelsFor(action, levels, buyAt)
+                  .filter((l) => Math.abs(l.price / buyAt - 1) >= EXIT_GAP)
+                  .slice(0, 2)
+                  .map(({ kind, price, name: from }) => ({
+                      name: `${name} (${kind === 'stop' || kind === 'target' ? 'AI' : from})`,
+                      price,
+                  })),
+          );
+
+/** 이만큼 넘어선 지정가는 기다리지 않는다. 시세가 한 칸 오갈 때마다 말이 바뀌지 않게 조금 넉넉히 본다. */
+const CROSSED = 0.001;
+/** 지금 내면 바로 체결될 지정가인가: 현재가보다 높은 매수, 낮은 매도. */
+export const fillsNow = (side: Side, limitPrice: number, now: number | null) =>
+    now != null &&
+    (side === 'buy' ? limitPrice >= now * (1 + CROSSED) : limitPrice <= now * (1 - CROSSED));
+
+/**
+ * 이 종목에서 내 몫의 수량과 평단. 증권사는 계좌 전체의 평단만 주므로 봇의 주식이 섞이면 서버가 따로 센 것을 쓴다. 그것도
+ * 없으면(결과를 모르는 봇 매수가 섞였다) 전체의 평단이고 `blended`다.
+ */
+export function myShare(
+    h: Pick<
+        AccountHolding,
+        'quantity' | 'avgPrice' | 'botQuantity' | 'manualQuantity' | 'manualAvgPrice'
+    >,
+): { quantity: number; avgPrice: number; blended: boolean } {
+    const mine = Number((h.quantity - h.botQuantity).toFixed(6));
+    if (h.botQuantity === 0 || mine <= 0) {
+        return { quantity: h.quantity, avgPrice: h.avgPrice, blended: false };
+    }
+    return {
+        quantity: mine,
+        avgPrice: h.manualAvgPrice ?? h.avgPrice,
+        blended: h.manualAvgPrice == null,
+    };
 }
 
 /** 손절, 익절칸에 적은 것. */
@@ -493,25 +583,53 @@ export function readReservation(input: {
 
 export const MAX_SPLITS = 5;
 
+/** 나눠 걸기의 한 회차. 입력칸의 글자 그대로다. */
+export interface SplitRow {
+    price: string;
+    quantity: string;
+}
 /**
- * 나눠 걸기의 회차: 수량을 `count`번으로 나누고 가격을 `from`에서 `to`까지 같은 간격으로 놓는다.
- * 나머지 주식은 앞 회차부터 한 주씩 더한다(10주를 3번 → 4, 3, 3). 나눌 수 없으면(한 회차가 1주 미만) null.
+ * 나눠 걸기의 회차를 고르게 채운다: 수량을 `count`번으로 나누고(나머지는 앞 회차부터 한 주씩: 10주를 3번 → 4, 3, 3) 가격을 첫
+ * 가격에서 마지막 가격까지 같은 간격으로 놓는다. 마지막 가격이 아직 없으면 첫 회차만 채운다. 나머지는 직접 적을 수 있다.
  */
-export function splitPlan(
-    quantity: number,
-    from: number,
-    to: number,
-    count: number,
-): { quantity: number; price: number }[] | null {
-    if (!Number.isInteger(count) || count < 2 || count > MAX_SPLITS) return null;
-    if (!Number.isInteger(quantity) || quantity < count) return null;
-    if (!(from > 0) || !(to > 0) || !Number.isFinite(from) || !Number.isFinite(to)) return null;
-    const base = Math.floor(quantity / count);
-    const extra = quantity % count;
-    return Array.from({ length: count }, (_, i) => ({
-        quantity: base + (i < extra ? 1 : 0),
-        price: Math.round((from + ((to - from) * i) / (count - 1)) * 100) / 100,
-    }));
+export function splitRows(quantity: number, from: number, to: number, count: number): SplitRow[] {
+    return Array.from({ length: count }, (_, i) => {
+        const price = i === 0 ? from : to > 0 ? from + ((to - from) * i) / (count - 1) : 0;
+        const shares = Math.floor(quantity / count) + (i < quantity % count ? 1 : 0);
+        return {
+            price: from > 0 && price > 0 ? priceText(price) : '',
+            quantity: shares > 0 ? String(shares) : '',
+        };
+    });
+}
+/** 회차를 읽는다. 걸 수 없으면 `problem`이다. 회차가 현재가 양쪽에 걸치면 일부는 걸자마자 나간다. */
+export function readSplits(
+    rows: SplitRow[],
+    price: number | null,
+): {
+    tranches: { price: number; quantity: number }[];
+    condition: 'price_gte' | 'price_lte';
+    problem: string | null;
+} {
+    const tranches = rows.map((r) => ({ price: Number(r.price), quantity: Number(r.quantity) }));
+    const above = price != null && tranches.every((t) => t.price > price);
+    const below = price != null && tranches.every((t) => t.price < price);
+    return {
+        tranches,
+        condition: above ? 'price_gte' : 'price_lte',
+        problem:
+            price == null
+                ? '시세를 읽지 못해 예약할 수 없습니다'
+                : tranches.some((t) => !(t.price > 0))
+                  ? '마지막 가격이나 회차마다 가격을 입력하세요'
+                  : tranches.reduce((sum, t) => sum + t.quantity, 0) < rows.length
+                    ? `${rows.length}번에 나누려면 ${rows.length}주 이상이어야 합니다`
+                    : tranches.some((t) => !(t.quantity >= 1))
+                      ? '회차마다 1주 이상 입력하세요'
+                      : above || below
+                        ? null
+                        : '가격이 모두 현재가보다 높거나, 모두 낮아야 합니다',
+    };
 }
 
 /** 서버와 같은 종목 모양. 주소나 저장소의 글자는 믿지 않는다. */
@@ -526,14 +644,25 @@ export const PANE_NAMES = ['RSI', 'MACD'] as const;
 export type PaneName = (typeof PANE_NAMES)[number];
 const MAX_RECENT = 8;
 
-export const shortDateTime = (iso: string) =>
-    new Date(iso).toLocaleString('ko-KR', {
+export const shortDateTime = (at: string | number) =>
+    new Date(at).toLocaleString('ko-KR', {
         month: 'numeric',
         day: 'numeric',
         hour: '2-digit',
         minute: '2-digit',
         hour12: false,
     });
+export const shortDate = (at: string | number) =>
+    new Date(at).toLocaleDateString('ko-KR', { month: 'numeric', day: 'numeric' });
+/** 하루 안의 일은 시각만, 그보다 멀면 날짜까지. */
+export const clockText = (at: string | number, now: number = Date.now()) =>
+    Math.abs(new Date(at).getTime() - now) < DAY_MS
+        ? new Date(at).toLocaleTimeString('ko-KR', {
+              hour: '2-digit',
+              minute: '2-digit',
+              hour12: false,
+          })
+        : shortDateTime(at);
 
 /** 최근 본 종목(최신순). 이 기기에만 남는다. 저장소를 못 쓰는 브라우저면 빈 목록이다. */
 export function readRecent(): string[] {
@@ -592,17 +721,18 @@ function store(key: string, value: string): void {
 
 /**
  * 봇이 이 포지션을 언제 파는가, 항목별로. 규칙을 못 읽었으면 null이다. 봇은 하루 한 번 마감 전에 판단하고(그때 이 가격을 넘으면
- * 판다) 손절만 수시로 본다. `noStop`은 손절가가 없을 때 적을 말이고, 없으면 손절 항목을 뺀다.
+ * 판다) 손절만 수시로 본다. 시각은 서버가 준다. `noStop`은 손절가가 없을 때 적을 말이고, 없으면 손절 항목을 뺀다.
  */
 export function botExitFacts(
     p: Position,
     noStop?: string,
 ): Array<[name: '마감 때 매도' | '손절' | '보유 기한', value: string]> | null {
     if (!p.exitRule || !p.maxHoldDays) return null;
-    const held =
-        p.holdDays == null
-            ? `최대 ${p.maxHoldDays}거래일`
-            : `${p.holdDays} / ${p.maxHoldDays}거래일`;
+    const held = p.sellBy
+        ? `${shortDateTime(p.sellBy)}까지`
+        : p.holdDays == null
+          ? `최대 ${p.maxHoldDays}거래일`
+          : `${p.holdDays} / ${p.maxHoldDays}거래일`;
     // 지수 규칙에는 손절도 목표가도 없다. 묶음을 껐다 켠 포지션에는 앞 규칙의 손절가가 남아 있을 수 있다.
     if (p.exitRule === 'index') {
         return [
@@ -612,30 +742,94 @@ export function botExitFacts(
     }
     const stop = p.stopPrice ? usd(Number(p.stopPrice)) : noStop;
     return [
-        ['마감 때 매도', `${p.targetPrice ? usd(Number(p.targetPrice)) : '5일선'} 넘으면`],
+        [
+            '마감 때 매도',
+            `${p.decidesAt ? `${clockText(p.decidesAt)}에 ` : ''}${
+                p.targetPrice ? usd(Number(p.targetPrice)) : '5일선'
+            } 넘으면`,
+        ],
         ...(stop ? [['손절', stop] as ['손절', string]] : []),
         ['보유 기한', held],
     ];
 }
 
-const DAY_MS = 86_400_000;
-/** 지난 24시간에 내 주문과 예약이 어떻게 됐는가. 거절된 예약은 그 주문에도 적혀 있어 한 번만 센다. */
-export function recentOutcomes(
+/** 지난 24시간에 끝난 내 주문이나 예약 하나. */
+export interface RecentEvent {
+    key: string;
+    at: string;
+    kind: 'filled' | 'failed' | 'expired';
+    text: string;
+}
+/**
+ * 지난 24시간에 내 주문과 예약이 어떻게 됐는가, 최신순. 예약이 낸 주문은 그 예약의 이름(손절, 익절)으로 적는다: "매도"만 보이면 내가
+ * 판 적 없는 매도로 읽힌다. 거절된 예약은 그 주문에도 적혀 있어 한 번만 센다. 내가 취소한 것은 적지 않고, 봇의 매도나 손절을 위해
+ * 앱이 취소한 것은 적는다.
+ */
+export function recentEvents(
     orders: ManualOrder[],
     conditions: ConditionalOrder[],
     now = Date.now(),
-): { filled: number; failed: number } {
-    const recent = (at: string) => now - Date.parse(at) < DAY_MS;
-    const mine = orders.filter((o) => recent(o.resolvedAt ?? o.createdAt));
-    return {
-        filled: mine.filter((o) => o.filledQuantity > 0 || o.status === 'outside').length,
-        failed:
-            mine.filter((o) => o.status === 'rejected' || o.status === 'error').length +
-            conditions.filter(
-                (c) =>
-                    c.status === 'failed' &&
-                    c.manualOrderId == null &&
-                    recent(c.resolvedAt ?? c.createdAt),
-            ).length,
-    };
+): RecentEvent[] {
+    const byOrder = new Map(conditions.map((c) => [c.manualOrderId, c]));
+    const ofOrders = orders.flatMap((o): RecentEvent[] => {
+        const reserved = byOrder.get(o.id);
+        const what = reserved ? reservedAction(reserved) : sideLabel(o.side);
+        // 증권사 앱에서 판 것은 밤에야 장부에 오른다. 판 때는 `createdAt`에 있다.
+        const event = {
+            key: `order-${o.id}`,
+            at: o.status === 'outside' ? o.createdAt : (o.resolvedAt ?? o.createdAt),
+        };
+        if (o.filledQuantity > 0 || o.status === 'outside') {
+            const shares = o.status === 'outside' ? o.quantity : o.filledQuantity;
+            const at = o.filledPrice ? ` ${usd(Number(o.filledPrice))}` : '';
+            const how = o.status === 'outside' ? ' (증권사 앱)' : '';
+            return [
+                { ...event, kind: 'filled', text: `${o.symbol} ${shares}주 ${what}${at}${how}` },
+            ];
+        }
+        const byApp = o.status === 'canceled' && o.rejectReason != null;
+        const kind =
+            o.status === 'rejected' || o.status === 'error'
+                ? 'failed'
+                : o.status === 'expired' || byApp
+                  ? 'expired'
+                  : null;
+        return kind
+            ? [
+                  {
+                      ...event,
+                      kind,
+                      text:
+                          `${o.symbol} ${o.quantity}주 ${what} ${orderStatus(o.status)}` +
+                          (byApp ? ` (${reasonText(o.rejectReason)})` : ''),
+                  },
+              ]
+            : [];
+    });
+    const ofConditions = conditions.flatMap((c): RecentEvent[] => {
+        // 나갔는데 이어진 주문 기록이 없으면(`triggered`) 됐는지 모르는 것이다.
+        const result =
+            c.status === 'expired'
+                ? '기간 만료'
+                : c.manualOrderId != null
+                  ? null
+                  : c.status === 'failed'
+                    ? '실패'
+                    : c.status === 'triggered'
+                      ? '확인 필요'
+                      : null;
+        return result
+            ? [
+                  {
+                      key: `reservation-${c.id}`,
+                      at: c.resolvedAt ?? c.createdAt,
+                      kind: c.status === 'expired' ? 'expired' : 'failed',
+                      text: `${c.symbol} ${c.quantity}주 ${reservationName(c)} ${result}`,
+                  },
+              ]
+            : [];
+    });
+    return [...ofOrders, ...ofConditions]
+        .filter((e) => now - Date.parse(e.at) < DAY_MS)
+        .sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
 }

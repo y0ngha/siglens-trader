@@ -290,7 +290,7 @@ export function StatusPage() {
                                 </div>
                             </div>
                             <div className="flex items-center justify-between px-4 py-2.5">
-                                <span className="text-xs text-neutral-400">모드</span>
+                                <span className="text-xs text-neutral-400">봇 모드</span>
                                 <span className="text-sm font-medium">
                                     {modeLabel(data.tradingMode)}
                                 </span>

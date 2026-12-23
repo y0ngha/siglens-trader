@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, type ReactNode } from 'react';
 import {
     CandlestickSeries,
     ColorType,
@@ -34,6 +34,8 @@ interface PriceChartProps {
     myLines: MyLine[];
     /** 차트를 누르거나, 길게 눌러 끌다 뗀 자리의 가격. `y`는 차트 위에서부터의 거리(px). */
     onPick?: (price: number, y: number) => void;
+    /** 차트 아래, 확대 버튼과 같은 줄에 놓을 것. */
+    toolbar?: ReactNode;
 }
 
 export interface MyLine {
@@ -48,9 +50,9 @@ const PANE_TITLES: Record<PaneName, string> = { RSI: 'RSI(14)', MACD: 'MACD(12, 
 export const LEVEL_LEGEND = [
     { kind: 'support', label: '지지' },
     { kind: 'resistance', label: '저항' },
-    { kind: 'entry', label: '진입' },
-    { kind: 'stop', label: '손절' },
-    { kind: 'target', label: '목표' },
+    { kind: 'entry', label: 'AI 진입' },
+    { kind: 'stop', label: 'AI 손절' },
+    { kind: 'target', label: 'AI 목표' },
 ] as const;
 const SHAPES = { bullish: 'arrowUp', bearish: 'arrowDown', neutral: 'circle' } as const;
 
@@ -74,11 +76,18 @@ const MIN_BARS = 10;
 const ZOOM_STEP = 1.5;
 const usd = new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
-/** 폰에서는 지지와 저항의 이름표를 가까운 것 하나씩만 붙인다(선은 다 긋는다). 다 붙이면 최근 봉을 가린다. */
+/** 내 선에서 이만큼 가까운 분석의 선은 이름표를 붙이지 않는다. 이름표가 서로를 밀어 제 가격에서 벗어난다. */
+const NEAR_MINE = 0.01;
+/**
+ * 폰에서는 지지와 저항의 이름표를 가까운 것 하나씩만 붙이고, 내 평단이나 걸어 둔 주문 바로 옆의 것은 뺀다(선은 다 긋는다). 다
+ * 붙이면 최근 봉을 가린다.
+ */
 function isNamedOnPhone(
     level: ChartDrawings['levels'][number],
     all: ChartDrawings['levels'],
+    mine: number[],
 ): boolean {
+    if (mine.some((price) => Math.abs(price / level.price - 1) < NEAR_MINE)) return false;
     const prices = all.filter((l) => l.kind === level.kind).map((l) => l.price);
     if (level.kind === 'support') return level.price === Math.max(...prices);
     if (level.kind === 'resistance') return level.price === Math.min(...prices);
@@ -139,6 +148,7 @@ function Chart({
     drawings,
     myLines,
     onPick,
+    toolbar,
 }: PriceChartProps & { colors: Palette }) {
     // 차트는 한 번만 만들어 두므로, 누른 가격은 그때그때의 콜백으로 넘긴다.
     const onPickRef = useRef(onPick);
@@ -397,6 +407,7 @@ function Chart({
             .forEach((pane, i) => pane.setVisible(panes.includes(PANE_NAMES[i])));
     }, [panes]);
 
+    const mineKey = JSON.stringify(myLines.filter((l) => !l.picked).map((l) => l.price));
     // 작도는 차트와 따로 얹는다 — 켜고 끌 때 차트를 다시 만들면 보던 확대·위치가 풀린다.
     useEffect(() => {
         const chart = chartRef.current;
@@ -418,7 +429,8 @@ function Chart({
         });
         const narrow = (containerRef.current?.clientWidth ?? 0) < NARROW_PX;
         const levels = drawings.levels.map((level) => {
-            const named = !narrow || isNamedOnPhone(level, drawings.levels);
+            const named =
+                !narrow || isNamedOnPhone(level, drawings.levels, JSON.parse(mineKey) as number[]);
             return candles.createPriceLine({
                 price: level.price,
                 color: colors.level[level.kind],
@@ -447,7 +459,7 @@ function Chart({
             for (const level of levels) candles.removePriceLine(level);
             for (const series of lines) chart.removeSeries(series);
         };
-    }, [drawings, bars, colors]);
+    }, [drawings, bars, colors, mineKey]);
 
     // 내 평단과 대기 주문은 작도와 따로 둔다 — 작도를 꺼도 남는다.
     useEffect(() => {
@@ -487,38 +499,37 @@ function Chart({
     }, [bars, livePrice]);
 
     return (
-        <div className="relative">
+        <div>
             {/* 창을 펴면 차트가 그만큼 길어진다. 가격 차트의 높이는 줄지 않는다. */}
             <div
                 ref={containerRef}
                 role="img"
                 aria-label={['가격 차트', ...panes].join(', ')}
                 style={{ '--panes': panes.length } as React.CSSProperties}
-                className="h-[calc(16rem+var(--panes)*4rem)] w-full sm:h-[calc(20rem+var(--panes)*5rem)]"
+                className="h-[calc(18rem+var(--panes)*4rem)] w-full sm:h-[calc(20rem+var(--panes)*5rem)]"
             />
-            {/* 두 손가락 확대가 어려운 한 손용. 지난 봉이 있는 왼쪽 위에 둔다. */}
-            <div
-                className="absolute top-0 left-0 z-10 flex gap-1"
-                role="group"
-                aria-label="차트 확대"
-            >
-                {(
-                    [
-                        ['축소', '−', () => zoom(ZOOM_STEP)],
-                        ['확대', '+', () => zoom(1 / ZOOM_STEP)],
-                        ['처음 크기로', '처음', showFirstRange],
-                    ] as const
-                ).map(([name, text, onClick]) => (
-                    <button
-                        key={name}
-                        type="button"
-                        aria-label={name}
-                        onClick={onClick}
-                        className="bg-fill/70 active:bg-fill-strong min-h-11 min-w-11 rounded text-xs text-neutral-300"
-                    >
-                        {text}
-                    </button>
-                ))}
+            <div className="mt-1.5 flex items-center justify-between gap-2">
+                {toolbar}
+                {/* 두 손가락 확대가 어려운 한 손용. 차트 위에 두면 가격을 고르려던 손가락이 이 버튼에 닿는다. */}
+                <div className="ml-auto flex gap-1" role="group" aria-label="차트 확대">
+                    {(
+                        [
+                            ['축소', '−', () => zoom(ZOOM_STEP)],
+                            ['확대', '+', () => zoom(1 / ZOOM_STEP)],
+                            ['처음 크기로', '처음', showFirstRange],
+                        ] as const
+                    ).map(([name, text, onClick]) => (
+                        <button
+                            key={name}
+                            type="button"
+                            aria-label={name}
+                            onClick={onClick}
+                            className="bg-fill active:bg-fill-strong min-h-11 min-w-11 rounded text-xs text-neutral-300"
+                        >
+                            {text}
+                        </button>
+                    ))}
+                </div>
             </div>
         </div>
     );

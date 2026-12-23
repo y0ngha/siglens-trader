@@ -69,7 +69,7 @@ function Dashboard({ user }: { user: SessionUser }) {
         { to: '/positions', label: '포지션', icon: '◆', primary: true },
         { to: '/trade', label: '매매', icon: '⇄', primary: true },
         // 모바일 하단 탭은 5칸(4 + 더보기)이다 — 매매가 들어오면서 거래 내역은 더보기로 갔다.
-        { to: '/trades', label: '거래', icon: '↕', primary: false },
+        { to: '/trades', label: '봇 거래', icon: '↕', primary: false },
         { to: '/analysis', label: '분석', icon: '◎', primary: false },
         { to: '/audit', label: '감사', icon: '▦', primary: false },
         { to: '/pending', label: '승인', icon: '✓', badge: pendingCount, primary: true },

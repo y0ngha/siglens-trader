@@ -13,6 +13,7 @@ vi.mock('@/lib/api', async (orig) => ({
         closePosition: vi.fn(),
         getAccounts: vi.fn(),
         getConditions: vi.fn(),
+        getStatus: vi.fn(),
     },
 }));
 
@@ -66,6 +67,7 @@ describe('PositionsPage', () => {
         vi.clearAllMocks();
         mockedApi.getAccounts.mockResolvedValue([]);
         mockedApi.getConditions.mockResolvedValue([]);
+        mockedApi.getStatus.mockResolvedValue({ tradingEnabled: true } as never);
     });
 
     it('shows loading skeleton initially', () => {
@@ -293,6 +295,19 @@ describe('PositionsPage', () => {
         ]);
     });
 
+    it('worst: 자동매매가 꺼져 있으면 봇의 손절도 멈춘다. 살아 있는 것처럼 적지 않는다', async () => {
+        mockedApi.getStatus.mockResolvedValue({ tradingEnabled: false } as never);
+        mockedApi.getPositions.mockResolvedValue([
+            { ...mockPositions[0], stopPrice: '121.00', exitRule: 'mr', maxHoldDays: 10 },
+        ] as never);
+        renderWithQuery(<PositionsPage />);
+        expect(
+            await screen.findByText('자동매매가 꺼져 있어 손절도 매도도 하지 않습니다.'),
+        ).toBeInTheDocument();
+        expect(screen.queryByText('손절')).not.toBeInTheDocument();
+        expect(screen.queryByText('$121.00')).not.toBeInTheDocument();
+    });
+
     it('cancel button dismisses the confirm dialog without calling closePosition', async () => {
         const user = userEvent.setup();
         mockedApi.getPositions.mockResolvedValue(mockPositions);
@@ -508,8 +523,8 @@ describe('PositionsPage', () => {
                     '손절 $90.00',
                 ),
             );
-            expect(screen.getAllByRole('button', { name: /^IBM/ })[0]).not.toHaveTextContent(
-                '손절',
+            expect(screen.getAllByRole('button', { name: /^IBM/ })[0]).toHaveTextContent(
+                '손절 없음',
             );
         });
 

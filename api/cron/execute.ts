@@ -78,7 +78,7 @@ import { isUsMarketOpen } from '../../lib/trading/account.js';
 import { makeEmailGate } from '../../lib/notification/gate.js';
 import { createEmailDispatcher } from '../../lib/notification/dispatch.js';
 import { readDigestHour } from '../_lib/digest-hour.js';
-import { tradingDaysSince } from '../_lib/session.js';
+import { DECISION_WINDOW_MIN, tradingDaysSince } from '../_lib/session.js';
 import { NO_SPLITS, settleSplits, withPriorClose } from '../_lib/stock-splits.js';
 import { acquireLockDetailed, claimOnce, releaseLock } from '../../lib/lock.js';
 import { safeNumber } from '../../lib/validation.js';
@@ -130,9 +130,6 @@ const QUOTE_RETRY_DELAY_MS = 5_000;
 const QUOTE_CONFIRM_TOLERANCE = 0.02;
 const LOCK_TTL_SEC = 1800;
 const LOCK_KEY = 'cron:execute:lock';
-
-/** 판단 창 — 마감 전 이 분 안. 반일장이면 마감 시각이 당겨져 창도 같이 당겨진다(§4.1). */
-export const DECISION_WINDOW_MIN = 20;
 
 /** 국면 필터의 기준 지수. 관심종목에 없어도 판단 틱마다 조회한다. */
 const REGIME_SYMBOL = 'SPY';

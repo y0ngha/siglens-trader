@@ -117,6 +117,10 @@ export interface Position {
     maxHoldDays?: number;
     /** 산 날을 빼고 오늘이 며칠째 거래일인가. */
     holdDays?: number | null;
+    /** 봇이 다음에 판단하는 때(마감 20분 전). */
+    decidesAt?: string;
+    /** 보유 기한이 차서 파는 때. */
+    sellBy?: string;
     openedAt: string;
     status: string;
     /** 이 포지션이 있는 증권 계좌. */
@@ -174,6 +178,10 @@ export interface Quote {
     marketOpen: boolean;
     /** 지금 열려 있는 장. */
     session?: 'day' | 'pre' | 'regular' | 'after' | 'closed';
+    /** 다음 정규장의 개장. */
+    opensAt?: string;
+    /** 다음 정규장 마감. 장중이면 오늘 마감이다. */
+    closesAt?: string;
     /** 정규장 밖에서 지금 거래되는 가격. 등락은 정규장 종가 대비다. 아직 체결이 없으면 null. */
     extended?: {
         price: number;

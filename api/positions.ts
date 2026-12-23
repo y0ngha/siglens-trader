@@ -1,7 +1,12 @@
 import { getDb } from './_lib/db.js';
 import { isAuthenticated } from './_lib/auth.js';
 import { nextExitPrice, readExitRules } from './_lib/exit-rules.js';
-import { nextSession, tradingDaysSince } from './_lib/session.js';
+import {
+    closeAfterTradingDays,
+    decisionTimeOf,
+    nextSession,
+    tradingDaysSince,
+} from './_lib/session.js';
 import { getOpenPositions } from '../lib/db/queries.js';
 import { fetchLivePrice } from '../lib/data/live-price.js';
 import { fetchDailyBars } from '../lib/analysis/daily-bars.js';
@@ -36,12 +41,24 @@ async function handler(req: Request): Promise<Response> {
 
     return Response.json(
         await Promise.all(
-            openPositions.map(async (p) => ({
-                ...(await withMarket(p, now)),
-                ...ruleOf?.(p.symbol),
-                // 산 날을 빼고 그 장이 며칠째 거래일인가. 봇이 보유 기간을 세는 것과 같다.
-                holdDays: p.openedAt ? tradingDaysSince(p.openedAt, decision) : null,
-            })),
+            openPositions.map(async (p) => {
+                const rule = ruleOf?.(p.symbol);
+                const lastClose =
+                    rule && p.openedAt ? closeAfterTradingDays(p.openedAt, rule.maxHoldDays) : null;
+                return {
+                    ...(await withMarket(p, now)),
+                    ...rule,
+                    // 산 날을 빼고 그 장이 며칠째 거래일인가. 봇이 보유 기간을 세는 것과 같다.
+                    holdDays: p.openedAt ? tradingDaysSince(p.openedAt, decision) : null,
+                    decidesAt: decisionTimeOf(decision).toISOString(),
+                    // 기한이 지났으면 다음 판단에서 판다.
+                    ...(lastClose && {
+                        sellBy: decisionTimeOf(
+                            lastClose > decision ? lastClose : decision,
+                        ).toISOString(),
+                    }),
+                };
+            }),
         ),
     );
 }

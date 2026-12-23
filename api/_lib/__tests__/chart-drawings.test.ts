@@ -144,10 +144,10 @@ describe('analysisDrawings (저장된 AI 기술적 분석 → 선, 가격선)', 
             { price: 92, label: '지지', kind: 'support' },
             { price: 90, label: '지지', kind: 'support' },
             { price: 120, label: '저항', kind: 'resistance', note: '전고점' },
-            { price: 98, label: '진입', kind: 'entry' },
-            { price: 100, label: '진입', kind: 'entry' },
-            { price: 93, label: '손절', kind: 'stop' },
-            { price: 115, label: '목표', kind: 'target' },
+            { price: 98, label: 'AI 진입', kind: 'entry' },
+            { price: 100, label: 'AI 진입', kind: 'entry' },
+            { price: 93, label: 'AI 손절', kind: 'stop' },
+            { price: 115, label: 'AI 목표', kind: 'target' },
         ]);
         expect(d.lines).toEqual([]);
     });
@@ -178,10 +178,10 @@ describe('analysisDrawings (저장된 AI 기술적 분석 → 선, 가격선)', 
             times,
         );
         expect(d.levels).toEqual([
-            { price: 100, label: '진입', kind: 'entry' },
-            { price: 94, label: '손절', kind: 'stop' },
-            { price: 108, label: '목표', kind: 'target' },
-            { price: 115, label: '목표', kind: 'target' },
+            { price: 100, label: 'AI 진입', kind: 'entry' },
+            { price: 94, label: 'AI 손절', kind: 'stop' },
+            { price: 108, label: 'AI 목표', kind: 'target' },
+            { price: 115, label: 'AI 목표', kind: 'target' },
         ]);
     });
 
@@ -190,7 +190,7 @@ describe('analysisDrawings (저장된 AI 기술적 분석 → 선, 가격선)', 
             JSON.stringify({ actionRecommendation: { stopLoss: 93 } }),
             times,
         );
-        expect(d.levels).toEqual([{ price: 93, label: '손절', kind: 'stop' }]);
+        expect(d.levels).toEqual([{ price: 93, label: 'AI 손절', kind: 'stop' }]);
     });
 
     it('worst: 틀린 선만 버린다. 차트에 없는 봉, RSI pane, 거꾸로 된 선, 숫자가 아닌 가격', () => {
@@ -340,9 +340,9 @@ describe('analysisDrawings (저장된 AI 기술적 분석 → 선, 가격선)', 
             '50%': '피보나치',
             지지: LAYER_KEY_LEVELS,
             저항: LAYER_KEY_LEVELS,
-            진입: LAYER_TRADE_PLAN,
-            손절: LAYER_TRADE_PLAN,
-            목표: LAYER_TRADE_PLAN,
+            'AI 진입': LAYER_TRADE_PLAN,
+            'AI 손절': LAYER_TRADE_PLAN,
+            'AI 목표': LAYER_TRADE_PLAN,
         });
     });
 

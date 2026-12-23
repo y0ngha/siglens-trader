@@ -22,10 +22,12 @@ import { StopTargetForm } from '@/components/StopTargetForm';
 import { useChart } from '@/lib/useChart';
 import { useConditions, useManualOrders } from '@/lib/useMyOrders';
 import {
+    clockText,
     EMPTY_EXIT,
     errorText,
     exitsOf,
     isLiveOrder,
+    myShare,
     orderStart,
     readAccount,
     readRecent,
@@ -34,7 +36,9 @@ import {
     rememberRegularOnly,
     rememberSymbol,
     reservationName,
+    reservedShares,
     SESSION_NAMES,
+    sessionOf,
     sideLabel,
     signed,
     SYMBOL,
@@ -176,12 +180,13 @@ export function TradePage() {
     const pendingSell = live
         .filter((o) => o.side === 'sell')
         .reduce((sum, o) => sum + o.quantity - o.filledQuantity, 0);
-    const reservedSell = reserved
-        .filter((c) => c.side === 'sell')
-        .reduce((sum, c) => sum + c.quantity, 0);
+    const reservedSell = reservedShares(reserved);
     // 적던 주문은 그 종목, 그 계좌의 것이다.
     useEffect(() => setPopup(null), [symbol, broker]);
-    const avgPrice = holding && holding.avgPrice > 0 ? holding.avgPrice : null;
+    const share = holding && myShare(holding);
+    const avgPrice = share && share.avgPrice > 0 ? share.avgPrice : null;
+    /** 차트와 가격표에 "내 평단"이라고 적을 것. 봇의 주식이 섞인 평단이면 적지 않는다. */
+    const ownAvgPrice = share?.blended ? null : avgPrice;
     const canSell = avgPrice != null && holding!.manualQuantity > 0;
     // 다 팔렸으면 손절, 익절 창을 닫는다. 보유를 못 읽은 동안은 모르는 것이라 닫지 않는다.
     const soldOut = account?.holdings != null && !canSell;
@@ -324,26 +329,29 @@ export function TradePage() {
                     <span className="flex shrink-0 items-center text-xs text-neutral-500">
                         내 손익
                     </span>
-                    {account.holdings!.map((h) => (
-                        <button
-                            key={h.symbol}
-                            type="button"
-                            aria-pressed={h.symbol === symbol}
-                            onClick={() => update({ symbol: h.symbol })}
-                            className={`bg-card min-h-11 shrink-0 rounded-lg border px-3 text-xs ${
-                                h.symbol === symbol
-                                    ? 'border-ink font-medium'
-                                    : 'border-line text-neutral-300'
-                            }`}
-                        >
-                            {h.symbol}{' '}
-                            {h.avgPrice > 0 && (
-                                <span className={tone(nowOf(h) - h.avgPrice)}>
-                                    {signed((nowOf(h) / h.avgPrice - 1) * 100, 1)}%
-                                </span>
-                            )}
-                        </button>
-                    ))}
+                    {account.holdings!.map((h) => {
+                        const bought = myShare(h).avgPrice;
+                        return (
+                            <button
+                                key={h.symbol}
+                                type="button"
+                                aria-pressed={h.symbol === symbol}
+                                onClick={() => update({ symbol: h.symbol })}
+                                className={`bg-card min-h-11 shrink-0 rounded-lg border px-3 text-xs ${
+                                    h.symbol === symbol
+                                        ? 'border-ink font-medium'
+                                        : 'border-line text-neutral-300'
+                                }`}
+                            >
+                                {h.symbol}{' '}
+                                {bought > 0 && (
+                                    <span className={tone(nowOf(h) - bought)}>
+                                        {signed((nowOf(h) / bought - 1) * 100, 1)}%
+                                    </span>
+                                )}
+                            </button>
+                        );
+                    })}
                 </div>
             )}
 
@@ -402,7 +410,7 @@ export function TradePage() {
                                 onRegularOnly={chooseRegularOnly}
                                 livePrice={price}
                                 regularPrice={regularPrice}
-                                avgPrice={avgPrice}
+                                avgPrice={ownAvgPrice}
                                 orderLines={orderLines}
                                 canSell={canSell}
                                 onPick={pickPrice}
@@ -421,8 +429,8 @@ export function TradePage() {
                             livePrice={price}
                             regularPrice={regularPrice}
                             mine={{
-                                avgPrice,
-                                quantity: holding?.quantity ?? 0,
+                                avgPrice: ownAvgPrice,
+                                quantity: share?.quantity ?? 0,
                                 orders: orderLines,
                                 canSell,
                             }}
@@ -484,16 +492,11 @@ export function TradePage() {
                                     <Waiting orders={[]} reservations={exits} />
                                 </div>
                             )}
-                            {/* 머리의 가격은 시간외의 것인데 예약은 그것을 보지 않는다. */}
-                            {quote.data?.extended && (
-                                <p className="mb-2 text-xs text-neutral-400">
-                                    예약은 정규장 가격으로 봅니다.
-                                </p>
-                            )}
                             <StopTargetForm
                                 broker={account.broker}
                                 symbol={symbol}
                                 avgPrice={avgPrice}
+                                blended={share?.blended}
                                 price={price}
                                 maxQuantity={holding!.manualQuantity}
                                 exits={exits}
@@ -601,8 +604,6 @@ function SheetHead({
 const STALE_MS = 15_000;
 const shares = new Intl.NumberFormat('ko-KR', { notation: 'compact', maximumFractionDigits: 1 });
 
-const sessionOf = (quote: Quote | undefined) =>
-    quote?.session ?? (quote?.marketOpen ? 'regular' : 'closed');
 const OLD_TRADE_MIN = 10;
 /** 방금 난 체결이면 적지 않는다. */
 function agoText(ms: number): string | null {
@@ -645,8 +646,13 @@ function QuoteHeader({
                     </div>
                     {quote && (
                         <p className="flex flex-wrap gap-x-2 text-xs text-neutral-400">
-                            <span className={session === 'closed' ? '' : 'text-green-400'}>
-                                {SESSION_NAMES[session]}
+                            <span>
+                                <span className={session === 'closed' ? '' : 'text-green-400'}>
+                                    {SESSION_NAMES[session]}
+                                </span>
+                                {session === 'regular'
+                                    ? quote.closesAt && `, ${clockText(quote.closesAt)}까지`
+                                    : quote.opensAt && `, ${clockText(quote.opensAt)} 개장`}
                             </span>
                             {tradedAgo && <span>{tradedAgo}</span>}
                             {isOutside && !outside && (
