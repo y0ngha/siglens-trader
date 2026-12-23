@@ -31,6 +31,7 @@ import { GET as accountsGET } from '../api/accounts.js';
 import { GET as ordersGET, POST as ordersPOST } from '../api/orders.js';
 import { GET as conditionsGET, POST as conditionsPOST } from '../api/conditions.js';
 import { GET as cronConditions } from '../api/cron/conditions.js';
+import { GET as cronResting } from '../api/cron/resting.js';
 import { GET as statusGET } from '../api/status.js';
 import { GET as tradesGET, POST as tradesPOST } from '../api/trades.js';
 import { GET as cronExecute } from '../api/cron/execute.js';
@@ -75,9 +76,16 @@ export const CRON_JOBS: ReadonlyArray<{
     // AI 진입 리뷰(기록 전용). 판단은 ET 15:40~16:00(반일장 12:40~13:00)이라 16:00 UTC부터 덮는다.
     // 처리할 신호가 없는 틱은 감사 행 없이 끝난다.
     { name: 'review', schedule: '*/10 16-21 * * 1-5', handler: cronReview },
-    // 조건 주문 감시 — 정규장 중 1분마다. 걸린 조건이 없으면 DB 조회 둘로 끝난다(감사 행 없음).
-    // 계좌별 틱이 아니다: 조건마다 제 계좌가 적혀 있고, 한 틱이 순서대로 본다.
-    { name: 'conditions', schedule: '* 13-21 * * 1-5', handler: cronConditions },
+    // 지켜보는 예약(손절, 돌파 매수, 시각 예약) — 정규장 중 1분마다. 걸린 예약이 없으면 DB 조회 몇 번으로 끝난다(감사 행 없음).
+    {
+        name: 'conditions',
+        schedule: '* 13-21 * * 1-5',
+        handler: cronConditions,
+        perAccount: true,
+    },
+    // 예약을 증권사에 지정가로 걸어 두고, 걸린 주문의 결과를 확인한다. 손절 감시와 따로 돈다: 증권사를 여러 번 불러
+    // 이 틱이 길어져도 `conditions`의 다음 틱이 밀리면 안 된다.
+    { name: 'resting', schedule: '* 13-21 * * 1-5', handler: cronResting, perAccount: true },
 ];
 
 export const app = new Hono();

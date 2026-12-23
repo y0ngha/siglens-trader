@@ -9,11 +9,12 @@ import {
     type ManualOrder,
 } from '@/lib/api';
 import { Stepper } from '@/components/Stepper';
-import { useConfirm } from '@/lib/useConfirm';
+import { APPEAR_MS, useConfirm } from '@/lib/useConfirm';
 import { FIRST_PAGE, useConditions, useManualOrders } from '@/lib/useMyOrders';
 import {
-    describeCondition,
     describeExits,
+    describeReservation,
+    endedText,
     errorText,
     exitsOf,
     hasNoStop,
@@ -26,7 +27,9 @@ import {
     reasonText,
     recentEvents,
     reservationName,
+    reservationOf,
     reservedAction,
+    restsAtBroker,
     shortDateTime,
     sideLabel,
     sideTone,
@@ -34,7 +37,10 @@ import {
     signedUsd,
     stopFallsShort,
     tone,
+    untilText,
     usd,
+    whereText,
+    withoutReserved,
 } from '@/lib/trade';
 
 const ALL = 200;
@@ -65,17 +71,15 @@ export function MyOrders({
     const [limit, setLimit] = useState(FIRST_PAGE);
     const orders = useManualOrders(limit);
     const conditions = useConditions();
-    const live = (orders.data ?? []).filter(isLiveOrder);
+    const mine = withoutReserved(orders.data ?? [], conditions.data ?? []);
+    const live = mine.filter(isLiveOrder);
     const reserved = (conditions.data ?? []).filter((c) => c.status === 'active');
     const waiting = live.length + reserved.length;
     const tab = chosenTab ?? (waiting > 0 ? 'open' : 'holdings');
     const failures = recentEvents(orders.data ?? [], conditions.data ?? []).filter(
         (e) => e.kind === 'failed',
     ).length;
-    const failed = [
-        orders.isError && '주문 내역을 불러오지 못했습니다.',
-        conditions.isError && '예약을 불러오지 못했습니다.',
-    ].filter(Boolean);
+    const isUnread = orders.isError || conditions.isError;
 
     return (
         <section className="border-line bg-card rounded-lg border p-3">
@@ -105,20 +109,7 @@ export function MyOrders({
                     </button>
                 ))}
             </div>
-            {tab !== 'holdings' && failed.length > 0 && (
-                <p role="alert" className="mt-2 text-xs text-yellow-500">
-                    {failed.join(' ')}
-                </p>
-            )}
-            {/* 못 읽었는데 비어 있으면 아무 말도 하지 않는다. "없습니다"로 읽히면 안 된다. */}
-            {tab === 'open' && (waiting > 0 || failed.length === 0) && (
-                <Waiting
-                    orders={live}
-                    reservations={reserved}
-                    accounts={accounts}
-                    onPick={onPick}
-                />
-            )}
+            {tab === 'open' && <OpenOrders accounts={accounts} onPick={onPick} />}
             {tab === 'holdings' && (
                 <Holdings
                     account={account}
@@ -128,18 +119,68 @@ export function MyOrders({
                     onPick={(symbol) => onPick(symbol, account.broker)}
                 />
             )}
-            {tab === 'history' && (orders.data || failed.length === 0) && (
-                <History
-                    orders={(orders.data ?? []).filter((o) => !isLiveOrder(o))}
-                    conditions={conditions.data ?? []}
-                    onMore={
-                        limit === FIRST_PAGE && (orders.data?.length ?? 0) >= FIRST_PAGE
-                            ? () => setLimit(ALL)
-                            : null
-                    }
-                />
+            {tab === 'history' && (
+                <>
+                    <ReadFailure orders={orders.isError} conditions={conditions.isError} />
+                    {(orders.data || !isUnread) && (
+                        <History
+                            orders={mine.filter((o) => !isLiveOrder(o))}
+                            conditions={conditions.data ?? []}
+                            onMore={
+                                limit === FIRST_PAGE && (orders.data?.length ?? 0) >= FIRST_PAGE
+                                    ? () => setLimit(ALL)
+                                    : null
+                            }
+                        />
+                    )}
+                </>
             )}
         </section>
+    );
+}
+
+function ReadFailure({ orders, conditions }: { orders: boolean; conditions: boolean }) {
+    if (!orders && !conditions) return null;
+    return (
+        <p role="alert" className="mt-2 text-xs text-yellow-500">
+            {[
+                orders && '주문 내역을 불러오지 못했습니다.',
+                conditions && '예약을 불러오지 못했습니다.',
+            ]
+                .filter(Boolean)
+                .join(' ')}
+        </p>
+    );
+}
+
+/**
+ * 모든 계좌에 걸어 둔 주문과 예약. 아래 목록과, 차트나 분석을 보다가 여는 창이 같이 쓴다. 못 읽었거나 아직 읽는 중이면 "없습니다"라고
+ * 하지 않는다: 답을 받지 못한 주문이 나갔는지 보려고 여는 목록이다.
+ */
+export function OpenOrders({
+    accounts,
+    onPick,
+}: {
+    accounts: Account[];
+    onPick: (symbol: string, broker: string) => void;
+}) {
+    const orders = useManualOrders();
+    const conditions = useConditions();
+    const isRead = orders.data != null && conditions.data != null;
+    const failed = orders.isError || conditions.isError;
+    return (
+        <>
+            <ReadFailure orders={orders.isError} conditions={conditions.isError} />
+            <Waiting
+                orders={withoutReserved(orders.data ?? [], conditions.data ?? []).filter(
+                    isLiveOrder,
+                )}
+                reservations={(conditions.data ?? []).filter((c) => c.status === 'active')}
+                accounts={accounts}
+                onPick={onPick}
+                empty={failed ? null : isRead ? '대기 중인 주문이 없습니다.' : '불러오는 중…'}
+            />
+        </>
     );
 }
 
@@ -156,11 +197,25 @@ const nothingToSell = (r: ConditionalOrder, accounts: Account[]) => {
 };
 
 type Notice = { ok: boolean; text: string } | null;
+interface CancelTarget {
+    order?: ManualOrder;
+    reservation?: ConditionalOrder;
+}
+/** `done`은 확정됐는지다. 증권사가 요청만 받았으면 false. `quantity`는 거둔 수량이다: 그사이 체결된 것까지 취소했다고 하지 않는다. */
+const cancelOne = async ({ order, reservation }: CancelTarget) => {
+    if (reservation) {
+        const { order: ended, pending } = await api.cancelCondition(reservation.id);
+        return { done: !pending, quantity: ended.quantity };
+    }
+    const { order: latest } = await api.cancelOrder(order!.id);
+    return { done: !isLiveOrder(latest), quantity: latest.quantity - latest.filledQuantity };
+};
 /** 취소하면 아래 줄이 올라온다. 이어서 닿은 손가락이 그 줄까지 취소하지 않게 잠깐 받지 않는다. */
 const AFTER_CANCEL_MS = 1000;
 interface QuantityChange {
-    /** 고치기 시작할 때 보여준 수량. */
+    /** 고치기 시작할 때 보여준 남은 수량과, 그때까지 체결된 수량(예약). */
     from: number;
+    filled: number;
     to: number;
 }
 
@@ -170,14 +225,20 @@ export function Waiting({
     reservations,
     accounts = [],
     onPick,
+    empty = null,
 }: {
     orders: ManualOrder[];
     reservations: ConditionalOrder[];
     accounts?: Account[];
     /** 그 계좌에서 그 종목을 연다. 이미 그 종목을 보고 있으면 넘기지 않는다. */
     onPick?: (symbol: string, broker: string) => void;
+    /** 걸어 둔 것이 없을 때의 말. */
+    empty?: string | null;
 }) {
     const queryClient = useQueryClient();
+    const [appearedAt] = useState(Date.now);
+    /** 목록을 연 버튼을 두 번 두드렸을 수 있다. 방금 나타난 취소는 한 번 누르면 나가므로 잠깐 받지 않는다. */
+    const isFresh = () => Date.now() - appearedAt < APPEAR_MS;
     const [notice, setNotice] = useState<Notice>(null);
     const [editing, setEditing] = useState<string | null>(null);
     const refresh = () => {
@@ -188,22 +249,15 @@ export function Waiting({
     };
 
     const cancel = useMutation({
-        mutationFn: async (target: { order?: ManualOrder; reservation?: ConditionalOrder }) => {
-            if (target.reservation) {
-                await api.cancelCondition(target.reservation.id);
-                return true;
-            }
-            const { order } = await api.cancelOrder(target.order!.id);
-            return !isLiveOrder(order);
-        },
+        mutationFn: cancelOne,
         onMutate: () => setNotice(null),
-        onSuccess: (done, { order, reservation }) => {
+        onSuccess: ({ done, quantity }, { order, reservation }) => {
             // 무엇이 지워졌는지 가격까지 말한다. 비슷한 줄이 여럿이다.
             const what = order
-                ? `${order.symbol} ${order.quantity}주 ${sideLabel(order.side)} 주문(${
+                ? `${order.symbol} ${quantity}주 ${sideLabel(order.side)} 주문(${
                       order.limitPrice ? usd(Number(order.limitPrice)) : '시장가'
                   })`
-                : `${reservation!.symbol} ${reservation!.quantity}주 ${reservationName(reservation!)}(${describeCondition(reservation!)})`;
+                : `${reservation!.symbol} ${quantity}주 ${reservationName(reservation!)}(${describeReservation(reservation!)})`;
             setNotice({
                 ok: true,
                 text: `${what}${done ? '을 취소했습니다.' : '의 취소를 요청했습니다.'}`,
@@ -224,21 +278,35 @@ export function Waiting({
     const cancelAll = useMutation({
         mutationFn: async () => {
             // 한 건씩 낸다. 같은 종목의 취소가 겹치지 않고, 하나가 실패해도 나머지는 취소한다.
-            let failures = 0;
-            for (const o of orders) await api.cancelOrder(o.id).catch(() => failures++);
-            for (const r of reservations) await api.cancelCondition(r.id).catch(() => failures++);
-            return failures;
+            const targets: CancelTarget[] = [
+                ...orders.map((order) => ({ order })),
+                ...reservations.map((reservation) => ({ reservation })),
+            ];
+            const results: Array<boolean | null> = [];
+            for (const target of targets) {
+                results.push(
+                    await cancelOne(target).then(
+                        ({ done }) => done,
+                        () => null,
+                    ),
+                );
+            }
+            return results;
         },
         onMutate: () => setNotice(null),
-        onSuccess: (failures) =>
+        onSuccess: (results) => {
+            const failures = results.filter((r) => r === null).length;
             setNotice(
-                failures === 0
-                    ? { ok: true, text: '모두 취소했습니다.' }
-                    : {
+                failures > 0
+                    ? {
                           ok: false,
                           text: `${failures}건을 취소하지 못했습니다. 목록을 확인하세요.`,
-                      },
-            ),
+                      }
+                    : results.includes(false)
+                      ? { ok: true, text: '취소를 요청했습니다. 목록을 확인하세요.' }
+                      : { ok: true, text: '모두 취소했습니다.' },
+            );
+        },
         onSettled: refresh,
     });
     const all = useConfirm(() => cancelAll.mutate());
@@ -262,21 +330,23 @@ export function Waiting({
                     limitPrice: value ?? Number(order.limitPrice),
                     ...(quantity && { quantity: quantity.to, remaining: quantity.from }),
                 });
-            } else if (reservation) {
-                await api.amendCondition(reservation.id, {
-                    ...(quantity && { quantity: quantity.to }),
-                    ...(value == null
-                        ? {}
-                        : reservation.triggerBasis
-                          ? { triggerPct: value }
-                          : { triggerPrice: value }),
-                });
+                return null;
             }
+            const { order: amended } = await api.amendCondition(reservation!.id, {
+                ...(quantity && { quantity: quantity.to, filled: quantity.filled }),
+                ...(value == null
+                    ? {}
+                    : reservation!.triggerBasis
+                      ? { triggerPct: value }
+                      : { triggerPrice: value }),
+            });
+            return endedText(amended);
         },
         onMutate: () => setNotice(null),
-        onSuccess: (_, change) => {
+        onSuccess: (ended, change) => {
             setEditing(null);
-            setNotice({ ok: true, text: change.order ? '정정했습니다.' : '수정했습니다.' });
+            const text = change.order ? '정정했습니다.' : '수정했습니다.';
+            setNotice({ ok: true, text: ended ?? text });
         },
         onError: (err, change) =>
             setNotice({ ok: false, text: unsure(err, change.order ? '정정' : '수정') }),
@@ -294,125 +364,130 @@ export function Waiting({
                     {notice.text}
                 </p>
             )}
-            {orders.length + reservations.length === 0 && (
-                <p className="py-4 text-center text-xs text-neutral-500">
-                    대기 중인 주문이 없습니다.
-                </p>
+            {orders.length + reservations.length === 0 && empty && (
+                <p className="py-4 text-center text-xs text-neutral-500">{empty}</p>
             )}
-            <ul className="divide-line divide-y">
-                {orders.map((o) => {
-                    const key = `order-${o.id}`;
-                    const rest = o.quantity - o.filledQuantity;
-                    return (
-                        <li key={key} className="py-2">
-                            <WaitingRow
-                                symbol={o.symbol}
-                                side={o.side}
-                                quantity={o.quantity}
-                                main={o.limitPrice ? usd(Number(o.limitPrice)) : '시장가'}
-                                sub={[
-                                    brokerLabel(o.broker),
-                                    o.limitPrice ? '지정가' : null,
-                                    o.filledQuantity > 0
-                                        ? `${o.quantity}주 중 ${o.filledQuantity}주 체결`
-                                        : orderStatus(o.status),
-                                ]}
-                                editLabel={o.limitPrice ? '정정' : null}
-                                editing={editing === key}
-                                onEdit={() => setEditing(editing === key ? null : key)}
-                                onCancel={() => cancel.mutate({ order: o })}
-                                onPick={onPick && (() => onPick(o.symbol, o.broker))}
-                                busy={busy}
-                            />
-                            {editing === key && (
-                                <EditForm
-                                    field={{
-                                        label: '가격',
-                                        value: priceText(Number(o.limitPrice)),
-                                    }}
-                                    toward={o.side === 'buy' ? 1 : -1}
-                                    quantity={rest}
-                                    submitLabel="정정하기"
+            {orders.length + reservations.length > 0 && (
+                <ul className="divide-line divide-y">
+                    {orders.map((o) => {
+                        const key = `order-${o.id}`;
+                        const rest = o.quantity - o.filledQuantity;
+                        return (
+                            <li key={key} className="py-2">
+                                <WaitingRow
+                                    symbol={o.symbol}
+                                    side={o.side}
+                                    quantity={o.quantity}
+                                    main={o.limitPrice ? usd(Number(o.limitPrice)) : '시장가'}
+                                    sub={[
+                                        brokerLabel(o.broker),
+                                        o.limitPrice ? '지정가' : null,
+                                        o.filledQuantity > 0
+                                            ? `${o.quantity}주 중 ${o.filledQuantity}주 체결`
+                                            : orderStatus(o.status),
+                                    ]}
+                                    editLabel={o.limitPrice ? '정정' : null}
+                                    editing={editing === key}
+                                    onEdit={() => setEditing(editing === key ? null : key)}
+                                    onCancel={() => !isFresh() && cancel.mutate({ order: o })}
+                                    onPick={onPick && (() => onPick(o.symbol, o.broker))}
                                     busy={busy}
-                                    onSubmit={(value, quantity) =>
-                                        amend.mutate({ order: o, value, quantity })
-                                    }
                                 />
-                            )}
-                        </li>
-                    );
-                })}
-                {reservations.map((r) => {
-                    const key = `reservation-${r.id}`;
-                    const pct = r.triggerPct == null ? null : Number(r.triggerPct);
-                    return (
-                        <li key={key} className="py-2">
-                            <WaitingRow
-                                symbol={r.symbol}
-                                side={r.side}
-                                what={reservedAction(r)}
-                                quantity={r.quantity}
-                                main={describeCondition(r)}
-                                sub={[
-                                    brokerLabel(r.broker),
-                                    '예약',
-                                    `${shortDateTime(r.expiresAt)}까지`,
-                                    // 짝이 같이 걸려 있을 때만 세트다. 혼자 걸린 것도 묶음 번호는 있다.
-                                    reservations.some(
-                                        (o) =>
-                                            o.id !== r.id && r.groupId && o.groupId === r.groupId,
-                                    )
-                                        ? '손절, 익절 세트'
-                                        : null,
-                                ]}
-                                note={
-                                    nothingToSell(r, accounts)
-                                        ? '지금은 팔 주식이 없습니다. 다시 사면 이 예약이 나갈 수 있습니다.'
-                                        : reasonText(r.note)
-                                }
-                                editLabel="수정"
-                                editing={editing === key}
-                                onEdit={() => setEditing(editing === key ? null : key)}
-                                onCancel={() => cancel.mutate({ reservation: r })}
-                                onPick={onPick && (() => onPick(r.symbol, r.broker))}
-                                busy={busy}
-                            />
-                            {editing === key && (
-                                <EditForm
-                                    field={
-                                        pct != null
-                                            ? {
-                                                  label: pct > 0 ? '오르면 %' : '내리면 %',
-                                                  value: String(Math.abs(pct)),
-                                                  step: 0.5,
-                                              }
-                                            : r.triggerPrice != null
-                                              ? {
-                                                    label: '조건 가격',
-                                                    value: priceText(Number(r.triggerPrice)),
-                                                }
-                                              : null
-                                    }
+                                {editing === key && (
+                                    <EditForm
+                                        field={{
+                                            label: '가격',
+                                            value: priceText(Number(o.limitPrice)),
+                                        }}
+                                        toward={o.side === 'buy' ? 1 : -1}
+                                        quantity={rest}
+                                        submitLabel="정정하기"
+                                        busy={busy}
+                                        onSubmit={(value, quantity) =>
+                                            amend.mutate({ order: o, value, quantity })
+                                        }
+                                    />
+                                )}
+                            </li>
+                        );
+                    })}
+                    {reservations.map((r) => {
+                        const key = `reservation-${r.id}`;
+                        const pct = r.triggerPct == null ? null : Number(r.triggerPct);
+                        return (
+                            <li key={key} className="py-2">
+                                <WaitingRow
+                                    symbol={r.symbol}
+                                    side={r.side}
+                                    what={reservedAction(r)}
                                     quantity={r.quantity}
-                                    submitLabel="수정하기"
-                                    busy={busy}
-                                    onSubmit={(value, quantity) =>
-                                        amend.mutate({
-                                            reservation: r,
-                                            // 방향(오르면, 내리면)은 그대로 두고 크기만 바꾼다.
-                                            value:
-                                                value != null && pct != null && pct < 0
-                                                    ? -value
-                                                    : value,
-                                            quantity,
-                                        })
+                                    main={describeReservation(r)}
+                                    sub={[
+                                        whereText(r),
+                                        r.filledQuantity ? `${r.filledQuantity}주 체결됨` : null,
+                                        untilText(r),
+                                        // 짝이 같이 걸려 있을 때만 세트다. 혼자 걸린 것도 묶음 번호는 있다.
+                                        reservations.some(
+                                            (o) =>
+                                                o.id !== r.id &&
+                                                r.groupId &&
+                                                o.groupId === r.groupId,
+                                        )
+                                            ? '손절, 익절 세트'
+                                            : null,
+                                    ]}
+                                    note={
+                                        nothingToSell(r, accounts)
+                                            ? '지금은 팔 주식이 없습니다. 다시 사면 이 예약이 나갈 수 있습니다.'
+                                            : reasonText(r.note)
                                     }
+                                    editLabel="수정"
+                                    editing={editing === key}
+                                    onEdit={() => setEditing(editing === key ? null : key)}
+                                    onCancel={() => !isFresh() && cancel.mutate({ reservation: r })}
+                                    onPick={onPick && (() => onPick(r.symbol, r.broker))}
+                                    busy={busy}
                                 />
-                            )}
-                        </li>
-                    );
-                })}
-            </ul>
+                                {editing === key && (
+                                    <EditForm
+                                        field={
+                                            pct != null
+                                                ? {
+                                                      label: pct > 0 ? '오르면 %' : '내리면 %',
+                                                      value: String(Math.abs(pct)),
+                                                      step: 0.5,
+                                                  }
+                                                : r.triggerPrice != null
+                                                  ? {
+                                                        label: restsAtBroker(r)
+                                                            ? '가격'
+                                                            : '조건 가격',
+                                                        value: priceText(Number(r.triggerPrice)),
+                                                    }
+                                                  : null
+                                        }
+                                        quantity={r.quantity}
+                                        filled={r.filledQuantity}
+                                        submitLabel="수정하기"
+                                        busy={busy}
+                                        onSubmit={(value, quantity) =>
+                                            amend.mutate({
+                                                reservation: r,
+                                                // 방향(오르면, 내리면)은 그대로 두고 크기만 바꾼다.
+                                                value:
+                                                    value != null && pct != null && pct < 0
+                                                        ? -value
+                                                        : value,
+                                                quantity,
+                                            })
+                                        }
+                                    />
+                                )}
+                            </li>
+                        );
+                    })}
+                </ul>
+            )}
             {orders.length + reservations.length > 1 && (
                 <button
                     type="button"
@@ -534,6 +609,7 @@ function EditForm({
     field,
     toward,
     quantity,
+    filled = 0,
     submitLabel,
     busy,
     onSubmit,
@@ -543,6 +619,8 @@ function EditForm({
     /** 지정가가 어느 쪽으로 움직이면 바로 체결될 수 있나: 매수는 위(1), 매도는 아래(-1). 예약은 서버가 막아 준다. */
     toward?: 1 | -1;
     quantity: number;
+    /** 이 예약이 지금까지 체결한 수량. */
+    filled?: number;
     submitLabel: string;
     busy: boolean;
     onSubmit: (value: number | null, quantity: QuantityChange | null) => void;
@@ -550,6 +628,7 @@ function EditForm({
     const [valueText, setValueText] = useState(field?.value ?? '');
     // 고치는 사이 일부 체결되면 남은 수량이 줄어든다. 처음 보여준 수량에서 바꿨는지를 본다.
     const [from] = useState(quantity);
+    const [filledThen] = useState(filled);
     const [quantityText, setQuantityText] = useState(String(from));
     const value = Number(valueText);
     const nextQuantity = Number(quantityText);
@@ -558,7 +637,7 @@ function EditForm({
     const save = () =>
         onSubmit(
             field && value !== Number(field.value) ? value : null,
-            nextQuantity === from ? null : { from, to: nextQuantity },
+            nextQuantity === from ? null : { from, filled: filledThen, to: nextQuantity },
         );
     const change = field && !field.step ? value / Number(field.value) - 1 : 0;
     // 잘못 친 숫자가 그대로 나가지 않게: 가격이 크게 바뀌거나 수량이 늘면 두 번 누른다.
@@ -757,8 +836,12 @@ function History({
     conditions: ConditionalOrder[];
     onMore: (() => void) | null;
 }) {
-    // 예약이 낸 주문은 그 예약의 이름으로 적는다. "시장가 매도"만 보이면 내가 판 적 없는 매도로 읽힌다.
-    const byOrder = new Map(conditions.map((c) => [c.manualOrderId, c]));
+    /** 예약이 낸 주문은 그 예약의 이름으로 적는다. "시장가 매도"만 보이면 내가 판 적 없는 매도로 읽힌다. */
+    const howOf = (o: ManualOrder) => {
+        const kind = o.limitPrice ? `지정가 ${usd(Number(o.limitPrice))}` : '시장가';
+        const reserved = reservationOf(o, conditions);
+        return reserved ? `${reservationName(reserved)}으로 나간 ${kind}` : kind;
+    };
     const rows = [
         ...orders.map((o) => ({
             key: `order-${o.id}`,
@@ -767,14 +850,7 @@ function History({
             symbol: o.symbol,
             side: o.side,
             quantity: o.quantity,
-            how:
-                o.status === 'outside'
-                    ? '증권사 앱에서'
-                    : byOrder.has(o.id)
-                      ? `${reservationName(byOrder.get(o.id)!)}으로 나간 시장가`
-                      : o.limitPrice
-                        ? `지정가 ${usd(Number(o.limitPrice))}`
-                        : '시장가',
+            how: o.status === 'outside' ? '증권사 앱에서' : howOf(o),
             status:
                 o.status !== 'outside' && o.filledQuantity > 0 && o.filledQuantity < o.quantity
                     ? `${o.quantity}주 중 ${o.filledQuantity}주 체결`
@@ -796,7 +872,7 @@ function History({
                 symbol: c.symbol,
                 side: c.side,
                 quantity: c.quantity,
-                how: `예약, ${describeCondition(c)}`,
+                how: `예약, ${describeReservation(c)}`,
                 // 나갔는데 이어진 주문 기록이 없다: 주문 직후의 잠깐이거나 그사이 서버가 멈췄다.
                 status: RESERVATION_RESULT[c.status] ?? '주문 확인 필요',
                 price: null,

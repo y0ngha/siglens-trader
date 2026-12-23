@@ -456,12 +456,23 @@ export const manualOrders = pgTable(
         filledPrice: numeric('filled_price'),
         brokerOrderId: text('broker_order_id'),
         clientOrderId: text('client_order_id').notNull().unique(),
+        /** 거절된 까닭. 앱이 취소했으면 무엇을 위해서인지(`canceled-for-…`)고, 취소를 내기 전에 적는다. */
         rejectReason: text('reject_reason'),
+        /** 앱이 스스로 취소를 낸 시각. 한참 뒤에 취소됐으면 앱의 것은 되지 않았고 사람이 거둔 것이다. */
+        cancelRequestedAt: timestamp('cancel_requested_at', { withTimezone: true }),
+        /** 이 주문을 낸 예약(`conditional_orders.id`). 직접 낸 주문이면 null. */
+        conditionId: integer('condition_id'),
         createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
         resolvedAt: timestamp('resolved_at', { withTimezone: true }),
         userId: ownerUserId(),
     },
-    (table) => [index('idx_manual_orders_broker_created').on(table.broker, table.createdAt)],
+    (table) => [
+        index('idx_manual_orders_broker_created').on(table.broker, table.createdAt),
+        // 예약 하나에 끝나지 않은 주문은 하나뿐이다. 두 번 걸면 두 번 산다.
+        uniqueIndex('uq_manual_orders_open_condition')
+            .on(table.conditionId)
+            .where(sql`${table.resolvedAt} is null`),
+    ],
 );
 
 /**
@@ -501,9 +512,14 @@ export const conditionalOrders = pgTable(
         /** 마지막으로 고친 시각. null이면 건 때(`created_at`) 그대로다. 주식 분할 앞의 것만 새 기준으로 바꾼다. */
         setAt: timestamp('set_at', { withTimezone: true }),
         resolvedAt: timestamp('resolved_at', { withTimezone: true }),
+        /** 화면이 만든 요청 번호. 답을 받지 못해 다시 눌러도 한 번만 걸린다. */
+        requestId: text('request_id'),
         userId: ownerUserId(),
     },
-    (table) => [index('idx_conditional_orders_status').on(table.status, table.expiresAt)],
+    (table) => [
+        index('idx_conditional_orders_status').on(table.status, table.expiresAt),
+        uniqueIndex('uq_conditional_orders_request').on(table.requestId),
+    ],
 );
 
 /**

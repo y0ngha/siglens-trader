@@ -867,11 +867,23 @@ describe('meritz orders', () => {
         expect(await getOrder(`${o.date}-${o.no}`)).toEqual({
             orderId: `20261222-${o.no}`,
             status: 'FILLED',
+            quantity: 3,
             filledQuantity: 3,
             avgFilledPrice: 349.29,
             canceledAt: null,
+            wasCanceled: false,
         });
         expect(callsTo(HISTORY)).toHaveLength(0);
+    });
+
+    it('getOrder: 취소 주문으로 거둔 것과 증권사가 스스로 거둔 것(자동취소)을 가른다', async () => {
+        const { getOrder } = await orders();
+        const wasCanceled = async (over: object) => {
+            const o = seedOrder({ qty: 3, ...over });
+            return (await getOrder(`${o.date}-${o.no}`)).wasCanceled;
+        };
+        expect(await wasCanceled({ cancelQty: 3, cancelNo: 991 })).toBe(true);
+        expect(await wasCanceled({ cancelQty: 3, stat: '3' })).toBe(false);
     });
 
     it('getOrder: 지난 날짜 주문은 그 날짜의 기간 내역에서 (문자열 수량)', async () => {
@@ -904,6 +916,17 @@ describe('meritz orders', () => {
         expect((await getOrder(`${o.date}-${o.no}`)).status).toBe('PENDING');
         o.cancelQty = 3;
         expect((await getOrder(`${o.date}-${o.no}`)).status).toBe('CANCELED');
+    });
+
+    it('getOrder: 취소된 시각은 취소 행의 시각이다(KST). 확인 전이거나 취소 행이 없으면 null', async () => {
+        const o = seedOrder({ qty: 3, cancelNo: 998, cancelTime: '2026-12-23 00:18:19' });
+        const { getOrder } = await orders();
+        const canceledAt = async () => (await getOrder(`${o.date}-${o.no}`)).canceledAt;
+        expect(await canceledAt()).toBeNull();
+        o.cancelQty = 3;
+        expect(await canceledAt()).toBe('2026-12-22T15:18:19.000Z');
+        o.cancelNo = undefined;
+        expect(await canceledAt()).toBeNull();
     });
 
     it.each([
@@ -1375,6 +1398,7 @@ describe('meritz orders', () => {
             symbol: 'AAPL',
             side: '2',
             qty: 2,
+            limit: 95.5,
             cancelQty: 2,
             cancelNo: 900,
         });
@@ -1390,6 +1414,7 @@ describe('meritz orders', () => {
                 symbol: 'AAPL',
                 side: 'SELL',
                 quantity: 4,
+                limitPrice: null,
                 filledQuantity: 4,
                 avgFilledPrice: 9,
                 status: 'FILLED',
@@ -1400,6 +1425,7 @@ describe('meritz orders', () => {
             expect.objectContaining({
                 orderId: '20261222-101',
                 side: 'BUY',
+                limitPrice: 95.5,
                 filledQuantity: 0,
                 avgFilledPrice: null,
                 filledAt: null,

@@ -1,5 +1,5 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { OrderPanel } from '../OrderPanel';
 import {
@@ -10,7 +10,7 @@ import {
     type ManualOrder,
     type Quote,
 } from '@/lib/api';
-import { shortDate } from '@/lib/trade';
+import { makeQueryClient } from '@/lib/query-client';
 import { humanUser } from '@/test-utils/human-user';
 
 vi.mock('lightweight-charts', () => ({}));
@@ -58,9 +58,11 @@ const order = (over: Partial<ManualOrder> = {}): ManualOrder => ({
 });
 
 type Props = Partial<Parameters<typeof OrderPanel>[0]>;
-const onPlaced = vi.fn();
-function renderPanel(over: Props = {}) {
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+const onResult = vi.fn();
+function renderPanel(
+    over: Props = {},
+    client = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+) {
     const wrap = (props: Props) => (
         <QueryClientProvider client={client}>
             <OrderPanel
@@ -69,14 +71,19 @@ function renderPanel(over: Props = {}) {
                 holding={undefined}
                 pendingSell={0}
                 quote={quote}
-                onPlaced={onPlaced}
+                onResult={onResult}
                 {...props}
             />
         </QueryClientProvider>
     );
     const view = render(wrap(over));
-    return { rerender: (next: Props) => view.rerender(wrap({ ...over, ...next })) };
+    return { ...view, rerender: (next: Props) => view.rerender(wrap({ ...over, ...next })) };
 }
+/** 서버가 예약을 받았다. 따로 말하지 않으면 증권사에 걸렸다. */
+const reserved = (over: object = {}) => ({
+    order: { broker: 'toss', status: 'active', state: 'placed', note: null, ...over } as never,
+});
+const placed = reserved();
 /** 주문을 내는 큰 버튼. */
 const submitButton = () =>
     screen.getByRole('button', { name: /^(한 번 더 누르면 .+에서 )?매[수도]( 예약)?$/ });
@@ -93,7 +100,7 @@ beforeEach(() => {
     vi.resetAllMocks();
     mocked.getOrderbook.mockResolvedValue({ symbol: 'NVDA', source: null, asks: [], bids: [] });
     mocked.placeOrder.mockResolvedValue({ order: order() });
-    mocked.createCondition.mockResolvedValue({ order: {} as never });
+    mocked.createCondition.mockResolvedValue(placed);
 });
 
 describe('OrderPanel: 시장가', () => {
@@ -118,7 +125,11 @@ describe('OrderPanel: 시장가', () => {
             'NVDA 2주를 $200.10에 매수했습니다.',
         );
         expect(screen.getByLabelText('수량')).toHaveValue('1');
-        expect(onPlaced).toHaveBeenCalledWith(false, expect.objectContaining({ ok: true }));
+        expect(onResult).toHaveBeenCalledWith(expect.objectContaining({ ok: true }), {
+            seen: true,
+            done: true,
+            list: 'history',
+        });
     });
 
     it.each([
@@ -188,9 +199,8 @@ describe('OrderPanel: 시장가', () => {
     });
 
     it('worst: 앞에서 이미 나간 주문이면 새로 나간 것처럼 말하지 않는다. 다시 누르면 새 번호다', async () => {
-        const onPlaced = vi.fn();
         mocked.placeOrder.mockRejectedValueOnce(new TypeError('Failed to fetch'));
-        renderPanel({ onPlaced });
+        renderPanel();
         set('수량', '3');
         await press();
         await screen.findByRole('alert');
@@ -199,9 +209,9 @@ describe('OrderPanel: 시장가', () => {
         await press();
         const notice = await screen.findByRole('status');
         expect(notice).toHaveTextContent(/^앞에서 이미 나간 주문입니다\. /);
-        // 이번에 나간 것이 아니니 적던 주문은 그대로 둔다.
+        // 이번에 나간 것이 아니니 적던 주문은 그대로 두고, 창도 닫지 않는다.
         expect(screen.getByLabelText('수량')).toHaveValue('3');
-        expect(onPlaced).not.toHaveBeenCalled();
+        for (const [, info] of onResult.mock.calls) expect(info).toMatchObject({ done: false });
         await press();
         await waitFor(() => expect(mocked.placeOrder).toHaveBeenCalledTimes(3));
         const sent = mocked.placeOrder.mock.calls.map(([o]) => o.requestId);
@@ -303,14 +313,20 @@ describe('OrderPanel: 시장가', () => {
             'NVDA 매수 주문이 거절됐습니다: 주문 가능 금액이 부족합니다.',
         ],
         ['사유 없는 취소', { status: 'canceled' }, 'NVDA 매수 주문이 취소됐습니다.'],
-    ])('worst: %s되면 사유를 알린다', async (_name, over, text) => {
-        mocked.placeOrder.mockResolvedValue({ order: order({ ...over, filledQuantity: 0 }) });
-        renderPanel();
-        await press();
-        expect(await screen.findByRole('alert')).toHaveTextContent(text);
-        // 거절도 내역에 남는다. 부모는 이 결과로 창을 닫을지 정한다.
-        expect(onPlaced).toHaveBeenCalledWith(false, { ok: false, text });
-    });
+    ])(
+        'worst: %s되면 사유를 알린다. 고쳐서 다시 내게 수량은 그대로 둔다',
+        async (_name, over, text) => {
+            mocked.placeOrder.mockResolvedValue({ order: order({ ...over, filledQuantity: 0 }) });
+            renderPanel();
+            fireEvent.change(screen.getByLabelText('수량'), { target: { value: '3' } });
+            await press();
+            expect(await screen.findByRole('alert')).toHaveTextContent(text);
+            expect(screen.getByLabelText('수량')).toHaveValue('3');
+            // 거절도 내역에 남는다. 부모는 이 결과로 창을 닫을지 정한다.
+            const info = { seen: true, done: false, list: 'history' };
+            expect(onResult).toHaveBeenCalledWith({ ok: false, text }, info);
+        },
+    );
 
     it('아직 체결 전이면 냈다고만 한다', async () => {
         mocked.placeOrder.mockResolvedValue({
@@ -320,7 +336,10 @@ describe('OrderPanel: 시장가', () => {
         await press();
         const text = 'NVDA 2주 매수 주문을 냈습니다.';
         expect((await screen.findByRole('status')).textContent).toContain(text);
-        expect(onPlaced).toHaveBeenCalledWith(true, expect.objectContaining({ ok: true, text }));
+        expect(onResult).toHaveBeenCalledWith(
+            expect.objectContaining({ ok: true, text }),
+            expect.objectContaining({ list: 'open' }),
+        );
     });
 
     it('worst: 서버의 사유를 그대로 보여주고 다시 누를 수 있다', async () => {
@@ -331,7 +350,144 @@ describe('OrderPanel: 시장가', () => {
         await press();
         expect(await screen.findByRole('alert')).toHaveTextContent('주문 결과를 확인하지 못했');
         expect(submitButton()).toHaveTextContent('매수');
-        expect(onPlaced).not.toHaveBeenCalled();
+        expect(onResult).toHaveBeenCalledWith(expect.objectContaining({ ok: false }), {
+            seen: true,
+            done: false,
+        });
+    });
+});
+
+describe('OrderPanel: 보낸 뒤', () => {
+    const later = <T,>() => {
+        let settle!: { ok: (value: T) => void; fail: (err: unknown) => void };
+        const promise = new Promise<T>((ok, fail) => (settle = { ok, fail }));
+        return { promise, settle };
+    };
+    const quantityOf = (onQuantity: ReturnType<typeof vi.fn>) => onQuantity.mock.lastCall;
+
+    it('worst: 연결이 없으면 바로 말한다. 쥐고 있다가 연결이 돌아왔을 때 내지 않는다', async () => {
+        renderPanel({}, makeQueryClient());
+        mocked.placeOrder.mockRejectedValue(new TypeError('Failed to fetch'));
+        onlineManager.setOnline(false);
+        try {
+            await press();
+            expect(await screen.findByRole('alert')).toHaveTextContent('답을 받지 못했습니다.');
+            set('수량', '40');
+            await act(async () => onlineManager.setOnline(true));
+            expect(mocked.placeOrder).toHaveBeenCalledTimes(1);
+        } finally {
+            onlineManager.setOnline(true);
+        }
+    });
+
+    it('worst: 서버도 증권사의 답을 못 받았으면(주문이 실린 502) 다시 눌러도 같은 번호다. 거절이면 새 번호다', async () => {
+        const error = '주문 결과를 확인하지 못했습니다. 증권사 앱에서 체결 여부를 확인하세요.';
+        const refuse = (body: object) =>
+            mocked.placeOrder.mockRejectedValueOnce(new ApiError(502, JSON.stringify(body)));
+        refuse({ error, order: { id: 1, status: 'error' } });
+        refuse({ error: '매도 가능 수량을 확인하지 못했습니다' });
+        renderPanel({ onShowOpen: vi.fn() });
+        await press();
+        expect(await screen.findByRole('alert')).toHaveTextContent(error);
+        expect(screen.getByRole('button', { name: '대기 목록' })).toBeInTheDocument();
+        await press();
+        await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('매도 가능 수량'));
+        expect(screen.queryByRole('button', { name: '대기 목록' })).not.toBeInTheDocument();
+        await press();
+        await screen.findByRole('status');
+        const ids = mocked.placeOrder.mock.calls.map(([o]) => o.requestId);
+        expect(ids[1]).toBe(ids[0]);
+        expect(ids[2]).not.toBe(ids[0]);
+    });
+
+    it('worst: 앞에서 낸 주문이 거절됐던 것이면 나갔다고 하지 않는다', async () => {
+        mocked.placeOrder.mockResolvedValue({
+            order: order({ status: 'rejected', rejectReason: 'not-accepted', filledQuantity: 0 }),
+            duplicate: true,
+        });
+        renderPanel();
+        await press();
+        expect(await screen.findByRole('alert')).toHaveTextContent(
+            '앞에서 낸 NVDA 매수 주문이 거절됐습니다: 증권사에 접수되지 않았습니다.',
+        );
+    });
+
+    it('worst: 보내는 순간 부모가 들고 있던 수량을 지운다. 나가지 않은 것이 확실할 때만 되돌린다', async () => {
+        const onQuantity = vi.fn();
+        renderPanel({ onQuantity });
+        set('수량', '3');
+        expect(quantityOf(onQuantity)).toEqual(['buy', '3']);
+        const first = later<never>();
+        mocked.placeOrder.mockReturnValueOnce(first.promise);
+        await press();
+        expect(quantityOf(onQuantity)).toEqual(['buy', '1']);
+        await act(async () => first.settle.fail(new ApiError(409, '{"error":"거부"}')));
+        expect(quantityOf(onQuantity)).toEqual(['buy', '3']);
+        mocked.placeOrder.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+        await press();
+        await waitFor(() => expect(mocked.placeOrder).toHaveBeenCalledTimes(2));
+        expect(quantityOf(onQuantity)).toEqual(['buy', '1']);
+    });
+
+    it('worst: 답이 오기 전에 창을 닫았으면 부모가 알린다. 다시 연 창은 앞의 주문을 기다리는 중이라고 말한다', async () => {
+        const client = new QueryClient();
+        const answer = later<never>();
+        mocked.placeOrder.mockReturnValueOnce(answer.promise);
+        const first = renderPanel({}, client);
+        await press();
+        expect(screen.queryByText(/^앞에서 낸 주문의 답을/)).not.toBeInTheDocument();
+        first.unmount();
+        renderPanel({}, client);
+        expect(screen.getByRole('status')).toHaveTextContent('앞에서 낸 주문의 답을 기다리고');
+        await act(async () => answer.settle.fail(new TypeError('Failed to fetch')));
+        expect(onResult).toHaveBeenCalledWith(expect.objectContaining({ ok: false, open: true }), {
+            seen: false,
+            done: false,
+        });
+        await waitFor(() => expect(screen.queryByRole('status')).not.toBeInTheDocument());
+    });
+
+    it('worst: 보내는 사이 시세가 그 값을 지나쳐도 결과는 확인한 그대로 적는다', async () => {
+        const answer = later<ReturnType<typeof reserved>>();
+        mocked.createCondition.mockReturnValueOnce(answer.promise);
+        const { rerender } = renderPanel();
+        fireEvent.click(screen.getByRole('radio', { name: '예약' }));
+        set('조건 가격', '199.5');
+        await press();
+        rerender({ quote: { ...quote, price: 199.2 } });
+        await act(async () => answer.settle.ok(reserved({ status: 'triggered', state: null })));
+        expect(screen.getByRole('status')).toHaveTextContent(
+            '예약했습니다. NVDA 1주 $199.50 지정가 매수. 토스에서 바로 체결됐습니다.',
+        );
+    });
+
+    it('장이 열리거나 닫히면 다시 확인받는다. 같은 예약이 지금 주문되는지가 달라진다', async () => {
+        const { rerender } = renderPanel();
+        fireEvent.click(screen.getByRole('radio', { name: '예약' }));
+        set('조건 가격', '190');
+        await press(1);
+        rerender({ quote: { ...quote, marketOpen: false } });
+        expect(submitButton()).not.toHaveTextContent('한 번 더');
+    });
+});
+
+describe('OrderPanel: 차트와 분석을 보면서 내는 낮은 모양', () => {
+    it('호가를 읽지 않는다. 칸과 버튼은 그대로다', async () => {
+        renderPanel({ book: false, levels: [{ price: 190, kind: 'support' }] });
+        expect(mocked.getOrderbook).not.toHaveBeenCalled();
+        expect(screen.getByText('매수 가능').nextSibling).toHaveTextContent('5주');
+        expect(screen.getByText(/^팔 가격 참고/)).toHaveTextContent('손절 (지지) $190.00 -5.0%');
+        fireEvent.click(screen.getByRole('radio', { name: '예약' }));
+        fireEvent.click(screen.getByRole('button', { name: '지지 $190.00' }));
+        expect(screen.getByText('유효 기간')).toBeInTheDocument();
+        expect(summary()).toBe('토스에서 NVDA 1주 $190.00 지정가 매수');
+        set('예약 조건', 'open');
+        set('퍼센트', '10');
+        expect(screen.getByText('오늘 기준 $189.00')).toBeInTheDocument();
+        await press();
+        expect(mocked.createCondition).toHaveBeenCalledWith(
+            expect.objectContaining({ triggerBasis: 'open', triggerPct: -10 }),
+        );
     });
 });
 
@@ -400,7 +556,10 @@ describe('OrderPanel: 지정가', () => {
         set('가격', '190');
         await press();
         expect(await screen.findByRole('status')).toHaveTextContent('주문을 냈습니다.');
-        expect(onPlaced).toHaveBeenCalledWith(true, expect.objectContaining({ ok: true }));
+        expect(onResult).toHaveBeenCalledWith(
+            expect.objectContaining({ ok: true, open: true }),
+            expect.objectContaining({ done: true, list: 'open' }),
+        );
         fireEvent.click(screen.getByRole('button', { name: '대기 목록' }));
         expect(onShowOpen).toHaveBeenCalled();
     });
@@ -465,7 +624,11 @@ describe('OrderPanel: 지정가', () => {
             expect(keep()).not.toBeInTheDocument();
             set('가격', '190');
             fireEvent.click(screen.getByRole('button', { name: '$190.00에 예약' }));
-            expect(summary()).toBe('토스에서 $190.00 이하가 되면 NVDA 1주 시장가 매수');
+            expect(summary()).toBe('토스에서 NVDA 1주 $190.00 지정가 매수');
+            // 지금 나가지 않는다. 장이 열리는 때에 증권사로 간다.
+            expect(
+                screen.getByText('12. 28. 23:31에 토스에 지정가로 주문됩니다.'),
+            ).toBeInTheDocument();
             await press();
             await waitFor(() =>
                 expect(mocked.createCondition).toHaveBeenCalledWith(
@@ -519,7 +682,8 @@ describe('OrderPanel: 예약', () => {
         reserve();
         expect(summary()).toBe('조건 가격을 입력하세요');
         await humanUser().click(await screen.findByRole('button', { name: '매수 호가 $199.60' }));
-        expect(summary()).toBe('토스에서 $199.60 이하가 되면 NVDA 1주 시장가 매수');
+        expect(summary()).toBe('토스에서 NVDA 1주 $199.60 지정가 매수');
+        expect(screen.getByText('지금 토스에 지정가로 주문됩니다.')).toBeInTheDocument();
         await press();
         expect(mocked.placeOrder).not.toHaveBeenCalled();
         expect(mocked.createCondition).toHaveBeenCalledWith({
@@ -530,10 +694,80 @@ describe('OrderPanel: 예약', () => {
             condition: 'price_lte',
             triggerPrice: 199.6,
             validDays: 1,
+            requestId: expect.stringMatching(/^[a-z0-9-]{36}$/),
         });
         expect(await screen.findByRole('status')).toHaveTextContent('예약했습니다.');
         expect(screen.getByLabelText('조건 가격')).toHaveValue('');
-        expect(onPlaced).toHaveBeenCalledWith(true, expect.objectContaining({ ok: true }));
+        expect(onResult).toHaveBeenCalledWith(
+            expect.objectContaining({ ok: true, open: true }),
+            expect.objectContaining({ done: true, list: 'open' }),
+        );
+    });
+
+    it('고르거나 적은 가격은 방식을 바꿔도 따라간다. 저절로 채워진 현재가는 아니다', () => {
+        renderPanel({ start: { kind: 'limit', price: 190 } });
+        reserve();
+        expect(screen.getByLabelText('조건 가격')).toHaveValue('190.00');
+        expect(summary()).toBe('토스에서 NVDA 1주 $190.00 지정가 매수');
+        set('조건 가격', '188');
+        // 지정가에 적은 것이 있으면 그것을 덮지 않는다.
+        fireEvent.click(screen.getByRole('radio', { name: '지정가' }));
+        expect(screen.getByLabelText('가격')).toHaveValue('190.00');
+        reserve();
+        expect(screen.getByLabelText('조건 가격')).toHaveValue('188');
+    });
+
+    it('worst: 지정가로 옮기면 바로 체결될 가격(돌파 매수)은 두고 간다. 현재가로 시작한다', () => {
+        renderPanel();
+        fireEvent.click(screen.getByRole('radio', { name: '지정가' }));
+        reserve();
+        expect(screen.getByLabelText('조건 가격')).toHaveValue('');
+        set('조건 가격', '210');
+        fireEvent.click(screen.getByRole('radio', { name: '지정가' }));
+        expect(screen.getByLabelText('가격')).toHaveValue('200.00');
+        reserve();
+        set('조건 가격', '185');
+        fireEvent.click(screen.getByRole('radio', { name: '지정가' }));
+        expect(screen.getByLabelText('가격')).toHaveValue('185');
+    });
+
+    it('증권사에 걸 수 없는 예약(손절, 돌파 매수)은 이 앱에만 있다고 누르기 전에 말한다', () => {
+        renderPanel({ holding });
+        reserve();
+        set('조건 가격', '210');
+        expect(summary()).toBe('토스에서 $210.00 이상이 되면 NVDA 1주 시장가 매수');
+        const alone = '이 앱이 지켜보다 시장가로 주문합니다. 토스 앱에는 보이지 않습니다.';
+        expect(screen.getByText(alone)).toBeInTheDocument();
+        fireEvent.click(screen.getByRole('radio', { name: '매도' }));
+        expect(summary()).toBe('토스에서 NVDA 1주 $210.00 지정가 매도');
+        expect(screen.queryByText(alone)).not.toBeInTheDocument();
+        set('조건 가격', '190');
+        expect(summary()).toBe('토스에서 $190.00 이하가 되면 NVDA 1주 시장가 매도');
+        expect(screen.getByText(alone)).toBeInTheDocument();
+    });
+
+    it.each([
+        [{ state: 'placed' }, '토스에 주문됐습니다.'],
+        [
+            { state: 'scheduled', note: '팔 수 있는 NVDA 주식이 없습니다.' },
+            '아직 토스에 주문되지 않았습니다: 팔 수 있는 NVDA 주식이 없습니다.',
+        ],
+        [
+            { state: 'watching', note: '증권사가 지정가를 받지 않았습니다: price-out-of-range' },
+            '증권사가 지정가를 받지 않았습니다: 가격이 허용 범위를 벗어났습니다. 이 앱이 지켜봅니다.',
+        ],
+        [{ state: null, status: 'triggered' }, '토스에서 바로 체결됐습니다.'],
+    ] as const)('결과는 서버가 말한 대로다: %o', async (over, text) => {
+        mocked.createCondition.mockResolvedValue({
+            order: { broker: 'toss', status: 'active', note: null, ...over } as never,
+        });
+        renderPanel();
+        reserve();
+        set('조건 가격', '190');
+        await press();
+        expect(await screen.findByRole('status')).toHaveTextContent(
+            `예약했습니다. NVDA 1주 $190.00 지정가 매수. ${text}`,
+        );
     });
 
     it('시가 대비 %: 방향을 고르고, 오늘의 가격을 보여준다. 30일을 고를 수 있다', async () => {
@@ -541,7 +775,7 @@ describe('OrderPanel: 예약', () => {
         reserve('open');
         set('퍼센트', '10');
         expect(screen.getByText('오늘 기준 $189.00')).toBeInTheDocument();
-        expect(summary()).toContain('시가보다 10% 내리면 NVDA 1주 시장가 매수');
+        expect(summary()).toContain('NVDA 1주 시가보다 10% 낮은 가격에 지정가 매수');
         fireEvent.click(screen.getByRole('radio', { name: '30일' }));
         await press();
         expect(mocked.createCondition).toHaveBeenCalledWith(
@@ -563,19 +797,24 @@ describe('OrderPanel: 예약', () => {
         expect(summary()).toContain('전일 종가보다 3% 오르면');
     });
 
-    it('정규장 밖이면 가격 예약은 정규장 가격으로 본다고 말한다. 머리의 가격과 다르다', () => {
-        const note = () => screen.queryByText('예약은 정규장 가격으로 봅니다.');
+    it('정규장 밖이면 지켜보는 예약은 정규장 가격으로 본다고 말한다. 머리의 가격과 다르다', () => {
+        const note = () => screen.queryByText('정규장 가격으로 지켜봅니다.');
         const extended = { price: 160, change: -40, changePct: -20, volume: null, source: 'fmp' };
         const { rerender } = renderPanel({
             quote: { ...quote, marketOpen: false, session: 'pre', extended },
         });
-        expect(note()).not.toBeInTheDocument();
         reserve();
+        expect(note()).not.toBeInTheDocument();
+        set('조건 가격', '170');
         expect(note()).toBeInTheDocument();
         // 시각 예약은 가격을 보지 않는다.
         reserve('at_open');
         expect(note()).not.toBeInTheDocument();
+        // 지정가로 걸리는 것은 지켜보지 않는다.
         reserve('price');
+        set('조건 가격', '150');
+        expect(note()).not.toBeInTheDocument();
+        set('조건 가격', '210');
         expect(note()).toBeInTheDocument();
         rerender({ quote });
         expect(note()).not.toBeInTheDocument();
@@ -597,7 +836,7 @@ describe('OrderPanel: 예약', () => {
         reserve('avg');
         set('퍼센트', '20');
         fireEvent.click(screen.getByRole('radio', { name: '오르면' }));
-        expect(summary()).toContain('$216.00 이상이 되면 NVDA 1주 시장가 매도');
+        expect(summary()).toContain('NVDA 1주 $216.00 지정가 매도');
         rerender({ holding: undefined });
         expect(screen.getByLabelText('예약 조건')).toHaveValue('price');
         expect(screen.queryByRole('option', { name: '내 평단 대비 %' })).not.toBeInTheDocument();
@@ -620,6 +859,7 @@ describe('OrderPanel: 예약', () => {
             quantity: 1,
             condition: 'at_open',
             triggerPrice: undefined,
+            requestId: expect.any(String),
         });
     });
 
@@ -635,16 +875,18 @@ describe('OrderPanel: 예약', () => {
 
     it('언제까지인지 시각으로 적는다. 파는 예약은 30일로 시작한다', () => {
         const closesAt = new Date(2026, 11, 24, 6, 0).toISOString();
-        renderPanel({ holding, quote: { ...quote, closesAt } });
+        const monthUntil = new Date(2027, 0, 23, 6, 0).toISOString();
+        renderPanel({ holding, quote: { ...quote, closesAt, monthUntil } });
         reserve();
-        set('조건 가격', '190');
+        set('조건 가격', '210');
         expect(screen.getByRole('radio', { name: '당일' })).toBeChecked();
         expect(screen.getByText('12. 24. 06:00까지')).toBeInTheDocument();
+        // 증권사에 거는 지정가는 끝을 증권사가 정한다(메리츠는 애프터장까지다).
+        set('조건 가격', '190');
+        expect(screen.getByText('당일 유효')).toBeInTheDocument();
         fireEvent.click(screen.getByRole('radio', { name: '매도' }));
         expect(screen.getByRole('radio', { name: '30일' })).toBeChecked();
-        expect(
-            screen.getByText(`${shortDate(Date.now() + 30 * 86_400_000)}까지`),
-        ).toBeInTheDocument();
+        expect(screen.getByText('1. 23. 06:00까지')).toBeInTheDocument();
         // 고르면 고른 대로다.
         fireEvent.click(screen.getByRole('radio', { name: '당일' }));
         expect(screen.getByText('12. 24. 06:00까지')).toBeInTheDocument();
@@ -657,7 +899,8 @@ describe('OrderPanel: 예약', () => {
         await press(1);
         expect(submitButton()).toHaveTextContent('한 번 더');
         rerender({ quote: { ...quote, price: 206 } });
-        expect(summary()).toContain('$205.00 이하가 되면');
+        // "이상이 되면 시장가"가 지정가로 바뀌었다.
+        expect(summary()).toContain('$205.00 지정가 매수');
         expect(submitButton()).not.toHaveTextContent('한 번 더');
     });
 
@@ -679,9 +922,7 @@ describe('OrderPanel: 예약', () => {
             renderPanel();
             split('3', '190', '170', '10');
             expect(rows()).toEqual(['190.00 4', '180.00 3', '170.00 3']);
-            expect(summary()).toBe(
-                '토스에서 가격이 내리면 NVDA 10주 3번에 나눠 매수, 평균 $181.00',
-            );
+            expect(summary()).toBe('토스에서 NVDA 10주 3번에 나눠 지정가 매수, 평균 $181.00');
             expect(screen.getByText('$1,810.00')).toBeInTheDocument();
             await press();
             await waitFor(() => expect(mocked.createCondition).toHaveBeenCalledTimes(3));
@@ -716,7 +957,7 @@ describe('OrderPanel: 예약', () => {
             set('3회 수량', '6');
             expect(rows()).toEqual(['190.00 4', '185.5 3', '170.00 6']);
             expect(screen.getByLabelText('수량')).toHaveValue('13');
-            expect(summary()).toContain('NVDA 13주 3번에 나눠 매수, 평균 $179.73');
+            expect(summary()).toContain('NVDA 13주 3번에 나눠 지정가 매수, 평균 $179.73');
             await press();
             await waitFor(() => expect(mocked.createCondition).toHaveBeenCalledTimes(3));
             expect(
@@ -778,10 +1019,10 @@ describe('OrderPanel: 예약', () => {
         it('worst: 확인하는 사이 가격이 회차를 모두 지나치면 다시 확인받는다. 손절로 건 것이 익절이 된다', async () => {
             const { rerender } = renderPanel({ holding, firstSide: 'sell' });
             split('2', '199', '198', '2');
-            expect(summary()).toContain('가격이 내리면');
+            expect(summary()).toContain('가격이 내리면 NVDA 2주 2번에 나눠 시장가 매도');
             await press(1);
             rerender({ quote: { ...quote, price: 197 } });
-            expect(summary()).toContain('가격이 오르면');
+            expect(summary()).toContain('NVDA 2주 2번에 나눠 지정가 매도');
             expect(submitButton()).not.toHaveTextContent('한 번 더');
             expect(mocked.createCondition).not.toHaveBeenCalled();
         });
@@ -810,18 +1051,18 @@ describe('OrderPanel: 예약', () => {
 
         it('worst: 일부만 걸리면 몇 건인지 말한다. 하나도 못 걸었으면 사유만', async () => {
             mocked.createCondition
-                .mockResolvedValueOnce({ order: {} as never })
+                .mockResolvedValueOnce(placed)
                 .mockRejectedValueOnce(new Error('네트워크'));
             renderPanel();
             split('2', '190', '180', '4');
             await press();
             expect(await screen.findByRole('alert')).toHaveTextContent(
-                '2건 중 1건만 예약했습니다. 나머지는 실패했습니다: 네트워크',
+                '2건 중 1건만 예약했습니다. 토스에 주문됐습니다. 나머지는 실패했습니다: 네트워크',
             );
             // 걸린 회차는 빠진다. 다시 눌러도 두 번 걸리지 않는다.
             expect(rows()).toEqual(['180.00 2']);
             expect(screen.getByLabelText('수량')).toHaveValue('2');
-            expect(summary()).toContain('가격이 내리면 NVDA 2주 매수, 평균 $180.00');
+            expect(summary()).toContain('NVDA 2주 지정가 매수, 평균 $180.00');
             mocked.createCondition.mockRejectedValueOnce(new Error('한도 초과'));
             await press();
             await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent(/^한도 초과$/));
@@ -837,16 +1078,75 @@ describe('OrderPanel: 예약', () => {
             ]);
         });
 
+        it.each([
+            [
+                '첫 회차만 바로 체결됐다',
+                [{ status: 'triggered', state: null }, {}, {}],
+                '1건: 토스에서 바로 체결됐습니다. 2건: 토스에 주문됐습니다.',
+            ],
+            [
+                '마지막은 현금이 모자라 걸지 못했다',
+                [
+                    {},
+                    {},
+                    {
+                        state: 'watching',
+                        note: '증권사가 지정가를 받지 않았습니다: insufficient-buying-power',
+                    },
+                ],
+                '2건: 토스에 주문됐습니다. 1건: 증권사가 지정가를 받지 않았습니다: 주문 가능 금액이 부족합니다. 이 앱이 지켜봅니다.',
+            ],
+            ['다 걸렸다', [{}, {}, {}], '평균 $180.00. 토스에 주문됐습니다.'],
+        ])('회차마다 어떻게 됐는지 말한다: %s', async (_name, answers, text) => {
+            for (const over of answers)
+                mocked.createCondition.mockResolvedValueOnce(reserved(over));
+            renderPanel();
+            split('3', '190', '170', '3');
+            await press();
+            expect(await screen.findByRole('status')).toHaveTextContent(text);
+        });
+
+        it('다 바로 체결됐으면 대기 목록이 아니라 손절, 익절을 권한다', async () => {
+            mocked.createCondition.mockResolvedValue(
+                reserved({ status: 'triggered', state: null }),
+            );
+            renderPanel({ onShowOpen: vi.fn(), onSetExits: vi.fn() });
+            split('2', '190', '180', '2');
+            await press();
+            await screen.findByRole('status');
+            expect(screen.queryByRole('button', { name: '대기 목록' })).not.toBeInTheDocument();
+            expect(screen.getByRole('button', { name: '손절, 익절 걸기' })).toBeInTheDocument();
+            expect(onResult.mock.lastCall![1]).toMatchObject({ list: 'history' });
+        });
+
+        it('worst: 답이 끊긴 회차를 다시 누르면 같은 번호로 보낸다. 부모에게는 남은 수량을 넘기지 않는다', async () => {
+            mocked.createCondition
+                .mockResolvedValueOnce(placed)
+                .mockRejectedValueOnce(new TypeError('Load failed'));
+            const onQuantity = vi.fn();
+            renderPanel({ onQuantity });
+            split('2', '190', '180', '4');
+            await press();
+            await screen.findByRole('alert');
+            expect(onQuantity.mock.lastCall).toEqual(['buy', '1']);
+            await press();
+            await screen.findByRole('status');
+            const ids = mocked.createCondition.mock.calls.map(([c]) => c.requestId);
+            expect(ids).toHaveLength(3);
+            expect(ids[2]).toBe(ids[1]);
+            expect(ids[1]).not.toBe(ids[0]);
+        });
+
         it('worst: 중간에 답이 끊긴 회차는 실패했다고 하지 않는다. 대기 목록으로 보낸다', async () => {
             mocked.createCondition
-                .mockResolvedValueOnce({ order: {} as never })
+                .mockResolvedValueOnce(placed)
                 .mockRejectedValueOnce(new TypeError('Load failed'));
             renderPanel({ onShowOpen: vi.fn() });
             split('3', '190', '170', '3');
             await press();
             const alert = await screen.findByRole('alert');
             expect(alert).toHaveTextContent(
-                '3건 중 1건만 예약했습니다. 그다음 것은 답을 받지 못해',
+                '3건 중 1건만 예약했습니다. 토스에 주문됐습니다. 그다음 것은 답을 받지 못해',
             );
             expect(alert).not.toHaveTextContent('실패');
             expect(screen.getByRole('button', { name: '대기 목록' })).toBeInTheDocument();
@@ -961,7 +1261,7 @@ describe('OrderPanel: 분석이 낸 가격', () => {
         await user.click(screen.getByRole('radio', { name: '예약' }));
         await user.click(screen.getByRole('button', { name: '지지 $190.00' }));
         expect(screen.getByRole('radio', { name: '예약' })).toBeChecked();
-        expect(summary()).toContain('$190.00 이하가 되면');
+        expect(summary()).toContain('$190.00 지정가 매수');
     });
 
     it('분석 탭에서 가격을 눌러 들어오면 그 가격의 지정가로 시작한다. 정규장이어도 시장가로 바꾸지 않는다', () => {

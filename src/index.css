@@ -112,8 +112,8 @@
 dialog {
     --dock: 0px;
 }
-/* 창이 떠 있는 동안 뒤 화면은 멈춘다. 닫았을 때 보던 자리에 있어야 한다. */
-html:has(dialog[open]) {
+/* 화면을 덮는 창이 떠 있는 동안 뒤 화면은 멈춘다. 닫았을 때 보던 자리에 있어야 한다. 뒤를 보면서 쓰는 창이면 멈추지 않는다. */
+html:has(dialog:modal) {
     overflow: hidden;
 }
 @keyframes sheet-in {

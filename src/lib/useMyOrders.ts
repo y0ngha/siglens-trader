@@ -21,6 +21,10 @@ export function useConditions() {
     return useQuery({
         queryKey: ['conditions'],
         queryFn: ({ signal }) => api.getConditions(signal),
-        refetchInterval: REFRESH_MS,
+        // 증권사에 걸려 있으면 대기 주문과 같다.
+        refetchInterval: (query) =>
+            query.state.data?.some((c) => c.state === 'placed' || c.state === 'checking')
+                ? LIVE_REFRESH_MS
+                : REFRESH_MS,
     });
 }

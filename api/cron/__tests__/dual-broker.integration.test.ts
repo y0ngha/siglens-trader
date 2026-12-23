@@ -608,6 +608,7 @@ describe('두 계좌 동시 운용 (paper + meritz, 실제 Postgres)', () => {
         expect(sell[0].quantity).toBe(4);
     }, 60_000);
 
+    // 증권사에 지정가로 걸어 두는 예약(익절, 싸게 사는 매수)은 `api/__tests__/resting.integration.test.ts`가 본다.
     describe('조건 주문: 조건이 맞으면 서버가 수동 주문을 낸다', () => {
         const conditions = async (body: Record<string, unknown>) => {
             const { POST } = await import('../../conditions');
@@ -622,7 +623,13 @@ describe('두 계좌 동시 운용 (paper + meritz, 실제 Postgres)', () => {
             const { GET } = await import('../conditions');
             const res = await GET(cronReq('conditions'));
             expect(res.status).toBe(200);
-            return res.json();
+            // 계좌마다 따로 돈다. 모두 더한다.
+            const { brokers } = (await res.json()) as {
+                brokers: Record<string, Record<string, number>>;
+            };
+            const total = (key: string) =>
+                Object.values(brokers).reduce((sum, b) => sum + (b[key] ?? 0), 0);
+            return { active: total('active'), expired: total('expired'), fired: total('fired') };
         };
         const condition = async (id: number) =>
             (
@@ -680,7 +687,7 @@ describe('두 계좌 동시 운용 (paper + meritz, 실제 Postgres)', () => {
             ctx.prices.FLAT = 111;
         }, 60_000);
 
-        it('조건이 맞았는데 주문이 거부되면 failed로 남기고 다시 두드리지 않는다 (팔 주식이 없다)', async () => {
+        it('팔 주식이 없으면 1분 뒤 한 번 더 확인하고 failed로 끝낸다. 그 뒤로는 두드리지 않는다', async () => {
             ctx.prices.NONE = 111;
             const { order } = await (
                 await conditions({
@@ -688,13 +695,16 @@ describe('두 계좌 동시 운용 (paper + meritz, 실제 Postgres)', () => {
                     symbol: 'NONE',
                     side: 'sell',
                     quantity: 50,
-                    condition: 'price_gte',
-                    triggerPrice: 100,
+                    condition: 'price_lte',
+                    triggerPrice: 120,
                     validDays: 30,
                 })
             ).json();
             const before = await manualCount();
-            expect(await watch()).toMatchObject({ fired: 1 });
+            // 잔고가 잠깐 비어 왔을 수 있다. 한 번의 답으로 손절을 끝내지 않는다.
+            expect(await watch()).toMatchObject({ fired: 0 });
+            expect((await condition(order.id)).status).toBe('active');
+            await watch();
             const failed = await condition(order.id);
             expect(failed.status).toBe('failed');
             expect(failed.note).toContain('팔 수 있는 NONE 주식이 없습니다');
@@ -774,42 +784,6 @@ describe('두 계좌 동시 운용 (paper + meritz, 실제 Postgres)', () => {
             expect(await manualCount()).toBe(before);
         }, 60_000);
 
-        it('주문 전의 일시 장애로 되돌린 조건은 다음 틱에 다시 나간다. 이미 끝난 조건은 되돌리지 않는다', async () => {
-            const { reactivateConditionalOrder, resolveConditionalOrder } =
-                await import('../../../lib/db/conditional-orders');
-            const [row] = await db
-                .insert(schema.conditionalOrders)
-                .values({
-                    broker: 'paper',
-                    symbol: 'FLAT',
-                    side: 'sell',
-                    quantity: 1,
-                    condition: 'price_gte',
-                    triggerPrice: '100',
-                    expiresAt: new Date(Date.now() + 86_400_000),
-                })
-                .returning();
-            await resolveConditionalOrder(db, row.id, 'triggered', 111);
-            await reactivateConditionalOrder(db, row.id, '다시 시도합니다: HTTP 502');
-            expect(await condition(row.id)).toMatchObject({
-                status: 'active',
-                firedPrice: null,
-                resolvedAt: null,
-                note: '다시 시도합니다: HTTP 502',
-            });
-            expect(await watch()).toMatchObject({ fired: 1 });
-            const done = await condition(row.id);
-            expect(done.status).toBe('triggered');
-            expect(done.manualOrderId).not.toBeNull();
-            // triggered가 아닌 조건(취소·만료·실패)은 되살아나지 않는다.
-            const [canceled] = await db
-                .select()
-                .from(schema.conditionalOrders)
-                .where(eq(schema.conditionalOrders.status, 'canceled'));
-            await reactivateConditionalOrder(db, canceled.id, 'x');
-            expect((await condition(canceled.id)).status).toBe('canceled');
-        }, 60_000);
-
         it('목록은 걸려 있는 것을 먼저 보여준다', async () => {
             await conditions({
                 broker: 'paper',
@@ -826,15 +800,7 @@ describe('두 계좌 동시 운용 (paper + meritz, 실제 Postgres)', () => {
             ).json()) as Array<{ status: string }>;
             expect(rows[0].status).toBe('active');
             expect(rows.map((r) => r.status).sort()).toEqual(
-                [
-                    'active',
-                    'canceled',
-                    'expired',
-                    'failed',
-                    'triggered',
-                    'triggered',
-                    'triggered',
-                ].sort(),
+                ['active', 'canceled', 'expired', 'failed', 'triggered', 'triggered'].sort(),
             );
         }, 60_000);
 
@@ -860,37 +826,43 @@ describe('두 계좌 동시 운용 (paper + meritz, 실제 Postgres)', () => {
                 }
                 return ids;
             };
-            // 팔 주식이 없는 짝: 익절이 닿아도 주문이 거부된다(failed). 손절은 걸린 채 남는다.
+            // 팔 주식이 없는 짝: 손절이 닿아도 주문이 거부된다(failed). 익절은 걸린 채 남는다.
             ctx.prices.NONE = 111;
             const [emptyStop, emptyTarget] = await pair('group-no-share', 5, 'NONE');
-            ctx.prices.NONE = 121;
+            ctx.prices.NONE = 99;
             await watch();
-            expect((await condition(emptyTarget)).status).toBe('failed');
-            expect((await condition(emptyStop)).status).toBe('active');
-            await conditions({ action: 'cancel', id: emptyStop });
+            await watch();
+            expect((await condition(emptyStop)).status).toBe('failed');
+            expect((await condition(emptyTarget)).status).toBe('active');
+            await conditions({ action: 'cancel', id: emptyTarget });
 
-            // 팔 수 있는 짝: 익절이 나가면 손절은 취소된다. 다른 묶음과 묶음 없는 조건은 그대로다.
+            // 팔 수 있는 짝: 손절이 나가면 익절은 취소된다. 다른 묶음과 묶음 없는 조건은 그대로다.
             ctx.prices.FLAT = 111;
+            await placeManual({ broker: 'paper', symbol: 'FLAT', side: 'buy', quantity: 3 });
             const [stop, target] = await pair('group-ok-0001', 1);
-            const [otherStop] = await pair('group-other-01', 1);
-            const before = await manualCount();
-            ctx.prices.FLAT = 121;
-            // 다른 묶음의 익절도 같이 닿는다(둘 다 120 이상) — 각자 제 짝만 취소한다.
+            const [otherStop, otherTarget] = await pair('group-other-01', 1);
+            const sold = async () =>
+                (await db.select().from(schema.manualOrders))
+                    .filter((o) => o.side === 'sell' && o.symbol === 'FLAT')
+                    .reduce((sum, o) => sum + o.filledQuantity, 0);
+            const before = await sold();
+            ctx.prices.FLAT = 99;
+            // 다른 묶음의 손절도 같이 닿는다(둘 다 100 이하) — 각자 제 짝만 취소한다.
             await watch();
-            expect(await condition(target)).toMatchObject({
-                status: 'triggered',
-                groupId: 'group-ok-0001',
-            });
-            expect(await condition(stop)).toMatchObject({
-                status: 'canceled',
-                note: '다른 한쪽이 먼저 주문돼 취소했습니다.',
-            });
-            expect((await condition(otherStop)).status).toBe('canceled');
-            expect(await manualCount()).toBe(before + 2);
-            // 가격이 손절가까지 내려가도 취소된 손절은 나가지 않는다.
-            ctx.prices.FLAT = 90;
+            for (const id of [stop, otherStop]) {
+                expect((await condition(id)).status).toBe('triggered');
+            }
+            for (const id of [target, otherTarget]) {
+                expect(await condition(id)).toMatchObject({
+                    status: 'canceled',
+                    note: '다른 한쪽이 먼저 체결돼 취소했습니다.',
+                });
+            }
+            expect(await sold()).toBe(before + 2);
+            // 가격이 익절가까지 올라도 취소된 익절은 나가지 않는다.
+            ctx.prices.FLAT = 130;
             expect(await watch()).toMatchObject({ fired: 0 });
-            expect(await manualCount()).toBe(before + 2);
+            expect(await sold()).toBe(before + 2);
             ctx.prices.FLAT = 111;
         }, 60_000);
     });

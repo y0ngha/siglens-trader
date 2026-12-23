@@ -30,6 +30,10 @@ const m = vi.hoisted(() => ({
     byRequest: vi.fn(),
     session: vi.fn(),
     extended: vi.fn(),
+    note: vi.fn(),
+    list: vi.fn(),
+    knownIds: vi.fn(),
+    reservation: vi.fn(),
 }));
 
 vi.mock('../_lib/db', () => ({ getDb: () => ({ fake: 'db' }) }));
@@ -57,10 +61,26 @@ vi.mock('../../lib/db/queries', () => ({
     getBotClaimedBuyQuantities: (...a: unknown[]) => m.claimed(...a),
     getBotClaimedBuyOrderIds: (...a: unknown[]) => m.claimedIds(...a),
     getPendingSubmittedOrders: (...a: unknown[]) => m.botOrders(...a),
+    hasUnbookedBotSell: async (_db: unknown, symbol: string) =>
+        ((await m.botOrders()) as Array<{ symbol: string; side: string }>).some(
+            (o) => o.symbol === symbol && o.side === 'sell',
+        ),
+    getTrackedTossOrderIds: async () => new Set(),
 }));
 vi.mock('../../lib/db/manual-orders', () => ({
+    NOT_ACCEPTED: 'not-accepted',
+    isReplacement: (o: { clientOrderId?: string }) => !!o.clientOrderId?.startsWith('amend-'),
+    noteCancel: async (...a: unknown[]) =>
+        (await m.note(...a)) ?? { rejectReason: null, cancelRequestedAt: null },
+    getManualBrokerOrderIds: (...a: unknown[]) => m.knownIds(...a),
     insertManualOrder: (...a: unknown[]) => m.insert(...a),
-    updateManualOrder: (...a: unknown[]) => m.update(...a),
+    // 실제 장부처럼 undefined인 칸은 건드리지 않는다.
+    updateManualOrder: (db: unknown, id: number, u: object) =>
+        m.update(
+            db,
+            id,
+            Object.fromEntries(Object.entries(u).filter(([, value]) => value !== undefined)),
+        ),
     getRecentManualOrders: (...a: unknown[]) => m.recent(...a),
     getUnresolvedManualOrders: (...a: unknown[]) => m.unresolved(...a),
     getManualOrder: (...a: unknown[]) => m.getManual(...a),
@@ -73,6 +93,7 @@ vi.mock('../../lib/db/manual-orders', () => ({
 vi.mock('../../lib/db/conditional-orders', () => ({
     cancelPriceExits: (...a: unknown[]) => m.cancelExits(...a),
     hasPriceExits: (...a: unknown[]) => m.hasExits(...a),
+    getConditionalOrder: (...a: unknown[]) => m.reservation(...a),
 }));
 vi.mock('../../lib/sleep', () => ({ sleep: async () => {} }));
 vi.mock('../../lib/trading/account', () => ({
@@ -86,6 +107,7 @@ vi.mock('../../lib/trading/orders', () => ({
     executeSellOrder: (...a: unknown[]) => m.sell(...a),
     getOrder: (...a: unknown[]) => m.getOrder(...a),
     modifyOrder: (...a: unknown[]) => m.modify(...a),
+    listBrokerOrders: (...a: unknown[]) => m.list(...a),
 }));
 
 import { GET as quoteGET } from '../quote';
@@ -112,6 +134,9 @@ const us = (symbol: string, quantity: number, extra = {}) => ({
     currency: 'USD',
     ...extra,
 });
+
+/** 앱이 취소하는 까닭과, 그것을 낸 시각. */
+const because = (rejectReason: string) => ({ rejectReason, cancelRequestedAt: expect.any(Date) });
 
 beforeEach(() => {
     vi.resetAllMocks();
@@ -140,6 +165,9 @@ beforeEach(() => {
     m.recent.mockResolvedValue([]);
     m.unresolved.mockResolvedValue([]);
     m.resting.mockResolvedValue([]);
+    m.cancel.mockResolvedValue(undefined);
+    m.list.mockResolvedValue([]);
+    m.knownIds.mockResolvedValue(new Set());
     m.buy.mockResolvedValue({ status: 'filled', orderId: 'b-1', avgFilledPrice: 50 });
     m.sell.mockResolvedValue({ status: 'filled', orderId: 's-1', avgFilledPrice: 51 });
     vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -175,6 +203,7 @@ describe('GET /api/quote', () => {
             session: 'regular',
             opensAt: expect.any(String),
             closesAt: expect.any(String),
+            monthUntil: expect.any(String),
             extended: null,
             extendedFailed: false,
         });
@@ -188,19 +217,37 @@ describe('GET /api/quote', () => {
             '2026-12-22T17:00:00Z',
             '2026-12-23T14:30',
             '2026-12-22T21:00',
+            '2027-01-21T21:00',
         ],
-        ['한국 저녁: 오늘 밤의 장', '2026-12-23T10:00:00Z', '2026-12-23T14:30', '2026-12-23T21:00'],
-        ['조기 마감과 성탄절 휴장', '2026-12-24T16:00:00Z', '2026-12-28T14:30', '2026-12-24T18:00'],
-    ])('다음 개장과 마감을 시각으로 준다: %s', async (_name, now, opensAt, closesAt) => {
-        vi.useFakeTimers({ toFake: ['Date'], now: new Date(now) });
-        m.quote.mockResolvedValue({ source: 'fmp_quote', price: 102, previousClose: 100 });
-        const body = await (await quoteGET(get('/api/quote?symbol=AAPL'))).json();
-        expect(body).toMatchObject({
-            opensAt: `${opensAt}:00.000Z`,
-            closesAt: `${closesAt}:00.000Z`,
-        });
-        vi.useRealTimers();
-    });
+        [
+            '한국 저녁: 오늘 밤의 장',
+            '2026-12-23T10:00:00Z',
+            '2026-12-23T14:30',
+            '2026-12-23T21:00',
+            '2027-01-22T21:00',
+        ],
+        [
+            // 30일 뒤가 토요일이면 그다음 장까지다.
+            '조기 마감과 성탄절 휴장',
+            '2026-12-24T16:00:00Z',
+            '2026-12-28T14:30',
+            '2026-12-24T18:00',
+            '2027-01-25T21:00',
+        ],
+    ])(
+        '다음 개장과 마감, 30일 예약의 끝을 시각으로 준다: %s',
+        async (_name, now, opensAt, closesAt, monthUntil) => {
+            vi.useFakeTimers({ toFake: ['Date'], now: new Date(now) });
+            m.quote.mockResolvedValue({ source: 'fmp_quote', price: 102, previousClose: 100 });
+            const body = await (await quoteGET(get('/api/quote?symbol=AAPL'))).json();
+            expect(body).toMatchObject({
+                opensAt: `${opensAt}:00.000Z`,
+                closesAt: `${closesAt}:00.000Z`,
+                monthUntil: `${monthUntil}:00.000Z`,
+            });
+            vi.useRealTimers();
+        },
+    );
 
     describe('장이 열렸는데 FMP가 아직 어제 시세를 줄 때', () => {
         const openedAt = Date.parse('2026-12-22T14:30:00Z');
@@ -826,21 +873,42 @@ describe('POST /api/orders', () => {
                     side: 'sell',
                     quantity,
                     upTo: true,
+                    conditionId: 9,
                 });
             };
-            const resting = (id: number, side: 'buy' | 'sell') => ({
+            /** 이 주문에 담지 못해 예약에 남은 수량. */
+            const left = () => m.insert.mock.calls.at(-1)![1].fires.left;
+            const resting = (id: number, side: 'buy' | 'sell', conditionId?: number) => ({
                 id,
                 side,
                 symbol: 'AAPL',
                 broker: 'toss',
                 status: 'pending',
+                quantity: 3,
+                filledQuantity: 0,
+                limitPrice: '200' as string | null,
                 brokerOrderId: `b-${id}`,
+                conditionId: conditionId ?? null,
                 resolvedAt: null,
             });
             const OPPOSITE = 'opposite-pending-order-exists';
             beforeEach(() => {
+                // 주문에 묶여 있어도 보유에는 있다.
+                m.holdings.mockResolvedValue([us('AAPL', 3)]);
                 m.getOrder.mockResolvedValue({ status: 'CANCELED', filledQuantity: 0 });
-                m.update.mockImplementation(async (_db, id, u) => ({ id, resolvedAt: null, ...u }));
+                m.update.mockImplementation(async (_db, id, u) => ({
+                    id,
+                    quantity: 3,
+                    resolvedAt: null,
+                    ...u,
+                }));
+            });
+
+            it('worst: 기다리는 시장가 매도는 거두지 않는다. 거두고 다시 내도 빨라지지 않고, 손절 둘이 서로 거두며 돈다', async () => {
+                m.resting.mockResolvedValue([{ ...resting(1, 'sell'), limitPrice: null }]);
+                m.sellable.mockResolvedValue(0);
+                expect((await fire()).status).toBe(502);
+                expect(m.cancel).not.toHaveBeenCalled();
             });
 
             it('지정가 매도가 주식을 묶고 있으면 그 주문을 취소하고 판다. 매수 주문은 두고 간다', async () => {
@@ -849,10 +917,10 @@ describe('POST /api/orders', () => {
                 m.sellable.mockResolvedValueOnce(0).mockResolvedValue(3);
                 expect((await fire()).status).toBe(200);
                 expect(m.cancel.mock.calls).toEqual([['b-1']]);
-                expect(m.update).toHaveBeenCalledWith(
-                    {},
-                    1,
-                    expect.objectContaining({ rejectReason: 'canceled-for-exit' }),
+                // 까닭은 취소를 내기 전에 적는다.
+                expect(m.note).toHaveBeenCalledWith({}, 1, because('canceled-for-exit'));
+                expect(m.note.mock.invocationCallOrder[0]).toBeLessThan(
+                    m.cancel.mock.invocationCallOrder[0],
                 );
                 expect(m.sell).toHaveBeenCalledWith('AAPL', 3, expect.any(String), undefined);
             });
@@ -864,16 +932,102 @@ describe('POST /api/orders', () => {
                 expect(m.cancel).not.toHaveBeenCalled();
             });
 
-            it('worst: 취소했는데도 풀리지 않으면 거부한다. 취소가 안 되면 다시 세지 않는다', async () => {
+            it('취소가 확정된 뒤 풀린 주식이 늦게 보여도 기다렸다가 판다', async () => {
                 m.resting.mockResolvedValue([resting(1, 'sell')]);
+                m.sellable
+                    .mockResolvedValueOnce(0)
+                    .mockResolvedValueOnce(0)
+                    .mockResolvedValueOnce(0)
+                    .mockResolvedValue(3);
+                expect((await fire()).status).toBe(200);
+                expect(m.sell).toHaveBeenCalledWith('AAPL', 3, expect.any(String), undefined);
+            });
+
+            it.each([
+                ['취소했는데도 풀리지 않는다', () => {}],
+                [
+                    '취소가 확정되지 않는다',
+                    () => m.getOrder.mockResolvedValue({ status: 'PENDING', filledQuantity: 0 }),
+                ],
+                [
+                    '취소도 조회도 실패했다',
+                    () => {
+                        m.cancel.mockRejectedValue(new Error('down'));
+                        m.getOrder.mockRejectedValue(new Error('down'));
+                    },
+                ],
+                ['장부를 못 읽었다', () => m.resting.mockRejectedValue(new Error('db down'))],
+            ])(
+                'worst: %s: 주문이 없는 502다. 409면 감시가 손절을 실패로 끝내고 다시 보지 않는다',
+                async (_name, arrange) => {
+                    m.resting.mockResolvedValue([resting(1, 'sell')]);
+                    m.sellable.mockResolvedValue(0);
+                    arrange();
+                    const res = await fire();
+                    expect(res.status).toBe(502);
+                    const body = await res.json();
+                    expect(body.order).toBeUndefined();
+                    expect(body.error).toBe('다른 주문이 주식을 묶고 있습니다.');
+                    expect(m.sell).not.toHaveBeenCalled();
+                },
+            );
+
+            it('worst: 일부만 풀렸으면 그만큼 바로 팔고, 몇 주가 남았는지 예약에 적는다. 남은 것은 예약이 계속 지킨다', async () => {
+                m.resting.mockResolvedValue([resting(1, 'sell'), resting(2, 'sell')]);
+                m.holdings.mockResolvedValue([us('AAPL', 6)]);
+                m.sellable.mockResolvedValueOnce(0).mockResolvedValue(3);
+                m.getOrder.mockImplementation(async (id) => ({
+                    status: id === 'b-1' ? 'CANCELED' : 'PENDING',
+                    filledQuantity: 0,
+                }));
+                expect((await fire(6)).status).toBe(200);
+                expect(left()).toBe(3);
+                expect(m.sell).toHaveBeenCalledWith('AAPL', 3, expect.any(String), undefined);
+            });
+
+            it('worst: 앱이 모르는 주문이 묶고 있어도 같다. 취소할 것이 없어도 가진 만큼은 남은 것으로 센다', async () => {
+                m.holdings.mockResolvedValue([us('AAPL', 10)]);
+                m.sellable.mockResolvedValue(4);
+                await fire(10);
+                expect(left()).toBe(6);
+                expect(m.sell).toHaveBeenCalledWith('AAPL', 4, expect.any(String), undefined);
                 m.sellable.mockResolvedValue(0);
-                expect((await fire()).status).toBe(409);
-                expect(m.sellable).toHaveBeenCalledTimes(2);
-                m.cancel.mockRejectedValue(new Error('down'));
-                m.getOrder.mockRejectedValue(new Error('down'));
-                expect((await fire()).status).toBe(409);
-                expect(m.sellable).toHaveBeenCalledTimes(3);
+                expect((await fire(10)).status).toBe(502);
+                expect(m.cancel).not.toHaveBeenCalled();
+            });
+
+            it('worst: 몇 주를 가졌는지 셀 수 없어도 지금 팔 수 있는 것은 판다. 나머지는 남은 것으로 둔다', async () => {
+                m.sellable.mockResolvedValue(4);
+                m.holdings.mockRejectedValue(new Error('down'));
+                await fire(10);
+                expect(left()).toBe(6);
+                expect(m.sell).toHaveBeenCalledWith('AAPL', 4, expect.any(String), undefined);
+            });
+
+            it('가진 것보다 많이 건 예약이면 가진 것을 다 팔고 끝난다', async () => {
+                m.sellable.mockResolvedValue(3);
+                await fire(10);
+                expect(left()).toBe(0);
+            });
+
+            it('취소하는 중이면 직접 낸 매도에는 풀린 만큼이라도 팔지 않고 잠시 뒤에 하라고 한다', async () => {
+                m.resting.mockResolvedValue([resting(2, 'sell', 9)]);
+                m.sellable.mockResolvedValue(1);
+                m.getOrder.mockResolvedValue({ status: 'PENDING', filledQuantity: 0 });
+                const res = await order(sell);
+                expect(res.status).toBe(502);
+                expect((await res.json()).error).toContain('먼저 걸어 둔 매도를 취소하는 중입니다');
                 expect(m.sell).not.toHaveBeenCalled();
+            });
+
+            it('걸어 둔 매도가 그사이 체결됐으면 남은 것만 판다', async () => {
+                m.resting.mockResolvedValue([resting(1, 'sell')]);
+                m.holdings.mockResolvedValue([us('AAPL', 2)]);
+                m.sellable.mockResolvedValue(2);
+                m.cancel.mockRejectedValue(new Error('이미 체결된 주문입니다.'));
+                m.getOrder.mockResolvedValue({ status: 'FILLED', filledQuantity: 3 });
+                expect((await fire(5)).status).toBe(200);
+                expect(m.sell).toHaveBeenCalledWith('AAPL', 2, expect.any(String), undefined);
             });
 
             it('걸어 둔 매수 때문에 증권사가 거절하면 그 매수를 취소하고 다시 낸다', async () => {
@@ -885,6 +1039,26 @@ describe('POST /api/orders', () => {
                 expect(m.sell).toHaveBeenCalledTimes(2);
                 // 거절된 주문의 멱등 키를 다시 쓰면 같은 거절이 돌아온다.
                 expect(m.sell.mock.calls[1][2]).not.toBe(m.sell.mock.calls[0][2]);
+            });
+
+            it('직접 낸 주문은 예약이 건 것만 치운다. 그것은 앱이 다시 건다', async () => {
+                m.resting.mockResolvedValue([resting(1, 'sell'), resting(2, 'sell', 9)]);
+                m.sellable.mockResolvedValueOnce(0).mockResolvedValue(3);
+                expect((await order({ ...sell, quantity: 3 })).status).toBe(200);
+                expect(m.cancel.mock.calls).toEqual([['b-2']]);
+                expect(m.note).toHaveBeenCalledWith(
+                    expect.anything(),
+                    2,
+                    because('canceled-for-order'),
+                );
+            });
+
+            it('직접 낸 매수가 익절 때문에 거절되면 익절을 치우고 다시 산다', async () => {
+                m.resting.mockResolvedValue([resting(1, 'sell'), resting(2, 'sell', 9)]);
+                m.buy.mockResolvedValueOnce({ status: 'rejected', rejectReason: OPPOSITE });
+                const res = await order({ ...sell, side: 'buy' });
+                expect((await res.json()).order.status).toBe('filled');
+                expect(m.cancel.mock.calls).toEqual([['b-2']]);
             });
 
             it('직접 낸 매도는 남의 주문을 취소하지 않고 이유를 보여준다', async () => {
@@ -942,7 +1116,7 @@ describe('POST /api/orders', () => {
                 // 봇 3주와 내 4주. 봇의 3주는 증권사에서 이미 팔렸고 장부에는 아직 있다. 내 2주를 팔면 2주가 남는데, 장부의
                 // 봇 몫 3주를 빼면 하나도 없는 것으로 보인다.
                 const sellTwo = async () => {
-                    m.sellable.mockResolvedValueOnce(7).mockResolvedValueOnce(2);
+                    m.sellable.mockResolvedValueOnce(7).mockResolvedValue(2);
                     m.holdings.mockResolvedValue([us('AAPL', 2)]);
                     expect((await order({ ...sell, quantity: 2 })).status).toBe(200);
                 };
@@ -958,9 +1132,20 @@ describe('POST /api/orders', () => {
 
         describe('다시 살 때 옛 손절, 익절을 먼저 치운다', () => {
             const buyIt = () => order({ ...sell, side: 'buy' });
+            const soldAt = new Date(Date.now() - 60 * 60_000);
+            const soldInApp = (over = {}) => ({
+                orderId: 't-5',
+                side: 'SELL',
+                quantity: 3,
+                filledQuantity: 3,
+                orderedAt: soldAt,
+                filledAt: null,
+                ...over,
+            });
             beforeEach(() => {
                 m.hasExits.mockResolvedValue(true);
                 m.sellable.mockResolvedValue(0);
+                m.list.mockResolvedValue([soldInApp()]);
             });
             it('worst: 증권사 앱에서 다 판 뒤 다시 사면 옛 손절이 1분 안에 새 주식을 판다. 주문을 내기 전에 취소한다', async () => {
                 m.holdings.mockResolvedValue([]);
@@ -971,11 +1156,44 @@ describe('POST /api/orders', () => {
                 expect(m.cancelExits.mock.invocationCallOrder[0]).toBeLessThan(
                     m.buy.mock.invocationCallOrder[0],
                 );
-                // 방금 건 것은 옛것이 아니다. 산 주식이 보유에 아직 안 보일 수 있다.
-                const placedBefore = m.cancelExits.mock.calls[0][4] as Date;
+                // 판 뒤에 건 것은 옛것이 아니다.
+                expect(m.cancelExits.mock.calls[0][4]).toEqual(soldAt);
+                // 방금 건 것도 옛것이 아니다. 산 주식이 보유에 아직 안 보일 수 있다.
+                m.list.mockResolvedValue([
+                    soldInApp(),
+                    soldInApp({ filledAt: new Date() }),
+                    soldInApp({ side: 'BUY', orderedAt: new Date() }),
+                ]);
+                await buyIt();
+                const placedBefore = m.cancelExits.mock.calls[1][4] as Date;
                 expect(Date.now() - placedBefore.getTime()).toBeGreaterThanOrEqual(10 * 60_000);
-                expect(m.hasExits.mock.calls[0][3]).toEqual(placedBefore);
+                expect(m.hasExits.mock.calls[1][3]).toEqual(placedBefore);
             });
+
+            it.each([
+                ['판 기록이 없다', () => m.list.mockResolvedValue([])],
+                [
+                    '산 기록과 체결되지 않은 매도뿐이다',
+                    () =>
+                        m.list.mockResolvedValue([
+                            soldInApp({ side: 'BUY' }),
+                            soldInApp({ filledQuantity: 0 }),
+                        ]),
+                ],
+                ['목록을 못 읽었다', () => m.list.mockRejectedValue(new Error('down'))],
+                [
+                    '보유가 잠깐 비어 왔다',
+                    () => m.holdings.mockResolvedValueOnce([]).mockResolvedValue([us('AAPL', 5)]),
+                ],
+            ])(
+                'worst: %s: 아직 없는 주식에 미리 건 손절일 수 있다. 지우지 않는다',
+                async (_name, arrange) => {
+                    m.holdings.mockResolvedValue([]);
+                    arrange();
+                    expect((await buyIt()).status).toBe(200);
+                    expect(m.cancelExits).not.toHaveBeenCalled();
+                },
+            );
 
             it('내 주식이 있으면 그대로 둔다. 걸어 둔 것이 없으면 증권사에 묻지도 않는다', async () => {
                 m.holdings.mockResolvedValue([us('AAPL', 5)]);
@@ -995,34 +1213,41 @@ describe('POST /api/orders', () => {
         });
 
         describe('다 팔았으면 남은 손절, 익절 예약을 취소한다', () => {
-            /** 팔고 난 뒤의 보유 수량. 매도 가능 수량은 따로 주지 않으면 그와 같다. */
-            let after: { sellable: number | null };
-            const left = (quantity: number, sellable: number | null = quantity) => {
+            /** 팔기 전과 뒤의 매도 가능 수량. 뒤의 것은 따로 주지 않으면 보유 수량과 같다. */
+            let sellable: { before: number; after: number | null };
+            let sold = false;
+            const left = (quantity: number, after: number | null = quantity, before = 10) => {
                 m.holdings.mockResolvedValue(quantity > 0 ? [us('AAPL', quantity)] : []);
-                after = { sellable };
+                sellable = { before, after };
+            };
+            const sellIt = async (over = {}) => {
+                sold = false;
+                await order({ ...sell, ...over });
             };
             const canceled = () => m.cancelExits.mock.calls.map((c) => c.slice(1, 3));
             beforeEach(() => {
                 m.hasExits.mockResolvedValue(true);
                 left(0);
+                m.sellable.mockImplementation(async () =>
+                    sold ? sellable.after : sellable.before,
+                );
                 m.sell.mockImplementation(async () => {
-                    m.sellable.mockResolvedValueOnce(after.sellable);
+                    sold = true;
                     return { status: 'filled', orderId: 's-1', avgFilledPrice: 51 };
                 });
             });
 
             it('내 주식이 남지 않았을 때만. 봇의 주식만 남은 것도 다 판 것이다', async () => {
                 left(2);
-                await order(sell);
+                await sellIt();
                 expect(canceled()).toEqual([]);
                 left(0);
                 m.holdings.mockResolvedValue([us('MSFT', 5)]);
-                await order(sell);
+                await sellIt();
                 expect(canceled()).toEqual([['toss', 'AAPL']]);
-                m.sellable.mockResolvedValue(13);
                 m.positionBySymbol.mockResolvedValue({ quantity: 10 });
-                left(10);
-                await order({ ...sell, broker: 'meritz' });
+                left(10, 10, 13);
+                await sellIt({ broker: 'meritz' });
                 expect(canceled()).toEqual([
                     ['toss', 'AAPL'],
                     ['meritz', 'AAPL'],
@@ -1031,65 +1256,71 @@ describe('POST /api/orders', () => {
 
             it('worst: 보유가 비어서 왔는데 매도 가능 수량이 남아 있거나 모르면 지우지 않는다. 못 읽은 것이 0으로 올 수 있다', async () => {
                 left(0, 7);
-                await order(sell);
+                await sellIt();
                 left(0, null);
-                await order(sell);
+                await sellIt();
                 // 종목 행은 있는데 수량이 깨져 0이 된 경우도 같다.
                 left(0, 7);
                 m.holdings.mockResolvedValue([us('aapl', 0)]);
-                await order(sell);
+                await sellIt();
                 expect(canceled()).toEqual([]);
             });
 
             it('메리츠가 종목을 소문자로 줘도 내 주식이다', async () => {
                 left(7, 0); // 7주를 들고 있지만 지정가 매도가 묶고 있어 지금 팔 수 있는 것은 없다
                 m.holdings.mockResolvedValue([us('aapl', 7)]);
-                await order(sell);
+                await sellIt();
                 expect(canceled()).toEqual([]);
             });
 
             it('worst: 아직 포지션이 아닌 봇 매수는 체결된 만큼만 봇 것이다. 모르면 손절을 지우지 않는다', async () => {
                 const filled = (n: number) =>
                     m.getOrder.mockResolvedValue({ status: 'PARTIAL_FILLED', filledQuantity: n });
-                m.sellable.mockResolvedValue(20);
                 m.claimedIds.mockResolvedValue(['bot-1']);
-                left(5);
+                left(5, 5, 20);
                 // 하나도 체결되지 않았다: 남은 5주는 내 것이다.
                 filled(0);
-                await order(sell);
+                await sellIt();
                 expect(canceled()).toEqual([]);
                 // 5주가 체결됐다: 남은 5주는 봇 것이고 내 주식은 다 팔았다. 남겨 두면 다시 샀을 때 옛 손절이 판다.
                 filled(5);
-                await order(sell);
+                await sellIt();
                 expect(canceled()).toHaveLength(1);
                 // 증권사가 답하지 않거나, 체결됐다는데 수량이 깨졌거나, 번호를 모른다: 짐작으로 지우지 않는다.
                 m.getOrder.mockRejectedValue(new Error('timeout'));
-                await order(sell);
-                left(0);
+                await sellIt();
+                left(0, 0, 20);
                 m.getOrder.mockResolvedValue({ status: 'FILLED', filledQuantity: 0 });
-                await order(sell);
+                await sellIt();
                 m.claimedIds.mockResolvedValue([null]);
-                await order(sell);
+                await sellIt();
                 expect(canceled()).toHaveLength(1);
             });
 
             it('edge: 1주가 안 되게 남은 것은 앱에서 팔 수 없으니 다 판 것이다', async () => {
                 left(0.7);
-                await order(sell);
+                await sellIt();
                 expect(canceled()).toHaveLength(1);
+            });
+
+            it('worst: 보유가 한 번 비어 왔다고 지우지 않는다. 다시 물어 있으면 그대로 둔다', async () => {
+                left(0);
+                m.holdings.mockResolvedValueOnce([]).mockResolvedValue([us('AAPL', 7)]);
+                await sellIt();
+                expect(canceled()).toEqual([]);
             });
 
             it('아직 체결되지 않았거나 거절됐으면 건드리지 않는다', async () => {
                 m.sell.mockResolvedValue({ status: 'pending', orderId: 's-2' });
-                await order(sell);
+                await sellIt();
                 m.sell.mockResolvedValue({ status: 'rejected', rejectReason: 'x' });
-                await order(sell);
+                await sellIt();
                 expect(m.holdings).not.toHaveBeenCalled();
                 expect(canceled()).toEqual([]);
             });
 
             it('나중에 체결된 매도도 같다. 이미 체결로 적은 주문을 다시 물을 때는 하지 않는다', async () => {
-                m.sellable.mockResolvedValue(0);
+                sold = true;
                 const resting = {
                     id: 3,
                     broker: 'meritz',
@@ -1116,6 +1347,7 @@ describe('POST /api/orders', () => {
                 ['취소', () => m.cancelExits.mockRejectedValue('db down')],
             ])('worst: %s가 실패해도 매도는 성공으로 답한다', async (_name, arrange) => {
                 arrange();
+                sold = false;
                 const res = await order(sell);
                 expect(res.status).toBe(200);
                 expect((await res.json()).order.status).toBe('filled');
@@ -1282,15 +1514,162 @@ describe('GET /api/orders', () => {
         });
     });
 
-    it('접수 기록만 있고 주문 번호가 없는 채 5분이 지나면 확인 필요로 바꾼다', async () => {
-        const lost = { brokerOrderId: null, status: 'submitted' };
-        m.unresolved.mockResolvedValue([
-            open({ id: 1, ...lost, createdAt: new Date(Date.now() - 4 * MINUTE) }),
-            open({ id: 2, ...lost, createdAt: new Date(Date.now() - 6 * MINUTE) }),
-        ]);
-        await ordersGET(get('/api/orders'));
-        expect(m.update.mock.calls.map((c) => [c[1], c[2].status])).toEqual([[2, 'error']]);
-        expect(m.getOrder).not.toHaveBeenCalled();
+    describe('주문 번호를 모르는 주문은 증권사의 목록에서 찾는다', () => {
+        const db = { fake: 'db' } as never;
+        const at = (minutes: number) => new Date(Date.now() + minutes * MINUTE);
+        const lost = (over = {}) =>
+            open({
+                brokerOrderId: null,
+                status: 'submitted',
+                quantity: 2,
+                limitPrice: '50',
+                createdAt: at(-6),
+                ...over,
+            });
+        const listed = (over = {}) => ({
+            orderId: 't-9',
+            symbol: 'AAPL',
+            side: 'BUY',
+            quantity: 2,
+            limitPrice: 50,
+            amended: false,
+            orderedAt: at(-6),
+            ...over,
+        });
+        const updates = () => m.update.mock.calls.map((c) => [c[1], c[2]]);
+        /** 그사이 다른 조회가 번호를 찾았으면 덮지 않는다. */
+        const ifNoNumber = true;
+        beforeEach(() => {
+            // 줄을 선 뒤 장부를 다시 읽는다.
+            m.getManual.mockImplementation(async (_db, id) =>
+                (await m.unresolved()).find((o: { id: number }) => o.id === id),
+            );
+        });
+
+        it('하나뿐이면 그 주문이다. 번호를 잇고 상태를 묻는다', async () => {
+            m.unresolved.mockResolvedValue([lost()]);
+            m.list.mockResolvedValue([listed()]);
+            m.update.mockImplementation(async (_db, id, u) => ({ ...lost(), id, ...u }));
+            m.getOrder.mockResolvedValue({ status: 'PENDING', filledQuantity: 0 });
+            await ordersGET(get('/api/orders'));
+            expect(updates()[0]).toEqual([
+                1,
+                { status: 'pending', brokerOrderId: 't-9', rejectReason: null, ifNoNumber },
+            ]);
+            expect(m.getOrder).toHaveBeenCalledWith('t-9');
+        });
+
+        it.each([
+            ['하나도 없다', []],
+            ['가격이 다르다', [{ limitPrice: 50.01 }]],
+            ['시장가다', [{ limitPrice: null }]],
+            ['수량이 다르다', [{ quantity: 3 }]],
+            ['방향이 다르다', [{ side: 'SELL' }]],
+            ['증권사 앱에서 정정한 것이다', [{ amended: true }]],
+            ['우리 주문보다 먼저 냈다', [{ orderedAt: at(-9) }]],
+            ['한참 뒤에 냈다', [{ orderedAt: at(5) }]],
+            ['이미 장부에 있다', [{ orderId: 't-1' }]],
+        ])('%s: 접수되지 않은 것이다', async (_name, rows) => {
+            m.unresolved.mockResolvedValue([lost()]);
+            m.list.mockResolvedValue(rows.map(listed));
+            m.knownIds.mockResolvedValue(new Set(['t-1']));
+            await ordersGET(get('/api/orders'));
+            expect(updates()).toEqual([
+                [
+                    1,
+                    {
+                        status: 'rejected',
+                        rejectReason: 'not-accepted',
+                        resolvedAt: expect.any(Date),
+                        ifNoNumber,
+                    },
+                ],
+            ]);
+            expect(m.getOrder).not.toHaveBeenCalled();
+        });
+
+        it.each([
+            ['둘 이상이다', () => m.list.mockResolvedValue([listed(), listed({ orderId: 't-8' })])],
+            ['목록을 못 읽었다', () => m.list.mockRejectedValue(new Error('down'))],
+        ])('worst: %s: 짐작하지 않고 확인을 안내한다', async (_name, arrange) => {
+            m.unresolved.mockResolvedValue([lost()]);
+            arrange();
+            await ordersGET(get('/api/orders'));
+            expect(updates()).toEqual([[1, { status: 'error', rejectReason: 'no-order-id' }]]);
+        });
+
+        it('낸 지 5분이 안 됐으면 목록에 아직 오르지 않았을 수 있다. 없다고 끝내지 않는다', async () => {
+            m.unresolved.mockResolvedValue([lost({ createdAt: at(-4) })]);
+            await ordersGET(get('/api/orders'));
+            expect(m.list).toHaveBeenCalledTimes(1);
+            expect(m.update).not.toHaveBeenCalled();
+        });
+
+        it('worst: 지금 나가고 있는 같은 주문을 제 것으로 잇지 않는다. 그 주문이 끝난 뒤에 찾는다', async () => {
+            let answered = (_: object) => {};
+            m.buy.mockReturnValue(new Promise((resolve) => (answered = resolve)));
+            const sending = order({ broker: 'toss', symbol: 'AAPL', side: 'buy', quantity: 2 });
+            await vi.waitFor(() => expect(m.buy).toHaveBeenCalled());
+            m.unresolved.mockResolvedValue([lost({ status: 'error', createdAt: at(-1) })]);
+            const refreshing = refreshManualOrders(db);
+            await new Promise((r) => setTimeout(r, 20));
+            expect(m.list).not.toHaveBeenCalled();
+            answered({ status: 'pending', orderId: 't-9' });
+            await sending;
+            await refreshing;
+            expect(m.list).toHaveBeenCalledTimes(1);
+        });
+
+        it('worst: 줄을 서는 사이 다른 조회가 번호를 찾았으면 다시 찾지 않는다', async () => {
+            m.unresolved.mockResolvedValue([lost()]);
+            m.getManual.mockResolvedValue(lost({ brokerOrderId: 't-9', status: 'pending' }));
+            m.getOrder.mockResolvedValue({ status: 'PENDING', filledQuantity: 0 });
+            expect((await refreshManualOrders(db)).size).toBe(0);
+            expect(m.list).not.toHaveBeenCalled();
+            expect(m.getOrder).toHaveBeenCalledWith('t-9');
+        });
+
+        it('worst: 봇이 같은 시장가를 내는 중이면 어느 쪽의 것인지 모른다. 지정가면 봇의 것이 아니다', async () => {
+            m.botOrders.mockResolvedValue([
+                { symbol: 'AAPL', side: 'buy', quantity: 2, tossOrderId: null },
+            ]);
+            m.unresolved.mockResolvedValue([lost({ limitPrice: null, status: 'error' })]);
+            m.list.mockResolvedValue([listed({ limitPrice: null })]);
+            await refreshManualOrders(db);
+            expect(m.update).not.toHaveBeenCalled();
+            m.unresolved.mockResolvedValue([lost()]);
+            m.list.mockResolvedValue([listed()]);
+            m.getOrder.mockResolvedValue({ status: 'PENDING', filledQuantity: 0 });
+            await refreshManualOrders(db);
+            expect(updates()[0][1]).toMatchObject({ brokerOrderId: 't-9' });
+        });
+
+        it('둘 이상인 채로 다음 장이 열렸으면 가장 많이 체결된 것으로 본다. 며칠이고 멈춰 있지 않는다', async () => {
+            const days = { createdAt: at(-5 * 24 * 60) };
+            m.unresolved.mockResolvedValue([lost({ status: 'error', ...days })]);
+            const orderedAt = days.createdAt;
+            m.list.mockResolvedValue([
+                listed({ orderedAt, filledQuantity: 0 }),
+                listed({ orderedAt, filledQuantity: 2, orderId: 't-8' }),
+            ]);
+            m.getOrder.mockResolvedValue({ status: 'FILLED', filledQuantity: 2 });
+            await refreshManualOrders(db);
+            expect(updates()[0][1]).toMatchObject({ brokerOrderId: 't-8' });
+        });
+
+        it('답을 받지 못한 주문(error)은 바로 찾아본다. 5분이 안 됐으면 없다고 끝내지는 않는다', async () => {
+            m.unresolved.mockResolvedValue([lost({ status: 'error', createdAt: at(-1) })]);
+            await ordersGET(get('/api/orders'));
+            expect(m.list).toHaveBeenCalledTimes(1);
+            expect(m.update).not.toHaveBeenCalled();
+        });
+
+        it('정정으로 생긴 행은 찾지 않는다. 원주문이 끝날 때 맞춘다', async () => {
+            m.unresolved.mockResolvedValue([lost({ clientOrderId: 'amend-1-x' })]);
+            await ordersGET(get('/api/orders'));
+            expect(m.list).not.toHaveBeenCalled();
+            expect(updates()).toEqual([[1, { status: 'error', rejectReason: 'no-order-id' }]]);
+        });
     });
 
     it('하루가 지나도록 묻지 못한 주문은 확인 필요로 바꾼다. 이미 확인 필요면 그대로 둔다', async () => {

@@ -1,10 +1,10 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { StopTargetForm } from '../StopTargetForm';
 import { api, ApiError, type ConditionalOrder } from '@/lib/api';
-import { EMPTY_EXIT, shortDate, withExitPrice, type ExitDraft } from '@/lib/trade';
+import { EMPTY_EXIT, withExitPrice, type ExitDraft } from '@/lib/trade';
 import { humanUser } from '@/test-utils/human-user';
 
 vi.mock('lightweight-charts', () => ({}));
@@ -47,7 +47,7 @@ function renderForm(over: Partial<Props> & { first?: ExitDraft } = {}) {
                 <Harness {...props} {...next} />
             </QueryClientProvider>,
         );
-    return { invalidate, rerender };
+    return { invalidate, rerender, unmount: view.unmount };
 }
 const submitButton = () =>
     screen.getByRole('button', { name: /걸기|바꾸기|정하세요|바꾼 것이 없|거는 중/ });
@@ -96,7 +96,13 @@ describe('StopTargetForm', () => {
         expect(target.groupId).toBe(stop.groupId);
         await waitFor(() =>
             expect(onDone).toHaveBeenCalledWith(
-                expect.stringContaining('걸었습니다. AAPL 3주, 손절 $95.00, 익절 $110.00.'),
+                {
+                    ok: true,
+                    text: expect.stringContaining(
+                        '걸었습니다. AAPL 3주, 손절 $95.00, 익절 $110.00.',
+                    ),
+                },
+                true,
             ),
         );
         expect(invalidate).toHaveBeenCalledWith({ queryKey: ['conditions'] });
@@ -139,13 +145,51 @@ describe('StopTargetForm', () => {
         ]);
     });
 
-    it('언제까지인지와 정규장에서만 나간다는 것을 적는다', () => {
-        renderForm();
+    it('익절은 증권사에 주문되고 손절은 이 앱에만 있다는 것, 언제까지인지를 적는다', () => {
+        const monthUntil = new Date(2027, 0, 23, 6, 0).toISOString();
+        const { rerender } = renderForm({
+            broker: 'meritz',
+            quote: { marketOpen: true, monthUntil },
+        });
+        const alone = '이 앱이 지켜보다 시장가로 주문합니다. 메리츠 앱에는 보이지 않습니다.';
+        expect(screen.getByText(alone)).toBeInTheDocument();
+        expect(screen.getByText('지금 메리츠에 지정가로 주문됩니다.')).toBeInTheDocument();
         expect(
-            screen.getByText(
-                `${shortDate(Date.now() + 30 * 86_400_000)}까지, 정규장에서만 나갑니다.`,
-            ),
+            screen.getByText('1. 23. 06:00까지, 손절은 정규장에서만 나갑니다.'),
         ).toBeInTheDocument();
+        // 장이 닫혀 있으면 언제 주문되는지 시각으로 적는다.
+        const opensAt = new Date(2026, 11, 28, 23, 30).toISOString();
+        rerender({ broker: 'meritz', quote: { marketOpen: false, opensAt } });
+        expect(screen.getByText(/23:31에 메리츠에 지정가로 주문됩니다\.$/)).toBeInTheDocument();
+        // 시세를 아직 못 받았으면 날짜를 지어내지 않는다.
+        expect(screen.getByText(/^30일 동안, 손절은/)).toBeInTheDocument();
+    });
+
+    it('익절이 증권사에 주문됐는지, 왜 아직인지를 서버가 말한 대로 알린다', async () => {
+        const user = humanUser();
+        mockedApi.createCondition.mockResolvedValueOnce({
+            order: {
+                broker: 'meritz',
+                status: 'active',
+                state: 'scheduled',
+                note: '팔 수 있는 AAPL 주식이 없습니다.',
+            } as ConditionalOrder,
+        });
+        const { invalidate } = renderForm({ broker: 'meritz' });
+        await user.click(screen.getByRole('button', { name: '+10%' }));
+        await user.click(submitButton());
+        await user.click(submitButton());
+        await waitFor(() =>
+            expect(onDone).toHaveBeenCalledWith(
+                {
+                    ok: true,
+                    text: '걸었습니다. AAPL 3주, 익절 $110.00. 익절은 아직 메리츠에 주문되지 않았습니다: 팔 수 있는 AAPL 주식이 없습니다.',
+                },
+                true,
+            ),
+        );
+        // 정규장이면 바로 주문되고, 이미 지난 값이면 체결된다.
+        expect(invalidate).toHaveBeenCalledWith({ queryKey: ['accounts'] });
     });
 
     it('하나만 걸 수도 있다. 나중에 반대쪽과 짝이 될 수 있게 묶음 번호는 갖는다', async () => {
@@ -162,7 +206,8 @@ describe('StopTargetForm', () => {
         expect(sent.groupId).toMatch(/^[a-z0-9-]{8,40}$/);
         await waitFor(() =>
             expect(onDone).toHaveBeenCalledWith(
-                expect.stringContaining('걸었습니다. AAPL 2주, 손절 $97.50.'),
+                { ok: true, text: expect.stringContaining('걸었습니다. AAPL 2주, 손절 $97.50.') },
+                true,
             ),
         );
     });
@@ -288,6 +333,69 @@ describe('StopTargetForm', () => {
         );
     });
 
+    it('worst: 답을 받지 못해 다시 누르면 같은 번호로 보낸다. 짝은 앞에서 건 것의 묶음에 들어간다', async () => {
+        mockedApi.createCondition
+            .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+            // 사실은 걸려 있었다. 서버는 앞에서 건 예약을 돌려준다.
+            .mockResolvedValueOnce({ order: { groupId: 'the-first-group' } as ConditionalOrder });
+        const user = humanUser();
+        renderForm();
+        await user.click(screen.getByRole('button', { name: '-3%' }));
+        await user.click(screen.getByRole('button', { name: '+20%' }));
+        await user.click(submitButton());
+        await user.click(submitButton());
+        await screen.findByRole('alert');
+        await user.click(submitButton());
+        await user.click(submitButton());
+        await waitFor(() => expect(onDone).toHaveBeenCalled());
+        const sent = mockedApi.createCondition.mock.calls.map(([c]) => c);
+        expect(sent.map((c) => c.condition)).toEqual(['price_lte', 'price_lte', 'price_gte']);
+        expect(sent[1]!.requestId).toBe(sent[0]!.requestId);
+        expect(sent[2]!.requestId).not.toBe(sent[0]!.requestId);
+        expect(sent[2]!.groupId).toBe('the-first-group');
+    });
+
+    it('worst: 손절만 걸리고 익절은 답을 받지 못했으면 실패했다고 하지 않는다', async () => {
+        mockedApi.createCondition
+            .mockResolvedValueOnce({ order: {} as never })
+            .mockRejectedValueOnce(new TypeError('Failed to fetch'));
+        const user = humanUser();
+        renderForm();
+        await user.click(screen.getByRole('button', { name: '-10%' }));
+        await user.click(screen.getByRole('button', { name: '+20%' }));
+        await user.click(submitButton());
+        await user.click(submitButton());
+        expect(await screen.findByRole('alert')).toHaveTextContent(
+            /^손절만 걸렸습니다\. 나머지는 답을 받지 못해 걸렸을 수 있으니 대기 목록을 확인하세요\.$/,
+        );
+    });
+
+    it('worst: 답이 오기 전에 창을 닫았으면 실패를 부모가 알린다', async () => {
+        let fail = (_: unknown) => {};
+        mockedApi.createCondition.mockReturnValueOnce(new Promise((_, reject) => (fail = reject)));
+        const user = humanUser();
+        const { unmount } = renderForm();
+        await user.click(screen.getByRole('button', { name: '-5%' }));
+        await user.click(submitButton());
+        await user.click(submitButton());
+        unmount();
+        await act(async () => fail(new ApiError(409, '{"error":"한도 초과"}')));
+        expect(onDone).toHaveBeenCalledWith(
+            { ok: false, text: 'AAPL 손절, 익절: 한도 초과' },
+            false,
+        );
+    });
+
+    it('장이 열리거나 닫히면 다시 확인받는다. 익절이 지금 주문되는지가 달라진다', async () => {
+        const user = humanUser();
+        const { rerender } = renderForm({ quote: { marketOpen: false } });
+        await user.click(screen.getByRole('button', { name: '+20%' }));
+        await user.click(submitButton());
+        expect(submitButton()).toHaveTextContent('한 번 더');
+        rerender({ quote: { marketOpen: true } });
+        expect(submitButton()).not.toHaveTextContent('한 번 더');
+    });
+
     it('가격으로 정할 때는 현재가에서 몇 %인지로 고른다. 이미 손실이 큰 종목도 지금부터 막을 수 있다', async () => {
         const user = humanUser();
         // 평단 100, 현재가 60: 평단 대비 손절은 모두 지났다.
@@ -364,15 +472,65 @@ describe('StopTargetForm', () => {
                 expect(mockedApi.amendCondition).toHaveBeenCalledWith(7, {
                     triggerPrice: 95,
                     quantity: 3,
+                    filled: 0,
                     // 주문칸에서 오늘까지로 건 것이어도 여기서 옮기면 30일이다.
                     validDays: 30,
                 }),
             );
             expect(mockedApi.createCondition).not.toHaveBeenCalled();
             await waitFor(() =>
-                expect(onDone).toHaveBeenCalledWith('바꿨습니다. AAPL 3주, 손절 $95.00.'),
+                expect(onDone).toHaveBeenCalledWith(
+                    { ok: true, text: '바꿨습니다. AAPL 3주, 손절 $95.00.' },
+                    true,
+                ),
             );
             expect(invalidate).toHaveBeenCalledWith({ queryKey: ['conditions'] });
+        });
+
+        it('worst: 바꾸는 사이 목록이 새 가격으로 다시 읽혀도, 무엇을 바꿨는지 확인한 그대로 말한다', async () => {
+            let answer = (_: { order: ConditionalOrder }) => {};
+            mockedApi.amendCondition.mockReturnValueOnce(
+                new Promise((resolve) => (answer = resolve)),
+            );
+            const { rerender } = renderForm({ exits: [placed()] });
+            const user = await put('손절', '95');
+            await user.click(submitButton());
+            await user.click(submitButton());
+            const moved = placed({ triggerPrice: '95' });
+            rerender({ exits: [moved] });
+            await act(async () => answer({ order: moved }));
+            expect(onDone).toHaveBeenCalledWith(
+                { ok: true, text: '바꿨습니다. AAPL 3주, 손절 $95.00.' },
+                true,
+            );
+        });
+
+        it.each([
+            ['canceled', '익절은 그사이 바꾸려던 만큼 체결돼 나머지를 취소했습니다.'],
+            ['triggered', '익절은 바로 체결됐습니다.'],
+        ])('worst: 고치는 사이 예약이 끝났으면(%s) 그렇게 말한다', async (status, text) => {
+            const target = placed({ condition: 'price_gte', triggerPrice: '120' });
+            mockedApi.amendCondition.mockResolvedValue({ order: { ...target, status } });
+            renderForm({ exits: [target] });
+            const user = await put('익절', '125');
+            await user.click(submitButton());
+            await user.click(submitButton());
+            await waitFor(() => expect(onDone).toHaveBeenCalled());
+            expect(onDone.mock.calls[0]![0].text).toContain(text);
+        });
+
+        it('worst: 예약은 아직 10주인데 보유는 체결을 먼저 알아 7주면, 7주에서 센 것이라고 보낸다', async () => {
+            const target = placed({ condition: 'price_gte', triggerPrice: '120', quantity: 10 });
+            renderForm({ maxQuantity: 7, exits: [target] });
+            const user = await put('익절', '125');
+            await user.click(submitButton());
+            await user.click(submitButton());
+            await waitFor(() => expect(mockedApi.amendCondition).toHaveBeenCalled());
+            // 3주의 체결은 이미 알고 적은 것이다. 모른다고 하면 서버가 또 뺀다.
+            expect(mockedApi.amendCondition.mock.calls[0]![1]).toMatchObject({
+                quantity: 7,
+                filled: 3,
+            });
         });
 
         it('반대쪽을 따로 걸면 먼저 건 것과 짝이 된다', async () => {
@@ -423,7 +581,7 @@ describe('StopTargetForm', () => {
             // 수량이 달랐어도 이번에 같이 건 둘은 짝이다. 하나가 나가면 나머지는 취소된다.
             expect(mockedApi.createCondition.mock.calls[0]![0].groupId).toBe('group-aaaa');
             expect(mockedApi.amendCondition.mock.calls).toEqual([
-                [7, { triggerPrice: 95, quantity: 3, validDays: 30 }],
+                [7, { triggerPrice: 95, quantity: 3, filled: 0, validDays: 30 }],
             ]);
         });
 
@@ -464,8 +622,17 @@ describe('StopTargetForm', () => {
             });
             await confirm(await setBoth());
             expect(mockedApi.amendCondition.mock.calls).toEqual([
-                [7, { triggerPrice: 95, quantity: 3, validDays: 30 }],
-                [8, { triggerPrice: 120, quantity: 3, validDays: 30, groupId: 'group-aaaa' }],
+                [7, { triggerPrice: 95, quantity: 3, filled: 0, validDays: 30 }],
+                [
+                    8,
+                    {
+                        triggerPrice: 120,
+                        quantity: 3,
+                        filled: 0,
+                        validDays: 30,
+                        groupId: 'group-aaaa',
+                    },
+                ],
             ]);
         });
 
@@ -483,7 +650,7 @@ describe('StopTargetForm', () => {
             await user.type(quantity, '6');
             await confirm(user);
             expect(mockedApi.amendCondition.mock.calls).toEqual([
-                [7, { triggerPrice: 95, quantity: 6, validDays: 30 }],
+                [7, { triggerPrice: 95, quantity: 6, filled: 0, validDays: 30 }],
             ]);
             expect(mockedApi.createCondition.mock.calls[0]![0].groupId).not.toBe('group-aaaa');
         });
@@ -545,7 +712,7 @@ describe('StopTargetForm', () => {
                 await user.click(submitButton());
                 await waitFor(() => expect(onDone).toHaveBeenCalled());
                 expect(mockedApi.amendCondition.mock.calls).toEqual([
-                    [8, { triggerPrice: 125, quantity: 3, validDays: 30 }],
+                    [8, { triggerPrice: 125, quantity: 3, filled: 0, validDays: 30 }],
                 ]);
                 expect(mockedApi.createCondition).not.toHaveBeenCalled();
             });
@@ -590,7 +757,7 @@ describe('StopTargetForm', () => {
                 await user.click(submitButton());
                 await waitFor(() => expect(onDone).toHaveBeenCalled());
                 expect(mockedApi.amendCondition.mock.calls).toEqual([
-                    [7, { triggerPrice: 96, quantity: 2, validDays: 30 }],
+                    [7, { triggerPrice: 96, quantity: 2, filled: 0, validDays: 30 }],
                 ]);
             });
 

@@ -1,7 +1,9 @@
 import crypto from 'node:crypto';
 import { isEtRegularSessionOpen } from '@y0ngha/siglens-core';
 import { fetchLivePrice } from '../data/live-price.js';
+import { kstDate, tradingDayEnd } from '../market-session.js';
 import { getTradingRedis, limitPriceText, validateOrderInputs } from './_util.js';
+import { OrderNotFoundError } from './types.js';
 import type {
     Broker,
     BrokerOrderSummary,
@@ -21,7 +23,7 @@ import type {
  *
  * 시장가 주문은 FMP 실시간 가격에 **즉시 전량 체결**된다. 가격을 못 읽으면 체결가를 지어내지 않고 거절한다.
  * 지정가 주문은 정규장에서 가격이 닿으면 전량 체결되고, 그때까지 현금(매수)이나 주식(매도)을 묶는다. 대기 중인 주문은
- * 장부를 읽을 때마다 시세와 맞춰 본다(`settle`) — 따로 도는 체결 엔진은 없다. 하루가 지나면 취소된다.
+ * 장부를 읽을 때마다 시세와 맞춰 본다(`settle`) — 따로 도는 체결 엔진은 없다. 그 거래일이 끝나면(20:00 ET) 취소된다.
  * 장부(현금·보유·주문)는 Redis `paper:account` 한 키에 둔다(Redis가 없으면 프로세스 메모리 — 재시작하면 초기화).
  * 시작 현금은 `PAPER_CASH_USD`(기본 $10,000).
  *
@@ -30,7 +32,6 @@ import type {
 const KEY = 'paper:account';
 const DEFAULT_CASH_USD = 10_000;
 const MAX_ORDERS_KEPT = 500;
-const DAY_ORDER_MS = 86_400_000;
 
 interface PaperOrder {
     orderId: string;
@@ -45,6 +46,7 @@ interface PaperOrder {
     limitPrice?: number;
     /** 없으면 체결된 주문이다(지정가가 생기기 전에 저장된 장부). */
     status?: TossOrderStatus;
+    canceledAt?: string;
 }
 
 interface PaperAccount {
@@ -123,15 +125,24 @@ function book(account: PaperAccount, order: PaperOrder, price: number): void {
 const crosses = (order: PaperOrder, price: number) =>
     order.side === 'BUY' ? price <= order.limitPrice! : price >= order.limitPrice!;
 
-/** 장부를 읽고, 대기 중인 지정가 주문을 지금 시세로 체결하거나 하루가 지났으면 취소한다. */
+function cancel(order: PaperOrder, at: number): void {
+    order.status = 'CANCELED';
+    order.canceledAt = new Date(at).toISOString();
+}
+
+/** 장부를 읽고, 대기 중인 지정가 주문을 지금 시세로 체결하거나 그 거래일이 끝났으면 취소한다. */
 async function settle(): Promise<PaperAccount> {
     const account = await load();
     const open = account.orders.filter(isOpen);
     if (open.length === 0) return account;
     const now = Date.now();
-    const expired = open.filter((o) => now - Date.parse(o.orderedAt) >= DAY_ORDER_MS);
-    for (const o of expired) o.status = 'CANCELED';
-    let changed = expired.length > 0;
+    let changed = false;
+    for (const o of open) {
+        const end = tradingDayEnd(new Date(o.orderedAt));
+        if (now < end) continue;
+        cancel(o, end);
+        changed = true;
+    }
     if (isEtRegularSessionOpen(new Date(now))) {
         const prices = new Map<string, number | null>();
         for (const o of open.filter(isOpen)) {
@@ -218,9 +229,6 @@ async function openOrder(orderId: string): Promise<{ account: PaperAccount; orde
     return { account, order };
 }
 
-const kstDate = (iso: string): string =>
-    new Date(new Date(iso).getTime() + 9 * 3_600_000).toISOString().slice(0, 10);
-
 export const paperBroker: Broker = {
     executeBuyOrder: (symbol, quantity, clientOrderId, limitPrice) =>
         serialized(() => execute('BUY', symbol, quantity, clientOrderId, limitPrice)),
@@ -231,13 +239,13 @@ export const paperBroker: Broker = {
     getOrder: (orderId) =>
         serialized(async (): Promise<OrderDetail> => {
             const order = (await settle()).orders.find((o) => o.orderId === orderId);
-            if (!order) throw new Error(`paper: order not found: ${orderId}`);
+            if (!order) throw new OrderNotFoundError(`paper: order not found: ${orderId}`);
             return {
                 orderId,
                 status: statusOf(order),
                 filledQuantity: filledQuantity(order),
                 avgFilledPrice: order.price,
-                canceledAt: null,
+                canceledAt: order.canceledAt ?? null,
             };
         }),
 
@@ -246,7 +254,7 @@ export const paperBroker: Broker = {
             async (): Promise<BrokerOrderSummary[]> =>
                 (await settle()).orders
                     .filter((o) => {
-                        const day = kstDate(o.orderedAt);
+                        const day = kstDate(new Date(o.orderedAt));
                         return o.symbol === symbol && day >= fromKst && day <= toKst;
                     })
                     .map((o) => ({
@@ -254,6 +262,7 @@ export const paperBroker: Broker = {
                         symbol: o.symbol,
                         side: o.side,
                         quantity: o.quantity,
+                        limitPrice: o.limitPrice ?? null,
                         filledQuantity: filledQuantity(o),
                         avgFilledPrice: o.price,
                         status: statusOf(o),
@@ -265,7 +274,7 @@ export const paperBroker: Broker = {
     cancelOrder: (orderId) =>
         serialized(async () => {
             const { account, order } = await openOrder(orderId);
-            order.status = 'CANCELED';
+            cancel(order, Date.now());
             await save(account);
         }),
 
@@ -343,7 +352,7 @@ export const splitPaperHolding = (
     serialized(async () => {
         const account = await load();
         for (const o of account.orders) {
-            if (isOpen(o) && o.symbol === symbol) o.status = 'CANCELED';
+            if (isOpen(o) && o.symbol === symbol) cancel(o, Date.now());
         }
         const held = account.holdings[symbol];
         if (held) {

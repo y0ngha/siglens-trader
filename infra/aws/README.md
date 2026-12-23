@@ -45,6 +45,9 @@ aws ssm start-session --target $(aws ec2 describe-instances \
 
 **롤백**: 이전 태그로 `deploy.sh <이전-태그>` (ECR lifecycle이 최근 3개만 보관 — 배포되지 않고 push만 된 태그도 셈에 들어간다). 배포가 성공할 때마다 박스의 안 쓰는 이미지를 지우므로 롤백은 항상 ECR에서 다시 받는다(실패한 배포는 지우지 않아 옛 이미지가 남는다).
 
+**예약이 증권사에 걸려 있을 때의 롤백**: v0.52.x 이전은 걸어 둔 지정가를 모른다. 그대로 내리면 옛 버전이 같은 예약을 지켜보다 시장가로 또 내서 두 번 나간다. 먼저 `매매` 화면에서
+대기 중인 예약을 모두 취소하고(증권사의 주문도 같이 취소된다), 롤백한 뒤 다시 건다. 마이그레이션 0027은 되돌리지 않아도 된다(옛 버전은 새 컬럼을 쓰지 않는다).
+
 **알람**(SNS `siglens-alerts` — siglens 운영 알림 토픽 공유. 예전 전용 토픽 `siglens-trader-alerts`는 구독자가 0명이라 2026-09-14 폐기): 인스턴스 상태 체크 실패(`siglens-trader-instance-down`), cron 실패 로그(`[cron:*] failed`).
 cron 실패는 박스가 정상이어도 매매가 멈추는 유일한 경로다. 2026-10 CloudWatch 무료 티어 통합으로 전용 알람
 (`siglens-trader-cron-failures`)은 없어졌다 — 로그 필터가 siglens의 공용 점수 메트릭

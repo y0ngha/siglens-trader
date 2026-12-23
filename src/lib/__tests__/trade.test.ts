@@ -5,6 +5,7 @@ import {
     decimalInput,
     describeCondition,
     describeExits,
+    describeReservation,
     EMPTY_EXIT,
     errorText,
     exitHints,
@@ -36,14 +37,19 @@ import {
     rememberSymbol,
     reservationName,
     reservedShares,
+    reservedText,
+    routeText,
     shortDate,
     signedUsd,
     splitLevels,
     splitRows,
     stopFallsShort,
     unpaired,
+    untilText,
     usd,
+    whereText,
     withExitPrice,
+    withoutReserved,
 } from '../trade';
 import {
     ApiError,
@@ -589,6 +595,129 @@ describe('botExitFacts: 봇이 언제 파는가', () => {
     });
 });
 
+describe('예약이 어디에 있는가', () => {
+    /** 12-23(수) 13:00 KST. */
+    const now = new Date(2026, 11, 23, 13, 0).getTime();
+    const opens = new Date(2026, 11, 23, 23, 30).toISOString();
+    const r = (over: Partial<ConditionalOrder> = {}) =>
+        ({
+            id: 1,
+            broker: 'meritz',
+            side: 'sell',
+            condition: 'price_gte',
+            triggerPrice: '53.5',
+            triggerBasis: null,
+            triggerPct: null,
+            status: 'active',
+            state: 'placed',
+            startsAt: null,
+            note: null,
+            expiresAt: new Date(2027, 0, 23, 6, 0).toISOString(),
+            ...over,
+        }) as ConditionalOrder;
+
+    it.each([
+        [{}, '$53.50 지정가'],
+        [{ condition: 'price_lte' }, '$53.50 이하가 되면 시장가'],
+        [{ side: 'buy', condition: 'price_lte' }, '$53.50 지정가'],
+        [{ side: 'buy' }, '$53.50 이상이 되면 시장가'],
+        [
+            { triggerPrice: null, triggerBasis: 'open', triggerPct: '3' },
+            '시가보다 3% 높은 가격에 지정가',
+        ],
+        [
+            {
+                side: 'buy',
+                condition: 'price_lte',
+                triggerPrice: null,
+                triggerBasis: 'prev_close',
+                triggerPct: '-2.5',
+            },
+            '전일 종가보다 2.5% 낮은 가격에 지정가',
+        ],
+        [{ condition: 'at_close', triggerPrice: null }, '장 마감 직전에 시장가'],
+        // 증권사가 오늘 지정가를 받지 않아 지켜보다 시장가로 낸 익절이 기다리고 있다.
+        [{ atMarket: true }, '$53.50 이상이 되면 시장가'],
+    ] as const)('무엇이 나가는가: %o → %s', (over, text) => {
+        expect(describeReservation(r(over as Partial<ConditionalOrder>))).toBe(text);
+    });
+
+    it.each([
+        [{}, '메리츠에 주문됨'],
+        [{ state: 'checking' }, '메리츠에 주문됐는지 확인 중'],
+        [{ state: 'scheduled', startsAt: opens }, '23:30에 메리츠로 주문'],
+        [{ state: 'scheduled' }, '메리츠에 주문 대기'],
+        [{ state: 'watching' }, '감시 중, 메리츠 앱에는 없음'],
+        [{ state: 'watching', startsAt: opens }, '23:30부터 감시, 메리츠 앱에는 없음'],
+        // 가상계좌에는 열어 볼 앱이 없다.
+        [{ state: 'watching', broker: 'paper' }, '가상계좌, 감시 중'],
+        // 옛 서버는 상태를 주지 않는다.
+        [{ state: undefined }, '메리츠, 예약'],
+    ] as const)('%o → %s', (over, text) => {
+        expect(whereText(r(over as Partial<ConditionalOrder>), now)).toBe(text);
+    });
+
+    it('걸기 전에: 익절은 언제 주문되는지, 손절은 증권사 앱에 없다는 것', () => {
+        const tp = { side: 'sell', condition: 'price_gte' } as const;
+        const sl = { side: 'sell', condition: 'price_lte' } as const;
+        const at = (quote: Parameters<typeof routeText>[2]) => routeText('meritz', tp, quote, now);
+        expect(at({ marketOpen: true })).toBe('지금 메리츠에 지정가로 주문됩니다.');
+        // 서버는 개장 1분 뒤에 낸다.
+        expect(at({ marketOpen: false, opensAt: opens })).toBe(
+            '23:31에 메리츠에 지정가로 주문됩니다.',
+        );
+        expect(at(undefined)).toBe('장이 열리면 메리츠에 지정가로 주문됩니다.');
+        expect(routeText('meritz', sl, { marketOpen: true }, now)).toBe(
+            '이 앱이 지켜보다 시장가로 주문합니다. 메리츠 앱에는 보이지 않습니다.',
+        );
+        expect(routeText('paper', sl, { marketOpen: true }, now)).toBe(
+            '이 앱이 지켜보다 시장가로 주문합니다.',
+        );
+    });
+
+    it.each([
+        [{}, '메리츠에 주문됐습니다.'],
+        [{ status: 'triggered', state: null }, '메리츠에서 바로 체결됐습니다.'],
+        [{ state: 'checking' }, '메리츠에 주문됐는지 확인하고 있습니다. 대기 목록을 확인하세요.'],
+        [{ state: 'scheduled', startsAt: opens }, '23:30에 메리츠에 주문됩니다.'],
+        [{ state: 'scheduled' }, '곧 메리츠에 주문됩니다.'],
+        [
+            { state: 'scheduled', note: '팔 수 있는 INTC 주식이 없습니다.' },
+            '아직 메리츠에 주문되지 않았습니다: 팔 수 있는 INTC 주식이 없습니다.',
+        ],
+        [{ state: 'watching' }, '이 앱이 지켜봅니다.'],
+        [{ state: 'watching', startsAt: opens }, '23:30부터 이 앱이 지켜봅니다.'],
+        [
+            { state: 'watching', note: '증권사가 지정가를 받지 않았습니다: 3001: 주문가격 오류' },
+            '증권사가 지정가를 받지 않았습니다: 3001: 주문가격 오류. 이 앱이 지켜봅니다.',
+        ],
+        [{ state: undefined }, ''],
+    ] as const)('건 뒤에: %o → %s', (over, text) => {
+        expect(reservedText(r(over as Partial<ConditionalOrder>), now)).toBe(text);
+    });
+
+    it('마지막 날의 지정가는 증권사가 끝을 정한다. 정규장이 끝나도 애프터장까지 남는다', () => {
+        const today = { expiresAt: new Date(2026, 11, 24, 6, 0).toISOString() };
+        expect(untilText(r(), now)).toBe('1. 23. 06:00까지');
+        expect(untilText(r(today), now)).toBe('당일 유효');
+        expect(untilText(r({ ...today, condition: 'price_lte' }), now)).toBe('12. 24. 06:00까지');
+    });
+
+    it('예약이 걸어 둔 주문은 예약 한 줄이 대신한다. 직접 낸 것, 끝난 것, 예약이 이미 끝난 것은 그대로다', () => {
+        const o = (id: number, over: Partial<ManualOrder>) =>
+            ({ id, resolvedAt: null, ...over }) as ManualOrder;
+        const orders = [
+            o(1, { conditionId: 1 }),
+            o(2, { conditionId: null }),
+            o(3, { conditionId: 1, resolvedAt: opens }),
+            o(4, { conditionId: 2 }),
+            o(5, {}),
+        ];
+        const conditions = [r(), r({ id: 2, status: 'canceled' })];
+        expect(withoutReserved(orders, conditions).map((x) => x.id)).toEqual([2, 3, 4, 5]);
+    });
+});
+
 describe('recentEvents: 자는 사이 어떻게 됐나', () => {
     const now = Date.parse('2026-12-22T18:00:00Z');
     const order = (over: Partial<ManualOrder>) =>
@@ -687,8 +816,27 @@ describe('recentEvents: 자는 사이 어떻게 됐나', () => {
             ]),
         ).toEqual([
             'expired: AAPL 20주 매도 만료',
-            'expired: AAPL 20주 매도 취소 (봇의 매도를 위해 취소했습니다)',
+            'expired: AAPL 20주 매도 취소 (봇의 주문을 내려고 취소했습니다)',
         ]);
+    });
+
+    it('예약이 날마다 건 지정가의 체결도 그 예약의 이름이다. 아직 걸려 있는 것은 적지 않는다', () => {
+        const tp = { condition: 'price_gte', side: 'sell', status: 'active' } as const;
+        expect(
+            say(
+                [
+                    order({ status: 'partial', filledQuantity: 3, conditionId: 9 }),
+                    order({
+                        id: 2,
+                        status: 'error',
+                        filledQuantity: 0,
+                        resolvedAt: null,
+                        conditionId: 9,
+                    }),
+                ],
+                [reserved(tp)],
+            ),
+        ).toEqual(['filled: AAPL 3주 익절 $177.60']);
     });
 
     it('하루가 지난 것, 내가 취소한 것, 아직 걸려 있는 것은 적지 않는다', () => {

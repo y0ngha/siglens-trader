@@ -17,7 +17,6 @@ import {
     amendConditionalOrder,
     getConditionalOrder,
     insertConditionalOrder,
-    resolveConditionalOrder,
     settleConditionGroup,
 } from '../../lib/db/conditional-orders';
 import {
@@ -336,6 +335,25 @@ describe('지정가 주문 (가상 계좌)', () => {
 });
 
 describe('끝난 주문은 되돌리지 않는다 (실제 DB)', () => {
+    it('worst: 그사이 번호를 찾은 주문은 "접수되지 않았다"고 닫지 않는다. 살아 있는 주문을 잊는다', async () => {
+        const row = await insertManualOrder(db, {
+            symbol: 'AAPL',
+            side: 'buy',
+            quantity: 5,
+            clientOrderId: 'found-late',
+            limitPrice: 100,
+        });
+        const lost = {
+            status: 'rejected',
+            rejectReason: 'not-accepted',
+            resolvedAt: new Date(),
+            ifNoNumber: true,
+        };
+        await updateManualOrder(db, row.id, { status: 'pending', brokerOrderId: 'b-2' });
+        const found = { status: 'pending', brokerOrderId: 'b-2', resolvedAt: null };
+        expect(await updateManualOrder(db, row.id, lost)).toMatchObject(found);
+    });
+
     it('취소나 체결과 겹친 옛 조회가 늦게 도착해도 결말과 체결 수량이 남는다', async () => {
         const row = await insertManualOrder(db, {
             symbol: 'AAPL',
@@ -604,9 +622,9 @@ describe('장부 쿼리 (실제 DB)', () => {
         });
     });
 
-    it('감시하는 사이 고친 예약은 옛 조건으로 나가지 않는다', async () => {
+    it('worst: 판단하는 사이 수량이 바뀌었거나 끝난 예약의 주문은 적지 않는다. 적지 않으면 나가지 않는다', async () => {
         await db.delete(schema.conditionalOrders);
-        const seen = await insertConditionalOrder(db, {
+        const { id } = await insertConditionalOrder(db, {
             symbol: 'AAPL',
             side: 'sell',
             quantity: 100,
@@ -614,14 +632,44 @@ describe('장부 쿼리 (실제 DB)', () => {
             triggerPrice: 90,
             expiresAt: daysAgo(-1),
         });
-        await amendConditionalOrder(db, seen.id, { quantity: 10 });
-        expect(await resolveConditionalOrder(db, seen.id, 'triggered', 89, seen)).toBeUndefined();
-        const now = (await getConditionalOrder(db, seen.id))!;
-        expect(now).toMatchObject({ status: 'active', quantity: 10 });
-        expect(await resolveConditionalOrder(db, seen.id, 'triggered', 89, now)).toMatchObject({
-            status: 'triggered',
+        const send = (wanted: number) =>
+            insertManualOrder(db, {
+                symbol: 'AAPL',
+                side: 'sell',
+                quantity: 6,
+                clientOrderId: crypto.randomUUID(),
+                conditionId: id,
+                fires: { price: 89, wanted, left: 4 },
+            });
+        await amendConditionalOrder(db, id, { quantity: 10 });
+        await expect(send(100)).rejects.toThrow('그사이 예약이 바뀌었습니다');
+        const sent = await send(10);
+        // 낸 6주와 묶여서 못 낸 4주가 모두 아직 팔리지 않은 것이다.
+        expect(await getConditionalOrder(db, id)).toMatchObject({
+            status: 'active',
             quantity: 10,
+            firedPrice: '89',
         });
+        await updateManualOrder(db, sent.id, { status: 'canceled', resolvedAt: new Date() });
+        // 걸어 두는 지정가도 예약에 남은 것보다 많이 적을 수 없다.
+        const rest = (quantity: number) =>
+            insertManualOrder(db, {
+                symbol: 'AAPL',
+                side: 'sell',
+                quantity,
+                limitPrice: 95,
+                clientOrderId: crypto.randomUUID(),
+                conditionId: id,
+            });
+        await expect(rest(11)).rejects.toThrow('그사이 예약이 바뀌었습니다');
+        await updateManualOrder(db, (await rest(4)).id, {
+            status: 'canceled',
+            resolvedAt: new Date(),
+        });
+        await db.update(schema.conditionalOrders).set({ status: 'canceled' });
+        for (const again of [() => send(10), () => rest(4)]) {
+            await expect(again()).rejects.toThrow('그사이 예약이 바뀌었습니다');
+        }
     });
 });
 
@@ -849,7 +897,11 @@ describe('다 팔면 손절, 익절 예약을 취소한다 (실제 DB, 가상 �
                 .set({ createdAt: longAgo })
                 .where(eq(schema.conditionalOrders.id, id));
         }
-        // 가상 계좌에는 주식이 없다. 두면 예약 감시가 1분 안에 새 주식을 판다.
+        // 판 기록이 없으면 아직 없는 주식에 미리 건 손절이다. 그대로 둔다.
+        await market('buy', 1);
+        expect(await statusOf(old.id)).toBe('active');
+        // 앱을 거치지 않고 다 팔았다. 두면 예약 감시가 1분 안에 새 주식을 판다.
+        await runWithBroker('paper', () => executeSellOrder('AAPL', 1));
         expect((await market('buy', 10)).body.order.status).toBe('filled');
         expect(await statusOf(old.id)).toBe(SOLD_OUT);
         expect(await statusOf(fresh.id)).toBe('active');

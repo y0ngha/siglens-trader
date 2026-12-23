@@ -1,4 +1,5 @@
 import { tossFetch, TossApiError } from './client.js';
+import { unlessRefused } from './refusal.js';
 import { isWithin, type ExtendedPrice, type SessionWindow } from '../../market-session.js';
 import { parseDecimal } from '../../validation.js';
 import {
@@ -9,7 +10,7 @@ import {
     positiveOrNull,
     validateOrderInputs,
 } from '../_util.js';
-import { UnknownOutcomeError } from '../types.js';
+import { OrderNotFoundError } from '../types.js';
 import type {
     IssueOrderRequest,
     Orderbook,
@@ -34,6 +35,9 @@ export async function issueOrder(req: IssueOrderRequest): Promise<{ orderId: str
             orderType: req.orderType,
             quantity: String(req.quantity),
             ...(req.price != null ? { price: limitPriceText(req.price) } : {}),
+            // 1억 원이 넘는 주문은 이 값이 없으면 거절된다. 큰 포지션의 손절이 확인 하나 때문에 막히면 안 된다. 매수에는 싣지
+            // 않는다: 잘못 넣은 수량을 증권사가 한 번 더 막아 준다.
+            ...(req.side === 'SELL' ? { confirmHighValueOrder: true } : {}),
         },
     });
     return { orderId: res.orderId };
@@ -51,7 +55,14 @@ interface OrderRaw {
 }
 
 export async function getOrder(orderId: string): Promise<OrderDetail> {
-    const o = await tossFetch<OrderRaw>('GET', `/api/v1/orders/${orderId}`, { account: true });
+    const o = await tossFetch<OrderRaw>('GET', `/api/v1/orders/${orderId}`, {
+        account: true,
+    }).catch((err) => {
+        if (err instanceof TossApiError && err.status === 404) {
+            throw new OrderNotFoundError(err.message);
+        }
+        throw err;
+    });
     return {
         orderId: o.orderId,
         status: o.status,
@@ -174,16 +185,7 @@ export async function modifyOrder(
         );
         return { orderId: res.orderId ?? '' };
     } catch (err) {
-        // 4xx는 읽고 거절한 것이다. 다음은 우리 요청이 적용됐을 수 있다: 408, 처리 중(`request-in-progress`), 그것을 다시
-        // 보냈을 때의 "이미 정정된 주문"(앞의 요청이 정정한 것일 수 있다).
-        const refused =
-            err instanceof TossApiError &&
-            err.status >= 400 &&
-            err.status < 500 &&
-            err.status !== 408 &&
-            !['request-in-progress', 'already-modified'].includes(err.code);
-        if (refused) throw err;
-        throw new UnknownOutcomeError(err instanceof Error ? err.message : String(err));
+        return unlessRefused(err);
     }
 }
 
@@ -232,6 +234,8 @@ interface OrderListRaw {
         symbol: string;
         side: OrderSide;
         quantity: string;
+        /** 시장가 주문이면 null. */
+        price?: string | null;
         status: TossOrderStatus;
         orderedAt: string;
         execution?: OrderRaw['execution'];
@@ -264,6 +268,7 @@ export async function listBrokerOrders(
                 symbol: o.symbol,
                 side: o.side,
                 quantity: parseDecimal(o.quantity, NaN),
+                limitPrice: positiveOrNull(o.price),
                 filledQuantity: parseDecimal(o.execution?.filledQuantity, 0),
                 avgFilledPrice: positiveOrNull(o.execution?.averageFilledPrice),
                 status: o.status,

@@ -68,7 +68,9 @@ export function PriceLadder({
     const rows: Array<{
         price: number;
         name: string;
+        /** 그 가격이 나온 근거. */
         note?: string;
+        quantity?: number;
         color?: string;
         actions: LevelAction[];
     }> = [
@@ -88,7 +90,7 @@ export function PriceLadder({
                   {
                       price: avgPrice,
                       name: '내 평단',
-                      note: `${quantity}주`,
+                      quantity,
                       color: colors.mine,
                       actions: [],
                   },
@@ -96,11 +98,11 @@ export function PriceLadder({
         ...orders.map((o) => ({
             price: o.price,
             name: o.text,
-            note: `${o.quantity}주`,
+            quantity: o.quantity,
             color: colors.mine,
             actions: [],
         })),
-        { price, name: '현재가', note: undefined, color: undefined, actions: [] },
+        { price, name: '현재가', actions: [] },
     ].sort((a, b) => b.price - a.price);
 
     return (
@@ -108,19 +110,30 @@ export function PriceLadder({
             {rows.map((row, i) => {
                 const isNow = row.name === '현재가';
                 const cells = (
-                    <>
-                        <span className="w-14 shrink-0 text-xs" style={{ color: row.color }}>
-                            {row.name}
+                    <span className="min-w-0 flex-1">
+                        <span className="flex items-center gap-1.5">
+                            <span className="w-14 shrink-0 text-xs" style={{ color: row.color }}>
+                                {row.name}
+                            </span>
+                            <span className="w-17 shrink-0 text-sm tabular-nums">
+                                {usd(row.price)}
+                            </span>
+                            <span className="w-12 shrink-0 text-right text-xs text-neutral-400 tabular-nums">
+                                {isNow ? '' : `${signed((row.price / price - 1) * 100, 1)}%`}
+                            </span>
+                            {row.quantity != null && (
+                                <span className="flex-1 text-right text-xs text-neutral-400">
+                                    {row.quantity}주
+                                </span>
+                            )}
                         </span>
-                        <span className="w-17 shrink-0 text-sm tabular-nums">{usd(row.price)}</span>
-                        <span className="w-12 shrink-0 text-right text-xs text-neutral-400 tabular-nums">
-                            {isNow ? '' : `${signed((row.price / price - 1) * 100, 1)}%`}
-                        </span>
-                        {/* 아주 좁은 폰에서는 근거를 뺀다. 한 글자씩 꺾이면 읽을 수 없다. */}
-                        <span className="min-w-0 flex-1 text-right text-xs text-neutral-400">
-                            <span className="line-clamp-2 max-[359px]:hidden">{row.note}</span>
-                        </span>
-                    </>
+                        {/* 살지 팔지를 정하는 까닭이다. 옆에 끼워 넣으면 버튼에 밀려 몇 글자만 남는다. */}
+                        {row.note && (
+                            <span className="text-2xs line-clamp-2 break-keep text-neutral-400">
+                                {row.note}
+                            </span>
+                        )}
+                    </span>
                 );
                 const line = 'flex w-full items-center gap-1.5 text-left';
                 const chip = (action: LevelAction) => (
@@ -165,7 +178,6 @@ export function PriceLadder({
                                 }`}
                             >
                                 {cells}
-                                <span className="w-11 shrink-0" />
                             </div>
                         )}
                     </li>

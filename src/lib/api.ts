@@ -182,6 +182,8 @@ export interface Quote {
     opensAt?: string;
     /** 다음 정규장 마감. 장중이면 오늘 마감이다. */
     closesAt?: string;
+    /** 지금 30일로 거는 예약이 끝나는 때. */
+    monthUntil?: string;
     /** 정규장 밖에서 지금 거래되는 가격. 등락은 정규장 종가 대비다. 아직 체결이 없으면 null. */
     extended?: {
         price: number;
@@ -420,7 +422,12 @@ export interface ConditionalOrder {
     broker: string;
     symbol: string;
     side: 'buy' | 'sell';
+    /** 남은 수량. 걸려 있으면 증권사 앱에 보이는 수와 같다. */
     quantity: number;
+    /** 이 예약이 지금까지 체결한 수량. */
+    filledQuantity?: number;
+    /** 지금 나가 있는 주문이 시장가인가. */
+    atMarket?: boolean;
     condition: OrderCondition;
     triggerPrice: string | null;
     triggerBasis: TriggerBasis | null;
@@ -428,6 +435,13 @@ export interface ConditionalOrder {
     triggerPct: string | null;
     /** active | triggered | failed | canceled | expired */
     status: string;
+    /**
+     * 살아 있는 예약이 지금 어디에 있는가. `placed` 증권사에 지정가로 걸려 있다, `checking` 냈는데 걸렸는지 모른다, `scheduled` 때가 되면
+     * 증권사로 나간다, `watching` 서버가 지켜보다 시장가로 낸다(증권사에는 없다). 끝난 예약이면 null.
+     */
+    state?: 'placed' | 'checking' | 'scheduled' | 'watching' | null;
+    /** `scheduled`가 나가는 때, `watching`이 시작하는 때. 이미 지났으면 null. */
+    startsAt?: string | null;
     expiresAt: string;
     firedPrice: string | null;
     manualOrderId: number | null;
@@ -455,6 +469,8 @@ export interface ManualOrder {
     filledQuantity: number;
     filledPrice: string | null;
     rejectReason: string | null;
+    /** 이 주문을 낸 예약. 직접 낸 주문이면 null. */
+    conditionId?: number | null;
     createdAt: string;
     /** 끝난 시각. null이면 아직 살아 있다. */
     resolvedAt: string | null;
@@ -651,22 +667,28 @@ export const api = {
         triggerPct?: number;
         /** 1 = 이번 장, 30 = 30일. */
         validDays?: number;
-        /** 손절과 익절을 묶는 번호. 하나가 나가면 서버가 나머지를 취소한다. */
+        /** 손절과 익절을 묶는 번호. 하나가 체결되면 서버가 나머지를 그만큼 줄인다. */
         groupId?: string;
+        /** 이 예약의 번호(UUID). 같은 번호로 다시 보내면 하나 더 걸지 않고 앞에서 건 것을 돌려준다. */
+        requestId?: string;
     }) =>
         fetchJson<{ order: ConditionalOrder }>('/conditions', {
             method: 'POST',
             body: JSON.stringify(order),
         }),
+    /** `pending`이면 증권사에 걸린 주문의 취소가 아직 확정되지 않았다. 답의 `quantity`는 취소된 수량이다. */
     cancelCondition: (id: number) =>
-        fetchJson<{ order: ConditionalOrder }>('/conditions', {
+        fetchJson<{ order: ConditionalOrder; pending?: boolean }>('/conditions', {
             method: 'POST',
             body: JSON.stringify({ action: 'cancel', id }),
         }),
     amendCondition: (
         id: number,
         changes: {
+            /** 남은 수량을 몇 주로 바꿀지. */
             quantity?: number;
+            /** 그 수량을 정할 때 화면이 알던 체결 수량(`filledQuantity`). 그 뒤로 더 체결된 만큼은 서버가 뺀다. */
+            filled?: number;
             triggerPrice?: number;
             triggerPct?: number;
             /** 지금부터 다시 센 유효 기간. 빼면 그대로다. */

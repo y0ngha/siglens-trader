@@ -21,6 +21,8 @@ export interface FakeOrder {
     stat: '0' | '1' | '2' | '3' | '4';
     cancelQty: number;
     cancelNo?: number;
+    /** 취소 행의 시각. 없으면 낸 시각이다. */
+    cancelTime?: string;
     /** 지정가. 없으면 시장가. */
     limit?: number;
     /** 정정으로 생긴 주문이면 바로 앞 주문의 번호. */
@@ -48,6 +50,10 @@ export const state = {
     token: '',
     tokensIssued: 0,
     today: '20261222',
+    /** 접수 · 취소 행에 찍히는 시각(KST). */
+    time: '2026-12-22 15:00:10',
+    /** 켜면 체결과 걸린 주문이 잔고에 반영된다: `holdings`는 처음 가진 것이 된다. */
+    books: false,
     nextNo: 100,
     listings: {} as Record<string, Exchange>,
     orders: [] as FakeOrder[],
@@ -83,6 +89,8 @@ export function resetState(): void {
         token: '',
         tokensIssued: 0,
         today: '20261222',
+        time: '2026-12-22 15:00:10',
+        books: false,
         nextNo: 100,
         listings: { AAPL: 'OQ', IBM: 'NY', SPY: 'AX' },
         orders: [],
@@ -126,6 +134,7 @@ function todayRows(): unknown[] {
                 ovrs_exch_vndr_idno: VENDOR[o.exch],
                 seln_byov_clcd: o.side,
                 aspr_type_code: o.limit == null ? '1' : '2',
+                ovrs_stck_oder_prc: (o.limit ?? 0).toFixed(8),
                 odqt: o.qty,
                 cncl_cnfr_qty: o.cancelQty,
                 // 어느 행에 채워지는지 스펙이 말하지 않는다. 두 행 모두에 채워 구현이 이 값에 기대지 않는지 본다.
@@ -148,6 +157,7 @@ function todayRows(): unknown[] {
                           orgl_oder_no: o.no,
                           cntg_qty: 0,
                           oder_rctf_cncl_cls_code: '2',
+                          oder_exec_ymdh: o.cancelTime ?? o.time,
                           ovrs_stck_oder_stat_cls_code: '0',
                       },
                   ]
@@ -165,6 +175,7 @@ function historyRows(from: string, to: string): unknown[] {
                 orgl_oder_no: o.amendOf ?? 0,
                 iscd: `${o.symbol}.${o.exch}`,
                 aspr_type_code: o.limit == null ? '1' : '2',
+                ovrs_stck_oder_prc: (o.limit ?? 0).toFixed(8),
                 seln_byov_clcd: o.side,
                 oder_dqty: o.qty.toFixed(10),
                 cntg_dqty: filled(o).toFixed(10),
@@ -187,6 +198,7 @@ function historyRows(from: string, to: string): unknown[] {
                           orgl_oder_no: o.no,
                           cntg_dqty: '0.0000000000',
                           oder_rctf_cncl_cls_code: '2',
+                          oder_exec_ymdh: o.cancelTime ?? o.time,
                           rctf_cncl_cls_name: '취소',
                           ovrs_stck_oder_stat_cls_code: '0',
                       },
@@ -245,6 +257,42 @@ function limitPrice(body: Record<string, unknown>): number | null {
 
 const remainingOf = (o: FakeOrder) => o.qty - filled(o) - o.cancelQty - (o.amendedQty ?? 0);
 
+/** 지금 가격이 `price`가 됐다. 걸려 있는 지정가 가운데 닿은 것이 그 지정가에 체결된다. */
+export function trade(symbol: string, price: number): void {
+    for (const o of state.orders) {
+        if (o.symbol !== symbol || o.limit == null || o.date !== state.today) continue;
+        const remaining = remainingOf(o);
+        if (remaining > 0 && (o.side === '1' ? price >= o.limit : price <= o.limit)) {
+            o.fills.push({ qty: remaining, price: o.limit });
+            o.filledAt = state.time;
+        }
+    }
+}
+
+/** `books`를 켰을 때의 잔고: 체결을 더하고 빼며, 오늘 걸린 매도는 매도 가능 수량에서 뺀다. */
+function bookedHoldings(): FakeHolding[] {
+    const symbols = new Set([...state.holdings, ...state.orders].map((x) => x.symbol));
+    return [...symbols].flatMap((symbol) => {
+        const base = state.holdings.find((h) => h.symbol === symbol);
+        const orders = state.orders.filter((o) => o.symbol === symbol);
+        const sum = (side: '1' | '2', of: (o: FakeOrder) => number) =>
+            orders.filter((o) => o.side === side).reduce((n, o) => n + of(o), 0);
+        const qty = Number(base?.qty ?? 0) + sum('2', filled) - sum('1', filled);
+        const tied = sum('1', (o) => (o.date === state.today ? remainingOf(o) : 0));
+        return qty > 0
+            ? [
+                  {
+                      ...base,
+                      symbol,
+                      exch: base?.exch ?? state.listings[symbol]!,
+                      qty: String(qty),
+                      sellable: String(qty - tied),
+                  },
+              ]
+            : [];
+    });
+}
+
 function placeOrder(side: '1' | '2'): Resolver {
     return ({ body }) => {
         const symbol = String(body.ovrs_stck_symb_iscd);
@@ -271,7 +319,7 @@ function placeOrder(side: '1' | '2'): Resolver {
             fills: [],
             stat: '0',
             cancelQty: 0,
-            time: '2026-12-22 15:00:10',
+            time: state.time,
             limit,
         };
         state.onOrder(order);
@@ -329,8 +377,9 @@ export const handlers = [
         if (remaining <= 0 || body.odqt !== remaining) return err('3175', '취소 가능 수량 없음');
         // "원주문의 주문 구분 코드를 그대로 넣습니다"
         if (body.oder_cls_code !== (o.limit == null ? '05' : '01')) return err('3176', '구분 오류');
-        o.cancelQty = remaining;
+        o.cancelQty += remaining;
         o.cancelNo = state.nextNo++;
+        o.cancelTime = state.time;
         return HttpResponse.json({
             data: { oder_no: o.cancelNo, warn_cls_code: '0', warn_msg: '' },
             rsp_cd: '0001',
@@ -419,7 +468,7 @@ export const handlers = [
 
     api('get', '/accounts/v1/me/overseas/holdings', ({ url }) =>
         page(
-            state.holdings.map((h) => ({
+            (state.books ? bookedHoldings() : state.holdings).map((h) => ({
                 rmnd_clcd: h.kind ?? '1',
                 ovrs_stck_mrkt_tr_cls_code: h.market ?? '01',
                 crcd: 'USD',

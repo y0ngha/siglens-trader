@@ -44,9 +44,24 @@ export interface OrderOutcome {
 export interface OrderDetail {
     orderId: string;
     status: TossOrderStatus;
+    /** 체결된 것 + 걸려 있는 것. 증권사 앱에서 일부만 취소했으면 처음 낸 수량보다 적다. 증권사가 말하지 않으면 없다. */
+    quantity?: number;
     filledQuantity: number;
     avgFilledPrice: number | null;
+    /** 취소된 시각(ISO). 취소되지 않았거나 모르면 null. */
     canceledAt: string | null;
+    /** 취소 주문으로 취소됐다. 증권사나 거래소가 스스로 거둔 것이면 false. 가르지 못하면 없다. */
+    wasCanceled?: boolean;
+    /** 거절된 까닭. 증권사가 말하지 않으면 없다. */
+    rejectReason?: string;
+    /** 정정돼 이 주문을 잇는 새 주문(`REPLACED`일 때). 증권사가 말하지 않으면 없다. */
+    replacedBy?: Replacement;
+}
+/** 증권사가 새 번호로 이은 주문. */
+export interface Replacement {
+    orderId: string;
+    quantity: number;
+    limitPrice: number;
 }
 
 // 보유 종목 정규화 (string → number) — 이름과 달리 모든 브로커 구현체가 이 모양으로 돌려준다
@@ -74,6 +89,8 @@ export interface BrokerOrderSummary {
     symbol: string;
     side: OrderSide;
     quantity: number;
+    /** 지정가. 시장가 주문이거나 못 읽었으면 null. */
+    limitPrice: number | null;
     /** 체결된 수량. 못 읽었으면 0이다(체결이 없는 것으로 본다). */
     filledQuantity: number;
     avgFilledPrice: number | null;
@@ -103,6 +120,11 @@ export interface Orderbook {
  */
 export class UnknownOutcomeError extends Error {
     override name = 'UnknownOutcomeError';
+}
+
+/** 증권사의 어느 목록에도 그 번호의 주문이 없다. 조회에 실패한 것(시간 초과, 5xx)과 다르다. */
+export class OrderNotFoundError extends Error {
+    override name = 'OrderNotFoundError';
 }
 
 /**
@@ -139,8 +161,10 @@ export interface Broker {
         symbol: string,
         session: SessionWindow,
     ): Promise<ExtendedPrice | null | undefined>;
+    /** 없는 주문이면 `OrderNotFoundError`, 그 밖의 조회 실패도 throw. */
     getOrder(orderId: string): Promise<OrderDetail>;
     listBrokerOrders(symbol: string, fromKst: string, toKst: string): Promise<BrokerOrderSummary[]>;
+    /** 받지 않은 것이 확실하면 throw, 접수됐는지 모르면 `UnknownOutcomeError`를 throw한다. */
     cancelOrder(orderId: string): Promise<void>;
     getHoldings(): Promise<TossHolding[]>;
     getBuyingPower(currency: 'USD' | 'KRW'): Promise<number>;

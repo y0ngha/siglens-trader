@@ -18,6 +18,7 @@ import { applyOutsideSales, getBookedSales, type OutsideSale } from '../../lib/d
 import { getConfigValue, getOpenPositions, getTrackedTossOrderIds } from '../../lib/db/queries.js';
 import { splitsAppliedSince } from '../../lib/db/stock-splits.js';
 import { acquireLockDetailed, releaseLock } from '../../lib/lock.js';
+import { kstDate } from '../../lib/market-session.js';
 import { getHoldings, getSellableQuantity } from '../../lib/trading/account.js';
 import { listBrokerOrders } from '../../lib/trading/orders.js';
 import type { BrokerOrderSummary } from '../../lib/trading/types.js';
@@ -31,10 +32,6 @@ const LAG_MS = 30 * MINUTE_MS;
 /** 앞의 대조가 이보다 오래됐으면 견주지 않고 지금부터 다시 센다. */
 const MAX_GAP_MS = 7 * DAY_MS;
 const LOCK_TTL_SEC = 60;
-
-/** KST 달력 날짜 `YYYY-MM-DD`: 증권사 주문 목록의 기준. */
-export const kstDate = (d: Date) =>
-    new Date(d.getTime() + 9 * 3_600_000).toISOString().slice(0, 10);
 
 /** 이 계좌에 앱에서 직접 산 주식이나 걸어 둔 예약이 있는가. 그것은 `dry_run`에서도 진짜라, 있으면 계좌를 본다. */
 export const hasManualStake = async (db: Db) =>

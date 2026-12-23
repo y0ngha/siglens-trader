@@ -504,6 +504,7 @@ function Chart({
             <div
                 ref={containerRef}
                 role="img"
+                data-spot
                 aria-label={['가격 차트', ...panes].join(', ')}
                 style={{ '--panes': panes.length } as React.CSSProperties}
                 className="h-[calc(18rem+var(--panes)*4rem)] w-full sm:h-[calc(20rem+var(--panes)*5rem)]"

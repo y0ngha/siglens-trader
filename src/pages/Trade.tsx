@@ -1,5 +1,13 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import {
+    useCallback,
+    useEffect,
+    useLayoutEffect,
+    useMemo,
+    useRef,
+    useState,
+    type ReactNode,
+} from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router';
 import {
     type AccountHolding,
@@ -17,10 +25,12 @@ import { Toast, type ToastMessage } from '@/components/Toast';
 import { SymbolAnalysis, SymbolChart } from '@/components/SymbolInsight';
 import { SymbolNews } from '@/components/SymbolNews';
 import { OrderPanel } from '@/components/OrderPanel';
-import { MyOrders, Waiting, type ListTab } from '@/components/MyOrders';
+import { MyOrders, OpenOrders, Waiting, type ListTab } from '@/components/MyOrders';
 import { StopTargetForm } from '@/components/StopTargetForm';
+import { sendingKey } from '@/lib/query-client';
 import { useChart } from '@/lib/useChart';
 import { useConditions, useManualOrders } from '@/lib/useMyOrders';
+import { useWide } from '@/lib/useWide';
 import {
     clockText,
     EMPTY_EXIT,
@@ -45,20 +55,30 @@ import {
     tone,
     usd,
     withExitPrice,
+    withoutReserved,
     type ExitDraft,
     type OrderStart,
     type PriceAction,
     type Side,
 } from '@/lib/trade';
 
-/** 보던 화면 위에 띄운 창. 주문이거나, 손절과 익절이다. */
-type Popup =
-    | { kind: 'order'; side: Side; start: OrderStart | null }
-    | { kind: 'exit'; draft: ExitDraft };
+/** 주문칸이 시작하는 방향과 가격. `id`가 바뀌면 새 주문칸이고, 그대로면 떠 있는 주문칸의 가격만 바뀐다. */
+interface Opened {
+    id: number;
+    side: Side;
+    start: OrderStart | null;
+}
+/** 보던 화면 위에 띄운 창. 주문이거나, 손절과 익절이거나, 걸어 둔 주문의 목록이다. */
+type Popup = ({ kind: 'order' } & Opened) | { kind: 'exit'; draft: ExitDraft } | { kind: 'open' };
+const POPUP_NAMES = { order: '주문', exit: '손절, 익절', open: '대기 주문' } as const;
+const NOTHING_TYPED = { of: '', text: '1' };
+const NOT_OPENED: Opened = { id: 0, side: 'buy', start: null };
 
 /**
  * 매매 — 운영자가 직접 내는 주문. 위는 고른 종목(차트, 주문, 분석, 뉴스), 아래는 내 주문(대기, 보유, 내역)이다.
- * 차트나 분석을 보다가 낸 주문은 그 화면 위의 창에서 낸다. 호가를 보며 내는 주문은 주문 탭에 있다.
+ *
+ * 차트나 분석을 보면서 낸다. 폰에서는 주문칸이 아래에 낮게 뜨고 뒤의 차트와 분석을 그대로 쓴다(내리고, 탭을 바꾸고, 가격을 고른다).
+ * 넓은 화면에서는 오른쪽에 늘 있다. 호가를 보며 내는 주문은 폰에서는 주문 탭에 있다.
  *
  * 봇의 포지션·거래 내역과는 별개다(서버의 `manual_orders`). 봇이 운용 중인 주식은 여기서 팔 수 없다.
  */
@@ -91,7 +111,14 @@ export function TradePage() {
             },
             { replace: true },
         );
+    const wide = useWide();
     const [popup, setPopup] = useState<Popup | null>(null);
+    /** 창이 아닌 주문칸(폰의 주문 탭, 넓은 화면의 오른쪽)이 시작하는 방향과 가격. */
+    const [docked, setDocked] = useState(NOT_OPENED);
+    const lastId = useRef(0);
+    /** 지금 주문칸의 방향. 칸 안에서도 바꾼다. */
+    const panelSide = useRef<Side>('buy');
+    const queryClient = useQueryClient();
     const [toast, setToast] = useState<ToastMessage | null>(null);
     // 상태 화면의 "주문 내역"은 내역을 펴고 그 자리로 온다.
     const [toHistory] = useState(() => params.get('list') === 'history');
@@ -102,6 +129,8 @@ export function TradePage() {
         setRegularOnly(on);
     };
     const topRef = useRef<HTMLDivElement>(null);
+    const headRef = useRef<HTMLElement>(null);
+    const viewRef = useRef<HTMLDivElement>(null);
     const listRef = useRef<HTMLDivElement>(null);
 
     useEffect(() => {
@@ -133,20 +162,25 @@ export function TradePage() {
     const conditions = useConditions();
     const chart = useChart(symbol, timeframe, !regularOnly);
 
-    // 이 계좌, 이 종목의 대기 주문과 가격 예약. 차트에 가격을 긋고, 팔 수 있는 수량에서 뺀다.
+    // 모든 계좌의 대기 주문과 예약. 예약이 증권사에 걸어 둔 주문은 그 예약 한 줄이 대신한다.
+    const allLive = useMemo(
+        () => withoutReserved(orders.data ?? [], conditions.data ?? []).filter(isLiveOrder),
+        [orders.data, conditions.data],
+    );
+    const allReserved = useMemo(
+        () => (conditions.data ?? []).filter((c) => c.status === 'active'),
+        [conditions.data],
+    );
+    const waiting = allLive.length + allReserved.length;
+    // 이 계좌, 이 종목의 것. 차트에 가격을 긋고, 팔 수 있는 수량에서 뺀다. 예약이 묶은 주식은 빼지 않는다: 직접 내는 주문이 먼저라
+    // 서버가 그것을 치우고 낸 뒤 다시 건다.
     const live = useMemo(
-        () =>
-            (orders.data ?? []).filter(
-                (o) => isLiveOrder(o) && o.symbol === symbol && o.broker === broker,
-            ),
-        [orders.data, symbol, broker],
+        () => allLive.filter((o) => o.symbol === symbol && o.broker === broker),
+        [allLive, symbol, broker],
     );
     const reserved = useMemo(
-        () =>
-            (conditions.data ?? []).filter(
-                (c) => c.status === 'active' && c.symbol === symbol && c.broker === broker,
-            ),
-        [conditions.data, symbol, broker],
+        () => allReserved.filter((c) => c.symbol === symbol && c.broker === broker),
+        [allReserved, symbol, broker],
     );
     const orderLines = useMemo(
         () => [
@@ -182,7 +216,20 @@ export function TradePage() {
         .reduce((sum, o) => sum + o.quantity - o.filledQuantity, 0);
     const reservedSell = reservedShares(reserved);
     // 적던 주문은 그 종목, 그 계좌의 것이다.
-    useEffect(() => setPopup(null), [symbol, broker]);
+    useEffect(() => {
+        setPopup(null);
+        setDocked(NOT_OPENED);
+        panelSide.current = NOT_OPENED.side;
+    }, [symbol, broker]);
+    // 적다 만 수량. 창을 닫고 분석을 다시 보고 와도 남아 있어야 한다. 다른 종목이나 계좌, 반대 방향의 주문에는 쓰지 않는다.
+    const [typed, setTyped] = useState(NOTHING_TYPED);
+    const keepQuantity = useCallback(
+        (side: Side, text: string) => {
+            panelSide.current = side;
+            setTyped({ of: `${broker}:${symbol}:${side}`, text });
+        },
+        [broker, symbol],
+    );
     const share = holding && myShare(holding);
     const avgPrice = share && share.avgPrice > 0 ? share.avgPrice : null;
     /** 차트와 가격표에 "내 평단"이라고 적을 것. 봇의 주식이 섞인 평단이면 적지 않는다. */
@@ -193,6 +240,61 @@ export function TradePage() {
     useEffect(() => {
         if (soldOut) setPopup((open) => (open?.kind === 'exit' ? null : open));
     }, [soldOut]);
+
+    /** 종목 머리로 올린다. 계좌와 검색이 위로 비켜야 주문칸과 차트가 한 화면에 보인다. */
+    const toTop = () => topRef.current?.scrollIntoView?.({ block: 'start' });
+    // 탭마다 읽던 자리. 분석을 읽다가 차트를 보고 와도 그 줄에서 이어 읽는다. 종목이 바뀌면 처음부터다.
+    const places = useRef<Partial<Record<View, number>>>({});
+    useEffect(() => {
+        places.current = {};
+    }, [symbol]);
+    const openView = (next: View) => {
+        places.current[view] = document.documentElement.scrollTop;
+        if (next === 'order' && popup?.kind === 'order') {
+            // 호가를 보려고 옮긴 것이다. 적던 방향과 가격, 수량으로 이어 간다.
+            setDocked(popup);
+            setPopup(null);
+        }
+        if (next === view) toTop();
+        else update({ view: next });
+    };
+    /** 뒤 화면에서 마지막으로 닿은 줄(가격표의 한 줄). 차트를 눌렀거나 아래 버튼으로 열었으면 null이다. */
+    const touched = useRef<Element | null>(null);
+    /** 보던 화면 위에 떠 있는 창의 높이. 없으면 0. */
+    const covered = useRef(0);
+    /**
+     * 창을 부른 줄이나 차트가 창에 가려졌으면 그만큼 올린다. 보면서 적으려고 여는 창이다. 떠 있던 창이 `before`에서 더 커진 것이면
+     * 그때까지 보이던 것만이다: 그사이 다른 곳을 읽고 있으면 끌고 가지 않는다.
+     */
+    const reveal = useCallback((before = 0) => {
+        const head = headRef.current;
+        const spot = touched.current?.isConnected
+            ? touched.current
+            : // 차트 탭에서는 시간축 버튼이 아니라 차트(`data-spot`)를 남긴다.
+              (viewRef.current?.querySelector('[data-spot]') ?? viewRef.current);
+        if (!head || !spot || covered.current === 0) return;
+        const { top, bottom } = spot.getBoundingClientRect();
+        if (before > 0 && bottom > window.innerHeight - before) return;
+        const hidden = bottom - (window.innerHeight - covered.current);
+        // 남은 자리보다 긴 것(차트)이면 그 위쪽이 종목 머리 바로 아래에 오면 된다. 머리는 올리면 위에 붙으므로 붙은 자리로 센다.
+        const under = (parseFloat(getComputedStyle(head).top) || 0) + head.offsetHeight;
+        const by = Math.min(hidden + SPOT_GAP_PX, top - under - SPOT_GAP_PX);
+        document.documentElement.scrollTop += Math.max(0, by);
+    }, []);
+    useEffect(() => {
+        if (!popup) covered.current = 0;
+    }, [popup]);
+    const drawn = useRef(view);
+    useLayoutEffect(() => {
+        if (drawn.current === view) return;
+        drawn.current = view;
+        touched.current = null;
+        toTop();
+        const page = document.documentElement;
+        const place = places.current[view];
+        page.scrollTop = Math.max(page.scrollTop, place ?? 0);
+        if (place == null) reveal();
+    }, [view, reveal]);
 
     const ready = accounts.data != null;
     useEffect(() => {
@@ -217,50 +319,107 @@ export function TradePage() {
         h.symbol === symbol ? (price ?? h.currentPrice) : h.currentPrice;
     const levels = chart.data?.levels ?? [];
     const exits = conditions.data && symbol ? exitsOf(reserved, symbol) : null;
-    /** 종목 머리로 올린다. 가격, 내 보유, 그 아래 칸이 한 화면에 보인다. */
-    const toTop = () => topRef.current?.scrollIntoView?.({ block: 'start' });
-    /** 차트나 분석에서 가격을 골랐다. 보던 화면 위에 그 가격으로 채운 창을 띄운다. */
+    /**
+     * 주문칸을 그 방향과 가격으로 시작한다. 폰에서는 창으로 띄운다. 같은 방향의 주문칸이 이미 떠 있으면 거기에 가격만 넣는다: 고른
+     * 방식(예약, 30일)까지 처음으로 돌아가면 안 된다. 앞의 것을 보내는 중이면 그 답이 이 주문을 닫지 않게 새로 연다.
+     */
+    const startOrder = (side: Side, start: OrderStart | null) => {
+        const shownNow = wide ? docked : popup?.kind === 'order' ? popup : null;
+        const isSending =
+            broker != null &&
+            symbol != null &&
+            queryClient.isMutating({ mutationKey: sendingKey(broker, symbol) }) > 0;
+        const isSame = start != null && panelSide.current === side && !isSending;
+        const id = shownNow && isSame ? shownNow.id : ++lastId.current;
+        panelSide.current = side;
+        const opened = { id, side, start };
+        if (wide) {
+            setPopup(null);
+            setDocked(opened);
+        } else {
+            setPopup({ kind: 'order', ...opened });
+        }
+    };
+    /**
+     * 차트나 분석에서 가격을 골랐다. 그 가격으로 채운 주문칸을 보던 화면 옆에 띄운다. 이미 떠 있으면 거기에 넣는다: 손절을 고른 뒤
+     * 익절도 분석에서 고를 수 있다.
+     */
     const pickPrice = (action: PriceAction, picked: number) => {
         if (action === 'buy' || action === 'sell') {
             const now = price ?? chart.data?.bars.at(-1)?.close ?? null;
-            setPopup({ kind: 'order', side: action, start: orderStart(action, picked, now) });
+            startOrder(action, orderStart(action, picked, now));
         } else if (avgPrice != null) {
-            const draft = withExitPrice(EMPTY_EXIT, action, picked, avgPrice);
-            setPopup({ kind: 'exit', draft });
+            setPopup((open) => ({
+                kind: 'exit',
+                draft: withExitPrice(
+                    open?.kind === 'exit' ? open.draft : EMPTY_EXIT,
+                    action,
+                    picked,
+                    avgPrice,
+                ),
+            }));
         }
     };
     const warning = (
         <QuoteWarning waiting={quote.data?.waiting} stale={stale} updatedAt={quote.dataUpdatedAt} />
     );
+    /** 걸어 둔 주문을 보던 화면 위에 띄운다. 아래 목록까지 내려갔다가 읽던 자리로 돌아오지 않게 한다. */
     const showOpenOrders = () => {
-        setPopup(null);
         setToast(null);
+        if (!wide) return setPopup({ kind: 'open' });
         setListTab('open');
-        listRef.current?.scrollIntoView?.({ block: 'start' });
+        listRef.current?.scrollIntoView?.({ block: 'nearest' });
     };
+    /** 목록에서 고른 종목을 연다. 보려고 누른 것이라 주문을 채워 두지 않고, 보던 탭 그대로 종목만 바꾼다. */
+    const openSymbol = (picked: string, from: string) => {
+        setPopup(null);
+        rememberAccount(from);
+        update({ symbol: picked, account: from });
+        toTop();
+    };
+    /** 주문 창을 여는 버튼. */
+    const openOrder = (side: Side) => (
+        <button
+            type="button"
+            onClick={() => {
+                touched.current = null;
+                startOrder(side, null);
+            }}
+            className={`min-h-12 flex-1 rounded-lg text-sm font-semibold ${
+                side === 'buy' ? 'text-on-buy bg-green-500' : 'bg-red-500 text-white'
+            }`}
+        >
+            {sideLabel(side)}
+        </button>
+    );
     /** 방금 산 주식의 손절, 익절. */
     const setExits = () => {
         setToast(null);
         setPopup({ kind: 'exit', draft: EMPTY_EXIT });
     };
-    /** 주문칸. 창에서는 그 창의 방향과 가격으로 시작하고, 주문 탭에서는 `null`이다. */
-    const orderPanel = (opened: Extract<Popup, { kind: 'order' }> | null) =>
+    /** 주문칸. `inSheet`면 보던 화면 위의 창이고, 아니면 주문 탭이나 넓은 화면의 오른쪽이다. */
+    const orderPanel = (opened: Opened, inSheet: boolean) =>
         symbol && (
             <OrderPanel
-                key={symbol}
+                key={`${symbol}:${opened.id}`}
                 account={account}
                 symbol={symbol}
                 holding={holding}
                 pendingSell={pendingSell}
                 reservedSell={reservedSell}
                 quote={quote.data}
-                firstSide={opened?.side}
-                start={opened?.start}
-                onPlaced={(open, result) => {
-                    setListTab(open ? 'open' : 'history');
-                    // 창에서 낸 주문은 창을 닫고 보던 화면에서 결과를 알린다. 거절됐으면 고칠 수 있게 그대로 둔다.
-                    if (!opened || !result.ok) return;
-                    setPopup(null);
+                book={!inSheet}
+                firstSide={opened.side}
+                start={opened.start}
+                firstQuantity={
+                    typed.of === `${broker}:${symbol}:${opened.side}` ? typed.text : undefined
+                }
+                onQuantity={keepQuantity}
+                onResult={(result, { seen, done, list }) => {
+                    if (list) setListTab(list);
+                    // 떠 있는 주문칸은 결과를 스스로 보여준다. 거절됐으면 거기서 고친다.
+                    if (seen && !(inSheet && done)) return;
+                    if (seen) setPopup(null);
                     setToast(result);
                 }}
                 onShowOpen={showOpenOrders}
@@ -268,9 +427,156 @@ export function TradePage() {
                 levels={levels}
             />
         );
+    /** 손절, 익절 칸. 걸어 둔 것이 있으면 그 위에 같이 놓는다. */
+    const exitForm = (draft: ExitDraft) =>
+        avgPrice == null || !symbol ? (
+            <p role="alert" className="text-sm text-yellow-500">
+                {/* 처음 산 종목은 보유를 다시 읽을 때까지 평단이 없다. */}
+                {accounts.isFetching
+                    ? '보유 수량을 확인하는 중…'
+                    : '보유 수량을 확인하지 못했습니다.'}
+            </p>
+        ) : (
+            <>
+                <div className="border-line mb-3 border-b pb-3 empty:hidden">
+                    {/* 취소를 요청했는데 아직 확정되지 않은 주문도 여기 남는다. */}
+                    <Waiting
+                        orders={live.filter((o) => o.side === 'sell' && o.conditionId != null)}
+                        reservations={exits ?? []}
+                    />
+                </div>
+                <StopTargetForm
+                    broker={account.broker}
+                    symbol={symbol}
+                    avgPrice={avgPrice}
+                    blended={share?.blended}
+                    price={price}
+                    maxQuantity={holding!.manualQuantity}
+                    exits={exits}
+                    levels={levels}
+                    quote={quote.data}
+                    draft={draft}
+                    onDraft={(next) => setPopup({ kind: 'exit', draft: next })}
+                    onDone={(result, seen) => {
+                        if (seen) setPopup(null);
+                        setToast(result);
+                    }}
+                />
+            </>
+        );
+    const position = holding && (
+        <MyPosition
+            broker={account.broker}
+            holding={holding}
+            price={price}
+            exits={exits}
+            onExit={(draft) => setPopup({ kind: 'exit', draft })}
+        />
+    );
+    const myOrders = (
+        <div ref={listRef}>
+            <MyOrders
+                account={account}
+                accounts={accounts.data}
+                chosenTab={listTab}
+                onTab={setListTab}
+                onPick={openSymbol}
+            />
+        </div>
+    );
+    // 넓은 화면에는 주문칸이 늘 있어 주문 탭이 없다.
+    const views = VIEWS.filter(([value]) => !(wide && value === 'order'));
+    const shown: View = wide && view === 'order' ? 'chart' : view;
+    /** 고른 종목: 머리와 탭, 그 탭의 내용. */
+    const content = symbol && (
+        <>
+            {/* 내려 읽는 동안에도 무엇을 얼마에 보고 있는지 남고, 차트와 분석을 한 번에 오간다. */}
+            <section
+                ref={headRef}
+                className="border-line bg-page sticky top-(--top) z-20 -mx-3 border-b px-3 pt-2"
+            >
+                <QuoteHeader
+                    symbol={symbol}
+                    quote={quote.data}
+                    loading={quote.isLoading}
+                    updatedAt={quote.dataUpdatedAt}
+                    stale={stale}
+                    warning={warning}
+                />
+                <div className="flex" role="tablist">
+                    {views.map(([value, text]) => (
+                        <button
+                            key={value}
+                            type="button"
+                            role="tab"
+                            aria-selected={shown === value}
+                            onClick={() => openView(value)}
+                            className={`min-h-11 flex-1 border-b-2 text-sm ${
+                                shown === value
+                                    ? 'border-neutral-100 font-medium text-neutral-100'
+                                    : 'border-transparent text-neutral-500'
+                            }`}
+                        >
+                            {text}
+                        </button>
+                    ))}
+                </div>
+            </section>
+            {!wide && position}
+            <div
+                ref={viewRef}
+                onPointerDownCapture={(e) => {
+                    touched.current = (e.target as Element).closest('li');
+                }}
+                className="flex flex-col gap-3"
+            >
+                {shown === 'chart' && (
+                    <>
+                        <SymbolChart
+                            symbol={symbol}
+                            timeframe={timeframe}
+                            onTimeframe={(tf) => update({ tf })}
+                            regularOnly={regularOnly}
+                            onRegularOnly={chooseRegularOnly}
+                            livePrice={price}
+                            regularPrice={regularPrice}
+                            avgPrice={ownAvgPrice}
+                            orderLines={orderLines}
+                            canSell={canSell}
+                            onPick={pickPrice}
+                        />
+                        <DayFacts quote={quote.data} />
+                    </>
+                )}
+                {shown === 'order' && (
+                    <section className={CARD}>{orderPanel(docked, false)}</section>
+                )}
+                {shown === 'analysis' && (
+                    <SymbolAnalysis
+                        symbol={symbol}
+                        timeframe={timeframe}
+                        onTimeframe={(tf) => update({ tf })}
+                        regularOnly={regularOnly}
+                        onRegularOnly={chooseRegularOnly}
+                        livePrice={price}
+                        regularPrice={regularPrice}
+                        mine={{
+                            avgPrice: ownAvgPrice,
+                            quantity: share?.quantity ?? 0,
+                            orders: orderLines,
+                            canSell,
+                        }}
+                        onPick={pickPrice}
+                    />
+                )}
+                {shown === 'news' && <SymbolNews symbol={symbol} />}
+            </div>
+        </>
+    );
 
     return (
-        <div className="mx-auto flex max-w-xl flex-col gap-3">
+        // 창이 덮은 만큼(`--sheet`) 끝을 늘린다. 맨 아래의 분석도 창 위로 끌어올려 읽을 수 있다.
+        <div className="mx-auto flex max-w-xl flex-col gap-3 pb-(--sheet) lg:max-w-7xl">
             <h1 className="sr-only">매매</h1>
             {/* 검색 결과는 이 줄의 폭을 다 쓴다. */}
             <div className="relative flex flex-wrap gap-2">
@@ -355,160 +661,95 @@ export function TradePage() {
                 </div>
             )}
 
-            {symbol && (
-                <div ref={topRef} className="flex flex-col gap-3">
-                    {/* 내려 읽는 동안에도 무엇을 얼마에 보고 있는지 남는다. */}
-                    <section className="border-line bg-page sticky top-(--top) z-20 -mx-3 border-b px-3 py-2">
-                        <QuoteHeader
-                            symbol={symbol}
-                            quote={quote.data}
-                            loading={quote.isLoading}
-                            updatedAt={quote.dataUpdatedAt}
-                            stale={stale}
-                            warning={warning}
-                        />
-                    </section>
-                    {holding && (
-                        <MyPosition
-                            broker={account.broker}
-                            holding={holding}
-                            price={price}
-                            exits={exits}
-                            onExit={(draft) => setPopup({ kind: 'exit', draft })}
-                        />
-                    )}
-                    <div className="border-line flex border-b" role="tablist">
-                        {VIEWS.map(([value, text]) => (
-                            <button
-                                key={value}
-                                type="button"
-                                role="tab"
-                                aria-selected={view === value}
-                                onClick={() => {
-                                    update({ view: value });
-                                    // 계좌와 검색이 위로 비켜야 주문칸과 차트가 한 화면에 보인다.
-                                    toTop();
-                                }}
-                                className={`min-h-11 flex-1 border-b-2 text-sm ${
-                                    view === value
-                                        ? 'border-neutral-100 font-medium text-neutral-100'
-                                        : 'border-transparent text-neutral-500'
-                                }`}
-                            >
-                                {text}
-                            </button>
-                        ))}
+            {wide ? (
+                <div className="grid grid-cols-[minmax(0,1fr)_26rem] items-start gap-4">
+                    <div ref={topRef} className="flex min-w-0 flex-col gap-3">
+                        {content}
                     </div>
-
-                    {view === 'chart' && (
-                        <>
-                            <SymbolChart
-                                symbol={symbol}
-                                timeframe={timeframe}
-                                onTimeframe={(tf) => update({ tf })}
-                                regularOnly={regularOnly}
-                                onRegularOnly={chooseRegularOnly}
-                                livePrice={price}
-                                regularPrice={regularPrice}
-                                avgPrice={ownAvgPrice}
-                                orderLines={orderLines}
-                                canSell={canSell}
-                                onPick={pickPrice}
-                            />
-                            <DayFacts quote={quote.data} />
-                        </>
-                    )}
-                    {view === 'order' && <section className={CARD}>{orderPanel(null)}</section>}
-                    {view === 'analysis' && (
-                        <SymbolAnalysis
-                            symbol={symbol}
-                            timeframe={timeframe}
-                            onTimeframe={(tf) => update({ tf })}
-                            regularOnly={regularOnly}
-                            onRegularOnly={chooseRegularOnly}
-                            livePrice={price}
-                            regularPrice={regularPrice}
-                            mine={{
-                                avgPrice: ownAvgPrice,
-                                quantity: share?.quantity ?? 0,
-                                orders: orderLines,
-                                canSell,
-                            }}
-                            onPick={pickPrice}
-                        />
-                    )}
-                    {view === 'news' && <SymbolNews symbol={symbol} />}
-
-                    {view !== 'order' && (
-                        // 차트나 뉴스를 보다가 엄지로 바로 주문 창을 연다. 모바일에서는 하단 메뉴 바로 위에 붙는다.
-                        <div className="border-line bg-page sticky bottom-(--dock) z-10 -mx-3 flex gap-2 border-t px-3 py-2">
-                            {(['sell', 'buy'] as const).map((s) => (
-                                <button
-                                    key={s}
-                                    type="button"
-                                    onClick={() =>
-                                        setPopup({ kind: 'order', side: s, start: null })
-                                    }
-                                    className={`min-h-12 flex-1 rounded-lg text-sm font-semibold ${
-                                        s === 'buy'
-                                            ? 'text-on-buy bg-green-500'
-                                            : 'bg-red-500 text-white'
-                                    }`}
-                                >
-                                    {sideLabel(s)}
-                                </button>
-                            ))}
-                        </div>
-                    )}
+                    {/* 차트와 분석을 내려 읽어도 주문칸과 걸어 둔 것은 옆에 그대로 있다. */}
+                    <div className="scrollbar-hide sticky top-(--top) flex max-h-[calc(100dvh-var(--top))] flex-col gap-3 overflow-y-auto pt-2 pb-4">
+                        {position}
+                        {popup?.kind === 'exit' ? (
+                            <section aria-label={POPUP_NAMES.exit} className={CARD}>
+                                <div className="mb-1 flex items-center justify-between">
+                                    <h3 className="text-sm font-semibold">{POPUP_NAMES.exit}</h3>
+                                    <button
+                                        type="button"
+                                        aria-label="닫기"
+                                        onClick={() => setPopup(null)}
+                                        className="-my-2 -mr-2 min-h-11 min-w-11 text-neutral-400"
+                                    >
+                                        ✕
+                                    </button>
+                                </div>
+                                {exitForm(popup.draft)}
+                            </section>
+                        ) : (
+                            symbol && (
+                                <section className={CARD}>{orderPanel(docked, false)}</section>
+                            )
+                        )}
+                        {myOrders}
+                    </div>
                 </div>
-            )}
-            {symbol && popup && (
-                <Sheet
-                    label={popup.kind === 'order' ? '주문' : '손절, 익절'}
-                    head={
-                        <SheetHead
-                            broker={account.broker}
-                            symbol={symbol}
-                            quote={quote.data}
-                            price={price}
-                        />
-                    }
-                    onClose={() => setPopup(null)}
-                >
-                    {warning}
-                    {popup.kind === 'order' ? (
-                        orderPanel(popup)
-                    ) : avgPrice == null ? (
-                        <p role="alert" className="text-sm text-yellow-500">
-                            {/* 처음 산 종목은 보유를 다시 읽을 때까지 평단이 없다. */}
-                            {accounts.isFetching
-                                ? '보유 수량을 확인하는 중…'
-                                : '보유 수량을 확인하지 못했습니다.'}
-                        </p>
-                    ) : (
-                        <>
-                            {exits && exits.length > 0 && (
-                                <div className="border-line mb-3 border-b pb-3">
-                                    <Waiting orders={[]} reservations={exits} />
+            ) : (
+                <>
+                    {symbol && (
+                        <div ref={topRef} className="flex flex-col gap-3">
+                            {content}
+                            {shown !== 'order' && (
+                                // 차트나 뉴스를 보다가 엄지로 바로 주문 창을 연다. 모바일에서는 하단 메뉴 바로 위에 붙는다.
+                                <div className="border-line bg-page sticky bottom-(--dock) z-10 -mx-3 flex gap-2 border-t px-3 py-2">
+                                    {openOrder('sell')}
+                                    {waiting > 0 && (
+                                        <button
+                                            type="button"
+                                            onClick={showOpenOrders}
+                                            className="bg-fill-strong min-h-12 shrink-0 rounded-lg px-4 text-sm text-neutral-100"
+                                        >
+                                            대기 {waiting}
+                                        </button>
+                                    )}
+                                    {openOrder('buy')}
                                 </div>
                             )}
-                            <StopTargetForm
+                        </div>
+                    )}
+                    {myOrders}
+                </>
+            )}
+            {symbol && popup && !wide && (
+                <Sheet
+                    key={popup.kind}
+                    label={POPUP_NAMES[popup.kind]}
+                    // 주문과 손절, 익절은 뒤의 차트와 분석을 보면서 적는다.
+                    beside={popup.kind !== 'open'}
+                    head={
+                        popup.kind === 'open' ? (
+                            <p className="font-semibold">{POPUP_NAMES.open}</p>
+                        ) : (
+                            <SheetHead
                                 broker={account.broker}
                                 symbol={symbol}
-                                avgPrice={avgPrice}
-                                blended={share?.blended}
+                                quote={quote.data}
                                 price={price}
-                                maxQuantity={holding!.manualQuantity}
-                                exits={exits}
-                                levels={levels}
-                                draft={popup.draft}
-                                onDraft={(draft) => setPopup({ kind: 'exit', draft })}
-                                onDone={(text) => {
-                                    setPopup(null);
-                                    setToast({ text });
-                                }}
                             />
-                        </>
+                        )
+                    }
+                    onClose={() => setPopup(null)}
+                    onHeight={(height) => {
+                        const before = covered.current;
+                        covered.current = height;
+                        if (height > before) reveal(before);
+                    }}
+                >
+                    {popup.kind !== 'open' && warning}
+                    {popup.kind === 'order' ? (
+                        orderPanel(popup, true)
+                    ) : popup.kind === 'open' ? (
+                        <OpenOrders accounts={accounts.data} onPick={openSymbol} />
+                    ) : (
+                        exitForm(popup.draft)
                     )}
                 </Sheet>
             )}
@@ -524,21 +765,6 @@ export function TradePage() {
                     }
                 />
             )}
-
-            <div ref={listRef}>
-                <MyOrders
-                    account={account}
-                    accounts={accounts.data}
-                    chosenTab={listTab}
-                    onTab={setListTab}
-                    // 보려고 누른 것이다. 주문을 채워 두지 않고 보던 탭 그대로 종목만 바꾼다.
-                    onPick={(picked, from) => {
-                        rememberAccount(from);
-                        update({ symbol: picked, account: from });
-                        toTop();
-                    }}
-                />
-            </div>
         </div>
     );
 }
@@ -600,6 +826,8 @@ function SheetHead({
     );
 }
 
+/** 끌어올린 줄이 창이나 종목 머리에 바싹 붙지 않게 두는 틈. */
+const SPOT_GAP_PX = 8;
 /** 이만큼 새 시세가 없으면 묵은 시세라고 적는다. 멈춘 가격은 살아 있는 것처럼 보인다. */
 const STALE_MS = 15_000;
 const shares = new Intl.NumberFormat('ko-KR', { notation: 'compact', maximumFractionDigits: 1 });

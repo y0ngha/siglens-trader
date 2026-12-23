@@ -1121,7 +1121,9 @@ describe('예약 감시 크론', () => {
         expect(await stop()).toMatchObject({ status: 'active', quantity: 100, triggerPrice: '90' });
         clock('18', '09:32');
         ctx.quotes.AAPL = quote(89, 100);
-        expect(await (await cron(conditionsCron)).json()).toMatchObject({ fired: 1 });
+        expect(await (await cron(conditionsCron)).json()).toMatchObject({
+            brokers: { paper: { fired: 1 } },
+        });
         expect(await stop()).toMatchObject({ status: 'triggered' });
         expect(await runWithBroker('paper', () => getHoldings())).toEqual([]);
     });
@@ -1131,7 +1133,9 @@ describe('예약 감시 크론', () => {
         ctx.splits = [TEN_FOR_ONE];
         clock('18', '09:31');
         ctx.quotes.AAPL = quote(85, 100);
-        expect(await (await cron(conditionsCron)).json()).toMatchObject({ fired: 1 });
+        expect(await (await cron(conditionsCron)).json()).toMatchObject({
+            brokers: { paper: { fired: 1 } },
+        });
         expect(await stop()).toMatchObject({ status: 'triggered', quantity: 100 });
         expect(await runWithBroker('paper', () => getHoldings())).toEqual([]);
     });
@@ -1900,6 +1904,7 @@ describe('예약을 걸고 고칠 때 (실제 API)', () => {
     it('worst: 목록에 아직 없는 분할의 아침에 수량만 50주로 고친 매수는 500주가 되지 않는다. 어느 기준인지 몰라 취소한다', async () => {
         await seenThursday(1000);
         clock('17', '15:00');
+        meritz.onOrder = () => {}; // 950달러에 걸려 있다가 그날이 끝나며 사라진다.
         const { body } = await stop({ side: 'buy', triggerPrice: 950 });
         const { id } = body.order as { id: number };
         clock('18', '08:30');
@@ -1910,7 +1915,8 @@ describe('예약을 걸고 고칠 때 (실제 API)', () => {
         ctx.quotes.AAPL = quote(101, 100);
         await cron(conditionsCron);
         expect(await firstOrder()).toEqual([50, 950, 'canceled']);
-        expect(await sent()).toEqual([]);
+        // 목요일에 건 것 하나뿐이고 체결되지 않았다.
+        expect(await sent()).toEqual([['buy', 0]]);
     });
 });
 

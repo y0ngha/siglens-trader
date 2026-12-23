@@ -1,30 +1,50 @@
 import { isEtRegularSessionOpen } from '@y0ngha/siglens-core';
 import { getDb } from './_lib/db.js';
 import { isAuthenticated } from './_lib/auth.js';
-import { isConditionMet } from './_lib/condition-trigger.js';
+import { isConditionMet, isTimed } from './_lib/condition-trigger.js';
 import { tradedPrice } from './_lib/extended-price.js';
-import { nextSession } from './_lib/session.js';
+import { cancelReservation, inOrderQueue, settleResting } from './_lib/manual-orders.js';
+import {
+    amendReservation,
+    quoteToRest,
+    rest,
+    REST_AFTER_MS,
+    whereIs,
+    type Whereabouts,
+} from './_lib/resting.js';
+import { nextSession, OPEN_SETTLE_MINUTES, priceExpiry } from './_lib/session.js';
 import { markPrice, splitRefusal } from './_lib/stock-splits.js';
 import {
-    amendConditionalOrder,
     CONDITIONS,
+    expireConditionalOrders,
     getActiveConditionalOrders,
     getConditionalOrder,
+    getConditionalOrderByRequest,
     getRecentConditionalOrders,
     insertConditionalOrder,
-    resolveConditionalOrder,
     TRIGGER_BASES,
     type Condition,
+    type ConditionalOrder,
     type TriggerBasis,
 } from '../lib/db/conditional-orders.js';
+import type { Db } from '../lib/db/index.js';
+import {
+    getReservationFills,
+    getReservationOrders,
+    isLiveManualOrder,
+} from '../lib/db/manual-orders.js';
 import { configuredBrokers, runWithBroker } from '../lib/broker-context.js';
 import { fetchLivePriceDetail } from '../lib/data/live-price.js';
+import { regularSession } from '../lib/market-session.js';
 
 /**
- * 예약 주문(조건 주문) — 가격이 닿으면, 장이 열리면, 장 마감 직전에 시장가로 내는 **수동 주문**의 예약.
+ * 예약 주문(조건 주문) — 앱을 닫아도 유효한 **수동 주문**의 예약.
  *
- * 조건은 서버가 본다(`cron/conditions.ts`, 정규장 중 1분마다) — 화면을 닫아도 유효하다. 조건이 맞으면 매매 화면의
- * 주문과 같은 함수(`submitManualOrder`)로 나가므로 같은 규칙을 탄다: 봇의 주식은 팔지 않고, 봇의 장부에 닿지 않고,
+ * - 익절과 싸게 사는 매수는 증권사에 **지정가로 걸어 둔다**: 정규장이면 지금, 아니면 다음 개장에(`_lib/resting.ts`).
+ * - 손절과 돌파 매수는 증권사에 그런 주문이 없어(메리츠) 서버가 지켜보다 시장가로 낸다(`cron/conditions.ts`, 1분마다).
+ * - 장 시작 · 장 마감 예약은 그 시각에 시장가로 나간다.
+ *
+ * 어느 것이든 매매 화면의 주문과 같은 함수로 나가므로 같은 규칙을 탄다: 봇의 주식은 팔지 않고, 봇의 장부에 닿지 않고,
  * `trading_mode`·킬 스위치와 무관하다(가상 계좌가 아니면 실제 주문이다).
  */
 const SYMBOL = /^[A-Z][A-Z0-9.-]{0,9}$/;
@@ -37,10 +57,10 @@ export const AT_CLOSE_MINUTES = 5;
 /** 장시작 주문을 낼 수 있는 시간. 서버가 멈췄다가 한낮에 살아나 "장 시작" 주문을 내면 안 된다. */
 const AT_OPEN_MINUTES = 15;
 const MINUTE_MS = 60_000;
-const DAY_MS = 86_400_000;
 const VALID_DAYS = [1, 30];
 const PCT_MIN = -90;
 const PCT_MAX = 100;
+const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 /** 화면이 만든 묶음 번호(UUID). 손절과 익절을 한 짝으로 묶는다. */
 const GROUP_ID = /^[a-z0-9-]{8,40}$/;
 
@@ -60,14 +80,65 @@ const round2 = (n: number) => Math.round(n * 100) / 100;
 /** 오르면(+) "이상이 되면", 내리면(−) "이하가 되면". */
 const directionOf = (pct: number): Condition => (pct > 0 ? 'price_gte' : 'price_lte');
 
-/**
- * 가격 예약의 끝은 늘 정규장 마감이다: 지금 열려 있거나 다음에 열리는 장, 30일이면 30일 뒤의 장. 30일 뒤 같은 시각에 끝내면 한국
- * 낮에 건 손절은 화면에 적힌 마지막 날의 밤 장을 보지 않는다.
- */
-const priceExpiry = (validDays: unknown, now: Date) =>
-    nextSession(validDays === 30 ? new Date(now.getTime() + 30 * DAY_MS) : now, 'close');
-
 const BAD_PCT = `비율은 ${PCT_MIN}%에서 ${PCT_MAX}% 사이로 입력하세요(0 제외).`;
+
+/** 화면에 주는 예약: 살아 있으면 지금 어디에 있는지 함께 말한다. 끝난 예약이면 `state`가 null이다. */
+type ReservationView = ConditionalOrder & {
+    state: Whereabouts | null;
+    /** `scheduled`가 증권사로 나가는 때(다음 개장 1분 뒤), `watching`이 지켜보기 시작하는 때(다음 개장). 이미 지났으면 null. */
+    startsAt: string | null;
+    /**
+     * 이 예약이 지금까지 체결한 수량. `quantity`는 남은 수량이고, 걸려 있으면 그 주문에 남은 수량이다: 건 뒤에 일부를 팔았으면 예약한
+     * 것보다 적게 걸려 있고, 화면은 증권사 앱과 같은 수를 보여야 한다.
+     */
+    filledQuantity: number;
+    /** 지금 나가 있는 주문이 시장가인가(값에 닿은 손절, 증권사가 지정가를 받지 않아 지켜보다 낸 익절). */
+    atMarket: boolean;
+};
+
+/** 시각 예약의 만료는 그 장의 개장이나 마감에서 센 것이다(`create`). */
+function startsAt(o: ConditionalOrder, state: Whereabouts | null, now: Date): string | null {
+    if (state !== 'scheduled' && state !== 'watching') return null;
+    const at =
+        o.condition === 'at_open'
+            ? o.expiresAt.getTime() - (AT_OPEN_MINUTES - 1) * MINUTE_MS
+            : o.condition === 'at_close'
+              ? o.expiresAt.getTime() - AT_CLOSE_MINUTES * MINUTE_MS
+              : isEtRegularSessionOpen(now)
+                ? now.getTime()
+                : nextSession(now, 'open').getTime() +
+                  // 시가 · 전일 종가 대비 %는 그날의 기준을 믿을 수 있을 때부터다.
+                  (o.triggerBasis != null
+                      ? OPEN_SETTLE_MINUTES * MINUTE_MS
+                      : state === 'scheduled'
+                        ? REST_AFTER_MS
+                        : 0);
+    return at > now.getTime() ? new Date(at).toISOString() : null;
+}
+
+async function viewsOf(db: Db, rows: ConditionalOrder[], now: Date): Promise<ReservationView[]> {
+    const since = isEtRegularSessionOpen(now) ? new Date(regularSession(now).start) : now;
+    const sent = await getReservationOrders(db, since);
+    const filled = await getReservationFills(
+        db,
+        rows.map((o) => o.id),
+    );
+    return rows.map((o) => {
+        const orders = sent.get(o.id) ?? [];
+        const state = o.status === 'active' ? whereIs(o, orders, now) : null;
+        const live = state === 'placed' ? orders.find(isLiveManualOrder) : undefined;
+        return {
+            ...o,
+            quantity: live ? live.quantity - live.filledQuantity : o.quantity,
+            state,
+            startsAt: startsAt(o, state, now),
+            filledQuantity: filled.get(o.id) ?? 0,
+            atMarket: orders.some((x) => x.resolvedAt == null && x.limitPrice == null),
+        };
+    });
+}
+const viewOf = async (db: Db, o: ConditionalOrder, now: Date, duplicate?: true) =>
+    json({ order: (await viewsOf(db, [o], now))[0], duplicate });
 
 async function create(body: Record<string, unknown>): Promise<Response> {
     const db = getDb();
@@ -103,12 +174,28 @@ async function create(body: Record<string, unknown>): Promise<Response> {
     if (groupId !== null && (side !== 'sell' || timed)) {
         return json({ error: '손절과 익절만 함께 묶을 수 있습니다.' }, 400);
     }
+    const requestId = body.requestId ?? undefined;
+    if (requestId !== undefined && !(typeof requestId === 'string' && UUID.test(requestId))) {
+        return json({ error: '요청 번호를 확인하세요.' }, 400);
+    }
     const validDays = body.validDays ?? 1;
     if (!timed && !VALID_DAYS.includes(validDays as number)) {
         return json({ error: '유효 기간은 당일 또는 30일입니다.' }, 400);
     }
 
     const now = new Date();
+    const already = requestId && (await getConditionalOrderByRequest(db, requestId as string));
+    if (already) {
+        // 답을 받지 못해 다시 눌렀다. 앞에서 건 예약을 돌려준다.
+        const isSame =
+            already.broker === broker &&
+            already.symbol === symbol &&
+            already.side === side &&
+            already.condition === condition;
+        return isSame
+            ? viewOf(db, already, now, true)
+            : json({ error: '이미 쓴 요청 번호입니다.' }, 409);
+    }
     // "당일"은 지금 열려 있는 장이고, 닫혀 있으면 다음에 열리는 장이다. 한국 낮에 오늘 밤 장을 예약할 수 있다.
     const close = nextSession(now, 'close');
     if (
@@ -129,6 +216,8 @@ async function create(body: Record<string, unknown>): Promise<Response> {
 
     const refusal = await runWithBroker(broker, () => splitRefusal(db, symbol, side, now));
     if (refusal) return json({ error: refusal }, 409);
+    // 걸려 있는 짝(익절)의 체결을 먼저 적는다. 건 뒤에 알게 되면, 지금 남은 주식에 맞춘 이 손절의 수량에서 빠진다.
+    if (groupId !== null) await inOrderQueue(broker, symbol, () => settleResting(db, symbol));
     const order = await runWithBroker(broker, () =>
         insertConditionalOrder(db, {
             symbol,
@@ -143,13 +232,20 @@ async function create(body: Record<string, unknown>): Promise<Response> {
                 (groupId as string | null) ??
                 (side === 'sell' && !timed ? crypto.randomUUID() : null),
             expiresAt,
+            requestId: requestId as string | undefined,
         }),
     );
-    // 밤에 건 예약이 다음 날 분할을 만나도 견줄 가격이 있어야 한다. 못 적어도 예약은 걸렸다.
-    await fetchLivePriceDetail(symbol, { log: false })
-        .then((quote) => markPrice(db, symbol, quote))
-        .catch((err) => console.warn('[conditions] 가격을 적지 못함', symbol, String(err)));
-    return json({ order });
+    // 여기서부터는 못 해도 예약은 걸렸다. 증권사에 걸지 못했으면 크론이 1분 안에 다시 건다.
+    try {
+        const quote = await fetchLivePriceDetail(symbol, { log: false });
+        // 밤에 건 예약이 다음 날 분할을 만나도 견줄 가격이 있어야 한다.
+        await markPrice(db, symbol, quote);
+        const usable = quoteToRest(order, quote, now);
+        if (usable) await rest(db, order, usable, now);
+    } catch (err) {
+        console.warn('[conditions] 예약한 뒤의 일을 마치지 못함', symbol, String(err));
+    }
+    return viewOf(db, (await getConditionalOrder(db, order.id)) ?? order, now);
 }
 
 /** 이미 발동했거나 끝난 예약 — 고쳤다거나 취소했다고 답하면 운영자는 나간 주문을 모른다. */
@@ -157,12 +253,15 @@ const tooLate = () => json({ error: '이미 주문이 나갔거나 끝난 예약
 
 async function amend(id: number, body: Record<string, unknown>): Promise<Response> {
     const db = getDb();
-    const { quantity, triggerPrice, triggerPct, validDays, groupId } = body;
+    const { quantity, triggerPrice, triggerPct, validDays, groupId, filled } = body;
     if (quantity === undefined && triggerPrice === undefined && triggerPct === undefined) {
         return json({ error: '바꿀 내용이 없습니다.' }, 400);
     }
     if (quantity !== undefined && !validQuantity(quantity)) {
         return json({ error: '수량은 1 이상의 정수여야 합니다.' }, 400);
+    }
+    if (filled !== undefined && filled !== 0 && !validQuantity(filled)) {
+        return json({ error: '체결 수량을 확인하세요.' }, 400);
     }
     const row = await getConditionalOrder(db, id);
     if (!row) return json({ error: '없는 예약입니다.' }, 404);
@@ -173,7 +272,7 @@ async function amend(id: number, body: Record<string, unknown>): Promise<Respons
     if (triggerPct !== undefined && (row.triggerBasis == null || !validPct(triggerPct))) {
         return json({ error: BAD_PCT }, 400);
     }
-    const timed = row.condition === 'at_open' || row.condition === 'at_close';
+    const timed = isTimed(row);
     if (validDays !== undefined && (timed || !VALID_DAYS.includes(validDays as number))) {
         return json({ error: '유효 기간은 당일 또는 30일입니다.' }, 400);
     }
@@ -188,20 +287,23 @@ async function amend(id: number, body: Record<string, unknown>): Promise<Respons
         splitRefusal(db, row.symbol, row.side, now),
     );
     if (refusal) return json({ error: refusal }, 409);
+    // 오늘까지인 예약을 장이 끝난 뒤에(오늘 주문은 애프터장까지 살아 있다) 고쳤으면 다음 장의 것이다. 끝난 날짜 그대로 두면 고쳤다고
+    // 답하고 곧바로 만료된다.
+    const isOver = !timed && row.expiresAt <= now;
     const changes = {
         quantity,
         triggerPrice,
         groupId,
-        expiresAt: validDays === undefined ? undefined : priceExpiry(validDays, now),
+        expiresAt: validDays !== undefined || isOver ? priceExpiry(validDays ?? 1, now) : undefined,
         setAt: now,
         ...(triggerPct === undefined
             ? {}
             : { triggerPct: round2(triggerPct), condition: directionOf(triggerPct) }),
     };
+    const quote = await fetchLivePriceDetail(row.symbol, { log: false }).catch(() => null);
     if (triggerPrice !== undefined || triggerPct !== undefined) {
-        // 방향은 그대로라, 현재가 너머로 고치면 1분 안에(장이 닫혀 있으면 열리자마자) 시장가 주문이 나간다. 걸 때처럼
+        // 방향은 그대로라, 현재가 너머로 고치면 1분 안에(장이 닫혀 있으면 열리자마자) 주문이 체결된다. 걸 때처럼
         // 여기서도 막는다.
-        const quote = await fetchLivePriceDetail(row.symbol, { log: false }).catch(() => null);
         if (quote?.price == null) {
             return json({ error: '시세를 읽지 못해 수정하지 않았습니다. 다시 시도하세요.' }, 502);
         }
@@ -222,13 +324,46 @@ async function amend(id: number, body: Record<string, unknown>): Promise<Respons
             );
         }
     }
-    const order = await amendConditionalOrder(db, id, changes);
-    return order ? json({ order }) : tooLate();
+    const amended = await amendReservation(db, row, changes, filled, quote, now);
+    if (amended === 'gone') return tooLate();
+    if (amended === 'busy') {
+        const error =
+            '증권사에 걸린 주문의 취소가 아직 확정되지 않아 고치지 않았습니다. 잠시 뒤 다시 시도하세요.';
+        return json({ error }, 409);
+    }
+    return viewOf(db, amended, now);
+}
+
+async function cancel(id: number): Promise<Response> {
+    const db = getDb();
+    let done: Awaited<ReturnType<typeof cancelReservation>>;
+    try {
+        done = await cancelReservation(db, id);
+    } catch (err) {
+        const why = err instanceof Error ? err.message : String(err);
+        return json({ error: `증권사에 걸린 주문을 취소하지 못했습니다: ${why}` }, 502);
+    }
+    // 취소가 늦어 다 체결됐으면 예약은 나간 것이다.
+    if (!done || done.reservation.status !== 'canceled') return tooLate();
+    const { reservation, order } = done;
+    // 걸려 있었으면 그 주문에서 거둔 수량이다. 그사이 체결된 것까지 취소했다고 하지 않는다.
+    const quantity = order ? order.quantity - order.filledQuantity : reservation.quantity;
+    return json({
+        order: { ...reservation, quantity },
+        // 확정되기 전이거나 걸렸는지 모르는 주문이 남아 있으면 "취소했다"고 하지 않는다.
+        pending: order != null && order.resolvedAt == null,
+    });
 }
 
 async function handler(req: Request): Promise<Response> {
     if (!(await isAuthenticated(req))) return new Response('Forbidden', { status: 403 });
-    if (req.method === 'GET') return json(await getRecentConditionalOrders(getDb()));
+    if (req.method === 'GET') {
+        const db = getDb();
+        const now = new Date();
+        // 감시 크론은 장중에만 돈다. 밤에 끝난 예약이 다음 개장에 나갈 것처럼 보이면 안 된다.
+        await expireConditionalOrders(db, now);
+        return json(await viewsOf(db, await getRecentConditionalOrders(db), now));
+    }
     if (req.method !== 'POST') return new Response(null, { status: 405 });
 
     const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
@@ -238,9 +373,7 @@ async function handler(req: Request): Promise<Response> {
     if (typeof body.id !== 'number' || !Number.isInteger(body.id)) {
         return json({ error: 'id가 필요합니다' }, 400);
     }
-    if (body.action === 'amend') return amend(body.id, body);
-    const canceled = await resolveConditionalOrder(getDb(), body.id, 'canceled');
-    return canceled ? json({ order: canceled }) : tooLate();
+    return body.action === 'amend' ? amend(body.id, body) : cancel(body.id);
 }
 
 export const GET = handler;

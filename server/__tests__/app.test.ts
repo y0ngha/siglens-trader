@@ -4,7 +4,7 @@ import { existsSync, readdirSync } from 'node:fs';
 import { app, CRON_JOBS, startCron } from '../app.js';
 
 describe('CRON_JOBS', () => {
-    it('keeps the 5 cron schedules (UTC): no hourly analysis crons', () => {
+    it('keeps the 6 cron schedules (UTC): no hourly analysis crons', () => {
         expect(CRON_JOBS.map((j) => [j.name, j.schedule])).toEqual([
             // 5분마다 호출하고 실제 실행 여부는 핸들러의 `execute_interval_min` 게이트가 정한다.
             ['execute', '2-59/5 13-21 * * 1-5'],
@@ -16,6 +16,8 @@ describe('CRON_JOBS', () => {
             ['review', '*/10 16-21 * * 1-5'],
             // 조건 주문 감시 — 정규장 중 1분마다.
             ['conditions', '* 13-21 * * 1-5'],
+            // 예약을 증권사에 걸어 두는 일. 증권사가 멈춰도 위의 손절 감시가 늦어지지 않게 따로 돈다.
+            ['resting', '* 13-21 * * 1-5'],
         ]);
     });
 
@@ -50,7 +52,13 @@ describe('startCron', () => {
         expect(() => startCron()).toThrow(/CRON_SECRET/);
     });
 
-    it('execute, reconcile은 계좌마다 따로 틱을 건다. 느린 계좌가 다른 계좌의 틱을 버리지 않는다', () => {
+    it('계좌를 건드리는 크론은 계좌마다 따로 틱을 건다. 느린 계좌가 다른 계좌의 틱을 버리지 않는다', () => {
+        expect(CRON_JOBS.filter((j) => j.perAccount).map((j) => j.name)).toEqual([
+            'execute',
+            'reconcile',
+            'conditions',
+            'resting',
+        ]);
         process.env.CRON_SECRET = 'test-secret';
         const originalBroker = process.env.BROKER;
         try {
@@ -60,7 +68,7 @@ describe('startCron', () => {
             const dual = startCron();
             for (const task of [...single, ...dual]) void task.stop();
             expect(single).toHaveLength(CRON_JOBS.length);
-            expect(dual).toHaveLength(CRON_JOBS.length + 2);
+            expect(dual).toHaveLength(CRON_JOBS.length + 4);
         } finally {
             if (originalBroker === undefined) delete process.env.BROKER;
             else process.env.BROKER = originalBroker;
