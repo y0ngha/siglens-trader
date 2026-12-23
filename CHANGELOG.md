@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.50.1](https://github.com/y0ngha/siglens-trader/compare/v0.50.0...v0.50.1) (2026-12-23)
+
+
+### Bug Fixes
+
+* 손절, 익절 창을 열면 걸어 둔 가격이 칸에 채워져 있다 ([#122](https://github.com/y0ngha/siglens-trader/issues/122)) ([dd2ef89](https://github.com/y0ngha/siglens-trader/commit/dd2ef89de0b35d5bd6aef09f97cc2f6f2a758471))
+
 # [0.50.0](https://github.com/y0ngha/siglens-trader/compare/v0.49.0...v0.50.0) (2026-12-23)
 
 
