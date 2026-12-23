@@ -148,66 +148,85 @@ function readVolume(ratio: number | null): Word {
     return flat(shown > 1 ? '많음' : shown < 1 ? '적음' : '보통');
 }
 
-/** 기본 분석의 판독을 묶음으로: 추세, 힘과 과열, 거래량과 자금. `basic`이 없으면(서버가 계산에 실패) 지표만 읽는다. */
-export function readIndicators({ basic, indicators, flows, timeframe }: Source): Reading[][] {
+export interface ReadingGroup {
+    name: string;
+    items: Reading[];
+}
+
+/** 기본 분석의 판독을 재는 것끼리 묶는다. `basic`이 없으면(서버가 계산에 실패) 지표만 읽는다. */
+export const readGroups = (source: Source): ReadingGroup[] => [
+    { name: '이동평균', items: readHorizons(source) },
+    ...readIndicators(source),
+];
+
+export function readIndicators({ basic, indicators, flows, timeframe }: Source): ReadingGroup[] {
     const { rsi14, macdHistogram: macd, bollingerUpper, bollingerLower } = indicators;
-    const oscillators: Reading[] = [
-        {
-            name: 'MACD',
-            ...read(flows.macd, SIDE, timeframe),
-            // 싼 종목의 MACD는 두 자리로 자르면 0만 남는다.
-            value: macd?.toFixed(Math.abs(macd) < 0.01 ? 4 : 2),
-        },
-        { name: 'RSI', ...read(flows.rsi, ZONE, timeframe), value: rsi14?.toFixed(1) },
-        {
-            name: '볼린저',
-            ...read(flows.bollinger, BAND, timeframe),
-            value:
-                bollingerUpper == null || bollingerLower == null
-                    ? undefined
-                    : `${bollingerLower.toFixed(2)} ~ ${bollingerUpper.toFixed(2)}`,
-        },
-    ];
+    const oscillators: ReadingGroup = {
+        name: '모멘텀',
+        items: [
+            {
+                name: 'MACD',
+                ...read(flows.macd, SIDE, timeframe),
+                // 싼 종목의 MACD는 두 자리로 자르면 0만 남는다.
+                value: macd?.toFixed(Math.abs(macd) < 0.01 ? 4 : 2),
+            },
+            { name: 'RSI', ...read(flows.rsi, ZONE, timeframe), value: rsi14?.toFixed(1) },
+            {
+                name: '볼린저',
+                ...read(flows.bollinger, BAND, timeframe),
+                value:
+                    bollingerUpper == null || bollingerLower == null
+                        ? undefined
+                        : `${bollingerLower.toFixed(2)} ~ ${bollingerUpper.toFixed(2)}`,
+            },
+        ],
+    };
     if (!basic) return [oscillators];
     const { structure, volume } = basic;
     const trend = read(flows.trend, TREND, timeframe);
     // 방향은 없는데 크게 움직이는 중이면(ADX가 높다) 횡보가 아니다. 며칠째인지는 횡보와 함께 센 것이라 적지 않는다.
     const churning = basic.trend === 'sideways' && structure.regime !== 'ranging';
     return [
-        [
-            {
-                name: '추세',
-                ...trend,
-                ...(churning && {
-                    ...MIXED,
-                    flow: trend.flow && { ...trend.flow, lasted: '' },
-                }),
-                value: structure.adx == null ? undefined : `ADX ${structure.adx.toFixed(0)}`,
-            },
-            { name: '이평 배열', ...read(flows.maStack, STACK, timeframe) },
-            { name: '고점, 저점', ...SWING[structure.swingStructure] },
-        ],
+        {
+            name: '추세',
+            items: [
+                {
+                    name: '방향',
+                    ...trend,
+                    ...(churning && {
+                        ...MIXED,
+                        flow: trend.flow && { ...trend.flow, lasted: '' },
+                    }),
+                    value: structure.adx == null ? undefined : `ADX ${structure.adx.toFixed(0)}`,
+                },
+                { name: '이평 배열', ...read(flows.maStack, STACK, timeframe) },
+                { name: '고점, 저점', ...SWING[structure.swingStructure] },
+            ],
+        },
         oscillators,
-        [
-            {
-                name: '매집, 분산',
-                ...read(flows.cmf, CMF, timeframe),
-                value: volume.cmf == null ? undefined : `CMF ${volume.cmf.toFixed(2)}`,
-            },
-            {
-                name: '자금 흐름',
-                ...read(flows.mfi, MFI, timeframe),
-                value: volume.mfi == null ? undefined : `MFI ${volume.mfi.toFixed(1)}`,
-            },
-            {
-                name: '거래량',
-                ...readVolume(volume.ratio),
-                // 진행 중인 봉은 거래량이 다 차지 않아 견줄 수 없다. 장중의 일봉이면 어제 것이다.
-                value:
-                    volume.ratio == null
-                        ? undefined
-                        : `끝난 봉, 평균의 ${volume.ratio.toFixed(1)}배`,
-            },
-        ],
+        {
+            name: '수급',
+            items: [
+                {
+                    name: '매집, 분산',
+                    ...read(flows.cmf, CMF, timeframe),
+                    value: volume.cmf == null ? undefined : `CMF ${volume.cmf.toFixed(2)}`,
+                },
+                {
+                    name: '자금 흐름',
+                    ...read(flows.mfi, MFI, timeframe),
+                    value: volume.mfi == null ? undefined : `MFI ${volume.mfi.toFixed(1)}`,
+                },
+                {
+                    name: '거래량',
+                    ...readVolume(volume.ratio),
+                    // 진행 중인 봉은 거래량이 다 차지 않아 견줄 수 없다. 장중의 일봉이면 어제 것이다.
+                    value:
+                        volume.ratio == null
+                            ? undefined
+                            : `끝난 봉, 평균의 ${volume.ratio.toFixed(1)}배`,
+                },
+            ],
+        },
     ];
 }

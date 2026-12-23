@@ -129,7 +129,6 @@ describe('시장', () => {
         await user.click(screen.getByRole('radio', { name: '시장' }));
         expect(mocked.getNews).toHaveBeenLastCalledWith('MARKET', expect.anything());
         expect(mocked.getMoves).toHaveBeenLastCalledWith('MARKET', expect.anything());
-        expect(await screen.findByText(/시장이 움직인 이유를/)).toBeInTheDocument();
         const row = (await screen.findByText('Nvidia drops 4%')).closest('details')!;
         expect(row.querySelector('summary')).toHaveTextContent('12. 22.-4.71%S&P 500');
         mocked.triggerAnalysis.mockResolvedValue({ status: 'running' });
@@ -139,7 +138,7 @@ describe('시장', () => {
             expect.objectContaining({ symbol: 'MARKET', type: 'news' }),
         );
         await user.click(screen.getByRole('radio', { name: 'NVDA' }));
-        expect(await screen.findByText(/주가가 움직인 이유를/)).toBeInTheDocument();
+        expect(screen.getByRole('radio', { name: 'NVDA' })).toBeChecked();
     });
 });
 

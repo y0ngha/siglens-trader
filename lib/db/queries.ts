@@ -892,10 +892,10 @@ export async function getNeedsReviewSymbols(db: Db, since: Date): Promise<string
     return rows.map((r) => r.symbol);
 }
 
-/** 아직 포지션이 되지 않은 봇 매수: 미체결 주문과, `since` 뒤의 확인 필요(`needs_review`) 주문. */
-const claimedBuy = (since: Date) =>
+/** 아직 장부에 오르지 않은 봇 주문: 미체결이거나 결말을 모르는 주문과, `since` 뒤의 확인 필요(`needs_review`) 주문. */
+const unbooked = (side: 'buy' | 'sell', since: Date) =>
     and(
-        eq(orderTracking.side, 'buy'),
+        eq(orderTracking.side, side),
         or(
             inArray(orderTracking.status, [...INFLIGHT_ORDER_STATUSES]),
             and(eq(orderTracking.status, 'needs_review'), gte(orderTracking.submittedAt, since)),
@@ -921,7 +921,7 @@ export async function getBotClaimedBuyQuantities(
             quantity: sql<string>`sum(${orderTracking.quantity})`,
         })
         .from(orderTracking)
-        .where(claimedBuy(since))
+        .where(unbooked('buy', since))
         .groupBy(orderTracking.symbol);
     return new Map(rows.map((r) => [r.symbol, Number(r.quantity)]));
 }
@@ -935,8 +935,18 @@ export async function getBotClaimedBuyOrderIds(
     const rows = await db
         .select({ id: orderTracking.tossOrderId })
         .from(orderTracking)
-        .where(and(claimedBuy(since), eq(orderTracking.symbol, symbol)));
+        .where(and(unbooked('buy', since), eq(orderTracking.symbol, symbol)));
     return rows.map((r) => r.id);
+}
+
+/** 이 종목의 봇 매도 가운데 아직 장부에 오르지 않은 것이 있는가. */
+export async function hasUnbookedBotSell(db: Db, symbol: string, since: Date): Promise<boolean> {
+    const rows = await db
+        .select({ id: orderTracking.id })
+        .from(orderTracking)
+        .where(and(unbooked('sell', since), eq(orderTracking.symbol, symbol)))
+        .limit(1);
+    return rows.length > 0;
 }
 
 /**

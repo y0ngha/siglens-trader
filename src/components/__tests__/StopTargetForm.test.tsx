@@ -93,9 +93,7 @@ describe('StopTargetForm', () => {
         expect(target.groupId).toBe(stop.groupId);
         await waitFor(() =>
             expect(onDone).toHaveBeenCalledWith(
-                expect.stringContaining(
-                    '걸었습니다. AAPL 3주, 손절 $95.00, 익절 $110.00. 30일 동안 유효합니다.',
-                ),
+                expect.stringContaining('걸었습니다. AAPL 3주, 손절 $95.00, 익절 $110.00.'),
             ),
         );
         expect(invalidate).toHaveBeenCalledWith({ queryKey: ['conditions'] });
@@ -323,9 +321,7 @@ describe('StopTargetForm', () => {
             );
             expect(mockedApi.createCondition).not.toHaveBeenCalled();
             await waitFor(() =>
-                expect(onDone).toHaveBeenCalledWith(
-                    '바꿨습니다. AAPL 3주, 손절 $95.00. 30일 동안 유효합니다.',
-                ),
+                expect(onDone).toHaveBeenCalledWith('바꿨습니다. AAPL 3주, 손절 $95.00.'),
             );
             expect(invalidate).toHaveBeenCalledWith({ queryKey: ['conditions'] });
         });

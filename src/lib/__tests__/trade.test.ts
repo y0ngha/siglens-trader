@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     decimalInput,
-    describeBotExit,
+    botExitFacts,
     describeCondition,
     describeExits,
     EMPTY_EXIT,
@@ -416,26 +416,44 @@ describe('걸어 둔 매도 예약', () => {
     });
 });
 
-describe('describeBotExit: 봇이 언제 파는가', () => {
+describe('botExitFacts: 봇이 언제 파는가', () => {
     const position = (over: Partial<Position>) =>
         ({ exitRule: 'mr', maxHoldDays: 10, ...over }) as Position;
-    it('5일선, 최대 보유 기간, 재난 손절', () => {
+    it('5일선, 재난 손절, 최대 보유 기간', () => {
         expect(
-            describeBotExit(position({ targetPrice: '104.2', stopPrice: '90', holdDays: 3 })),
-        ).toBe('마감 전 $104.20(5일선) 위면 매도, 늦어도 10거래일째(지금 3일째), 손절 $90.00');
-        // 모르는 값은 뺀다. 숫자를 지어내지 않는다.
-        expect(describeBotExit(position({ targetPrice: null }))).toBe(
-            '마감 전 5일선 위면 매도, 늦어도 10거래일째',
-        );
+            botExitFacts(position({ targetPrice: '104.2', stopPrice: '90', holdDays: 3 })),
+        ).toEqual([
+            ['종가 목표', '$104.20'],
+            ['손절', '$90.00'],
+            ['보유', '3 / 10거래일'],
+        ]);
+        // 모르는 값은 지어내지 않는다.
+        expect(botExitFacts(position({ targetPrice: null }))).toEqual([
+            ['종가 목표', '5일선'],
+            ['보유', '최대 10거래일'],
+        ]);
     });
-    it('지수 규칙은 정해진 날에 판다. 손절이 없다는 것까지 적는다', () => {
-        expect(describeBotExit(position({ exitRule: 'index', maxHoldDays: 5, holdDays: 0 }))).toBe(
-            '5거래일째 매도(지금 0일째), 손절 없음',
-        );
+    it('손절가가 비어 있는 이유를 아는 화면은 그 말을 적는다. 손절가가 있으면 그것이 먼저다', () => {
+        const stopOf = (over: Partial<Position>) => botExitFacts(position(over), '계산 전')![1];
+        expect(stopOf({ stopPrice: null })).toEqual(['손절', '계산 전']);
+        expect(stopOf({ stopPrice: '90' })).toEqual(['손절', '$90.00']);
+    });
+    it('지수 규칙은 정해진 날에 판다. 앞 규칙의 손절가가 남아 있어도 손절은 없다', () => {
+        const index = position({
+            exitRule: 'index',
+            maxHoldDays: 5,
+            holdDays: 0,
+            stopPrice: '90',
+            targetPrice: '104.2',
+        });
+        expect(botExitFacts(index, '계산 전')).toEqual([
+            ['손절', '없음'],
+            ['보유', '0 / 5거래일'],
+        ]);
     });
     it('worst: 규칙을 못 읽었으면 아무 말도 하지 않는다', () => {
-        expect(describeBotExit(position({ exitRule: undefined }))).toBeNull();
-        expect(describeBotExit(position({ maxHoldDays: undefined }))).toBeNull();
+        expect(botExitFacts(position({ exitRule: undefined }))).toBeNull();
+        expect(botExitFacts(position({ maxHoldDays: undefined }))).toBeNull();
     });
 });
 

@@ -2,12 +2,13 @@ import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { api, brokerLabel } from '@/lib/api';
 import { Badge } from '@/components/Badge';
+import { Facts } from '@/components/Panel';
 import { useOptimisticMutation } from '@/lib/useOptimisticMutation';
 import { EmptyState } from '@/components/EmptyState';
 import { ErrorMessage } from '@/components/ErrorMessage';
 import { LoadingSkeleton } from '@/components/LoadingSkeleton';
 import type { Position } from '@/lib/api';
-import { describeBotExit, failureText, usd } from '@/lib/trade';
+import { botExitFacts, failureText, usd } from '@/lib/trade';
 
 /**
  * Compute unrealized P&L percentage based on currentPrice vs avgPrice.
@@ -60,7 +61,7 @@ export function PositionsPage() {
             setResult({
                 ok: true,
                 text: accepted
-                    ? `${symbol} 매도 주문을 냈습니다. ${message ?? '체결은 아직 확인하지 못했습니다.'}`
+                    ? `${symbol} 매도 주문을 냈습니다. ${message ?? '아직 체결 전입니다.'}`
                     : `${symbol} 포지션을 청산했습니다`,
             }),
         onError: (err) => setResult({ ok: false, text: failureText(err, '청산하지 못했습니다') }),
@@ -90,6 +91,7 @@ export function PositionsPage() {
                     const borderColor =
                         position.side === 'long' ? 'border-l-green-500' : 'border-l-red-500';
                     const pnl = computePnlPercent(position);
+                    const rule = botExitFacts(position);
 
                     return (
                         <li
@@ -124,40 +126,27 @@ export function PositionsPage() {
                                     </p>
                                 </div>
                             </div>
-                            <div className="mt-2 flex items-center gap-4 text-xs text-neutral-400">
-                                <span>
-                                    수량{' '}
-                                    <span className="font-mono text-[#fafafa]">
-                                        {position.quantity}
-                                    </span>
-                                </span>
-                                <span>
-                                    평균가{' '}
-                                    <span className="font-mono text-[#fafafa]">
-                                        ${Number(position.avgPrice).toFixed(2)}
-                                    </span>
-                                </span>
-                                {position.currentPrice && (
-                                    <span>
-                                        현재가{' '}
-                                        <span className="font-mono text-[#fafafa]">
-                                            ${Number(position.currentPrice).toFixed(2)}
-                                        </span>
-                                    </span>
-                                )}
-                                <span>
-                                    진입{' '}
-                                    <span className="text-[#fafafa]">
-                                        {timeAgo(position.openedAt)}
-                                    </span>
-                                </span>
+                            <div className="mt-2 border-t border-[#262626] pt-2">
+                                <Facts
+                                    items={[
+                                        ['수량', position.quantity],
+                                        ['평균가', usd(Number(position.avgPrice))],
+                                        [
+                                            '현재가',
+                                            position.currentPrice
+                                                ? usd(Number(position.currentPrice))
+                                                : '-',
+                                        ],
+                                        ['진입', timeAgo(position.openedAt)],
+                                    ]}
+                                />
                             </div>
-                            {describeBotExit(position) && (
-                                <p className="mt-1.5 text-xs break-keep text-neutral-400">
-                                    {describeBotExit(position)}
-                                </p>
+                            {rule && (
+                                <div className="mt-2 border-t border-[#262626] pt-2">
+                                    <Facts items={rule} />
+                                </div>
                             )}
-                            <div className="mt-2">
+                            <div className="mt-3">
                                 {confirmingId === position.id ? (
                                     <div className="rounded-lg border border-red-500/20 bg-red-500/5 px-3 py-2">
                                         <p className="text-xs break-keep text-red-400">
@@ -166,7 +155,6 @@ export function PositionsPage() {
                                             매도합니다
                                             {position.currentPrice &&
                                                 ` (약 ${usd(Number(position.currentPrice) * position.quantity)})`}
-                                            . 직접 산 주식은 팔지 않습니다.
                                         </p>
                                         <div className="mt-2 flex gap-2">
                                             <button

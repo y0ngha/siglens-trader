@@ -8,18 +8,11 @@ import {
     type ChartTimeframe,
 } from '@/lib/api';
 import { Badge } from '@/components/Badge';
+import { CARD, Panel } from '@/components/Panel';
 import { LEVEL_LEGEND, MA_LEGEND, MY_LINE_COLOR, PriceChart } from '@/components/PriceChart';
 import { PriceLadder, type OrderLine } from '@/components/PriceLadder';
 import { signalLabel, signalVariant } from '@/lib/analysis-labels';
-import {
-    FLOW_BARS,
-    maName,
-    readHorizons,
-    readIndicators,
-    type Flow,
-    type Reading,
-    type Tone,
-} from '@/lib/readings';
+import { FLOW_BARS, maName, readGroups, type Flow, type Reading, type Tone } from '@/lib/readings';
 import {
     errorText,
     PANE_NAMES,
@@ -47,7 +40,7 @@ function TimeframePicker({
     onChange: (timeframe: ChartTimeframe) => void;
 }) {
     return (
-        <div className="mt-2 flex gap-1" role="radiogroup" aria-label="시간축">
+        <div className="flex min-w-0 flex-1 gap-0.5" role="radiogroup" aria-label="시간축">
             {CHART_TIMEFRAMES.map(([timeframe, label]) => (
                 <button
                     key={timeframe}
@@ -159,20 +152,24 @@ export function SymbolChart({
     if (chart.isLoading) {
         return (
             // 불러오는 중, 실패, 성공 모두 같은 틀(div)이다: 시간축 버튼이 다시 만들어지면 누르던 손가락이 헛돈다.
-            <div>
+            <div className={CHART_TAB}>
                 {picker}
-                <p className="mt-3 h-64 text-xs text-neutral-500 sm:h-80">차트를 불러오는 중…</p>
+                <div className={CARD}>
+                    <p className="h-64 text-xs text-neutral-500 sm:h-80">차트를 불러오는 중…</p>
+                </div>
             </div>
         );
     }
     if (chart.error || !chart.data) {
         return (
-            <div>
+            <div className={CHART_TAB}>
                 {picker}
-                <p role="alert" className="mt-3 text-xs text-yellow-500">
-                    차트를 불러오지 못했습니다. 주문은 낼 수 있습니다.
-                    {chart.error && ` (${errorText(chart.error)})`}
-                </p>
+                <div className={CARD}>
+                    <p role="alert" className="text-xs text-yellow-500">
+                        차트를 불러오지 못했습니다.
+                        {chart.error && ` (${errorText(chart.error)})`}
+                    </p>
+                </div>
             </div>
         );
     }
@@ -181,106 +178,109 @@ export function SymbolChart({
         drawings.markers.length + drawings.lines.length + drawings.levels.length > 0;
     const drawnKinds = new Set<string>((shown ?? drawings).levels.map((l) => l.kind));
     return (
-        <div>
+        <div className={CHART_TAB}>
             {picker}
-            <div className="relative">
-                <PriceChart
-                    key={`${symbol}:${timeframe}:${regularOnly}`}
-                    bars={chart.data.bars}
-                    ma={chart.data.ma}
-                    oscillators={chart.data.oscillators}
-                    panes={panes}
-                    intraday={timeframe !== '1Day' && timeframe !== '1Week'}
-                    // 실시간 가격은 오늘의 일봉에만 넣는다. 분봉의 마지막 봉은 그 봉의 시간이 지났을 수 있다.
-                    livePrice={timeframe !== '1Day' ? null : regularOnly ? regularPrice : livePrice}
-                    drawings={showDrawings ? shown : null}
-                    myLines={myLines}
-                    onPick={onPick && ((price, y) => setPicked({ price, y }))}
-                />
-                {picked && onPick && (
-                    <PickedPrice
-                        {...picked}
-                        now={livePrice ?? chart.data.bars.at(-1)?.close ?? picked.price}
-                        canSell={canSell}
-                        onAction={(action) => {
-                            setPicked(null);
-                            onPick(action, picked.price);
-                        }}
-                        onClose={() => setPicked(null)}
+            <div className={CARD}>
+                <div className="relative">
+                    <PriceChart
+                        key={`${symbol}:${timeframe}:${regularOnly}`}
+                        bars={chart.data.bars}
+                        ma={chart.data.ma}
+                        oscillators={chart.data.oscillators}
+                        panes={panes}
+                        intraday={timeframe !== '1Day' && timeframe !== '1Week'}
+                        // 실시간 가격은 오늘의 일봉에만 넣는다. 분봉의 마지막 봉은 그 봉의 시간이 지났을 수 있다.
+                        livePrice={
+                            timeframe !== '1Day' ? null : regularOnly ? regularPrice : livePrice
+                        }
+                        drawings={showDrawings ? shown : null}
+                        myLines={myLines}
+                        onPick={onPick && ((price, y) => setPicked({ price, y }))}
                     />
-                )}
-            </div>
-            {onPick && (
-                <p className="mt-1 text-xs text-neutral-400">
-                    차트에서 가격을 누르면 그 가격으로 주문할 수 있습니다.
-                </p>
-            )}
-            <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-neutral-500">
-                {MA_LEGEND.map(({ period, color }) => (
-                    <span key={period}>
-                        <span style={{ color }}>━</span> {maName(period, timeframe)}
-                    </span>
-                ))}
-                {avgPrice != null && (
-                    <span>
-                        <span style={{ color: MY_LINE_COLOR }}>┄</span> 내 평단 {usd(avgPrice)}
-                    </span>
-                )}
-                {showDrawings &&
-                    LEVEL_LEGEND.filter((l) => drawnKinds.has(l.kind)).map(
-                        ({ kind, label, color }) => (
-                            <span key={kind}>
-                                <span style={{ color }}>┄</span> {label}
-                            </span>
-                        ),
+                    {picked && onPick && (
+                        <PickedPrice
+                            {...picked}
+                            now={livePrice ?? chart.data.bars.at(-1)?.close ?? picked.price}
+                            canSell={canSell}
+                            onAction={(action) => {
+                                setPicked(null);
+                                onPick(action, picked.price);
+                            }}
+                            onClose={() => setPicked(null)}
+                        />
                     )}
-                {hasDrawings && (
-                    <button
-                        type="button"
-                        aria-pressed={showDrawings}
-                        onClick={() => setShowDrawings((v) => !v)}
-                        className="ml-auto min-h-11 rounded px-2 text-xs text-neutral-300 underline-offset-2 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-500"
-                    >
-                        작도 {showDrawings ? '끄기' : '켜기'}
-                    </button>
-                )}
-            </div>
-            {/* 종류가 많으면 옆으로 넘긴다. 여러 줄이 되면 차트가 화면 밖으로 밀린다. */}
-            <div
-                className="scrollbar-hide mt-1 flex gap-1.5 overflow-x-auto"
-                role="group"
-                aria-label="지표와 작도 고르기"
-            >
-                {PANE_NAMES.map((name) => (
-                    <Toggle key={name} on={panes.includes(name)} onClick={() => togglePane(name)}>
-                        {name}
-                    </Toggle>
-                ))}
-                {showDrawings &&
-                    layers.map((layer) => (
+                </div>
+                <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-neutral-500">
+                    {MA_LEGEND.map(({ period, color }) => (
+                        <span key={period}>
+                            <span style={{ color }}>━</span> {maName(period, timeframe)}
+                        </span>
+                    ))}
+                    {avgPrice != null && (
+                        <span>
+                            <span style={{ color: MY_LINE_COLOR }}>┄</span> 내 평단 {usd(avgPrice)}
+                        </span>
+                    )}
+                    {showDrawings &&
+                        LEVEL_LEGEND.filter((l) => drawnKinds.has(l.kind)).map(
+                            ({ kind, label, color }) => (
+                                <span key={kind}>
+                                    <span style={{ color }}>┄</span> {label}
+                                </span>
+                            ),
+                        )}
+                </div>
+                <ToggleRow name="지표">
+                    {PANE_NAMES.map((name) => (
                         <Toggle
-                            key={layer}
-                            on={!hidden.has(layer)}
-                            onClick={() =>
-                                setHidden((prev) => {
-                                    const next = new Set(prev);
-                                    if (!next.delete(layer)) next.add(layer);
-                                    return next;
-                                })
-                            }
+                            key={name}
+                            on={panes.includes(name)}
+                            onClick={() => togglePane(name)}
                         >
-                            {layer}
+                            {name}
                         </Toggle>
                     ))}
+                </ToggleRow>
+                {hasDrawings && (
+                    <ToggleRow name="작도">
+                        <button
+                            type="button"
+                            aria-label={`작도 ${showDrawings ? '끄기' : '켜기'}`}
+                            aria-pressed={showDrawings}
+                            onClick={() => setShowDrawings((v) => !v)}
+                            className="min-h-11 shrink-0 rounded border border-[#333] px-3 text-xs text-neutral-300"
+                        >
+                            모두 {showDrawings ? '끄기' : '켜기'}
+                        </button>
+                        {showDrawings &&
+                            layers.map((layer) => (
+                                <Toggle
+                                    key={layer}
+                                    on={!hidden.has(layer)}
+                                    onClick={() =>
+                                        setHidden((prev) => {
+                                            const next = new Set(prev);
+                                            if (!next.delete(layer)) next.add(layer);
+                                            return next;
+                                        })
+                                    }
+                                >
+                                    {layer}
+                                </Toggle>
+                            ))}
+                    </ToggleRow>
+                )}
+                {showDrawings && hasDrawings && drawings.analyzedAt && (
+                    <p className="mt-1 text-[10px] text-neutral-500">
+                        AI 분석 {shortDateTime(drawings.analyzedAt)}
+                    </p>
+                )}
             </div>
-            {showDrawings && hasDrawings && drawings.analyzedAt && (
-                <p className="mt-1 text-[10px] text-neutral-500">
-                    패턴과 가격선은 {shortDateTime(drawings.analyzedAt)} AI 분석 기준입니다.
-                </p>
-            )}
         </div>
     );
 }
+
+const CHART_TAB = 'flex flex-col gap-3';
 
 const PICKED_COLOR = '#facc15';
 const PICKED_HEIGHT = 52;
@@ -351,6 +351,16 @@ function PickedPrice({
     );
 }
 
+/** 끄고 켜는 것들의 한 줄. 종류가 많으면 옆으로 넘긴다. 여러 줄이 되면 차트가 화면 밖으로 밀린다. */
+function ToggleRow({ name, children }: { name: string; children: React.ReactNode }) {
+    return (
+        <div className="mt-1.5 flex items-center gap-2" role="group" aria-label={name}>
+            <span className="shrink-0 text-xs text-neutral-500">{name}</span>
+            <div className="scrollbar-hide flex min-w-0 gap-1.5 overflow-x-auto">{children}</div>
+        </div>
+    );
+}
+
 function Toggle({
     on,
     onClick,
@@ -381,10 +391,12 @@ function RegularOnly({ on, onChange }: { on: boolean; onChange: (on: boolean) =>
             type="button"
             aria-pressed={on}
             onClick={() => onChange(!on)}
-            className="min-h-11 shrink-0 rounded bg-[#1f1f1f] px-3 text-xs text-neutral-300"
+            className="min-h-11 shrink-0 rounded border border-[#333] px-2 text-[10px] leading-tight text-neutral-400"
         >
             정규장만{' '}
-            <span className={`font-semibold ${on ? 'text-green-400' : 'text-yellow-400'}`}>
+            <span
+                className={`block text-xs font-semibold ${on ? 'text-green-400' : 'text-yellow-400'}`}
+            >
                 {on ? 'ON' : 'OFF'}
             </span>
         </button>
@@ -438,10 +450,13 @@ export function SymbolAnalysis({
     const others = (data?.analysis ?? []).filter(
         (a) => a.type === 'news' || a.type === 'fundamental',
     );
+    // 스위치를 바꾸면 받아 둔 분석이 사라진 것처럼 보인다. 어디에 있는지 말한다. 시간외를 읽지 못해 서버가 정규장만으로
+    // 답했으면 스위치가 가리키는 반대쪽과 다르다.
+    const elsewhere = !technical && data?.otherAnalysis && data.extended === !regularOnly;
     // 지표는 이 봉까지 읽은 것이라 판독도 이 봉의 종가로 한다. 가격표만 머리의 현재가를 따른다.
     const close = data?.bars.at(-1)?.close ?? null;
     return (
-        <div className={READABLE}>
+        <div className={`flex flex-col gap-5 ${READABLE}`}>
             <ReadingBar
                 timeframe={timeframe}
                 onTimeframe={onTimeframe}
@@ -450,33 +465,29 @@ export function SymbolAnalysis({
                 failed={!regularOnly && data?.extended === false}
                 close={regularPrice === livePrice ? null : regularPrice}
             />
-            <SectionHeader title="AI 분석">
-                <AnalyzeButton
-                    symbol={symbol}
-                    kind="technical"
-                    timeframe={timeframe}
-                    extended={!regularOnly}
-                />
-            </SectionHeader>
-            {!data ? (
-                <p
-                    role={chart.isLoading ? undefined : 'alert'}
-                    className={`text-sm ${chart.isLoading ? 'text-neutral-400' : 'text-yellow-500'}`}
-                >
-                    {chart.isLoading ? '분석을 불러오는 중…' : '분석을 불러오지 못했습니다.'}
-                </p>
-            ) : (
-                <>
-                    {technical ? (
-                        <TechnicalReading symbol={symbol} analysis={technical} />
-                    ) : (
-                        <>
-                            <p className="text-sm text-neutral-400">
-                                차트 패턴과 진입가, 손절가, 목표가를 찾아 줍니다.
-                            </p>
-                            {/* 스위치를 바꾸면 받아 둔 분석이 사라진 것처럼 보인다. 어디에 있는지 말한다. 시간외를 읽지 못해
-                                서버가 정규장만으로 답했으면 스위치가 가리키는 반대쪽과 다르다. */}
-                            {data.otherAnalysis && data.extended === !regularOnly && (
+            <Panel
+                title="AI 분석"
+                aside={
+                    <AnalyzeButton
+                        symbol={symbol}
+                        kind="technical"
+                        timeframe={timeframe}
+                        extended={!regularOnly}
+                    />
+                }
+            >
+                {!data ? (
+                    <p
+                        role={chart.isLoading ? undefined : 'alert'}
+                        className={`text-sm ${chart.isLoading ? 'text-neutral-400' : 'text-yellow-500'}`}
+                    >
+                        {chart.isLoading ? '분석을 불러오는 중…' : '분석을 불러오지 못했습니다.'}
+                    </p>
+                ) : (
+                    (technical || elsewhere || others.length > 0) && (
+                        <div className="space-y-3 text-sm">
+                            {technical && <TechnicalReading symbol={symbol} analysis={technical} />}
+                            {elsewhere && (
                                 <button
                                     type="button"
                                     onClick={() => onRegularOnly(!regularOnly)}
@@ -485,43 +496,50 @@ export function SymbolAnalysis({
                                     정규장만 {regularOnly ? 'OFF로' : 'ON으로'} 받은 분석 보기
                                 </button>
                             )}
-                        </>
-                    )}
-                    {others.map((a) => (
-                        <div key={a.type} className="mt-3 text-sm">
-                            <AnalysisHead
-                                title={a.type === 'news' ? '뉴스' : '실적과 재무'}
-                                of={a}
-                            />
-                            {a.summary && (
-                                <p className="mt-1 leading-relaxed text-neutral-200">{a.summary}</p>
-                            )}
-                        </div>
-                    ))}
-                    {close != null && (
-                        <>
-                            <Title>기본 분석</Title>
-                            <p className="-mt-1 text-xs text-neutral-400">
-                                색 띠는 최근 {FLOW_BARS}
-                                {timeframe === '1Day' ? '일' : timeframe === '1Week' ? '주' : '봉'}
-                                입니다. 오른쪽 끝이 지금입니다.
-                            </p>
-                            {[readHorizons(data), ...readIndicators(data)].map((items) => (
-                                <Readings key={items[0].name} items={items} />
+                            {others.map((a) => (
+                                <div key={a.type}>
+                                    <AnalysisHead
+                                        title={a.type === 'news' ? '뉴스' : '실적과 재무'}
+                                        of={a}
+                                    />
+                                    {a.summary && (
+                                        <p className="mt-1 leading-relaxed text-neutral-200">
+                                            {a.summary}
+                                        </p>
+                                    )}
+                                </div>
                             ))}
-                            <Title>지지와 저항</Title>
-                            <PriceLadder
-                                price={livePrice ?? close}
-                                levels={data.levels}
-                                onPick={onPick}
-                                {...mine}
-                            />
-                        </>
-                    )}
-                    {data.basic && <Signals signals={data.basic.signals} timeframe={timeframe} />}
-                    {timeframe === '1Day' && <RuleReading rule={data.rule} />}
+                        </div>
+                    )
+                )}
+            </Panel>
+            {data && close != null && (
+                <>
+                    <Panel
+                        title="기본 분석"
+                        aside={
+                            <span className="text-xs text-neutral-500">
+                                최근 {FLOW_BARS}
+                                {timeframe === '1Day' ? '일' : timeframe === '1Week' ? '주' : '봉'}
+                            </span>
+                        }
+                    >
+                        {readGroups(data).map((group) => (
+                            <Readings key={group.name} {...group} />
+                        ))}
+                    </Panel>
+                    <Panel title="지지와 저항">
+                        <PriceLadder
+                            price={livePrice ?? close}
+                            levels={data.levels}
+                            onPick={onPick}
+                            {...mine}
+                        />
+                    </Panel>
                 </>
             )}
+            {data?.basic && <Signals signals={data.basic.signals} timeframe={timeframe} />}
+            {data && timeframe === '1Day' && <RuleReading rule={data.rule} />}
         </div>
     );
 }
@@ -537,45 +555,35 @@ interface SessionReading {
 
 /** 차트와 분석이 같이 쓰는 머리: 시간축과, 정규장만 볼지. 불러오는 동안에도 같은 자리에 있다. */
 function ReadingBar({
+    timeframe,
+    regularOnly,
+    failed,
+    close,
     onTimeframe,
     onRegularOnly,
-    ...reading
 }: SessionReading & {
     onTimeframe: (timeframe: ChartTimeframe) => void;
     onRegularOnly: (on: boolean) => void;
 }) {
     return (
-        <>
-            <TimeframePicker value={reading.timeframe} onChange={onTimeframe} />
-            <div className="mt-1 flex items-center justify-between gap-2">
-                <SessionNote {...reading} />
-                <RegularOnly on={reading.regularOnly} onChange={onRegularOnly} />
+        <div>
+            <div className="flex items-center gap-1.5">
+                <TimeframePicker value={timeframe} onChange={onTimeframe} />
+                <RegularOnly on={regularOnly} onChange={onRegularOnly} />
             </div>
-        </>
+            {failed ? (
+                <p role="alert" className="mt-1 px-1 text-xs text-yellow-500">
+                    시간외 시세를 읽지 못해 정규장만 봤습니다.
+                </p>
+            ) : (
+                // 머리의 가격과 다른 가격으로 읽은 것이다.
+                regularOnly &&
+                close != null && (
+                    <p className="mt-1 px-1 text-xs text-neutral-500">정규장 종가 {usd(close)}</p>
+                )
+            )}
+        </div>
     );
-}
-
-/** 무엇을 보고 분석했는지 한 줄. */
-function SessionNote({ timeframe, regularOnly, failed, close }: SessionReading) {
-    if (failed) {
-        return (
-            <p role="alert" className="text-xs text-yellow-500">
-                시간외 시세를 읽지 못해 정규장만 보고 분석했습니다.
-            </p>
-        );
-    }
-    const bars = timeframe !== '1Day' && timeframe !== '1Week';
-    return (
-        <p className="text-xs break-keep text-neutral-400">
-            {regularOnly
-                ? `정규장만 보고 분석합니다.${close == null ? '' : ` 종가 ${usd(close)} 기준입니다.`}`
-                : `${bars ? '프리장과 애프터장의 봉까지' : '시간외에 거래되는 가격까지'} 보고 분석합니다. 거래량은 정규장만 봅니다.`}
-        </p>
-    );
-}
-
-function Title({ children }: { children: React.ReactNode }) {
-    return <h3 className="mt-6 mb-2 text-base font-semibold">{children}</h3>;
 }
 
 const TONE_CLASS: Record<Tone, string> = {
@@ -591,37 +599,42 @@ const STRIP_CLASS: Record<Tone, string> = {
     flat: 'bg-neutral-600',
 };
 
-/** 판독 한 줄씩: 무엇이, 지금 어떤 상태로 며칠째인지, 그 앞은 어땠는지. 띠의 폭이 모두 같아 언제 같이 바뀌었는지 보인다. */
-function Readings({ items }: { items: Reading[] }) {
+/** 같은 것을 재는 지표 한 묶음. 줄마다 무엇이, 지금 어떤 상태로 며칠째인지, 그 앞은 어땠는지. 띠의 폭이 모두 같아 언제 같이 바뀌었는지 보인다. */
+function Readings({ name, items }: { name: string; items: Reading[] }) {
     return (
-        <dl className="mt-2 divide-y divide-[#262626] rounded-lg bg-[#1a1a1a] px-3">
-            {items.map((r) => (
-                <div key={r.name} className="flex gap-2 py-2">
-                    <dt className="w-16 shrink-0 pt-0.5 text-xs text-neutral-400">{r.name}</dt>
-                    <dd className="min-w-0 flex-1">
-                        <p className="flex items-baseline gap-1.5">
-                            <span className={`text-base font-semibold ${TONE_CLASS[r.tone]}`}>
-                                {r.state}
-                            </span>
-                            {r.flow && (
-                                <span className="text-xs text-neutral-200">{r.flow.lasted}</span>
-                            )}
-                            <span className="ml-auto text-xs text-neutral-400 tabular-nums">
-                                {r.value}
-                            </span>
-                        </p>
-                        {r.flow && (
-                            <p className="mt-1 flex items-center gap-2 text-xs text-neutral-400">
-                                <Strip name={r.name} flow={r.flow} />
-                                <span className="w-27 shrink-0 text-right">
-                                    {r.flow.before && `이전 ${r.flow.before}`}
+        <div className="border-t border-[#333] py-3 first:border-0 first:pt-0 last:pb-0">
+            <h4 className="mb-2 text-xs font-semibold text-neutral-200">{name}</h4>
+            <dl className="space-y-3">
+                {items.map((r) => (
+                    <div key={r.name} className="flex gap-2">
+                        <dt className="w-16 shrink-0 pt-0.5 text-xs text-neutral-400">{r.name}</dt>
+                        <dd className="min-w-0 flex-1">
+                            <p className="flex items-baseline gap-1.5">
+                                <span className={`text-base font-semibold ${TONE_CLASS[r.tone]}`}>
+                                    {r.state}
+                                </span>
+                                {r.flow && (
+                                    <span className="text-xs text-neutral-200">
+                                        {r.flow.lasted}
+                                    </span>
+                                )}
+                                <span className="ml-auto text-xs text-neutral-400 tabular-nums">
+                                    {r.value}
                                 </span>
                             </p>
-                        )}
-                    </dd>
-                </div>
-            ))}
-        </dl>
+                            {r.flow && (
+                                <p className="mt-1 flex items-center gap-2 text-xs text-neutral-400">
+                                    <Strip name={r.name} flow={r.flow} />
+                                    <span className="w-27 shrink-0 text-right">
+                                        {r.flow.before && `이전 ${r.flow.before}`}
+                                    </span>
+                                </p>
+                            )}
+                        </dd>
+                    </div>
+                ))}
+            </dl>
+        </div>
     );
 }
 
@@ -641,15 +654,6 @@ function Strip({ name, flow }: { name: string; flow: Flow }) {
                 />
             ))}
         </span>
-    );
-}
-
-export function SectionHeader({ title, children }: { title: string; children: React.ReactNode }) {
-    return (
-        <div className="mt-2 flex items-start justify-between gap-2">
-            <h3 className="shrink-0 pt-2.5 text-base font-semibold">{title}</h3>
-            {children}
-        </div>
     );
 }
 
@@ -765,8 +769,7 @@ function Signals({
 }) {
     const daily = timeframe === '1Day' || timeframe === '1Week';
     return (
-        <>
-            <Title>최근 신호</Title>
+        <Panel title="최근 신호">
             {signals.length === 0 ? (
                 <p className="text-sm text-neutral-400">최근 신호가 없습니다.</p>
             ) : (
@@ -791,7 +794,7 @@ function Signals({
                     ))}
                 </ul>
             )}
-        </>
+        </Panel>
     );
 }
 
@@ -844,7 +847,7 @@ export function AnalyzeButton({
                 return setWaiting(true);
             }
             setFresh(true);
-            setMessage('30분 안에 받은 분석이 있습니다. 새로 받으려면 한 번 더 누르세요.');
+            setMessage('30분 안에 받은 분석이 있습니다.');
             reload();
         },
         onError: (err) => setMessage(errorText(err)),
@@ -891,16 +894,14 @@ const num = (n: number | null) => (n == null ? '-' : n.toFixed(2));
 
 function RuleReading({ rule }: { rule: ChartData['rule'] }) {
     return (
-        <>
-            <Title>봇의 매수 조건</Title>
+        <Panel title="봇의 매수 조건">
             {!rule ? (
                 <p className="text-sm text-neutral-400">
                     일봉이 200개보다 적어 아직 볼 수 없습니다.
                 </p>
             ) : rule.byIndex ? (
                 <p className="text-sm text-neutral-200">
-                    지수 ETF라 다른 규칙으로 매매합니다. 200일선 위에서 RSI(2)가 30보다 낮고 그날
-                    저가 부근으로 마감하면 사고, 5거래일째에 팝니다. 손절은 없습니다.
+                    지수 규칙으로 매매합니다. 5거래일째에 팔고 손절은 없습니다.
                 </p>
             ) : (
                 <ul className="space-y-1.5 text-sm">
@@ -914,26 +915,17 @@ function RuleReading({ rule }: { rule: ChartData['rule'] }) {
                         <span className="text-neutral-400">({rule.rsiEntry}보다 낮아야 함)</span>
                     </li>
                     {rule.watched === false ? (
-                        <li className="text-neutral-200">
-                            봇의 감시 종목이 아닙니다. 조건에 맞아도 봇은 매수하지 않습니다.
-                        </li>
+                        <li className="text-neutral-200">봇의 감시 종목이 아닙니다.</li>
                     ) : (
-                        <li className={rule.entrySignal ? 'text-green-400' : 'text-neutral-200'}>
-                            {rule.entrySignal
-                                ? '종목 조건에 맞습니다. 시장 추세, 휴장 전날, 예산에 따라 매수하지 않을 수 있습니다.'
-                                : '조건에 맞지 않아 봇은 새로 매수하지 않습니다.'}
-                            {rule.exitPrice != null && (
-                                <span className="text-neutral-400">
-                                    {' '}
-                                    봇이 산 주식은 {num(rule.exitPrice)}(5일선) 위에서 마감하면
-                                    매도합니다.
-                                </span>
-                            )}
-                        </li>
+                        rule.entrySignal && (
+                            <li className="text-green-400">
+                                종목 조건에 맞습니다. 시장 추세와 예산은 따로 봅니다.
+                            </li>
+                        )
                     )}
                 </ul>
             )}
-        </>
+        </Panel>
     );
 }
 

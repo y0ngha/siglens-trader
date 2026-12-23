@@ -1,0 +1,52 @@
+import { useEffect } from 'react';
+
+const SHOWN_MS = 6000;
+
+export interface ToastMessage {
+    text: string;
+    /** 대기 목록에 남아 있다. 바로 그 목록으로 갈 수 있게 한다. */
+    open?: boolean;
+}
+
+/** 창에서 끝낸 일의 결과 한 줄. 화면 위에 떠서 아래의 버튼을 가리거나 밀지 않고, 잠시 지나면 사라진다. */
+export function Toast({
+    message,
+    onClose,
+    onShowOpen,
+}: {
+    message: ToastMessage;
+    onClose: () => void;
+    onShowOpen: () => void;
+}) {
+    useEffect(() => {
+        const timer = setTimeout(onClose, SHOWN_MS);
+        return () => clearTimeout(timer);
+        // 부모가 다시 그려도 시간을 다시 재지 않는다. 새 결과일 때만 새로 센다.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [message]);
+    const button = 'min-h-12 shrink-0 px-3';
+    return (
+        <div className="fixed inset-x-3 top-[calc(0.5rem+env(safe-area-inset-top))] z-50 mx-auto flex max-w-md items-center rounded-lg border border-[#404040] bg-[#1c1c1c] pl-3 text-sm shadow-lg">
+            <p role="status" className="min-w-0 flex-1 py-2 break-keep text-green-400">
+                {message.text}
+            </p>
+            {message.open && (
+                <button
+                    type="button"
+                    onClick={onShowOpen}
+                    className={`${button} text-xs text-blue-400`}
+                >
+                    대기 목록
+                </button>
+            )}
+            <button
+                type="button"
+                aria-label="닫기"
+                onClick={onClose}
+                className={`${button} text-neutral-400`}
+            >
+                ✕
+            </button>
+        </div>
+    );
+}

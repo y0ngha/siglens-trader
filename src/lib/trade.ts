@@ -561,14 +561,32 @@ function store(key: string, value: string): void {
     }
 }
 
-/** 봇이 이 포지션을 언제 파는가. 규칙을 못 읽었으면 null. 봇은 하루 한 번, 마감 전에 판단한다(손절만 수시로 본다). */
-export function describeBotExit(p: Position): string | null {
+/**
+ * 봇이 이 포지션을 언제 파는가, 항목별로. 규칙을 못 읽었으면 null이다. 봇은 하루 한 번 마감 전에 판단하고(그래서 "종가" 목표다)
+ * 손절만 수시로 본다. `noStop`은 손절가가 없을 때 적을 말이고, 없으면 손절 항목을 뺀다.
+ */
+export function botExitFacts(
+    p: Position,
+    noStop?: string,
+): Array<[name: '종가 목표' | '손절' | '보유', value: string]> | null {
     if (!p.exitRule || !p.maxHoldDays) return null;
-    const today = p.holdDays == null ? '' : `(지금 ${p.holdDays}일째)`;
-    if (p.exitRule === 'index') return `${p.maxHoldDays}거래일째 매도${today}, 손절 없음`;
-    const average = p.targetPrice ? `${usd(Number(p.targetPrice))}(5일선)` : '5일선';
-    const stop = p.stopPrice ? `, 손절 ${usd(Number(p.stopPrice))}` : '';
-    return `마감 전 ${average} 위면 매도, 늦어도 ${p.maxHoldDays}거래일째${today}${stop}`;
+    const held =
+        p.holdDays == null
+            ? `최대 ${p.maxHoldDays}거래일`
+            : `${p.holdDays} / ${p.maxHoldDays}거래일`;
+    // 지수 규칙에는 손절도 목표가도 없다. 묶음을 껐다 켠 포지션에는 앞 규칙의 손절가가 남아 있을 수 있다.
+    if (p.exitRule === 'index') {
+        return [
+            ['손절', '없음'],
+            ['보유', held],
+        ];
+    }
+    const stop = p.stopPrice ? usd(Number(p.stopPrice)) : noStop;
+    return [
+        ['종가 목표', p.targetPrice ? usd(Number(p.targetPrice)) : '5일선'],
+        ...(stop ? [['손절', stop] as ['손절', string]] : []),
+        ['보유', held],
+    ];
 }
 
 const DAY_MS = 86_400_000;

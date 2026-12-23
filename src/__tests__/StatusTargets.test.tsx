@@ -3,7 +3,7 @@
  * Focuses on the disaster-stop display (positions.stopPrice) and profitable-direction
  * coloring for long vs short positions (computePositionView).
  */
-import { render, screen } from '@testing-library/react';
+import { render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { vi, describe, it, expect, beforeEach } from 'vitest';
@@ -76,7 +76,7 @@ describe('StatusPage: disaster stop + exit rule display', () => {
         mockedApi.getCronDecisions.mockResolvedValue({ decisions: [] });
     });
 
-    it('shows the disaster stop from positions.stopPrice and the exit rule text', async () => {
+    it('shows the disaster stop from positions.stopPrice and the longest hold', async () => {
         const pos = makePosition({
             avgPrice: '100.00',
             currentPrice: '105.00',
@@ -86,24 +86,23 @@ describe('StatusPage: disaster stop + exit rule display', () => {
 
         renderStatus();
 
-        const stopCells = await screen.findAllByText('손절 $92.00');
-        const exitRuleCells = screen.getAllByText('5일선 회복 또는 10거래일');
-        expect(stopCells.length).toBeGreaterThan(0);
-        expect(exitRuleCells.length).toBeGreaterThan(0);
+        // Once in the phone card, once in the desktop table.
+        expect(await screen.findAllByText('$92.00')).toHaveLength(2);
+        expect(screen.getAllByText('최대 10거래일')).toHaveLength(2);
     });
 
-    it('shows "손절 계산 전" when stopPrice is null and mr_stop_atr > 0 (C3)', async () => {
+    it('shows "계산 전" when stopPrice is null and mr_stop_atr > 0 (C3)', async () => {
         const pos = makePosition({ stopPrice: null });
         mockedApi.getPositions.mockResolvedValue([pos]);
         // MOCK_CONFIG has no mr_stop_atr entry — falls back to the default (5, > 0).
 
         renderStatus();
 
-        const stopCells = await screen.findAllByText('손절 계산 전');
+        const stopCells = await screen.findAllByText('계산 전');
         expect(stopCells.length).toBeGreaterThan(0);
     });
 
-    it('shows "손절 없음" when stopPrice is null and mr_stop_atr = 0 (C3)', async () => {
+    it('shows "없음" when stopPrice is null and mr_stop_atr = 0 (C3)', async () => {
         const pos = makePosition({ stopPrice: null });
         mockedApi.getPositions.mockResolvedValue([pos]);
         mockedApi.getConfig.mockResolvedValue({
@@ -116,8 +115,8 @@ describe('StatusPage: disaster stop + exit rule display', () => {
 
         renderStatus();
 
-        const stopCells = await screen.findAllByText('손절 없음');
-        expect(stopCells.length).toBeGreaterThan(0);
+        const mobile = await screen.findByTestId('position-targets-mobile');
+        await waitFor(() => expect(mobile).toHaveTextContent('손절없음'));
     });
 
     it('short position: current below avg is profitable (green), not red', async () => {

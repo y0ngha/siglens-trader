@@ -228,22 +228,22 @@ describe('PendingPage', () => {
         await approve('AAPL');
 
         await waitFor(() => {
-            expect(screen.getByText('승인한 주문이 체결됐습니다')).toBeInTheDocument();
+            expect(screen.getByText('체결됐습니다')).toBeInTheDocument();
         });
     });
 
-    it('승인한 주문이 아직 체결 전이면 그렇게 말한다. 마지막 하나였어도 결과는 남는다', async () => {
+    it('worst: 접수만 됐으면 서버가 준 사정을 그대로 말한다. 마지막 하나였어도 결과는 남는다', async () => {
         mockedApi.getPending.mockResolvedValueOnce([mockOrders[0]]).mockResolvedValue([]);
         mockedApi.approveOrder.mockResolvedValue({
             accepted: true,
-            message: '체결되면 장부에 자동으로 반영됩니다.',
+            message: '체결이 예상과 달라 수동 확인이 필요합니다.',
         });
         renderWithQuery(<PendingPage />);
         await screen.findByText('AAPL');
         await approve('AAPL');
         expect(await screen.findByText('승인 대기 중인 주문이 없습니다')).toBeInTheDocument();
         expect(
-            screen.getByText('주문을 냈습니다. 체결되면 장부에 자동으로 반영됩니다.'),
+            screen.getByText('주문을 냈습니다. 체결이 예상과 달라 수동 확인이 필요합니다.'),
         ).toBeInTheDocument();
     });
 
@@ -261,7 +261,7 @@ describe('PendingPage', () => {
         await user.click(screen.getByLabelText('TSLA 거부'));
 
         await waitFor(() => {
-            expect(screen.getByText('거부했습니다. 주문은 나가지 않습니다')).toBeInTheDocument();
+            expect(screen.getByText('거부했습니다')).toBeInTheDocument();
         });
     });
 

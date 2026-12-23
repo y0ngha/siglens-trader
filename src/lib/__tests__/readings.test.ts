@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ChartData, FlowRun } from '@/lib/api';
-import { FLOW_BARS, maName, readHorizons, readIndicators } from '../readings';
+import { FLOW_BARS, maName, readGroups, readHorizons, readIndicators } from '../readings';
 
 type Basic = NonNullable<ChartData['basic']>;
 type Source = Parameters<typeof readIndicators>[0];
@@ -43,13 +43,13 @@ const source = (over: Partial<Source> = {}): Source => ({
 const table = (over: Partial<Source> = {}) =>
     Object.fromEntries(
         readIndicators(source(over))
-            .flat()
+            .flatMap((group) => group.items)
             .map((r) => [r.name, [r.state, r.tone, r.value]]),
     );
 /** 한 지표만 바꿔 읽는다. */
 const one = (key: Exclude<keyof Source['flows'], 'ma'>, name: string, flow: FlowRun[]) =>
     readIndicators(source({ flows: { ...source().flows, [key]: flow } }))
-        .flat()
+        .flatMap((group) => group.items)
         .find((r) => r.name === name)!;
 
 describe('readHorizons: 가격이 이동평균 위면 강세, 아래면 약세', () => {
@@ -129,9 +129,15 @@ describe('흐름: 며칠째이고 그 앞은 어땠는가', () => {
 });
 
 describe('readIndicators: 지표를 말로', () => {
+    it('재는 것끼리 묶고 묶음마다 이름이 있다. 서버가 계산에 실패한 묶음은 뺀다', () => {
+        const names = (over?: Partial<Source>) => readGroups(source(over)).map((g) => g.name);
+        expect(names()).toEqual(['이동평균', '추세', '모멘텀', '수급']);
+        expect(names({ basic: null })).toEqual(['이동평균', '모멘텀']);
+    });
+
     it('오르는 종목', () => {
         expect(table()).toEqual({
-            추세: ['상승', 'up', 'ADX 42'],
+            방향: ['상승', 'up', 'ADX 42'],
             '이평 배열': ['정배열', 'up', undefined],
             '고점, 저점': ['높아지는 중', 'up', undefined],
             MACD: ['강세', 'up', '0.50'],
@@ -144,7 +150,7 @@ describe('readIndicators: 지표를 말로', () => {
     });
 
     it.each([
-        ['추세', 'trend', 'downtrend', '하락', 'down'],
+        ['방향', 'trend', 'downtrend', '하락', 'down'],
         ['이평 배열', 'maStack', 'bearish', '역배열', 'down'],
         ['이평 배열', 'maStack', 'mixed', '혼조', 'flat'],
         ['MACD', 'macd', 'below', '약세', 'down'],
@@ -183,7 +189,7 @@ describe('readIndicators: 지표를 말로', () => {
                     }),
                 }),
             );
-            const { state, flow } = first![0]!;
+            const { state, flow } = first!.items[0]!;
             return [state, flow!.lasted, flow!.before];
         };
         expect(trend('ranging')).toEqual(['횡보', '3일째', '상승 9일']);
@@ -228,7 +234,7 @@ describe('readIndicators: 지표를 말로', () => {
                 volume: { ratio: null, mfi: null, cmf: null },
             }),
         });
-        for (const name of ['추세', '이평 배열', 'MACD', 'RSI', '볼린저', '매집, 분산', '거래량']) {
+        for (const name of ['방향', '이평 배열', 'MACD', 'RSI', '볼린저', '매집, 분산', '거래량']) {
             expect(unknown[name]).toEqual(['-', 'flat', undefined]);
         }
     });

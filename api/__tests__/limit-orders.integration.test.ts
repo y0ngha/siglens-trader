@@ -3,7 +3,7 @@
  * 지정가 주문의 접수 · 취소 · 정정을 **실제 Postgres**(PGlite)와 실제 브로커 구현체로 끝까지 돌린다.
  * 계좌는 가상 계좌(`paper`)와 메리츠(실제 클라이언트 → MSW 가짜 서버). 가짜인 것은 시세와 장 시간뿐이다.
  */
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PGlite } from '@electric-sql/pglite';
 import { PGLiteSocketServer } from '@electric-sql/pglite-socket';
 import { Pool } from 'pg';
@@ -31,8 +31,9 @@ import {
     type ManualOrder,
 } from '../../lib/db/manual-orders';
 import { runWithBroker } from '../../lib/broker-context';
-import { getBuyingPower } from '../../lib/trading/account';
-import { executeBuyOrder } from '../../lib/trading/orders';
+import { getBuyingPower, getSellableQuantity } from '../../lib/trading/account';
+import { hasUnbookedBotSell } from '../../lib/db/queries';
+import { executeBuyOrder, executeSellOrder } from '../../lib/trading/orders';
 import { resetPaperAccount } from '../../lib/trading/paper';
 import {
     BASE,
@@ -62,6 +63,7 @@ vi.mock('../../lib/trading/_util', async (importOriginal) => ({
 
 import { GET, POST, submitManualOrder } from '../orders';
 import { GET as conditionsGET, POST as conditionsPOST } from '../conditions';
+import { POST as closePOST } from '../positions/[id]/close';
 
 const msw = setupServer(...handlers);
 let pg: PGlite;
@@ -909,6 +911,99 @@ describe('다 팔면 손절, 익절 예약을 취소한다 (실제 DB, 가상 �
         ctx.prices.AAPL = 111;
         await list();
         expect(await statusOf(stop.id)).toBe(SOLD_OUT);
+    });
+});
+
+describe('결말을 모르는 봇 매도가 남아 있을 때의 청산 (실제 DB, 가상 계좌)', () => {
+    const mode = (value: string) =>
+        db.update(schema.config).set({ value }).where(eq(schema.config.key, 'trading_mode'));
+    /** 봇 3주와 내 2주. 봇의 앞선 청산은 답을 받지 못했다. */
+    const arrange = async (tracking: Partial<typeof schema.orderTracking.$inferInsert> = {}) => {
+        await runWithBroker('paper', () => executeBuyOrder('AAPL', 3));
+        const [position] = await db
+            .insert(schema.positions)
+            .values({
+                symbol: 'AAPL',
+                side: 'long',
+                quantity: 3,
+                avgPrice: '100',
+                openedAt: new Date(),
+                broker: 'paper',
+            })
+            .returning();
+        await limitOrder('paper', { quantity: 2, limitPrice: undefined });
+        await db.insert(schema.orderTracking).values({
+            idempotencyKey: 'bot-sell-1',
+            symbol: 'AAPL',
+            side: 'sell',
+            quantity: 3,
+            status: 'error',
+            broker: 'paper',
+            ...tracking,
+        });
+        return async () => {
+            const res = await closePOST(
+                new Request(`http://localhost/api/positions/${position!.id}/close`, {
+                    method: 'POST',
+                }),
+            );
+            return { status: res.status, error: ((await res.json()) as { error?: string }).error };
+        };
+    };
+    const left = () => runWithBroker('paper', () => getSellableQuantity('AAPL'));
+
+    beforeEach(() => mode('auto'));
+    afterEach(async () => {
+        await db.delete(schema.trades);
+        await db.delete(schema.positions);
+        await db.delete(schema.orderTracking);
+        await mode('dry_run');
+    });
+
+    it('worst: 그 매도가 체결됐으면 남은 내 2주는 팔지 않는다', async () => {
+        const close = await arrange();
+        await runWithBroker('paper', () => executeSellOrder('AAPL', 3));
+        const { status, error } = await close();
+        expect(status).toBe(409);
+        expect(error).toContain('남은 2주는 직접 산 주식이라 팔지 않습니다');
+        expect(await left()).toBe(2);
+    });
+
+    it('나가지 않았으면 봇의 3주만 판다', async () => {
+        const close = await arrange();
+        expect((await close()).status).toBe(200);
+        expect(await left()).toBe(2);
+    });
+
+    it('걸어 둔 내 매도가 묶은 주식은 두 번 빼지 않는다', async () => {
+        const close = await arrange();
+        await limitOrder('paper', { side: 'sell', quantity: 1, limitPrice: 120 });
+        expect((await close()).status).toBe(200);
+        const [sold] = await db.select().from(schema.trades);
+        expect(sold).toMatchObject({ side: 'sell', quantity: 3 });
+        expect(await left()).toBe(1);
+    });
+
+    it.each([
+        ['결말을 모른다', {}, true],
+        ['아직 대기 중이다', { status: 'pending' }, true],
+        ['확인이 필요하다', { status: 'needs_review' }, true],
+        [
+            '확인이 필요한 채 7일이 지났다',
+            { status: 'needs_review', submittedAt: new Date(Date.now() - 8 * 86_400_000) },
+            false,
+        ],
+        ['체결돼 장부에 올랐다', { status: 'filled' }, false],
+        ['거절됐다', { status: 'rejected' }, false],
+        ['매수다', { side: 'buy' }, false],
+        ['다른 계좌의 것이다', { broker: 'meritz' }, false],
+        ['다른 종목이다', { symbol: 'MSFT' }, false],
+    ] as const)('앞선 매도가 %s: 장부에 오르지 않았는가 %j %s', async (_name, over, unbooked) => {
+        await arrange(over);
+        const since = new Date(Date.now() - 7 * 86_400_000);
+        expect(await runWithBroker('paper', () => hasUnbookedBotSell(db, 'AAPL', since))).toBe(
+            unbooked,
+        );
     });
 });
 

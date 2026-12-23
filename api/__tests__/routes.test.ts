@@ -163,6 +163,7 @@ vi.mock('../../lib/db/queries', () => ({
     reducePositionQuantity: (...args: unknown[]) => mockReducePositionQuantity(...args),
     getCronRuns: (...args: unknown[]) => mockGetCronRuns(...args),
     getCronDecisions: (...args: unknown[]) => mockGetCronDecisions(...args),
+    hasUnbookedBotSell: () => Promise.resolve(false),
 }));
 
 // ---------------------------------------------------------------------------

@@ -35,6 +35,13 @@ vi.mock('../../../lib/db/queries', () => ({
     getConfigValue: (...args: unknown[]) => mockGetConfigValue(...args),
     createOrderTracking: (...args: unknown[]) => mockCreateOrderTracking(...args),
     updateOrderTracking: (...args: unknown[]) => mockUpdateOrderTracking(...args),
+    hasUnbookedBotSell: (...args: unknown[]) => mockHasUnbookedBotSell(...args),
+}));
+const mockHasUnbookedBotSell = vi.fn();
+const mockManualNet = vi.fn();
+vi.mock('../../../lib/db/manual-orders', () => ({
+    getManualNetBySymbol: () => mockManualNet(),
+    getLiveManualOrders: async () => [],
 }));
 
 // `dry_run`이 아니면 이 엔드포인트가 브로커에 실제 매도 주문을 낸다.
@@ -88,6 +95,8 @@ beforeEach(() => {
     mockReducePositionQuantity.mockResolvedValue(true);
     // 브로커 매도가능 수량은 기본적으로 읽히지 않음(가드 비활성) — 필요한 테스트가 덮는다.
     mockGetSellableQuantity.mockResolvedValue(null);
+    mockHasUnbookedBotSell.mockResolvedValue(false);
+    mockManualNet.mockResolvedValue(new Map());
 });
 
 describe('POST /api/positions/[id]/close', () => {
@@ -379,6 +388,24 @@ describe('POST /api/positions/[id]/close: auto 모드', () => {
         expect(mockExecuteSellOrder).not.toHaveBeenCalled();
         expect(mockClosePosition).not.toHaveBeenCalled();
     });
+
+    it.each([
+        ['남은 수량을 읽었다', 2],
+        ['수량까지 못 읽었다', null],
+    ])(
+        'worst: 앞선 청산의 결말을 모른 채 다시 누르면 직접 산 주식은 팔지 않는다: %s',
+        async (_name, sellable) => {
+            mockHasUnbookedBotSell.mockResolvedValue(true);
+            mockManualNet.mockResolvedValue(new Map([['AAPL', 2]]));
+            mockGetSellableQuantity.mockResolvedValue(sellable);
+
+            const res = await handler(makeRequest('https://example.com/api/positions/1/close'));
+
+            expect(res.status).toBe(409);
+            expect((await res.json()).error).toContain('2주는 직접 산 주식이라 팔지 않습니다');
+            expect(mockExecuteSellOrder).not.toHaveBeenCalled();
+        },
+    );
 
     it('같은 심볼 매도가 이미 떠 있으면 409: 두 번째 전량 매도를 내지 않는다', async () => {
         mockGetPendingSubmittedOrders.mockResolvedValue([

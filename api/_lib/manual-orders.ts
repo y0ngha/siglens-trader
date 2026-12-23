@@ -25,9 +25,9 @@ const DAY_ORDER_MS = 24 * 60 * 60 * 1000;
 /** 접수 기록만 있고 주문 번호가 없는 채 이만큼 지났으면 결과를 적기 전에 서버가 멈춘 것이다. */
 const LOST_SUBMIT_MS = 5 * 60 * 1000;
 
-/** `needs_review`로 끝난 봇 매수를 봇 몫으로 보는 기간 — 보유 동기화(`positions/sync.ts`)와 같은 7일. */
+/** `needs_review`로 끝난 봇 주문을 아직 장부에 오르지 않은 것으로 보는 기간 — 보유 동기화(`positions/sync.ts`)와 같은 7일. */
 const BOT_CLAIM_LOOKBACK_MS = 7 * 24 * 60 * 60 * 1000;
-const claimsSince = () => new Date(Date.now() - BOT_CLAIM_LOOKBACK_MS);
+export const claimsSince = () => new Date(Date.now() - BOT_CLAIM_LOOKBACK_MS);
 /** `dry_run`의 포지션은 모의라 계좌에 없다. */
 const isDryRun = async (db: Db) =>
     ((await getConfigValue<string>(db, 'trading_mode')) ?? 'dry_run') === 'dry_run';

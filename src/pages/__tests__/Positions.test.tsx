@@ -179,7 +179,8 @@ describe('PositionsPage', () => {
         renderWithQuery(<PositionsPage />);
 
         await waitFor(() => {
-            expect(screen.getByText('-')).toBeInTheDocument();
+            // 평가손익과 현재가.
+            expect(screen.getAllByText('-')).toHaveLength(2);
         });
     });
 
@@ -224,11 +225,9 @@ describe('PositionsPage', () => {
         await user.click(screen.getByLabelText('AAPL 포지션 청산'));
 
         // Confirm dialog appears; closePosition NOT yet called
-        // 무엇을 얼마나 파는지, 직접 산 주식은 건드리지 않는다는 것까지 말한다.
+        // 무엇을 얼마나 파는지. 봇의 것만이다.
         expect(
-            screen.getByText(
-                'AAPL 봇 10주를 시장가로 매도합니다 (약 $1,650.00). 직접 산 주식은 팔지 않습니다.',
-            ),
+            screen.getByText('AAPL 봇 10주를 시장가로 매도합니다 (약 $1,650.00)'),
         ).toBeInTheDocument();
         expect(mockedApi.closePosition).not.toHaveBeenCalled();
 
@@ -244,15 +243,13 @@ describe('PositionsPage', () => {
         mockedApi.getPositions.mockResolvedValue(mockPositions);
         mockedApi.closePosition.mockResolvedValue({
             accepted: true,
-            message: '체결되면 장부에 자동으로 반영됩니다.',
+            message: '지금까지 2주 체결됐습니다.',
         });
         renderWithQuery(<PositionsPage />);
         await user.click(await screen.findByLabelText('TSLA 포지션 청산'));
         await user.click(screen.getByLabelText('TSLA 포지션 청산'));
         expect(
-            await screen.findByText(
-                'TSLA 매도 주문을 냈습니다. 체결되면 장부에 자동으로 반영됩니다.',
-            ),
+            await screen.findByText('TSLA 매도 주문을 냈습니다. 지금까지 2주 체결됐습니다.'),
         ).toBeInTheDocument();
     });
 
@@ -270,13 +267,13 @@ describe('PositionsPage', () => {
             { ...mockPositions[1], id: 3, symbol: 'AMD' },
         ] as never);
         renderWithQuery(<PositionsPage />);
-        expect(
-            await screen.findByText(
-                '마감 전 $168.20(5일선) 위면 매도, 늦어도 10거래일째(지금 3일째), 손절 $121.00',
-            ),
-        ).toBeInTheDocument();
-        expect(screen.getByText('5거래일째 매도(지금 1일째), 손절 없음')).toBeInTheDocument();
-        expect(screen.getAllByText(/거래일째/)).toHaveLength(2);
+        const rules = (await screen.findAllByText('손절')).map(
+            (term) => term.closest('dl')!.textContent,
+        );
+        expect(rules).toEqual([
+            '종가 목표$168.20손절$121.00보유3 / 10거래일',
+            '손절없음보유1 / 5거래일',
+        ]);
     });
 
     it('cancel button dismisses the confirm dialog without calling closePosition', async () => {

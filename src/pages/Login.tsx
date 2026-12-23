@@ -30,9 +30,6 @@ export function LoginPage() {
         <main className="flex min-h-dvh items-center justify-center bg-[#0a0a0a] p-4 text-[#fafafa]">
             <div className="w-full max-w-sm">
                 <h1 className="text-center text-lg font-semibold">Siglens Trader</h1>
-                <p className="mt-1 text-center text-xs text-neutral-500">
-                    등록된 계정으로 로그인하세요
-                </p>
 
                 <form
                     onSubmit={(event) => {

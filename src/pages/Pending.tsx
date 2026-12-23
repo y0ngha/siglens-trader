@@ -50,8 +50,8 @@ export function PendingPage() {
             setFeedback({
                 type: 'success',
                 message: accepted
-                    ? `주문을 냈습니다. ${message ?? '체결은 아직 확인하지 못했습니다.'}`
-                    : '승인한 주문이 체결됐습니다',
+                    ? `주문을 냈습니다. ${message ?? '아직 체결 전입니다.'}`
+                    : '체결됐습니다',
             }),
         onError: (err, _id, context) => {
             if (context?.previous) {
@@ -73,8 +73,7 @@ export function PendingPage() {
             );
             return { previous };
         },
-        onSuccess: () =>
-            setFeedback({ type: 'success', message: '거부했습니다. 주문은 나가지 않습니다' }),
+        onSuccess: () => setFeedback({ type: 'success', message: '거부했습니다' }),
         onError: (err, _id, context) => {
             if (context?.previous) {
                 queryClient.setQueryData(['pending'], context.previous);
@@ -104,12 +103,8 @@ export function PendingPage() {
                 </div>
             )}
 
-            {!orders?.length ? (
-                // 마지막 하나를 승인한 직후에도 그 결과는 위에 남아 있어야 한다.
-                <EmptyState message="승인 대기 중인 주문이 없습니다" />
-            ) : (
-                <p className="text-xs text-neutral-400">승인하면 바로 시장가로 주문합니다.</p>
-            )}
+            {/* 마지막 하나를 승인한 직후에도 그 결과는 위에 남아 있어야 한다. */}
+            {!orders?.length && <EmptyState message="승인 대기 중인 주문이 없습니다" />}
             <ul className="space-y-3">
                 {orders?.map((order) => {
                     const isExpired = new Date(order.expiresAt) < new Date();
@@ -160,7 +155,7 @@ export function PendingPage() {
                                             </span>
                                         </div>
                                         <div>
-                                            <span className="block">예상 금액</span>
+                                            <span className="block">예상 금액(시장가)</span>
                                             <span className="text-sm text-[#fafafa]">
                                                 {usd(Number(order.priceLimit) * order.quantity)}
                                             </span>

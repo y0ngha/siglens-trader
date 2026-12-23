@@ -165,7 +165,7 @@ export function StopTargetForm({
         onMutate: () => setFailure(null),
         onSuccess: () =>
             onDone(
-                `${verb === '바꾸기' ? '바꿨습니다' : '걸었습니다'}. ${symbol} ${quantity}주, ${summary}. ${VALID_DAYS}일 동안 유효합니다.`,
+                `${verb === '바꾸기' ? '바꿨습니다' : '걸었습니다'}. ${symbol} ${quantity}주, ${summary}.`,
             ),
         onError: (err) => setFailure(errorText(err)),
         onSettled: () => void queryClient.invalidateQueries({ queryKey: ['conditions'] }),
@@ -255,11 +255,6 @@ export function StopTargetForm({
 
     return (
         <>
-            <p className="mt-2 text-xs break-keep text-neutral-400">
-                정규장에서 1분마다 확인해, 가격에 닿으면 시장가로 매도합니다. 체결가는 정한 가격과
-                다를 수 있습니다. 둘 다 걸면 한쪽이 나갈 때 다른 쪽은 취소됩니다. {VALID_DAYS}일
-                동안 유효합니다.
-            </p>
             <Choices
                 label="기준"
                 options={[
@@ -300,11 +295,17 @@ export function StopTargetForm({
                         </p>
                     );
                 })}
+            <p className="mt-3 text-right text-xs text-neutral-400">{VALID_DAYS}일 유효</p>
+            {failure && (
+                <p role="alert" className="mt-3 text-xs text-red-400">
+                    {failure}
+                </p>
+            )}
             <button
                 type="button"
                 disabled={!ready || submit.isPending}
                 onClick={press}
-                className={`mt-3 min-h-12 w-full rounded text-sm font-medium disabled:opacity-40 ${
+                className={`mt-1 min-h-12 w-full rounded text-sm font-medium disabled:opacity-40 ${
                     armed ? 'bg-red-600 text-white' : 'bg-[#333] text-neutral-100'
                 }`}
             >
@@ -314,11 +315,6 @@ export function StopTargetForm({
                       ? `${armed ? '한 번 더 누르면 ' : ''}${summary} ${verb}`
                       : '손절이나 익절을 정하세요'}
             </button>
-            {failure && (
-                <p role="alert" className="mt-3 text-xs text-red-400">
-                    {failure}
-                </p>
-            )}
         </>
     );
 }

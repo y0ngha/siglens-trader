@@ -7,6 +7,9 @@ const m = vi.hoisted(() => ({
     cancel: vi.fn(),
     getOrder: vi.fn(),
     update: vi.fn(),
+    sellable: vi.fn(),
+    net: vi.fn(),
+    unbooked: vi.fn(),
 }));
 vi.mock('../../lib/trading/orders', () => ({
     executeSellOrder: (...a: unknown[]) => m.sell(...a),
@@ -14,15 +17,20 @@ vi.mock('../../lib/trading/orders', () => ({
 }));
 vi.mock('../../lib/trading/account', () => ({
     cancelOrder: (...a: unknown[]) => m.cancel(...a),
+    getSellableQuantity: (...a: unknown[]) => m.sellable(...a),
+}));
+vi.mock('../../lib/db/queries', () => ({
+    hasUnbookedBotSell: (...a: unknown[]) => m.unbooked(...a),
 }));
 vi.mock('../../lib/sleep', () => ({ sleep: async () => {} }));
 vi.mock('../../lib/db/manual-orders', () => ({
     getLiveManualOrders: (...a: unknown[]) => m.resting(...a),
+    getManualNetBySymbol: () => m.net(),
     isLiveManualOrder: (o: { status: string }) => o.status === 'pending',
     updateManualOrder: (...a: unknown[]) => m.update(...a),
 }));
 import { runWithBroker } from '../../lib/broker-context';
-import { sellForBot } from '../_lib/bot-sell';
+import { botSellable, sellForBot } from '../_lib/bot-sell';
 import { inOrderQueue } from '../_lib/manual-orders';
 
 const db = { fake: 'db' } as never;
@@ -142,5 +150,42 @@ describe('sellForBot', () => {
         finishAmend();
         await amending;
         expect(await selling).toBe(filled);
+    });
+});
+
+describe('botSellable: 봇이 지금 팔 수 있는 수량', () => {
+    const read = () => runWithBroker('toss', () => botSellable(db, 'NVDA'));
+    beforeEach(() => {
+        m.sellable.mockResolvedValue(5);
+        m.net.mockResolvedValue(new Map([['NVDA', 2]]));
+        m.resting.mockResolvedValue([]);
+        m.unbooked.mockResolvedValue(true);
+    });
+
+    it('앞선 매도의 결말을 알면 증권사의 수량 그대로다. 내 주식을 따로 세지 않는다', async () => {
+        m.unbooked.mockResolvedValue(false);
+        expect(await read()).toEqual({ quantity: 5, kept: 0 });
+        expect(m.net).not.toHaveBeenCalled();
+        m.sellable.mockRejectedValue(new Error('down'));
+        // 모르면 가드 없이 낸다(null). 청산을 막지 않는다.
+        expect(await read()).toEqual({ quantity: null, kept: 0 });
+    });
+
+    it('결말을 모르면 내 주식을 빼고 센다. 앱에서 산 것이 없으면 뺄 것도 없다', async () => {
+        expect(await read()).toEqual({ quantity: 3, kept: 2 });
+        m.net.mockResolvedValue(new Map());
+        expect(await read()).toEqual({ quantity: 5, kept: 0 });
+        m.sellable.mockRejectedValue(new Error('down'));
+        expect(await read()).toEqual({ quantity: null, kept: 0 });
+    });
+
+    it('worst: 결말도 수량도 모르고 내 주식이 있으면 팔지 않는다. 확인 없이 내면 그 주식을 판다', async () => {
+        m.sellable.mockRejectedValue(new Error('down'));
+        expect(await read()).toEqual({ quantity: 0, kept: 2 });
+    });
+
+    it('worst: 앞선 매도가 있는지 못 읽었으면 막지 않는다. 조회 한 번의 실패가 손절을 멈추면 안 된다', async () => {
+        m.unbooked.mockRejectedValue(new Error('db down'));
+        expect(await read()).toEqual({ quantity: 5, kept: 0 });
     });
 });
