@@ -28,6 +28,7 @@ const holding: AccountHolding = {
     currentPrice: 200,
     botQuantity: 10,
     manualQuantity: 3,
+    manualAvgPrice: 180,
 };
 const quote: Quote = {
     symbol: 'NVDA',
@@ -817,9 +818,39 @@ describe('OrderPanel: 예약', () => {
             expect(await screen.findByRole('alert')).toHaveTextContent(
                 '2건 중 1건만 예약했습니다. 나머지는 실패했습니다: 네트워크',
             );
+            // 걸린 회차는 빠진다. 다시 눌러도 두 번 걸리지 않는다.
+            expect(rows()).toEqual(['180.00 2']);
+            expect(screen.getByLabelText('수량')).toHaveValue('2');
+            expect(summary()).toContain('가격이 내리면 NVDA 2주 매수, 평균 $180.00');
             mocked.createCondition.mockRejectedValueOnce(new Error('한도 초과'));
             await press();
             await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent(/^한도 초과$/));
+            await press();
+            await screen.findByRole('status');
+            expect(
+                mocked.createCondition.mock.calls.map(([c]) => [c.triggerPrice, c.quantity]),
+            ).toEqual([
+                [190, 2],
+                [180, 2],
+                [180, 2],
+                [180, 2],
+            ]);
+        });
+
+        it('worst: 중간에 답이 끊긴 회차는 실패했다고 하지 않는다. 대기 목록으로 보낸다', async () => {
+            mocked.createCondition
+                .mockResolvedValueOnce({ order: {} as never })
+                .mockRejectedValueOnce(new TypeError('Load failed'));
+            renderPanel({ onShowOpen: vi.fn() });
+            split('3', '190', '170', '3');
+            await press();
+            const alert = await screen.findByRole('alert');
+            expect(alert).toHaveTextContent(
+                '3건 중 1건만 예약했습니다. 그다음 것은 답을 받지 못해',
+            );
+            expect(alert).not.toHaveTextContent('실패');
+            expect(screen.getByRole('button', { name: '대기 목록' })).toBeInTheDocument();
+            expect(rows()).toEqual(['180.00 1', '170.00 1']);
         });
     });
 });
@@ -910,7 +941,10 @@ describe('OrderPanel: 분석이 낸 가격', () => {
         set('가격', '171');
         expect(gain()).toHaveTextContent('-$18.00 (-5.0%)');
         expect(gain()).toHaveClass('text-red-400');
-        rerender({ holding: { ...holding, avgPrice: 0 } });
+        rerender({ holding: { ...holding, avgPrice: 0, manualAvgPrice: null } });
+        expect(gain()).toBeUndefined();
+        // 결과를 모르는 봇 매수가 섞인 평단으로는 내 손익을 셀 수 없다.
+        rerender({ holding: { ...holding, manualAvgPrice: null } });
         expect(gain()).toBeUndefined();
     });
 

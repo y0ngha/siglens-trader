@@ -145,7 +145,8 @@ export function OrderPanel({
     /** 지금 거래되는 가격: 정규장 밖이면 그 장의 가격, 아니면 정규장 가격. */
     const price = quote?.extended?.price ?? quote?.price ?? null;
     const mine = holding && myShare(holding);
-    const avgPrice = mine && mine.avgPrice > 0 ? mine.avgPrice : null;
+    // 봇의 주식이 섞인 평단으로는 내 손익도, 평단 대비 %도 셀 수 없다.
+    const avgPrice = mine && !mine.blended && mine.avgPrice > 0 ? mine.avgPrice : null;
     // 평단 기준을 고른 뒤 이 종목이 없는 계좌로 바꾸면 기준이 사라진다.
     const when = chosenWhen === 'avg' && avgPrice == null ? 'price' : chosenWhen;
     // 지정가 칸은 처음 한 번만 현재가로 채운다 — 시세를 따라 움직이면 누르는 순간의 가격이 본 가격과 다르다.
@@ -163,15 +164,13 @@ export function OrderPanel({
         : null;
     useEffect(() => setEdited(null), [triggerText, splitEndText, splits, when]);
     // 나눠 걸면 회차의 합이 보내는 수량이다. 수량 칸을 따로 믿으면 확인한 것보다 많이 나갈 수 있다.
-    const quantity = rows
-        ? rows.reduce((sum, r) => sum + (Number(r.quantity) || 0), 0)
-        : typedQuantity;
+    const quantity = rows ? sharesOf(rows) : typedQuantity;
     const split = rows && readSplits(rows, price);
     const tranches = split && split.problem == null ? split.tranches : null;
     const editRow = (index: number, change: Partial<SplitRow>) => {
         const next = rows!.map((r, i) => (i === index ? { ...r, ...change } : r));
         setEdited(next);
-        setQuantityText(String(next.reduce((sum, r) => sum + (Number(r.quantity) || 0), 0)));
+        setQuantityText(String(sharesOf(next)));
     };
     // 팔려고 거는 것은 남아 있어야 하는 것(손절, 익절)이라 30일로 시작한다.
     const validDays = chosenDays ?? (side === 'sell' ? 30 : 1);
@@ -287,7 +286,7 @@ export function OrderPanel({
               ? `${symbol} ${quantity}주 ${usd(limitPrice)} 지정가 ${label}`
               : tranches
                 ? // 방향까지 적는다. 확인하는 사이 가격이 회차를 모두 지나치면 손절로 건 것이 익절이 된다.
-                  `가격이 ${split!.condition === 'price_gte' ? '오르면' : '내리면'} ${symbol} ${quantity}주 ${tranches.length}번에 나눠 ${label}, 평균 ${usd(amount! / quantity)}`
+                  `가격이 ${split!.condition === 'price_gte' ? '오르면' : '내리면'} ${symbol} ${quantity}주 ${tranches.length > 1 ? `${tranches.length}번에 나눠 ` : ''}${label}, 평균 ${usd(amount! / quantity)}`
                 : `${conditionText} ${symbol} ${quantity}주 시장가 ${label}`;
     const farPrice =
         kind === 'limit' &&
@@ -389,11 +388,18 @@ export function OrderPanel({
                     done++;
                 }
             } catch (err) {
-                throw done
-                    ? new Error(
-                          `${tranches.length}건 중 ${done}건만 예약했습니다. 나머지는 실패했습니다: ${errorText(err)}`,
-                      )
-                    : err;
+                if (done === 0) throw err;
+                // 걸린 회차는 지우고 남은 것만 둔다. 그대로 두면 다시 누를 때 두 번 걸린다.
+                const left = rows!.slice(done);
+                setEdited(left);
+                setQuantityText(String(sharesOf(left)));
+                const rest = isNoAnswer(err)
+                    ? '그다음 것은 답을 받지 못해 걸렸을 수 있으니 대기 목록을 확인하세요.'
+                    : `나머지는 실패했습니다: ${errorText(err)}`;
+                throw Object.assign(
+                    new Error(`${tranches.length}건 중 ${done}건만 예약했습니다. ${rest}`),
+                    { open: true },
+                );
             }
         },
         onMutate: () => setNotice(null),
@@ -415,7 +421,7 @@ export function OrderPanel({
                           open: true,
                           text: '답을 받지 못했습니다. 예약이 걸렸을 수 있으니 대기 목록을 확인하세요.',
                       }
-                    : { ok: false, text: errorText(err) },
+                    : { ok: false, open: 'open' in err, text: errorText(err) },
             ),
         onSettled: () => void queryClient.invalidateQueries({ queryKey: ['conditions'] }),
     });
@@ -650,7 +656,7 @@ export function OrderPanel({
                                                     onChange={(text) =>
                                                         editRow(i, { quantity: integerInput(text) })
                                                     }
-                                                    className="w-12 shrink-0"
+                                                    className="w-14 shrink-0"
                                                 />
                                                 주
                                             </li>
@@ -863,6 +869,8 @@ export function OrderPanel({
         </div>
     );
 }
+
+const sharesOf = (rows: SplitRow[]) => rows.reduce((sum, r) => sum + (Number(r.quantity) || 0), 0);
 
 const INSTEAD = 'bg-fill-strong min-h-11 shrink-0 rounded px-3 text-neutral-100';
 

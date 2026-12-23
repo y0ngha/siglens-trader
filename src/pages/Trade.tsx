@@ -185,6 +185,8 @@ export function TradePage() {
     useEffect(() => setPopup(null), [symbol, broker]);
     const share = holding && myShare(holding);
     const avgPrice = share && share.avgPrice > 0 ? share.avgPrice : null;
+    /** 차트와 가격표에 "내 평단"이라고 적을 것. 봇의 주식이 섞인 평단이면 적지 않는다. */
+    const ownAvgPrice = share?.blended ? null : avgPrice;
     const canSell = avgPrice != null && holding!.manualQuantity > 0;
     // 다 팔렸으면 손절, 익절 창을 닫는다. 보유를 못 읽은 동안은 모르는 것이라 닫지 않는다.
     const soldOut = account?.holdings != null && !canSell;
@@ -408,7 +410,7 @@ export function TradePage() {
                                 onRegularOnly={chooseRegularOnly}
                                 livePrice={price}
                                 regularPrice={regularPrice}
-                                avgPrice={avgPrice}
+                                avgPrice={ownAvgPrice}
                                 orderLines={orderLines}
                                 canSell={canSell}
                                 onPick={pickPrice}
@@ -427,7 +429,7 @@ export function TradePage() {
                             livePrice={price}
                             regularPrice={regularPrice}
                             mine={{
-                                avgPrice,
+                                avgPrice: ownAvgPrice,
                                 quantity: share?.quantity ?? 0,
                                 orders: orderLines,
                                 canSell,
@@ -494,6 +496,7 @@ export function TradePage() {
                                 broker={account.broker}
                                 symbol={symbol}
                                 avgPrice={avgPrice}
+                                blended={share?.blended}
                                 price={price}
                                 maxQuantity={holding!.manualQuantity}
                                 exits={exits}

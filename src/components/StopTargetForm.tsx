@@ -46,6 +46,7 @@ export function StopTargetForm({
     broker,
     symbol,
     avgPrice,
+    blended = false,
     price,
     maxQuantity,
     exits,
@@ -56,8 +57,9 @@ export function StopTargetForm({
 }: {
     broker: string;
     symbol: string;
-    /** 그 계좌의 이 종목 평단(브로커 값). */
+    /** 내 몫의 평단. 따로 셀 수 없으면 계좌 전체의 것이고 `blended`다. */
     avgPrice: number;
+    blended?: boolean;
     /** 현재가. 못 읽었으면 걸 수 없다(지금 가격보다 위의 손절은 곧바로 나간다). */
     price: number | null;
     /** 수동으로 팔 수 있는 수량(봇 몫 제외). */
@@ -137,7 +139,7 @@ export function StopTargetForm({
                 (plans.length === 1
                     ? partnerGroup(plans[0]!.side, known, quantity)
                     : free.find((o) => o.groupId != null)?.groupId) ?? crypto.randomUUID();
-            const done: string[] = [];
+            const done: Array<'stop' | 'target'> = [];
             try {
                 for (const { side, at, plan } of plans) {
                     if (plan.kind === 'replace') {
@@ -164,17 +166,17 @@ export function StopTargetForm({
                             triggerPrice: at,
                         });
                     }
-                    done.push(EXIT_NAME[side]);
+                    done.push(side);
                 }
             } catch (err) {
                 const reason = isNoAnswer(err)
                     ? '답을 받지 못했습니다. 걸렸을 수 있으니 대기 목록을 확인하세요.'
                     : errorText(err);
-                // 하나만 걸린 채 끝났으면 그렇게 말한다. 걸린 쪽은 위 목록에 있다.
+                if (done.length === 0) throw new Error(reason);
+                // 하나만 걸린 채 끝났으면 그렇게 말하고, 걸린 쪽의 칸은 비운다. 그대로 두면 다시 누를 때 하나 더 걸린다.
+                onDraft({ ...draft, ...Object.fromEntries(done.map((side) => [side, null])) });
                 throw new Error(
-                    done.length
-                        ? `${done.join(', ')}만 걸렸습니다. 나머지는 실패했습니다: ${reason}`
-                        : reason,
+                    `${done.map((side) => EXIT_NAME[side]).join(', ')}만 걸렸습니다. 나머지는 실패했습니다: ${reason}`,
                 );
             }
         },
@@ -192,7 +194,11 @@ export function StopTargetForm({
     const placed = exits
         ?.map((o) => [o.id, o.triggerPrice, o.triggerPct, o.quantity].join(':'))
         .join();
-    useEffect(() => disarm(), [disarm, draft, qtyText, broker, symbol, placed, problem]);
+    useEffect(
+        () => disarm(),
+        // `summary`: %로 적었으면 평단이 바뀔 때 거는 가격도 바뀐다.
+        [disarm, draft, qtyText, broker, symbol, placed, problem, summary],
+    );
 
     /** 그 가격에 팔리면 남는 손익과, 지금 가격에서 얼마나 떨어져 있는지. %로 적었으면 가격도 같이 적는다. */
     const SoldAt = ({ price: at, shares }: { price: number; shares: number }) => {
@@ -284,7 +290,7 @@ export function StopTargetForm({
             <Choices
                 label="기준"
                 options={[
-                    ['pct', '평단 대비 %'],
+                    ['pct', `${blended ? '봇 포함 ' : ''}평단 대비 %`],
                     ['price', '가격'],
                 ]}
                 value={mode}

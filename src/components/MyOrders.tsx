@@ -19,6 +19,7 @@ import {
     hasNoStop,
     isNoAnswer,
     isLiveOrder,
+    myShare,
     orderStatus,
     priceStep,
     priceText,
@@ -706,7 +707,9 @@ function HoldingRow({
                 <span>
                     <span className="text-sm font-medium">{h.symbol}</span>
                     <span className="text-2xs block text-neutral-500">
-                        {h.quantity}주{h.avgPrice > 0 && `, 평단 ${usd(h.avgPrice)}`}
+                        {h.quantity}주{/* 계좌 전체의 평단이다. 머리의 카드는 내 몫만 센다. */}
+                        {h.avgPrice > 0 &&
+                            `, ${myShare(h).quantity === h.quantity ? '' : '봇 포함 '}평단 ${usd(h.avgPrice)}`}
                         {h.botQuantity > 0 && `, 봇 ${h.botQuantity}주`}
                         {h.manualQuantity > 0 && exits?.length === 0 && ', 손절 없음'}
                     </span>

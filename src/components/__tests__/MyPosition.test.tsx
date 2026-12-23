@@ -95,6 +95,19 @@ describe('MyPosition', () => {
         ).toBeInTheDocument();
     });
 
+    it('1주가 안 되는 내 주식을 봇의 것이라고 하지 않는다', () => {
+        const box = renderPosition({
+            holding: holding({
+                quantity: 5.4,
+                botQuantity: 5,
+                manualQuantity: 0,
+                manualAvgPrice: 2.5,
+            }),
+        });
+        expect(box).toHaveTextContent('메리츠 0.4주, 평단 $2.50');
+        expect(box).not.toHaveTextContent('(봇)');
+    });
+
     it('내 평단을 셀 수 없으면 계좌 전체로 적고 그렇다고 말한다', () => {
         const box = renderPosition({
             holding: holding({ botQuantity: 40, manualQuantity: 60, manualAvgPrice: null }),

@@ -774,7 +774,11 @@ export function recentEvents(
     const ofOrders = orders.flatMap((o): RecentEvent[] => {
         const reserved = byOrder.get(o.id);
         const what = reserved ? reservedAction(reserved) : sideLabel(o.side);
-        const event = { key: `order-${o.id}`, at: o.resolvedAt ?? o.createdAt };
+        // 증권사 앱에서 판 것은 밤에야 장부에 오른다. 판 때는 `createdAt`에 있다.
+        const event = {
+            key: `order-${o.id}`,
+            at: o.status === 'outside' ? o.createdAt : (o.resolvedAt ?? o.createdAt),
+        };
         if (o.filledQuantity > 0 || o.status === 'outside') {
             const shares = o.status === 'outside' ? o.quantity : o.filledQuantity;
             const at = o.filledPrice ? ` ${usd(Number(o.filledPrice))}` : '';
@@ -803,19 +807,24 @@ export function recentEvents(
             : [];
     });
     const ofConditions = conditions.flatMap((c): RecentEvent[] => {
-        const kind =
+        // 나갔는데 이어진 주문 기록이 없으면(`triggered`) 됐는지 모르는 것이다.
+        const result =
             c.status === 'expired'
-                ? 'expired'
-                : c.status === 'failed' && c.manualOrderId == null
-                  ? 'failed'
-                  : null;
-        return kind
+                ? '기간 만료'
+                : c.manualOrderId != null
+                  ? null
+                  : c.status === 'failed'
+                    ? '실패'
+                    : c.status === 'triggered'
+                      ? '확인 필요'
+                      : null;
+        return result
             ? [
                   {
                       key: `reservation-${c.id}`,
                       at: c.resolvedAt ?? c.createdAt,
-                      kind,
-                      text: `${c.symbol} ${c.quantity}주 ${reservationName(c)} ${kind === 'expired' ? '기간 만료' : '실패'}`,
+                      kind: c.status === 'expired' ? 'expired' : 'failed',
+                      text: `${c.symbol} ${c.quantity}주 ${reservationName(c)} ${result}`,
                   },
               ]
             : [];

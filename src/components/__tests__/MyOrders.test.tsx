@@ -463,7 +463,8 @@ describe('MyOrders', () => {
             expect(screen.getByTestId('total-pnl')).toHaveTextContent('+$80.00 (+6.15%)');
             await waitFor(() =>
                 expect(items()[0]).toBe(
-                    'AAPL10주, 평단 $100.00, 봇 4주, 손절 없음$110.00+$100.00 (+10.00%)',
+                    // 머리의 카드는 내 몫만 센다. 여기는 계좌 전체라 그렇다고 적는다.
+                    'AAPL10주, 봇 포함 평단 $100.00, 봇 4주, 손절 없음$110.00+$100.00 (+10.00%)',
                 ),
             );
             expect(items()[1]).toContain('-$20.00 (-6.67%)');
@@ -594,8 +595,8 @@ describe('MyOrders', () => {
             ]);
             const user = renderList();
             await screen.findByRole('tab', { name: '대기 2' });
-            // 지난 하루의 실패는 탭에서부터 보인다.
-            await user.click(screen.getByRole('tab', { name: '내역 (실패 2)' }));
+            // 지난 하루의 실패는 탭에서부터 보인다. 나갔는데 결과를 모르는 것도 봐야 한다.
+            await user.click(screen.getByRole('tab', { name: '내역 (실패 3)' }));
             const rows = items();
             expect(rows).toHaveLength(5);
             expect(rows[0]).toMatch(/매수 NVDA 5주.*토스, 시장가지금은 주문을 받지 않는.*거절/);

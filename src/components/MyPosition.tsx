@@ -50,9 +50,9 @@ export function MyPosition({
                 <p className="text-sm">
                     {brokerLabel(broker)} <span className="font-semibold">{quantity}주</span>
                     <span className="text-xs text-neutral-400">
-                        {h.manualQuantity > 0 && h.botQuantity > 0
-                            ? mine.blended && ` (내 ${h.manualQuantity}주, 봇 ${h.botQuantity}주)`
-                            : h.botQuantity > 0 && ' (봇)'}
+                        {mine.blended
+                            ? ` (내 ${mine.quantity}주, 봇 ${h.botQuantity}주)`
+                            : h.botQuantity > 0 && quantity === h.quantity && ' (봇)'}
                         {avgPrice > 0 && `, ${mine.blended ? '봇 포함 ' : ''}평단 ${usd(avgPrice)}`}
                     </span>
                 </p>

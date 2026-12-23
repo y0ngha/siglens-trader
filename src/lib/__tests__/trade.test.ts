@@ -661,6 +661,9 @@ describe('recentEvents: 자는 사이 어떻게 됐나', () => {
             filledPrice: null,
         });
         expect(say([sale])).toEqual(['filled: AAPL 7주 매도 (증권사 앱)']);
+        // 장부에 올린 때가 아니라 판 때다. 금요일에 판 것이 월요일의 일로 나오면 안 된다.
+        expect(recentEvents([sale], [], now)[0]!.at).toBe(sale.createdAt);
+        expect(say([{ ...sale, createdAt: '2026-12-19T00:00:00Z' }])).toEqual([]);
     });
 
     it('거절되거나 확인이 필요한 주문은 실패다. 거절된 예약은 그 주문에도 적혀 있어 한 번만 센다', () => {
@@ -700,9 +703,16 @@ describe('recentEvents: 자는 사이 어떻게 됐나', () => {
                     reserved({ resolvedAt: '2026-12-20T00:00:00Z' }),
                     reserved({ status: 'canceled' }),
                     reserved({ status: 'active' }),
+                    reserved({ status: 'triggered', manualOrderId: 3 }),
                 ],
             ),
         ).toEqual([]);
+    });
+
+    it('나갔는데 이어진 주문 기록이 없는 예약은 확인이 필요하다', () => {
+        expect(say([], [reserved({ status: 'triggered', side: 'sell' })])).toEqual([
+            'failed: TSLA 5주 손절 예약 확인 필요',
+        ]);
     });
 });
 

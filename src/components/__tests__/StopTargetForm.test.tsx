@@ -102,6 +102,43 @@ describe('StopTargetForm', () => {
         expect(invalidate).toHaveBeenCalledWith({ queryKey: ['conditions'] });
     });
 
+    it('worst: 확인하는 사이 평단이 바뀌면 다시 확인받는다. %로 적은 손절의 가격이 달라진다', async () => {
+        const user = humanUser();
+        const { rerender } = renderForm();
+        await user.click(screen.getByRole('button', { name: '-10%' }));
+        await user.click(submitButton());
+        expect(submitButton()).toHaveTextContent('한 번 더 누르면 3주 손절 $90.00 걸기');
+        rerender({ avgPrice: 90, blended: true });
+        expect(submitButton()).toHaveTextContent(/^3주 손절 \$81\.00 걸기$/);
+        expect(screen.getByRole('radio', { name: '봇 포함 평단 대비 %' })).toBeChecked();
+        expect(mockedApi.createCondition).not.toHaveBeenCalled();
+    });
+
+    it('worst: 하나만 걸린 뒤 다시 누르면 나머지만 건다. 걸린 손절이 두 개가 되면 정한 것의 두 배가 팔린다', async () => {
+        const user = humanUser();
+        mockedApi.createCondition
+            .mockResolvedValueOnce({ order: {} as never })
+            .mockRejectedValueOnce(new ApiError(409, JSON.stringify({ error: '한도 초과' })));
+        renderForm({ maxQuantity: 4 });
+        await user.click(screen.getByRole('button', { name: '절반' }));
+        await user.click(screen.getByRole('button', { name: '-5%' }));
+        await user.click(screen.getByRole('button', { name: '+10%' }));
+        await user.click(submitButton());
+        await user.click(submitButton());
+        expect(await screen.findByRole('alert')).toHaveTextContent(
+            '손절만 걸렸습니다. 나머지는 실패했습니다: 한도 초과',
+        );
+        expect(submitButton()).toHaveTextContent(/^2주 익절 \$110\.00 걸기$/);
+        await user.click(submitButton());
+        await user.click(submitButton());
+        await waitFor(() => expect(onDone).toHaveBeenCalled());
+        expect(mockedApi.createCondition.mock.calls.map(([c]) => c.condition)).toEqual([
+            'price_lte',
+            'price_gte',
+            'price_gte',
+        ]);
+    });
+
     it('언제까지인지와 정규장에서만 나간다는 것을 적는다', () => {
         renderForm();
         expect(
