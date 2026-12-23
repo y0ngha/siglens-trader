@@ -675,6 +675,19 @@ describe('recentEvents: 자는 사이 어떻게 됐나', () => {
         ).toEqual(['failed: AAPL 20주 손절 거절', 'failed: AAPL 20주 매도 확인 필요']);
     });
 
+    it('체결되지 않고 하루가 끝난 지정가와, 앱이 대신 취소한 주문도 적는다', () => {
+        const none = { filledQuantity: 0, filledPrice: null };
+        expect(
+            say([
+                order({ ...none, status: 'expired' }),
+                order({ ...none, id: 2, status: 'canceled', rejectReason: 'canceled-for-bot' }),
+            ]),
+        ).toEqual([
+            'expired: AAPL 20주 매도 만료',
+            'expired: AAPL 20주 매도 취소 (봇의 매도를 위해 취소했습니다)',
+        ]);
+    });
+
     it('하루가 지난 것, 내가 취소한 것, 아직 걸려 있는 것은 적지 않는다', () => {
         expect(
             say(

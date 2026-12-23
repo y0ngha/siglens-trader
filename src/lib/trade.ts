@@ -762,7 +762,8 @@ export interface RecentEvent {
 }
 /**
  * 지난 24시간에 내 주문과 예약이 어떻게 됐는가, 최신순. 예약이 낸 주문은 그 예약의 이름(손절, 익절)으로 적는다: "매도"만 보이면 내가
- * 판 적 없는 매도로 읽힌다. 거절된 예약은 그 주문에도 적혀 있어 한 번만 센다. 내가 취소한 것은 적지 않는다.
+ * 판 적 없는 매도로 읽힌다. 거절된 예약은 그 주문에도 적혀 있어 한 번만 센다. 내가 취소한 것은 적지 않고, 봇의 매도나 손절을 위해
+ * 앱이 취소한 것은 적는다.
  */
 export function recentEvents(
     orders: ManualOrder[],
@@ -782,12 +783,21 @@ export function recentEvents(
                 { ...event, kind: 'filled', text: `${o.symbol} ${shares}주 ${what}${at}${how}` },
             ];
         }
-        return o.status === 'rejected' || o.status === 'error'
+        const byApp = o.status === 'canceled' && o.rejectReason != null;
+        const kind =
+            o.status === 'rejected' || o.status === 'error'
+                ? 'failed'
+                : o.status === 'expired' || byApp
+                  ? 'expired'
+                  : null;
+        return kind
             ? [
                   {
                       ...event,
-                      kind: 'failed',
-                      text: `${o.symbol} ${o.quantity}주 ${what} ${orderStatus(o.status)}`,
+                      kind,
+                      text:
+                          `${o.symbol} ${o.quantity}주 ${what} ${orderStatus(o.status)}` +
+                          (byApp ? ` (${reasonText(o.rejectReason)})` : ''),
                   },
               ]
             : [];
