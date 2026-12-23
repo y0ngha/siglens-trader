@@ -747,14 +747,13 @@ describe('OrderPanel: 예약', () => {
             expect(rows()).toEqual(expected);
         });
 
-        it('worst: 확인하는 사이 회차를 고치면 다시 확인받는다. 평균과 수량이 그대로여도 다른 주문이다', async () => {
+        it('worst: 확인하는 사이 회차를 고치면 다시 확인받는다. 요약의 평균이 그대로여도 다른 주문이다', async () => {
             renderPanel();
             split('2', '190', '170', '2');
             await press(1);
             expect(submitButton()).toHaveTextContent('한 번 더');
             const before = summary();
-            fireEvent.change(screen.getByLabelText('1회 가격'), { target: { value: '185' } });
-            fireEvent.change(screen.getByLabelText('2회 가격'), { target: { value: '175' } });
+            set('1회 가격', '190.004');
             expect(summary()).toBe(before);
             expect(submitButton()).not.toHaveTextContent('한 번 더');
         });
