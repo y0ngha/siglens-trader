@@ -12,8 +12,7 @@ import {
     reducePositionQuantity,
     updateOrderTracking,
 } from '../../lib/db/queries.js';
-import { executeBuyOrder } from '../../lib/trading/orders.js';
-import { botSellable, sellForBot } from '../_lib/bot-sell.js';
+import { botSellable, buyForBot, sellForBot } from '../_lib/bot-sell.js';
 import { unbookedAdvice } from '../_lib/holdings-sync.js';
 import { realizedPnlForSell } from '../../lib/strategy/pnl.js';
 import { isFinitePositive, safeNumber } from '../../lib/validation.js';
@@ -200,7 +199,7 @@ export async function executeExit(
                 quantity: sellable,
                 kept,
                 awaitingSplit,
-            } = await botSellable(db, position.symbol);
+            } = await botSellable(db, position.symbol, sellQty);
             if (sellable != null) {
                 const clamped = Math.min(sellQty, Math.floor(sellable));
                 if (clamped <= 0) {
@@ -517,7 +516,7 @@ export async function executeEntry(
             });
             let orderResult;
             try {
-                orderResult = await executeBuyOrder(symbol, quantity, clientOrderId);
+                orderResult = await buyForBot(db, symbol, quantity, clientOrderId);
             } catch (apiErr) {
                 await updateOrderTracking(db, idempotencyKey, {
                     status: 'error',

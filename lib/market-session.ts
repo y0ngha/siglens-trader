@@ -110,15 +110,20 @@ export function regularSession(now: Date): SessionWindow {
     };
 }
 
-/** `at`이 속한 거래일이 끝나는 시각: 그 뒤 첫 거래일의 20:00(ET). 당일 주문은 이때까지다. */
+/** `at`이 속한 거래일이 끝나는 시각: 그 뒤 첫 거래일의 20:00(ET, 조기 마감일은 17:00). 당일 주문은 이때까지다. */
 export function tradingDayEnd(at: Date): number {
-    const evening = (day: Date) => etDayStart(day).getTime() + AFTER_END * MINUTE_MS;
+    const evening = (day: Date) =>
+        etDayStart(day).getTime() +
+        (isUsMarketEarlyClose(day) ? EARLY_AFTER_END : AFTER_END) * MINUTE_MS;
     let end = evening(at);
     while (end <= at.getTime() || !isUsTradingDay(new Date(end))) {
         end = evening(new Date(end + 12 * HOUR_MS));
     }
     return end;
 }
+
+/** KST 달력 날짜 `YYYY-MM-DD`: 증권사 주문 목록의 기준. */
+export const kstDate = (d: Date) => new Date(d.getTime() + 9 * HOUR_MS).toISOString().slice(0, 10);
 
 /** 그 장에서 난 체결인가. 장이 열린 직후에는 앞 장의 마지막 체결이 그대로 온다. */
 export const isWithin = (at: number, session: SessionWindow) =>

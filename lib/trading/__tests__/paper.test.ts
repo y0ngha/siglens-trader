@@ -282,8 +282,8 @@ describe('가상 계좌: 지정가', () => {
         });
     });
 
-    it('edge: 장이 닫혀 있으면 가격이 맞아도 대기한다. 장이 열리면 체결된다', async () => {
-        vi.setSystemTime(CLOSED);
+    it('edge: 장이 닫혀 있으면 가격이 맞아도 대기한다. 그날 장이 열리면 체결된다', async () => {
+        vi.setSystemTime(new Date('2026-12-23T13:00:00Z')); // 프리장
         const { orderId, status } = await paper.executeBuyOrder('AAPL', 1, 'l1', 105);
         expect(status).toBe('pending');
         expect((await paper.getOrder(orderId)).status).toBe('PENDING');
@@ -291,11 +291,23 @@ describe('가상 계좌: 지정가', () => {
         expect((await paper.getOrder(orderId)).status).toBe('FILLED');
     });
 
-    it('edge: 하루가 지나면 취소된다(당일 주문). 묶인 현금이 풀린다', async () => {
+    it('edge: 그 거래일이 끝나면(20:00 ET) 취소된다. 24시간이 되지 않았어도 다음 개장까지 남지 않고, 묶인 현금이 풀린다', async () => {
         const { orderId } = await paper.executeBuyOrder('AAPL', 1, 'l1', 50);
-        vi.setSystemTime(new Date(OPEN.getTime() + 86_400_000));
-        expect((await paper.getOrder(orderId)).status).toBe('CANCELED');
+        vi.setSystemTime(CLOSED);
+        expect((await paper.getOrder(orderId)).status).toBe('PENDING');
+        vi.setSystemTime(new Date('2026-12-23T14:31:00Z')); // 다음 날 개장, 23시간 31분 뒤
+        expect(await paper.getOrder(orderId)).toMatchObject({
+            status: 'CANCELED',
+            canceledAt: '2026-12-23T01:00:00.000Z',
+        });
         expect(await paper.getBuyingPower('USD')).toBe(10_000);
+    });
+
+    it('취소한 주문은 취소한 시각을 말한다', async () => {
+        const { orderId } = await paper.executeBuyOrder('AAPL', 1, 'l1', 50);
+        vi.setSystemTime(new Date(OPEN.getTime() + 60_000));
+        await paper.cancelOrder(orderId);
+        expect((await paper.getOrder(orderId)).canceledAt).toBe('2026-12-22T15:01:00.000Z');
     });
 
     it('worst: 대기 중에 시세를 못 읽으면 그대로 대기한다. 접수도 시세 없이 된다', async () => {

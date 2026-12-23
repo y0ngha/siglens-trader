@@ -33,6 +33,7 @@ orphans them** — no cron runs for that account any more, so nothing exits or r
 | `_util.ts` | `delay`, `getTradingRedis`, and order helpers shared by both brokers (`validateOrderInputs`, `limitPriceText` — US tick: 2 decimals from $1, 4 below — `positiveOrNull`, `mapStatus`) |
 | `toss/token.ts` | Token manager instance (`toss` prefix, `TOSS_APP_KEY` / `TOSS_SECRET_KEY`) |
 | `toss/client.ts` | `tossFetch<T>` — bearer auth, `X-Tossinvest-Account` header, response envelope unwrap (`result`), `TossApiError`, retry policy. `resolveAccountSeq` caches accountSeq from `GET /api/v1/accounts` in Redis (`toss:account:seq`). |
+| `toss/refusal.ts` | `unlessRefused` — turns a business 4xx into "refused", rethrows everything whose outcome is unknown |
 | `toss/account.ts` | `getHoldings`, `getBuyingPower` (unreadable `cashBuyingPower` → throw, not 0), `getSellableQuantity`, `cancelOrder`, `isUsMarketOpen(etDate)` — always sends `date` (ET `YYYY-MM-DD`; the spec leaves the default undefined and the 15:40 ET decision tick is already the next day in KST) and throws if `today.date` differs. |
 | `toss/orders.ts` | `issueOrder` / `getOrder` (primitives) + `executeBuyOrder` / `executeSellOrder` facades (issue + inline-poll → `OrderOutcome`). `listBrokerOrders(symbol, fromKst, toKst)` — OPEN + CLOSED (paged, max 5 × 100; more → throw) for reconcile to find an order whose POST never returned an id; the list carries no `clientOrderId`. `modifyOrder(orderId, limitPrice)` (price only — a US `quantity` is a 400), `getOrderbook(symbol)`, `getExtendedPrice(symbol, session)` (`/api/v1/prices`). |
 | `meritz/*` | Meritz implementation — see §Meritz |
@@ -43,8 +44,18 @@ Everything from §Authentication through §Error Handling below describes the **
 
 The bot sends market orders only. The 매매 screen (`api/orders.ts`) also uses:
 
-- **Limit orders** — `executeBuyOrder` / `executeSellOrder` with a 4th argument `limitPrice`. Day orders. A resting
-  order is the normal outcome, so the facade looks once and returns `pending` instead of polling for 4.5 s.
+- **Limit orders** — `executeBuyOrder` / `executeSellOrder` with a 4th argument `limitPrice`. Day orders: Toss drops them at the
+  regular close, Meritz keeps them through after-hours (20:00 ET of that US trading date, 17:00 on early-close days), `paper` behaves like Meritz. A resting
+  order is the normal outcome, so the facade looks once and returns `pending` instead of polling for 4.5 s. No broker here takes a
+  stop order — the server watches those (`api/cron/conditions.ts`).
+- **What the operator did to our order in the broker's own app** — `OrderDetail.quantity` is what the order still stands for (Meritz reports a partial
+  cancel as a separate row; it is subtracted), and `replacedBy` is the order that continues an amended one. Meritz names the original on the new
+  row, so it is known; Toss does not say, so it is missing and the caller must not guess. A refused amend is never `replacedBy`.
+- **`getOrder` throws `OrderNotFoundError` when the broker answered that it has no such order**, and any other error when it could not answer. Only
+  the first is evidence that a day order is gone.
+- **`OrderDetail.canceledAt` / `BrokerOrderSummary.limitPrice`** — when it was canceled (a cancel during the session means the operator took it
+  back in the broker's app; one after the close is the day order ending) and the limit it was sent with (used to find an order whose number was
+  never received). Missing when the broker does not say.
 - **`modifyOrder(orderId, limitPrice)`** — price only, on every broker. The broker closes the original (`REPLACED`) and
   opens a new order **with a new id** for the remaining quantity; the returned id is the new one (`''` when the amend
   was accepted but the id could not be read — never a guess). Known not to be applied → throw; sent but the outcome is
@@ -90,6 +101,11 @@ Orders are submitted asynchronously:
 Toss idempotency key: passed as a **body field** (not a header), max 36 chars, `[a-zA-Z0-9\-_]`.
 - `executeBuyOrder` / `executeSellOrder`: per-order random `crypto.randomUUID()` by default.
 - Approve flow (`approve/[id].ts`): stable key `approve-{pendingOrderId}`.
+
+## Large orders
+
+Toss refuses an order of ₩100M or more unless `confirmHighValueOrder` is set. Every **sell** sets it: a stop must not end there, and the
+operator has already pressed twice. Buys do not: the broker's refusal (`confirm-high-value-required`) catches a mistyped quantity.
 
 ## Retry Policy
 
@@ -189,7 +205,7 @@ holdings comparison and manual close all work, which `dry_run` (that never calls
   (`no-price`); a fill price is never invented. Not enough cash / shares → `rejected`.
 - Limit orders rest until the regular session trades through the price, then fill in full at the limit (at the live
   price when marketable on arrival). A resting order holds its cash or shares. There is no matching engine: every read
-  of the book settles open orders against the live price first (`settle`). After 24 h the order is `CANCELED`.
+  of the book settles open orders against the live price first (`settle`). A resting order is `CANCELED` at the end of its trading day (20:00 ET).
 - The book (cash, holdings, the last 500 orders) is one Redis key, `paper:account`; without Redis it lives in
   process memory and resets on restart. Starting cash: `PAPER_CASH_USD` (default 10,000).
 - `splitPaperHolding` applies a stock split the way a broker does: shares and average price are rescaled, the fraction is paid in cash, resting

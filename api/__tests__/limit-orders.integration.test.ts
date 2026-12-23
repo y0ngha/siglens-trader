@@ -336,6 +336,25 @@ describe('지정가 주문 (가상 계좌)', () => {
 });
 
 describe('끝난 주문은 되돌리지 않는다 (실제 DB)', () => {
+    it('worst: 그사이 번호를 찾은 주문은 "접수되지 않았다"고 닫지 않는다. 살아 있는 주문을 잊는다', async () => {
+        const row = await insertManualOrder(db, {
+            symbol: 'AAPL',
+            side: 'buy',
+            quantity: 5,
+            clientOrderId: 'found-late',
+            limitPrice: 100,
+        });
+        const lost = {
+            status: 'rejected',
+            rejectReason: 'not-accepted',
+            resolvedAt: new Date(),
+            ifNoNumber: true,
+        };
+        await updateManualOrder(db, row.id, { status: 'pending', brokerOrderId: 'b-2' });
+        const found = { status: 'pending', brokerOrderId: 'b-2', resolvedAt: null };
+        expect(await updateManualOrder(db, row.id, lost)).toMatchObject(found);
+    });
+
     it('취소나 체결과 겹친 옛 조회가 늦게 도착해도 결말과 체결 수량이 남는다', async () => {
         const row = await insertManualOrder(db, {
             symbol: 'AAPL',
@@ -849,7 +868,11 @@ describe('다 팔면 손절, 익절 예약을 취소한다 (실제 DB, 가상 �
                 .set({ createdAt: longAgo })
                 .where(eq(schema.conditionalOrders.id, id));
         }
-        // 가상 계좌에는 주식이 없다. 두면 예약 감시가 1분 안에 새 주식을 판다.
+        // 판 기록이 없으면 아직 없는 주식에 미리 건 손절이다. 그대로 둔다.
+        await market('buy', 1);
+        expect(await statusOf(old.id)).toBe('active');
+        // 앱을 거치지 않고 다 팔았다. 두면 예약 감시가 1분 안에 새 주식을 판다.
+        await runWithBroker('paper', () => executeSellOrder('AAPL', 1));
         expect((await market('buy', 10)).body.order.status).toBe('filled');
         expect(await statusOf(old.id)).toBe(SOLD_OUT);
         expect(await statusOf(fresh.id)).toBe('active');

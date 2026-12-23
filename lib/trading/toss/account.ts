@@ -1,4 +1,5 @@
 import { tossFetch } from './client.js';
+import { unlessRefused } from './refusal.js';
 import { parseDecimal } from '../../validation.js';
 import type { TossHolding } from '../types.js';
 
@@ -69,7 +70,9 @@ export async function getSellableQuantity(symbol: string): Promise<number | null
 }
 
 export async function cancelOrder(orderId: string): Promise<void> {
-    await tossFetch('POST', `/api/v1/orders/${orderId}/cancel`, { account: true });
+    await tossFetch('POST', `/api/v1/orders/${orderId}/cancel`, { account: true }).catch(
+        unlessRefused,
+    );
 }
 
 /**

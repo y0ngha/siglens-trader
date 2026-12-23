@@ -147,7 +147,11 @@ async function closeInAccount(
 
         // 브로커 보유를 넘는 수량을 주문하지 않는다(execute의 매도 경로와 동일한 클램프).
         // 읽지 못하면(`null`) 가드를 끄고 그대로 낸다 — 청산 fail-open.
-        const { quantity: sellable, kept, awaitingSplit } = await botSellable(db, position.symbol);
+        const {
+            quantity: sellable,
+            kept,
+            awaitingSplit,
+        } = await botSellable(db, position.symbol, sellQuantity);
         if (sellable != null) {
             const clamped = Math.min(sellQuantity, Math.floor(sellable));
             if (clamped <= 0) {

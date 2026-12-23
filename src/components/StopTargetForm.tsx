@@ -1,22 +1,32 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { api, type ChartData, type ConditionalOrder } from '@/lib/api';
+import {
+    api,
+    type ChartData,
+    type ConditionalOrder,
+    type OrderCondition,
+    type Quote,
+} from '@/lib/api';
 import { LevelChips } from '@/components/PriceLadder';
 import { Choices } from '@/components/Stepper';
+import { once } from '@/lib/once';
 import { useConfirm } from '@/lib/useConfirm';
 import {
     decimalInput,
     EMPTY_EXIT,
+    endedText,
     errorText,
     exitPrices,
     integerInput,
-    isNoAnswer,
+    isUnknown,
     levelsFor,
+    monthText,
     partnerGroup,
     planExit,
     priceText,
+    reservedText,
+    routeText,
     sameSide,
-    shortDate,
     signed,
     signedUsd,
     tone,
@@ -25,22 +35,30 @@ import {
     withExitPrice,
     withPlaced,
     type ExitDraft,
+    type ExitPlan,
 } from '@/lib/trade';
 
 const EXIT_NAME = { stop: '손절', target: '익절' } as const;
 const VALID_DAYS = 30;
-const DAY_MS = 86_400_000;
+/** 누른 순간의 내용. 답을 기다리는 동안 시세와 목록이 새로 와도, 보내는 것과 결과의 문장은 확인한 그대로다. */
+interface Pressed {
+    plans: Array<{ side: 'stop' | 'target'; at: number; plan: ExitPlan }>;
+    quantity: number;
+    known: ConditionalOrder[];
+    /** 결과의 첫 문장. */
+    text: string;
+}
 export const STOP_PRESETS = [3, 5, 10] as const;
 const TARGET_PRESETS = [5, 10, 20] as const;
 
 /**
  * 보유 종목에 손절, 익절을 한 번에 건다: 내 평단에서 몇 %, 분석이 낸 가격, 또는 가격을 직접 정한다.
  *
- * 새 주문 종류가 아니라 매도 예약 둘이다(가격이 손절가 이하가 되면, 익절가 이상이 되면). 같은 수량의 둘은 따로 걸어도 한 짝으로
+ * 새 주문 종류가 아니라 매도 예약 둘이다(가격이 손절가 이하가 되면, 익절가 이상이 되면). 익절은 증권사에 지정가로 걸리고, 손절은
+ * 증권사에 그런 주문이 없어 서버가 지켜보다 시장가로 낸다(체결가가 정한 가격과 다를 수 있다). 같은 수량의 둘은 따로 걸어도 한 짝으로
  * 묶여, 하나가 나가면 서버가 나머지를 취소한다. 이미 보유 수량만큼 걸려 있으면 그 가격을 칸에 채워 두고, 바꾸면 하나 더 걸지 않고
  * 그것을 고친다(`withPlaced`, `planExit`). 비운 칸과 손대지 않은 칸은 그쪽을 건드리지 않는다: 절반만 익절하려고 수량을 줄였는데
- * 걸어 둔 손절까지 절반이 되면 남은 주식에 손절이 없다. 걸어 둔 것의 수량과 취소는 위 목록에서 한다.
- * 30일 동안 유효하고, 시장가로 나가므로 체결가는 정한 가격과 다를 수 있다.
+ * 걸어 둔 손절까지 절반이 되면 남은 주식에 손절이 없다. 걸어 둔 것의 수량과 취소는 위 목록에서 한다. 30일 동안 유효하다.
  */
 export function StopTargetForm({
     broker,
@@ -51,6 +69,7 @@ export function StopTargetForm({
     maxQuantity,
     exits,
     levels,
+    quote,
     draft,
     onDraft,
     onDone,
@@ -67,11 +86,13 @@ export function StopTargetForm({
     /** 이 종목에 걸려 있는 매도 예약. 아직 못 읽었으면 null이고, 그동안은 걸 수 없다(이미 있는지 모른다). */
     exits: ConditionalOrder[] | null;
     levels: ChartData['levels'];
+    /** 정규장이 열려 있는지, 언제 여는지. 익절이 언제 증권사에 주문되는지가 여기서 갈린다. */
+    quote?: Pick<Quote, 'marketOpen' | 'opensAt' | 'monthUntil'>;
     /** 적은 것은 부모가 들고 있다: 분석 탭에서 누른 가격도 이 칸에 들어온다. */
     draft: ExitDraft;
     onDraft: (draft: ExitDraft) => void;
-    /** 걸었거나 바꿨다. 무엇을 했는지 한 문장으로 넘긴다. */
-    onDone: (text: string) => void;
+    /** 걸었거나 바꿨다. 무엇을 했는지 한 문장으로 넘긴다. 답이 오기 전에 창을 닫았으면(`seen`이 false) 실패도 여기로 넘긴다. */
+    onDone: (result: { ok: boolean; text: string }, seen: boolean) => void;
 }) {
     const queryClient = useQueryClient();
     const { mode } = draft;
@@ -127,68 +148,117 @@ export function StopTargetForm({
     });
     const verb = moved.length > 0 && moved.length === plans.length ? '바꾸기' : '걸기';
 
+    const mounted = useRef(true);
+    useEffect(() => {
+        mounted.current = true;
+        return () => {
+            mounted.current = false;
+        };
+    }, []);
+
     const submit = useMutation({
-        mutationFn: async () => {
-            const known = exits ?? [];
+        mutationFn: async ({ plans, quantity, known }: Pressed) => {
+            const moving = plans.flatMap(({ plan }) => (plan.kind === 'replace' ? [plan.old] : []));
             // 손절과 익절을 같이 적었으면 그 둘이 짝이다. 하나만 적었으면 걸어 둔 반대쪽과 짝이 될 수 있다.
-            const free = unpaired(
-                moved.map(({ old }) => old),
-                known,
-            );
-            const groupId =
+            const free = unpaired(moving, known);
+            let groupId =
                 (plans.length === 1
                     ? partnerGroup(plans[0]!.side, known, quantity)
                     : free.find((o) => o.groupId != null)?.groupId) ?? crypto.randomUUID();
-            const done: Array<'stop' | 'target'> = [];
+            const done: Array<{ side: 'stop' | 'target'; order: ConditionalOrder }> = [];
             try {
                 for (const { side, at, plan } of plans) {
+                    let order: ConditionalOrder;
                     if (plan.kind === 'replace') {
                         const joins =
                             plans.length > 1 &&
                             free.includes(plan.old) &&
                             plan.old.groupId !== groupId;
-                        await api.amendCondition(plan.old.id, {
+                        ({ order } = await api.amendCondition(plan.old.id, {
                             triggerPrice: at,
                             quantity,
+                            // 보유는 이미 준 체결을 아는데 예약은 아직 모를 수 있다. 적은 수량은 지금 가진 것에서 센 것이다.
+                            remaining: Math.min(plan.old.quantity, maxQuantity),
                             // 오늘까지였던 예약도 여기서 고치면 새로 건 것과 같은 기간이다.
                             validDays: VALID_DAYS,
                             ...(joins && { groupId }),
-                        });
+                        }));
                     } else {
-                        await api.createCondition({
+                        const content = {
                             broker,
                             symbol,
-                            side: 'sell',
+                            side: 'sell' as const,
                             quantity,
                             validDays: VALID_DAYS,
-                            groupId,
-                            condition: side === 'stop' ? 'price_lte' : 'price_gte',
+                            condition: (side === 'stop'
+                                ? 'price_lte'
+                                : 'price_gte') as OrderCondition,
                             triggerPrice: at,
-                        });
+                        };
+                        ({ order } = await once(content, (requestId) =>
+                            api.createCondition({ ...content, groupId, requestId }),
+                        ));
+                        // 답을 받지 못해 다시 누른 것이면 앞에서 건 예약이 온다. 짝은 그것의 묶음에 들어가야 한다.
+                        groupId = order.groupId ?? groupId;
                     }
-                    done.push(side);
+                    done.push({ side, order });
                 }
+                return done;
             } catch (err) {
-                const reason = isNoAnswer(err)
-                    ? '답을 받지 못했습니다. 걸렸을 수 있으니 대기 목록을 확인하세요.'
-                    : errorText(err);
-                if (done.length === 0) throw new Error(reason);
+                const unknown = isUnknown(err);
+                if (done.length === 0) {
+                    throw new Error(
+                        unknown
+                            ? '답을 받지 못했습니다. 걸렸을 수 있으니 대기 목록을 확인하세요.'
+                            : errorText(err),
+                    );
+                }
                 // 하나만 걸린 채 끝났으면 그렇게 말하고, 걸린 쪽의 칸은 비운다. 그대로 두면 다시 누를 때 하나 더 걸린다.
-                onDraft({ ...draft, ...Object.fromEntries(done.map((side) => [side, null])) });
+                onDraft({
+                    ...draft,
+                    ...Object.fromEntries(done.map(({ side }) => [side, null])),
+                });
+                const rest = unknown
+                    ? '나머지는 답을 받지 못해 걸렸을 수 있으니 대기 목록을 확인하세요.'
+                    : `나머지는 실패했습니다: ${errorText(err)}`;
                 throw new Error(
-                    `${done.map((side) => EXIT_NAME[side]).join(', ')}만 걸렸습니다. 나머지는 실패했습니다: ${reason}`,
+                    `${done.map(({ side }) => EXIT_NAME[side]).join(', ')}만 걸렸습니다. ${rest}`,
                 );
             }
         },
         onMutate: () => setFailure(null),
-        onSuccess: () =>
-            onDone(
-                `${verb === '바꾸기' ? '바꿨습니다' : '걸었습니다'}. ${symbol} ${quantity}주, ${summary}.`,
-            ),
-        onError: (err) => setFailure(errorText(err)),
-        onSettled: () => void queryClient.invalidateQueries({ queryKey: ['conditions'] }),
+        onSuccess: (done, { text }) => {
+            // 고치는 사이 체결돼 예약이 끝났으면 바꿨다고 하지 않는다.
+            const ended = done.flatMap(({ side, order }) => {
+                const how = endedText(order);
+                return how ? [`${EXIT_NAME[side]}은 ${how}`] : [];
+            });
+            const target = done.find(({ side }) => side === 'target')?.order;
+            const told =
+                ended.length > 0 ? ended.join(' ') : target ? `익절은 ${reservedText(target)}` : '';
+            onDone({ ok: true, text: `${text} ${told}`.trim() }, mounted.current);
+        },
+        onError: (err) => {
+            const text = errorText(err);
+            setFailure(text);
+            if (!mounted.current)
+                onDone({ ok: false, text: `${symbol} 손절, 익절: ${text}` }, false);
+        },
+        onSettled: () => {
+            // 익절은 정규장이면 바로 주문된다. 그사이 체결됐을 수도 있다.
+            for (const key of ['conditions', 'manual-orders', 'accounts']) {
+                void queryClient.invalidateQueries({ queryKey: [key] });
+            }
+        },
     });
-    const { armed, press, disarm } = useConfirm(() => submit.mutate());
+    const { armed, press, disarm } = useConfirm(() =>
+        submit.mutate({
+            plans,
+            quantity,
+            known: exits ?? [],
+            text: `${verb === '바꾸기' ? '바꿨습니다' : '걸었습니다'}. ${symbol} ${quantity}주, ${summary}.`,
+        }),
+    );
     // 확인한 것과 다른 조건이 걸리면 안 된다. 그사이 걸어 둔 것이 바뀌어도(무엇을 옮기는지가 달라진다) 다시 확인받는다.
     // 목록은 화면이 다시 그려질 때마다 새 배열이라 내용으로 견준다. 그러지 않으면 시세가 올 때마다 확인이 풀린다.
     const placed = exits
@@ -196,8 +266,8 @@ export function StopTargetForm({
         .join();
     useEffect(
         () => disarm(),
-        // `summary`: %로 적었으면 평단이 바뀔 때 거는 가격도 바뀐다.
-        [disarm, draft, qtyText, broker, symbol, placed, problem, summary],
+        // `summary`: %로 적었으면 평단이 바뀔 때 거는 가격도 바뀐다. 장이 열리면 익절이 지금 주문된다.
+        [disarm, draft, qtyText, broker, symbol, placed, problem, summary, quote?.marketOpen],
     );
 
     /** 그 가격에 팔리면 남는 손익과, 지금 가격에서 얼마나 떨어져 있는지. %로 적었으면 가격도 같이 적는다. */
@@ -320,53 +390,70 @@ export function StopTargetForm({
                     </button>
                 )}
             </label>
-            {problem && (
-                <p role="alert" className="mt-2 text-xs text-red-400">
-                    {problem}
-                </p>
-            )}
-            {!problem &&
-                moved.map(({ name, at, old }) => {
-                    const count = (n: number) => (old.quantity === quantity ? '' : ` ${n}주`);
-                    return (
-                        <p key={name} className="mt-2 text-xs text-neutral-200">
-                            걸어 둔 {name}을 바꿉니다: {usd(Number(old.triggerPrice))}
-                            {count(old.quantity)} → {usd(at)}
-                            {count(quantity)}
-                        </p>
-                    );
-                })}
-            {ready && untouched.length > 0 && (
-                <p className="mt-2 text-xs text-neutral-200">
-                    걸어 둔 {untouched.join(', ')}는 그대로입니다.
-                </p>
-            )}
-            <p className="mt-3 text-right text-xs text-neutral-400">
-                {shortDate(Date.now() + VALID_DAYS * DAY_MS)}까지, 정규장에서만 나갑니다.
-            </p>
-            {failure && (
-                <p role="alert" className="mt-3 text-xs text-red-400">
-                    {failure}
-                </p>
-            )}
-            <button
-                type="button"
-                disabled={!ready || submit.isPending}
-                onClick={press}
-                className={`mt-1 min-h-12 w-full rounded text-sm font-medium disabled:opacity-40 ${
-                    armed ? 'bg-red-600 text-white' : 'bg-ink text-page'
-                }`}
-            >
-                {submit.isPending
-                    ? '거는 중…'
-                    : ready
-                      ? `${armed ? '한 번 더 누르면 ' : ''}${quantity}주 ${summary} ${verb}`
-                      : exits?.length && plans.length === 0
-                        ? quantity === maxQuantity
-                            ? '바꾼 것이 없습니다'
-                            : '걸어 둔 수량은 위에서 수정하세요'
-                        : '손절이나 익절을 정하세요'}
-            </button>
+            <dl className="mt-3 space-y-1 text-xs break-keep text-neutral-400">
+                {(
+                    [
+                        ['손절', 'price_lte'],
+                        ['익절', 'price_gte'],
+                    ] as const
+                ).map(([name, condition]) => (
+                    <div key={name} className="flex gap-2">
+                        <dt className="w-8 shrink-0">{name}</dt>
+                        <dd>{routeText(broker, { side: 'sell', condition }, quote)}</dd>
+                    </div>
+                ))}
+                <div className="flex gap-2">
+                    <dt className="w-8 shrink-0">기간</dt>
+                    <dd>{monthText(quote)}, 손절은 정규장에서만 나갑니다.</dd>
+                </div>
+            </dl>
+            {/* 거는 버튼과 그 까닭은 늘 보여야 한다. 주문칸의 버튼과 같은 자리에 붙는다. */}
+            <div className="border-line bg-card sticky bottom-(--dock) z-10 -mx-3 mt-3 -mb-3 rounded-b-lg border-t px-3 pt-2 pb-3">
+                {problem && (
+                    <p role="alert" className="text-xs text-red-400">
+                        {problem}
+                    </p>
+                )}
+                {!problem &&
+                    moved.map(({ name, at, old }) => {
+                        const count = (n: number) => (old.quantity === quantity ? '' : ` ${n}주`);
+                        return (
+                            <p key={name} className="text-xs text-neutral-200">
+                                걸어 둔 {name}을 바꿉니다: {usd(Number(old.triggerPrice))}
+                                {count(old.quantity)} → {usd(at)}
+                                {count(quantity)}
+                            </p>
+                        );
+                    })}
+                {ready && untouched.length > 0 && (
+                    <p className="text-xs text-neutral-200">
+                        걸어 둔 {untouched.join(', ')}는 그대로입니다.
+                    </p>
+                )}
+                {failure && (
+                    <p role="alert" className="text-xs break-keep text-red-400">
+                        {failure}
+                    </p>
+                )}
+                <button
+                    type="button"
+                    disabled={!ready || submit.isPending}
+                    onClick={press}
+                    className={`mt-2 min-h-12 w-full rounded text-sm font-medium disabled:opacity-40 ${
+                        armed ? 'bg-red-600 text-white' : 'bg-ink text-page'
+                    }`}
+                >
+                    {submit.isPending
+                        ? '거는 중…'
+                        : ready
+                          ? `${armed ? '한 번 더 누르면 ' : ''}${quantity}주 ${summary} ${verb}`
+                          : exits?.length && plans.length === 0
+                            ? quantity === maxQuantity
+                                ? '바꾼 것이 없습니다'
+                                : '걸어 둔 수량은 위에서 수정하세요'
+                            : '손절이나 익절을 정하세요'}
+                </button>
+            </div>
         </>
     );
 }

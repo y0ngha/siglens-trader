@@ -1,5 +1,6 @@
 import {
     ApiError,
+    brokerLabel,
     type AccountHolding,
     type ChartData,
     type ConditionalOrder,
@@ -47,6 +48,10 @@ export const sideTone = (side: string) => (side === 'buy' ? 'text-green-400' : '
 export const isNoAnswer = (err: unknown) =>
     err instanceof TypeError ||
     (err instanceof ApiError && err.status >= 500 && !err.body.trimStart().startsWith('{'));
+/** 주문이 나갔는지 모른다: 답을 못 받았거나, 서버도 증권사의 답을 받지 못했다(주문이 실린 5xx). 다시 내면 두 번 나갈 수 있다. */
+export const isUnknown = (err: unknown) =>
+    isNoAnswer(err) ||
+    (err instanceof ApiError && err.status >= 500 && /"order":\s*\{/.test(err.body));
 /**
  * 주문을 내는 버튼의 실패. 결말을 모르면 "하지 못했다"고 단정하지 않는다: 답을 못 받았거나, 서버가 결말을 따로 말한 것(5xx)이면
  * 그 말만 적는다.
@@ -112,6 +117,138 @@ export function describeCondition(
     const price = o.triggerPrice != null ? usd(Number(o.triggerPrice)) : '-';
     return `${price} ${o.condition === 'price_gte' ? '이상이' : '이하가'} 되면`;
 }
+
+type Reserved = Pick<ConditionalOrder, 'side' | 'condition'>;
+/**
+ * 증권사에 지정가로 걸어 둘 수 있는 예약인가: 지금보다 비싸게 파는 것(익절)과 싸게 사는 것. 나머지는 증권사에 그런 주문이 없어 서버가
+ * 지켜보다 시장가로 낸다(서버의 `restsAtBroker`와 같다).
+ */
+export const restsAtBroker = ({ side, condition }: Reserved) =>
+    condition === (side === 'sell' ? 'price_gte' : 'price_lte');
+
+/**
+ * 지정가로 나가는가. 걸 수 있는 예약이어도 증권사가 오늘 받지 않았으면(`watching`) 서버가 지켜보다 시장가로 낸다.
+ */
+const goesAsLimit = (o: Reserved & Pick<ConditionalOrder, 'state'>) =>
+    restsAtBroker(o) && o.state !== 'watching';
+
+/** 그때 무엇이 나가는지까지: "$53.50 지정가", "$50.00 이하가 되면 시장가". */
+export function describeReservation(
+    o: Reserved & Pick<ConditionalOrder, 'triggerPrice' | 'triggerBasis' | 'triggerPct' | 'state'>,
+): string {
+    if (!goesAsLimit(o)) return `${describeCondition(o)} 시장가`;
+    const pct = Number(o.triggerPct);
+    const at = o.triggerBasis
+        ? `${o.triggerBasis === 'open' ? '시가' : '전일 종가'}보다 ${Math.abs(pct)}% ${pct > 0 ? '높은' : '낮은'} 가격에`
+        : usd(Number(o.triggerPrice));
+    return `${at} 지정가`;
+}
+
+/**
+ * 예약이 지금 어디에 있는가. 증권사 앱을 열었을 때 보이는지가 여기서 갈린다: 걸어 뒀다고 믿은 것이 거기 없으면 안 걸린 줄 안다.
+ */
+export function whereText(
+    o: Pick<ConditionalOrder, 'broker' | 'state' | 'startsAt'>,
+    now: number = Date.now(),
+): string {
+    const broker = brokerLabel(o.broker);
+    const at = o.startsAt && clockText(o.startsAt, now);
+    const watch = at ? `${at}부터 감시` : '감시 중';
+    switch (o.state) {
+        case 'placed':
+            return `${broker}에 주문됨`;
+        case 'checking':
+            return `${broker}에 주문됐는지 확인 중`;
+        case 'scheduled':
+            return at ? `${at}에 ${broker}로 주문` : `${broker}에 주문 대기`;
+        case 'watching':
+            // 가상계좌에는 열어 볼 앱이 없다.
+            return o.broker === 'paper' ? `${broker}, ${watch}` : `${watch}, ${broker} 앱에는 없음`;
+        default:
+            return `${broker}, 예약`;
+    }
+}
+
+/** 서버가 장 시작 예약과 익절을 증권사에 내는 때: 개장 1분 뒤(`REST_AFTER_MS`, `api/cron/conditions.ts`). */
+export const AFTER_OPEN_MS = 60_000;
+/** 시가 · 전일 종가 대비 %는 그날의 기준을 믿을 수 있을 때부터다(`OPEN_SETTLE_MINUTES`). */
+const BASIS_AFTER_OPEN_MS = 5 * 60_000;
+
+/** 지금 걸면 어떻게 되는가. 걸기 전에 적는다: 익절은 증권사에 주문되고 손절은 이 앱에만 있다. */
+export function routeText(
+    broker: string,
+    o: Reserved & { triggerBasis?: TriggerBasis | null },
+    quote: Pick<Quote, 'marketOpen' | 'opensAt'> | undefined,
+    now: number = Date.now(),
+): string {
+    const name = brokerLabel(broker);
+    if (!restsAtBroker(o)) {
+        const absent = broker === 'paper' ? '' : ` ${name} 앱에는 보이지 않습니다.`;
+        return `이 앱이 지켜보다 시장가로 주문합니다.${absent}`;
+    }
+    if (quote?.marketOpen) {
+        return `${o.triggerBasis ? '1분 안에' : '지금'} ${name}에 지정가로 주문됩니다.`;
+    }
+    const wait = o.triggerBasis ? BASIS_AFTER_OPEN_MS : AFTER_OPEN_MS;
+    const at = quote?.opensAt
+        ? `${clockText(Date.parse(quote.opensAt) + wait, now)}에`
+        : '장이 열리면';
+    return `${at} ${name}에 지정가로 주문됩니다.`;
+}
+/** 지금 30일로 걸면 언제까지인가. */
+export const monthText = (quote: Pick<Quote, 'monthUntil'> | undefined) =>
+    quote?.monthUntil ? `${shortDateTime(quote.monthUntil)}까지` : '30일 동안';
+
+/** 건 결과를 서버가 말한 대로: 증권사에 주문됐는지, 언제 되는지, 왜 아직인지. */
+export function reservedText(o: ConditionalOrder, now: number = Date.now()): string {
+    const name = brokerLabel(o.broker);
+    const at = o.startsAt && clockText(o.startsAt, now);
+    const why = reasonText(o.note)?.replace(/\.$/, '');
+    if (o.status === 'triggered') return `${name}에서 바로 체결됐습니다.`;
+    switch (o.state) {
+        case 'placed':
+            return `${name}에 주문됐습니다.`;
+        case 'checking':
+            return `${name}에 주문됐는지 확인하고 있습니다. 대기 목록을 확인하세요.`;
+        case 'scheduled':
+            return why
+                ? `아직 ${name}에 주문되지 않았습니다: ${why}.`
+                : `${at ? `${at}에` : '곧'} ${name}에 주문됩니다.`;
+        case 'watching':
+            return `${why ? `${why}. ` : ''}${at ? `${at}부터 ` : ''}이 앱이 지켜봅니다.`;
+        default:
+            return '';
+    }
+}
+
+/** 나눠 건 것의 결과. 회차마다 다를 수 있다: 둘은 걸리고 하나는 현금이 모자라 못 걸릴 수 있다. */
+export function reservedTexts(orders: ConditionalOrder[], now: number = Date.now()): string {
+    const counts = new Map<string, number>();
+    for (const o of orders) {
+        const text = reservedText(o, now);
+        counts.set(text, (counts.get(text) ?? 0) + 1);
+    }
+    return counts.size > 1
+        ? [...counts].map(([text, n]) => `${n}건: ${text}`).join(' ')
+        : [...counts.keys()].join('');
+}
+
+/** 고치는 사이 예약이 끝났으면 어떻게 끝났는지. 그대로 살아 있으면 null이다. */
+export const endedText = (o: Pick<ConditionalOrder, 'status'>): string | null =>
+    o.status === 'triggered'
+        ? '바로 체결됐습니다.'
+        : o.status === 'canceled'
+          ? '그사이 바꾸려던 만큼 체결돼 나머지를 취소했습니다.'
+          : null;
+
+/** 예약이 언제까지인가. 마지막 날의 지정가는 증권사가 끝을 정한다(메리츠는 정규장이 끝나도 애프터장까지 남는다). */
+export const untilText = (
+    o: Reserved & Pick<ConditionalOrder, 'expiresAt' | 'state'>,
+    now: number = Date.now(),
+) =>
+    goesAsLimit(o) && Date.parse(o.expiresAt) - now < DAY_MS
+        ? '당일 유효'
+        : `${shortDateTime(o.expiresAt)}까지`;
 
 /** 예약을 이름으로. 매도 예약은 가격이 내려가면 손절, 올라가면 익절이다. */
 const exitName = (o: Pick<ConditionalOrder, 'condition'>) =>
@@ -269,10 +406,11 @@ export function levelsFor(
 
 /** 산 가격에 이보다 가까우면 팔 가격이 아니다. 저항을 뚫을 때 사면 그 저항이 바로 아래의 "손절"로 나온다. */
 const EXIT_GAP = 0.01;
-/** 이 가격에 사면 어디서 팔지: 분석이 낸 가격을 가까운 것부터 둘씩. 근거(지지, 저항, AI)를 이름에 적는다. */
+/** 이 가격에 사면 어디서 팔지: 분석이 낸 가격을 가까운 것부터 `count`개씩. 근거(지지, 저항, AI)를 이름에 적는다. */
 export const exitHints = (
     levels: ChartData['levels'],
     buyAt: number | null,
+    count = 2,
 ): Array<{ name: string; price: number }> =>
     buyAt == null
         ? []
@@ -284,7 +422,7 @@ export const exitHints = (
           ).flatMap(([action, name]) =>
               levelsFor(action, levels, buyAt)
                   .filter((l) => Math.abs(l.price / buyAt - 1) >= EXIT_GAP)
-                  .slice(0, 2)
+                  .slice(0, count)
                   .map(({ kind, price, name: from }) => ({
                       name: `${name} (${kind === 'stop' || kind === 'target' ? 'AI' : from})`,
                       price,
@@ -450,6 +588,24 @@ const LIVE = ['submitted', 'pending', 'partial'];
 /** 아직 살아 있는 주문인가. 일부만 체결되고 끝난 주문은 상태가 `partial`이어도 끝난 것이다. */
 export const isLiveOrder = (o: ManualOrder) => o.resolvedAt == null && LIVE.includes(o.status);
 
+/**
+ * 예약이 증권사에 걸어 둔 주문을 뺀다. 그 예약 한 줄이 대신한다. 예약은 끝났는데 주문이 살아 있으면(취소가 아직 확정되지 않았다) 빼지
+ * 않는다.
+ */
+export function withoutReserved(
+    orders: ManualOrder[],
+    conditions: ConditionalOrder[],
+): ManualOrder[] {
+    const active = new Set(conditions.filter((c) => c.status === 'active').map((c) => c.id));
+    return orders.filter(
+        (o) => o.resolvedAt != null || o.conditionId == null || !active.has(o.conditionId),
+    );
+}
+
+/** 이 주문을 낸 예약. */
+export const reservationOf = (o: ManualOrder, conditions: ConditionalOrder[]) =>
+    conditions.find((c) => c.id === o.conditionId || c.manualOrderId === o.id);
+
 const ORDER_STATUS: Record<string, string> = {
     submitted: '접수 중',
     pending: '미체결',
@@ -471,8 +627,11 @@ const REASONS: Record<string, string> = {
     'replacement-unknown': '정정된 주문의 번호를 모릅니다. 증권사 앱에서 확인하세요',
     'amend-unknown': '정정됐는지 확인하지 못했습니다. 증권사 앱에서 확인하세요',
     'not-amended': '기존 주문이 먼저 끝나 정정되지 않았습니다',
-    'canceled-for-bot': '봇의 매도를 위해 취소했습니다',
+    'not-accepted': '증권사에 접수되지 않았습니다',
+    'canceled-for-bot': '봇의 주문을 내려고 취소했습니다',
     'canceled-for-exit': '예약한 매도를 내려고 취소했습니다',
+    'canceled-for-order': '다른 주문을 내려고 취소했습니다',
+    'canceled-for-change': '예약이 바뀌어 취소했습니다',
     'lookup-failed': '결과를 조회하지 못했습니다. 증권사 앱에서 확인하세요',
     'insufficient-cash': '주문 가능 금액이 부족합니다',
     'insufficient-holdings': '팔 수 있는 수량이 부족합니다',
@@ -485,6 +644,7 @@ const REASONS: Record<string, string> = {
     'stock-restricted': '주문이 제한된 종목입니다',
     'account-restricted': '계좌 상태 때문에 주문할 수 없습니다',
     'max-order-amount-exceeded': '한 번에 주문할 수 있는 금액을 넘었습니다',
+    'confirm-high-value-required': '1억 원이 넘는 매수는 증권사 앱에서 주문하세요',
     'prerequisite-required': '증권사 앱에서 주문 전 절차를 먼저 마쳐야 합니다',
 };
 /** 승인과 청산이 영어 문장으로 답하는 것. */
@@ -770,9 +930,8 @@ export function recentEvents(
     conditions: ConditionalOrder[],
     now = Date.now(),
 ): RecentEvent[] {
-    const byOrder = new Map(conditions.map((c) => [c.manualOrderId, c]));
-    const ofOrders = orders.flatMap((o): RecentEvent[] => {
-        const reserved = byOrder.get(o.id);
+    const ofOrders = withoutReserved(orders, conditions).flatMap((o): RecentEvent[] => {
+        const reserved = reservationOf(o, conditions);
         const what = reserved ? reservedAction(reserved) : sideLabel(o.side);
         // 증권사 앱에서 판 것은 밤에야 장부에 오른다. 판 때는 `createdAt`에 있다.
         const event = {

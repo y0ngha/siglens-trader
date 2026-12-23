@@ -59,6 +59,18 @@ describe('orders', () => {
         });
     });
 
+    it('매도에는 1억 원이 넘는 주문의 확인을 싣는다. 큰 포지션의 손절이 거절되면 안 된다. 매수에는 싣지 않는다', async () => {
+        mockTossFetch.mockResolvedValue({ orderId: 'o1', status: 'FILLED' });
+        const { executeBuyOrder, executeSellOrder } = await import('../orders');
+        await executeSellOrder('AAPL', 1000, 'co1');
+        await executeBuyOrder('AAPL', 1000, 'co2');
+        const sent = mockTossFetch.mock.calls.filter(([method]) => method === 'POST');
+        expect(sent.map(([, , opts]) => opts.body.confirmHighValueOrder)).toEqual([
+            true,
+            undefined,
+        ]);
+    });
+
     it('clientOrderId 미전달 시 randomUUID 사용', async () => {
         mockTossFetch.mockResolvedValueOnce({ orderId: 'o1' }).mockResolvedValueOnce({
             orderId: 'o1',
@@ -464,7 +476,9 @@ describe('orders', () => {
 
         it('OPEN + CLOSED pages, KST date range, normalized', async () => {
             mockTossFetch
-                .mockResolvedValueOnce({ orders: [raw({ orderId: 'open1', status: 'PENDING' })] })
+                .mockResolvedValueOnce({
+                    orders: [raw({ orderId: 'open1', status: 'PENDING', price: '101.5' })],
+                })
                 .mockResolvedValueOnce({
                     orders: [
                         raw({
@@ -487,12 +501,14 @@ describe('orders', () => {
             expect(out.map((o) => o.orderId)).toEqual(['open1', 'b1']); // unparseable time dropped
             // 체결을 못 읽었으면 체결이 없는 것으로 본다.
             expect(out[0]).toMatchObject({
+                limitPrice: 101.5,
                 filledQuantity: 0,
                 avgFilledPrice: null,
                 filledAt: null,
             });
             expect(out[1]).toMatchObject({
                 quantity: 2,
+                limitPrice: null,
                 side: 'SELL',
                 filledQuantity: 1.5,
                 avgFilledPrice: 101.2,

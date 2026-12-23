@@ -1296,8 +1296,14 @@ describe('확실하지 않으면 고치지 않고 지금까지처럼 알린다',
         outside(6);
         outside(6, { symbol: 'MSFT' });
         holds({ AAPL: 4, MSFT: 4 });
-        // 주문 번호를 받기 전에 서버가 멈춘 매도다. 나갔는지 모른다.
-        await bought(6, { side: 'sell', status: 'submitted', filledQuantity: 0, resolvedAt: null });
+        // 방금 낸 매도다. 주문 번호를 아직 받지 못해 나갔는지 모른다.
+        await bought(6, {
+            side: 'sell',
+            status: 'submitted',
+            filledQuantity: 0,
+            createdAt: new Date(NOW.getTime() - 60_000),
+            resolvedAt: null,
+        });
         await reconcile();
         expect((await positions()).map(([quantity]) => quantity)).toEqual([10, 4]);
     });

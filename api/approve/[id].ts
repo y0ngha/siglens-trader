@@ -24,8 +24,7 @@ import {
     getTodayTradeCount,
     getLatestSizing,
 } from '../../lib/db/queries.js';
-import { executeBuyOrder } from '../../lib/trading/orders.js';
-import { botSellable, sellForBot } from '../_lib/bot-sell.js';
+import { botSellable, buyForBot, sellForBot } from '../_lib/bot-sell.js';
 import { AWAITING_SPLIT } from '../_lib/stock-splits.js';
 import { readExitRules } from '../_lib/exit-rules.js';
 import { makeEmailGate } from '../../lib/notification/gate.js';
@@ -175,7 +174,7 @@ async function approveOrder(
                     quantity: sellable,
                     kept,
                     awaitingSplit,
-                } = await botSellable(db, order.symbol);
+                } = await botSellable(db, order.symbol, actualQuantity);
                 if (sellable != null) {
                     const clamped = Math.min(actualQuantity, Math.floor(sellable));
                     if (clamped <= 0) {
@@ -211,7 +210,7 @@ async function approveOrder(
             });
 
             const result = await (order.side === 'buy'
-                ? executeBuyOrder(order.symbol, actualQuantity, idempotencyKey)
+                ? buyForBot(db, order.symbol, actualQuantity, idempotencyKey)
                 : sellForBot(db, order.symbol, actualQuantity, idempotencyKey));
 
             if (result.status === 'rejected' || result.status === 'canceled') {

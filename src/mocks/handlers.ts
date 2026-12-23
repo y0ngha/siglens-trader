@@ -1287,6 +1287,7 @@ export const handlers = [
             session: 'regular',
             opensAt: new Date(Date.now() + 20 * 3_600_000).toISOString(),
             closesAt: new Date(Date.now() + 3 * 3_600_000).toISOString(),
+            monthUntil: new Date(Date.now() + 30 * 86_400_000).toISOString(),
             extended: null,
             extendedFailed: false,
         });
@@ -1501,7 +1502,11 @@ export const handlers = [
                 );
             }
             if (body.action === 'cancel') {
-                Object.assign(found, { status: 'canceled', resolvedAt: new Date().toISOString() });
+                Object.assign(found, {
+                    status: 'canceled',
+                    state: null,
+                    resolvedAt: new Date().toISOString(),
+                });
             } else {
                 if (body.quantity != null) found.quantity = body.quantity;
                 if (body.triggerPrice != null) found.triggerPrice = String(body.triggerPrice);
@@ -1509,12 +1514,18 @@ export const handlers = [
             }
             return HttpResponse.json({ order: found });
         }
+        const timed = body.condition === 'at_open' || body.condition === 'at_close';
+        // 익절과 싸게 사는 매수는 증권사에 바로 걸린다.
+        const resting = body.condition === (body.side === 'sell' ? 'price_gte' : 'price_lte');
         const order = {
             id: genId(),
             broker: String(body.broker),
             symbol: String(body.symbol),
             side: body.side as 'buy' | 'sell',
             quantity: Number(body.quantity),
+            filledQuantity: 0,
+            state: timed ? 'scheduled' : resting ? 'placed' : 'watching',
+            startsAt: timed ? new Date(Date.now() + 3 * 3_600_000).toISOString() : null,
             condition: String(body.condition),
             triggerPrice: body.triggerPrice == null ? null : String(body.triggerPrice),
             triggerBasis: body.triggerBasis ?? null,

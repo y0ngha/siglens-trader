@@ -11,7 +11,7 @@ import {
     positiveOrNull,
     validateOrderInputs,
 } from '../_util.js';
-import { UnknownOutcomeError } from '../types.js';
+import { OrderNotFoundError, UnknownOutcomeError } from '../types.js';
 import type {
     BrokerOrderSummary,
     Orderbook,
@@ -113,6 +113,7 @@ interface OrderRowRaw {
     cntg_crnc_prc?: string;
     cntg_camt?: string;
     cncl_cnfr_qty?: number | string; // today 전용 — 취소가 확정된 수량
+    ovrs_stck_oder_prc?: string; // 주문 단가. 시장가는 0
     aspr_type_code?: string; // "1" 시장가 · "2" 지정가 · …
     ovrs_stck_oder_stat_cls_code?: string; // "0" 정상 · "1" 거부 · "2" 자동거부 · "3" 자동취소(체결후) · "4" 미접수
     oder_rctf_cncl_cls_code?: string; // "0" 원주문 · "1" 정정 · "2" 취소
@@ -126,22 +127,27 @@ interface OrderRow {
     no: number;
     symbol: string;
     side: OrderSide;
+    /** 일부만 취소했으면 그만큼 준 수량이다: 체결된 것 + 아직 걸려 있는 것. */
     quantity: number;
     filled: number;
     avgPrice: number | null;
     status: TossOrderStatus;
     orderedAt: Date;
     filledAt: Date | null;
+    canceledAt: Date | null;
     rejectReason?: string;
-    /** 정정으로 생긴 주문(원주문이 아니다). */
-    amended: boolean;
+    /** 정정으로 생긴 주문이면 그 앞의 주문 번호. */
+    amendOf: string | null;
     limit: boolean;
+    limitPrice: number | null;
 }
 
 const orderId = (date: string, no: number) => `${date}-${no}`;
 /** `YYYYMMDD`의 `days`일 뒤. */
 const shiftDate = (date: string, days: number) =>
     ymd(Date.parse(`${date.slice(0, 4)}-${date.slice(4, 6)}-${date.slice(6)}`) + days * DAY_MS);
+/** 목록의 시각은 한국 시간이다(실계좌에서 확인, 2026-12-24). */
+const kstTime = (text: string | undefined) => dateOrNull(text && `${text.replace(' ', 'T')}+09:00`);
 /** history의 iscd는 거래소 접미어가 붙는다("PLTR.OQ"). */
 const symbolOf = (r: OrderRowRaw) =>
     (r.ovrs_stck_symb_iscd ?? (r.iscd ?? '').replace(/\.[^.]*$/, '')).toUpperCase();
@@ -158,49 +164,53 @@ function toOrderRows(raws: OrderRowRaw[]): OrderRow[] {
             .filter((r) => r.oder_rctf_cncl_cls_code !== '2')
             .map((r) => [orderId(String(r.oder_date), Number(r.oder_no)), what(r)]),
     );
-    // 접수된 취소·정정 행이 가리키는 주문. `orgl_oder_no`는 최초 주문이 아니라 바로 앞 주문이다(스펙).
-    const targetsOf = (kind: '1' | '2') =>
-        new Set(
-            raws
-                .filter(
-                    (r) =>
-                        r.oder_rctf_cncl_cls_code === kind &&
-                        r.ovrs_stck_oder_stat_cls_code === '0' &&
-                        r.oder_date,
-                )
-                .map((r) => {
-                    const no = Number(r.orgl_oder_no);
-                    const sameDay = orderId(r.oder_date!, no);
-                    // 행에 원주문의 날짜는 없다. 한국 자정을 넘겨 정정하면 정정 행의 날짜가 원주문의 다음 날일 수
-                    // 있다(스펙이 말하지 않는다) — 같은 날짜에 그 종목의 그 번호가 없으면 전날의 주문이다.
-                    return orders.get(sameDay) === what(r)
-                        ? sameDay
-                        : orderId(shiftDate(r.oder_date!, -1), no);
-                }),
+    // 취소 · 정정 행이 가리키는 주문. `orgl_oder_no`는 최초 주문이 아니라 바로 앞 주문이다(스펙).
+    const targetOf = (r: OrderRowRaw) => {
+        const no = Number(r.orgl_oder_no);
+        const sameDay = orderId(r.oder_date!, no);
+        // 행에 원주문의 날짜는 없다. 주문일자는 미국 거래일이라 한국 자정을 넘겨도 같지만(실계좌에서 확인), 같은 날짜에 그
+        // 종목의 그 번호가 없으면 전날의 주문으로 본다.
+        return orders.get(sameDay) === what(r) ? sameDay : orderId(shiftDate(r.oder_date!, -1), no);
+    };
+    const accepted = (kind: '1' | '2') =>
+        raws.filter(
+            (r) =>
+                r.oder_rctf_cncl_cls_code === kind &&
+                r.ovrs_stck_oder_stat_cls_code === '0' &&
+                r.oder_date,
         );
-    const cancelTargets = targetsOf('2');
-    const amendTargets = targetsOf('1');
+    /** 주문마다 취소한 수량과 마지막 취소의 시각. 수량을 못 읽은 취소는 전부 취소한 것으로 본다. */
+    const cancels = new Map<string, { quantity: number; at: Date | null }>();
+    for (const r of accepted('2')) {
+        const quantity = positiveOrNull(r.odqt ?? r.oder_dqty) ?? Infinity;
+        const before = cancels.get(targetOf(r))?.quantity ?? 0;
+        cancels.set(targetOf(r), { quantity: before + quantity, at: kstTime(r.oder_exec_ymdh) });
+    }
+    const amendTargets = new Set(accepted('1').map(targetOf));
     const out: OrderRow[] = [];
     for (const r of raws) {
         const no = Number(r.oder_no);
         const kind = r.oder_rctf_cncl_cls_code;
         if ((kind !== '0' && kind !== '1') || !r.oder_date || !Number.isInteger(no)) continue;
-        const quantity = parseDecimal(r.odqt ?? r.oder_dqty, NaN);
+        const id = orderId(r.oder_date, no);
+        const ordered = parseDecimal(r.odqt ?? r.oder_dqty, NaN);
         const filled = parseDecimal(r.cntg_qty ?? r.cntg_dqty, NaN);
         // 수량을 못 읽는 행은 버린다 — 0으로 읽으면 부분 체결 뒤 취소가 "체결 없는 취소"가 돼 체결분이 장부에서
         // 빠진다. 버리면 조회가 "not found"로 실패하고 reconcile이 다음 실행에서 다시 본다.
-        if (!(quantity > 0) || !(filled >= 0)) continue;
+        if (!(ordered > 0) || !(filled >= 0)) continue;
         const amount = parseDecimal(r.cntg_camt, 0);
         const stat = r.ovrs_stck_oder_stat_cls_code;
-        // 당일 목록은 취소가 확정된 수량을 준다. 기간 내역에는 없어서 취소 행이 가리키는지로 본다.
-        const canceled =
-            stat === '3' ||
-            (r.cncl_cnfr_qty != null
-                ? parseDecimal(r.cncl_cnfr_qty, 0) > 0
-                : cancelTargets.has(orderId(r.oder_date, no)));
+        // 당일 목록은 취소가 확정된 수량을 준다. 기간 내역에는 없어서 취소 행으로 센다.
+        const taken =
+            r.cncl_cnfr_qty != null
+                ? parseDecimal(r.cncl_cnfr_qty, 0)
+                : (cancels.get(id)?.quantity ?? 0);
+        // 증권사 앱에서는 일부만 취소할 수 있다. 전부 취소된 것으로 읽으면 살아 있는 나머지가 장부에서 사라진다.
+        const canceled = stat === '3' || (taken > 0 && filled + taken >= ordered - 1e-9);
+        const quantity = canceled ? ordered : ordered - Math.max(0, taken);
         // 정정 여부는 정정 행이 가리키는지로만 본다. 당일 목록의 정정확인수량은 원주문과 정정 주문 중 어느 행에
         // 채워지는지 스펙이 말하지 않는다 — 살아 있는 정정 주문을 "대체됨"으로 닫으면 안 된다.
-        const replaced = amendTargets.has(orderId(r.oder_date, no));
+        const replaced = amendTargets.has(id);
         let status: TossOrderStatus;
         if (stat === '1' || stat === '2') status = 'REJECTED';
         else if (filled >= quantity - 1e-9) status = 'FILLED';
@@ -222,12 +232,14 @@ function toOrderRows(raws: OrderRowRaw[]): OrderRow[] {
                     ? Number((amount / filled).toFixed(6))
                     : positiveOrNull(r.cntg_crnc_prc),
             status,
-            // 스펙은 시간대를 말하지 않는다. 한국 증권사 주문 시각이라 KST로 읽는다.
-            orderedAt: new Date(`${(r.oder_exec_ymdh ?? '').replace(' ', 'T')}+09:00`),
-            filledAt: dateOrNull(r.cntg_ymdh && `${r.cntg_ymdh.replace(' ', 'T')}+09:00`),
+            orderedAt: kstTime(r.oder_exec_ymdh) ?? new Date(NaN),
+            filledAt: kstTime(r.cntg_ymdh),
+            canceledAt: (canceled && cancels.get(id)?.at) || null,
             rejectReason: r.ovrs_stck_rfus_reas || undefined,
-            amended: kind === '1',
+            amendOf: kind === '1' ? targetOf(r) : null,
             limit: r.aspr_type_code === ASPR_LIMIT,
+            limitPrice:
+                r.aspr_type_code === ASPR_LIMIT ? positiveOrNull(r.ovrs_stck_oder_prc) : null,
         });
     }
     return out;
@@ -265,13 +277,15 @@ function parseOrderId(id: string): { date: string; no: number } {
  * 당일 목록(취소확인수량이 있다)에서 먼저 찾고, 없으면 그 날짜의 기간 내역에서 찾는다. 내역은 다음 날까지 읽는다 —
  * 자정을 넘겨 취소 · 정정한 행이 거기 있다.
  */
-async function findOrder(id: string): Promise<OrderRow> {
+async function findOrder(id: string): Promise<OrderRow & { next?: OrderRow }> {
     const { date, no } = parseOrderId(id);
-    const match = (o: OrderRow) => o.date === date && o.no === no;
-    const row =
-        (await todayOrders()).find(match) ??
-        (await historyOrders(date, shiftDate(date, 1))).find(match);
-    if (!row) throw new Error(`Meritz: order ${id} not found`);
+    const find = (rows: OrderRow[]) => {
+        const row = rows.find((o) => o.date === date && o.no === no);
+        const next = rows.find((o) => o.amendOf === id && o.status !== 'REJECTED');
+        return row && { ...row, next };
+    };
+    const row = find(await todayOrders()) ?? find(await historyOrders(date, shiftDate(date, 1)));
+    if (!row) throw new OrderNotFoundError(`Meritz: order ${id} not found`);
     return row;
 }
 
@@ -280,9 +294,18 @@ export async function getOrder(id: string): Promise<OrderDetail> {
     return {
         orderId: id,
         status: row.status,
+        quantity: row.quantity,
         filledQuantity: row.filled,
         avgFilledPrice: row.avgPrice,
-        canceledAt: null,
+        canceledAt: row.canceledAt?.toISOString() ?? null,
+        ...(row.status === 'REPLACED' &&
+            row.next?.limitPrice != null && {
+                replacedBy: {
+                    orderId: orderId(row.next.date, row.next.no),
+                    quantity: row.next.quantity,
+                    limitPrice: row.next.limitPrice,
+                },
+            }),
     };
 }
 
@@ -303,7 +326,7 @@ export async function cancelOrder(id: string): Promise<void> {
             oder_cls_code: row.limit ? ORDER_CLS_LIMIT : ORDER_CLS_MARKET,
             odqt: remaining,
         },
-    });
+    }).catch(unlessRefused);
     if (env.data?.warn_cls_code !== '0') {
         throw new Error(
             `Meritz: cancel not accepted (${env.data?.warn_msg || env.rsp_msg || '?'})`,
@@ -331,6 +354,12 @@ async function findNearby(mine: (o: OrderRow) => boolean): Promise<OrderRow | un
 const isRefusal = (err: unknown): err is MeritzApiError =>
     err instanceof MeritzApiError && (err.code === RATE_LIMIT || !/^(http-|[EI]GW)/.test(err.code));
 
+/** 거절이면 그대로, 접수됐는지 모르면 `UnknownOutcomeError`로 던진다. */
+const unlessRefused = (err: unknown): never => {
+    if (isRefusal(err)) throw err;
+    throw new UnknownOutcomeError(err instanceof Error ? err.message : String(err));
+};
+
 /**
  * 미체결 지정가 주문의 가격을 바꾼다. 수량은 늘 남은 전량을 보낸다: 스펙이 `odqt`가 "바꿀 수량"인지 "새 주문
  * 수량"인지 말하지 않아서, 전량이면 어느 쪽으로 읽어도 같은 주문이 된다.
@@ -353,10 +382,7 @@ export async function modifyOrder(id: string, limitPrice: number): Promise<{ ord
         'POST',
         '/trading/v1/overseas/orders/modify',
         { body },
-    ).catch((err) => {
-        if (isRefusal(err)) throw err;
-        throw new UnknownOutcomeError(err instanceof Error ? err.message : String(err));
-    });
+    ).catch(unlessRefused);
     if (typeof ack?.warn_cls_code === 'string' && ack.warn_cls_code !== '0') {
         throw new Error(`Meritz: modify not accepted (${ack.warn_msg || rsp_msg || '?'})`);
     }
@@ -583,11 +609,12 @@ export async function listBrokerOrders(
         symbol: o.symbol,
         side: o.side,
         quantity: o.quantity,
+        limitPrice: o.limitPrice,
         filledQuantity: o.filled,
         avgFilledPrice: o.avgPrice,
         status: o.status,
         orderedAt: o.orderedAt,
         filledAt: o.filledAt,
-        amended: o.amended,
+        amended: o.amendOf != null,
     }));
 }

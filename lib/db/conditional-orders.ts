@@ -1,6 +1,19 @@
-import { and, desc, eq, gt, inArray, lt, lte, ne, sql, type SQL } from 'drizzle-orm';
+import {
+    and,
+    desc,
+    eq,
+    gt,
+    inArray,
+    isNull,
+    lt,
+    lte,
+    ne,
+    notExists,
+    sql,
+    type SQL,
+} from 'drizzle-orm';
 import type { Db } from './index.js';
-import { conditionalOrders } from './schema.js';
+import { conditionalOrders, manualOrders } from './schema.js';
 import { brokerScope } from './broker-scope.js';
 import { activeBroker } from '../broker-context.js';
 
@@ -23,6 +36,8 @@ export async function insertConditionalOrder(
         triggerPct?: number | null;
         expiresAt: Date;
         groupId?: string | null;
+        /** 이미 쓴 요청 번호면 새로 걸지 않고 앞의 예약을 준다. */
+        requestId?: string;
     },
 ): Promise<ConditionalOrder> {
     const rows = await db
@@ -33,7 +48,21 @@ export async function insertConditionalOrder(
             triggerPct: params.triggerPct == null ? null : String(params.triggerPct),
             broker: activeBroker(),
         })
+        .onConflictDoNothing({ target: conditionalOrders.requestId })
         .returning();
+    return rows[0] ?? (await getConditionalOrderByRequest(db, params.requestId!))!;
+}
+
+/** 그 요청 번호로 이미 건 예약. */
+export async function getConditionalOrderByRequest(
+    db: Db,
+    requestId: string,
+): Promise<ConditionalOrder | undefined> {
+    const rows = await db
+        .select()
+        .from(conditionalOrders)
+        .where(eq(conditionalOrders.requestId, requestId))
+        .limit(1);
     return rows[0];
 }
 
@@ -74,6 +103,8 @@ export async function resolveConditionalOrder(
             status,
             resolvedAt: new Date(),
             firedPrice: firedPrice == null ? undefined : String(firedPrice),
+            // "증권사가 받지 않았습니다" 같은 앞의 까닭은 끝난 예약의 것이 아니다.
+            note: null,
         })
         .where(
             and(
@@ -159,32 +190,72 @@ export async function recordConditionalOutcome(
 
 /**
  * triggered → active. 발동을 잡았지만 주문을 **내기 전에** 일시 장애로 막힌 조건을 다음 틱이 다시 보게 한다.
- * 주문이 나갔을 수 있는 경우에는 부르지 않는다 — 두 번째 주문이 된다.
+ * 주문이 나갔을 수 있는 수량에는 부르지 않는다 — 두 번째 주문이 된다. 일부만 나갔으면 `quantity`는 내지 못한 나머지다.
  */
-export async function reactivateConditionalOrder(db: Db, id: number, note: string): Promise<void> {
+export async function reactivateConditionalOrder(
+    db: Db,
+    id: number,
+    note: string,
+    quantity?: number,
+): Promise<void> {
     await db
         .update(conditionalOrders)
-        .set({ status: 'active', resolvedAt: null, firedPrice: null, note })
+        .set({ status: 'active', resolvedAt: null, firedPrice: null, note, quantity })
         .where(and(eq(conditionalOrders.id, id), eq(conditionalOrders.status, 'triggered')));
 }
 
-/** 유효 기간이 지난 조건을 닫는다. 닫은 건수. */
+/** canceled → active. 증권사가 취소를 받지 않아 걸어 둔 주문이 살아 있다. 취소했다고 적어 두면 화면에서 사라진다. */
+export async function reopenConditionalOrder(db: Db, id: number): Promise<void> {
+    await db
+        .update(conditionalOrders)
+        .set({ status: 'active', resolvedAt: null })
+        .where(and(eq(conditionalOrders.id, id), eq(conditionalOrders.status, 'canceled')));
+}
+
+/** 살아 있는 예약을 증권사에 걸지 못한 까닭. 걸었으면 null로 지운다. */
+export async function noteCondition(db: Db, id: number, note: string | null): Promise<void> {
+    await db
+        .update(conditionalOrders)
+        .set({ note })
+        .where(and(eq(conditionalOrders.id, id), eq(conditionalOrders.status, 'active')));
+}
+
+/**
+ * 유효 기간이 지난 조건을 닫는다. 닫은 건수. 증권사에 걸어 둔 주문이 아직 살아 있으면 그것이 끝난 뒤에 닫는다: 당일 주문은 정규장이
+ * 끝난 뒤에도 체결될 수 있고, 닫은 예약은 화면에서 사라진다.
+ */
 export async function expireConditionalOrders(db: Db, now: Date): Promise<number> {
+    const resting = db
+        .select({ id: manualOrders.id })
+        .from(manualOrders)
+        .where(
+            and(
+                eq(manualOrders.conditionId, conditionalOrders.id),
+                isNull(manualOrders.resolvedAt),
+                ne(manualOrders.status, 'error'),
+            ),
+        );
     const rows = await db
         .update(conditionalOrders)
         .set({ status: 'expired', resolvedAt: now })
-        .where(and(eq(conditionalOrders.status, 'active'), lt(conditionalOrders.expiresAt, now)))
+        .where(
+            and(
+                eq(conditionalOrders.status, 'active'),
+                lt(conditionalOrders.expiresAt, now),
+                notExists(resting),
+            ),
+        )
         .returning({ id: conditionalOrders.id });
     return rows.length;
 }
 
 /**
- * 짝 조건(손절 + 익절)의 하나가 발동해 `sold`주의 주문이 나갔다. 같은 묶음의 걸려 있는 나머지는 그만큼 필요 없다: 수량이
+ * 짝 조건(손절 + 익절)의 하나가 `sold`주 체결됐다. 같은 묶음의 걸려 있는 나머지는 그만큼 필요 없다: 수량이
  * `sold` 이하면 취소하고, 더 크면(100주 손절에 50주 익절) 판 만큼만 줄여 남은 주식을 계속 지킨다.
  * `WHERE status = 'active'`라 이미 발동한 짝은 건드리지 않는다.
  */
 export async function settleConditionGroup(
-    db: Db,
+    db: Pick<Db, 'update'>,
     fired: Pick<ConditionalOrder, 'id' | 'groupId' | 'broker' | 'symbol'>,
     sold: number,
 ): Promise<void> {
@@ -205,7 +276,7 @@ export async function settleConditionGroup(
         .set({
             status: 'canceled',
             resolvedAt: new Date(),
-            note: '다른 한쪽이 먼저 주문돼 취소했습니다.',
+            note: '다른 한쪽이 먼저 체결돼 취소했습니다.',
         })
         .where(partner(lte(conditionalOrders.quantity, sold)));
     await db

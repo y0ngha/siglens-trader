@@ -4,8 +4,16 @@ import { sessionOpen, sessionPreviousClose } from './session.js';
 
 type Trigger = Pick<ConditionalOrder, 'condition' | 'triggerPrice' | 'triggerBasis' | 'triggerPct'>;
 
+/** 가격이 아니라 시각에 나가는 예약(장 시작, 장 마감)인가. */
+export const isTimed = ({ condition }: Pick<ConditionalOrder, 'condition'>) =>
+    condition === 'at_open' || condition === 'at_close';
+
 /** 이 예약이 지금 보는 가격. 기준(시가 · 전일 종가)을 모르면 null. */
-function triggerPriceOf(order: Trigger, quote: LivePriceDetail | null, now: Date): number | null {
+export function triggerPriceOf(
+    order: Trigger,
+    quote: LivePriceDetail | null,
+    now: Date,
+): number | null {
     if (order.triggerBasis == null) return Number(order.triggerPrice);
     const basis = (order.triggerBasis === 'open' ? sessionOpen : sessionPreviousClose)(quote, now);
     return basis == null ? null : basis * (1 + Number(order.triggerPct) / 100);

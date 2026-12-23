@@ -1,9 +1,23 @@
 import type { Db } from '../../lib/db/index.js';
-import { cancelPriceExits, hasPriceExits } from '../../lib/db/conditional-orders.js';
+import {
+    cancelPriceExits,
+    getConditionalOrder,
+    hasPriceExits,
+    reopenConditionalOrder,
+    resolveConditionalOrder,
+    type ConditionalOrder,
+} from '../../lib/db/conditional-orders.js';
 import {
     getLiveManualOrders,
+    getManualBrokerOrderIds,
+    getManualOrder,
+    getOpenReservationOrder,
+    getPartnerOrders,
     getUnresolvedManualOrders,
     isLiveManualOrder,
+    isReplacement,
+    NOT_ACCEPTED,
+    noteCancelReason,
     updateManualOrder,
     type ManualOrder,
 } from '../../lib/db/manual-orders.js';
@@ -13,18 +27,29 @@ import {
     getConfigValue,
     getOpenPositionBySymbol,
     getPendingSubmittedOrders,
+    getTrackedTossOrderIds,
 } from '../../lib/db/queries.js';
 import { runWithBroker } from '../../lib/broker-context.js';
+import { kstDate, tradingDayEnd } from '../../lib/market-session.js';
 import { sleep } from '../../lib/sleep.js';
+import { dateOrNull, limitPriceText } from '../../lib/trading/_util.js';
 import { cancelOrder, getHoldings, getSellableQuantity } from '../../lib/trading/account.js';
-import { getOrder } from '../../lib/trading/orders.js';
-import type { OrderDetail } from '../../lib/trading/types.js';
+import { getOrder, listBrokerOrders } from '../../lib/trading/orders.js';
+import {
+    OrderNotFoundError,
+    UnknownOutcomeError,
+    type BrokerOrderSummary,
+    type OrderDetail,
+} from '../../lib/trading/types.js';
+import { nextSession } from './session.js';
 import { isAwaitingSplit } from './stock-splits.js';
 
-/** 주문은 모두 당일 유효다. 이만큼 지났는데도 브로커가 끝났다고 말하지 않으면 끝난 것으로 닫는다. */
-const DAY_ORDER_MS = 24 * 60 * 60 * 1000;
-/** 접수 기록만 있고 주문 번호가 없는 채 이만큼 지났으면 결과를 적기 전에 서버가 멈춘 것이다. */
+const DAY_MS = 24 * 60 * 60 * 1000;
+/** 접수된 주문이면 이때까지는 증권사의 목록에 오른다. 그래도 없으면 접수되지 않은 것이다. */
 const LOST_SUBMIT_MS = 5 * 60 * 1000;
+/** 증권사가 적은 주문 시각이 우리 기록과 이만큼 안이면 같은 주문일 수 있다. reconcile이 봇 주문을 찾을 때와 같다. */
+const LOST_BEFORE_MS = 2 * 60 * 1000;
+const LOST_AFTER_MS = 10 * 60 * 1000;
 
 /** `needs_review`로 끝난 봇 주문을 아직 장부에 오르지 않은 것으로 보는 기간 — 보유 동기화(`positions/sync.ts`)와 같은 7일. */
 const BOT_CLAIM_LOOKBACK_MS = 7 * 24 * 60 * 60 * 1000;
@@ -70,12 +95,48 @@ async function botSharesInAccount(db: Db, symbol: string): Promise<number> {
     return filled.reduce((sum, n) => sum + n, await botPosition(db, symbol));
 }
 
+/** 초당 호출 한도(메리츠)에 걸려 증권사가 받지 않았다. 나간 적이 없으니 다시 내면 된다. */
+export const isRateLimited = (reason: string | null | undefined) => !!reason?.includes('EGW00200');
+
+/**
+ * 계좌에 있는 이 종목의 주식(`total`)과 그 가운데 내 것(`mine`). 주문에 묶인 것까지 센다. `sellable`은 묶이지 않은 것이다(봇의 것
+ * 포함). 앱은 정수 주만 판다. 확실히 셀 수 없으면 던진다. 그 계좌의 컨텍스트 안에서 부른다.
+ */
+export async function sharesHeld(
+    db: Db,
+    symbol: string,
+): Promise<{ total: number; mine: number; sellable: number }> {
+    // 읽지 못한 수량이 0으로 올 수 있다. 보유 목록과 매도 가능 수량 가운데 큰 쪽을 믿는다.
+    const [holdings, sellable] = await Promise.all([getHoldings(), getSellableQuantity(symbol)]);
+    if (sellable == null) throw new Error('매도 가능 수량을 읽지 못했습니다');
+    const row = holdings.find((h) => h.symbol.toUpperCase() === symbol && h.marketCountry === 'US');
+    const total = Math.max(row?.quantity ?? 0, sellable);
+    const mine = Math.floor(total - (await botSharesInAccount(db, symbol)) + 1e-9);
+    return { total, mine: Math.max(0, mine), sellable };
+}
+
+/** 잔고가 잠깐 비어 오는 일이 있다. 다시 물어보기까지의 시간. */
+const SOLD_OUT_CONFIRM_MS = 1000;
+/** 증권사 앱에서 판 것은 reconcile이 10분마다 맞춘다. 그것이 며칠 밀렸어도 찾을 만큼 뒤까지 본다. */
+const SALE_LOOKBACK_MS = 7 * DAY_MS;
+
+/** 이 계좌에서 이 종목을 마지막으로 판 때. 증권사의 목록에는 앱에서 판 것도, 증권사 앱에서 판 것도 있다. 없으면 null. */
+async function lastSoldAt(symbol: string): Promise<Date | null> {
+    const from = kstDate(new Date(Date.now() - SALE_LOOKBACK_MS));
+    const sold = (await listBrokerOrders(symbol, from, kstDate(new Date())))
+        .filter((o) => o.side === 'SELL' && o.filledQuantity > 0)
+        .map((o) => (o.filledAt ?? o.orderedAt).getTime());
+    return sold.length > 0 ? new Date(Math.max(...sold)) : null;
+}
+
 /**
  * 이 종목의 내 주식이 남지 않았으면 걸어 둔 손절, 익절을 취소한다: 남겨 두면 나중에 다시 산 주식을 앞 매매의 손절이 곧바로
- * 판다. 수동 매도가 체결됐을 때와, 다시 사기 직전에(증권사 앱에서 팔았으면 그때 남아 있다) 부른다. `placedBefore`를 주면 그
- * 전에 건 것만 본다: 방금 산 주식이 보유에 아직 안 보이는 사이 방금 건 손절을 지우면 안 된다.
+ * 판다. 수동 매도가 체결됐을 때와, 다시 사기 직전에(증권사 앱에서 팔았으면 그때 남아 있다) 부른다.
  *
- * 남은 수량을 확실히 알 때만 한다. 못 읽었으면 그대로 둔다(걸어 둔 보호를 짐작으로 지우지 않는다). 그 계좌의 컨텍스트
+ * 사기 직전에는 `placedBefore`를 준다. 그 전에 건 것만 보고(방금 산 주식이 보유에 아직 안 보이는 사이 방금 건 손절을 지우면 안 된다),
+ * 그것을 건 뒤에 판 기록이 있어야 옛것이다: 아직 없는 주식에 미리 건 손절은 두어야 한다.
+ *
+ * 두 번 물어 두 번 다 없다고 할 때만 한다. 못 읽었으면 그대로 둔다(걸어 둔 보호를 짐작으로 지우지 않는다). 그 계좌의 컨텍스트
  * 안에서 부른다.
  */
 export async function cancelExitsIfSoldOut(
@@ -89,19 +150,13 @@ export async function cancelExitsIfSoldOut(
         if (!(await hasPriceExits(db, broker, symbol, placedBefore))) return;
         // 증권사가 아직 분할을 반영하지 않았으면 남은 수량을 장부와 견줄 수 없다.
         if (await isAwaitingSplit(db, symbol, (await botShares(db, symbol)) > 0)) return;
-        // 읽지 못한 수량이 0으로 올 수 있다. 보유 목록과 매도 가능 수량이 둘 다 없다고 할 때만 없는 것이다.
-        const [holdings, sellable] = await Promise.all([
-            getHoldings(),
-            getSellableQuantity(symbol),
-        ]);
-        if (sellable == null) throw new Error('매도 가능 수량을 읽지 못했습니다');
-        const row = holdings.find(
-            (h) => h.symbol.toUpperCase() === symbol && h.marketCountry === 'US',
-        );
-        const held = Math.max(row?.quantity ?? 0, sellable);
-        // 앱은 정수 주만 판다. 1주가 안 되게 남은 것은 팔 수 없다.
-        if (held - (await botSharesInAccount(db, symbol)) >= 1) return;
-        await cancelPriceExits(db, broker, symbol, '주식을 모두 팔아 취소했습니다.', placedBefore);
+        if ((await sharesHeld(db, symbol)).mine > 0) return;
+        const soldAt = placedBefore && (await lastSoldAt(symbol));
+        if (soldAt === null) return;
+        await sleep(SOLD_OUT_CONFIRM_MS);
+        if ((await sharesHeld(db, symbol)).mine > 0) return;
+        const before = soldAt && placedBefore && (soldAt < placedBefore ? soldAt : placedBefore);
+        await cancelPriceExits(db, broker, symbol, '주식을 모두 팔아 취소했습니다.', before);
     } catch (err) {
         console.warn('[manual-orders] 남은 예약을 정리하지 못함', {
             broker,
@@ -158,21 +213,19 @@ export function manualStatusFromDetail(detail: OrderDetail) {
         detail.status === 'CANCELED';
     return {
         status,
+        quantity: detail.quantity,
         filledQuantity,
         filledPrice: detail.avgFilledPrice,
-        resolvedAt: terminal ? new Date() : undefined,
+        replacedBy: detail.replacedBy,
+        // 취소는 그 시각이 뜻을 가른다. 장중이면 사람이 거둔 것이고, 장이 끝난 뒤면 당일 주문이 사라진 것이다.
+        resolvedAt: terminal
+            ? (detail.status === 'CANCELED' && dateOrNull(detail.canceledAt)) || new Date()
+            : undefined,
     };
 }
 
-/**
- * 주문 하나를 브로커에 다시 묻고 장부를 맞춘다. 그 주문의 계좌 컨텍스트 안에서 부른다. 조회 실패는 throw.
- * `cancelReason`은 취소로 끝났을 때 남길 사유다.
- */
-export async function syncManualOrder(
-    db: Db,
-    order: ManualOrder,
-    cancelReason?: string,
-): Promise<ManualOrder> {
+/** 주문 하나를 브로커에 다시 묻고 장부를 맞춘다. 그 주문의 계좌 컨텍스트 안에서 부른다. 조회 실패는 throw. */
+export async function syncManualOrder(db: Db, order: ManualOrder): Promise<ManualOrder> {
     const detail = await getOrder(order.brokerOrderId!);
     if (detail.status === 'FILLED' && !(detail.filledQuantity > 0)) {
         // 몇 주가 체결됐는지 모르는 "체결"은 못 읽은 것과 같다. 0주로 적으면 그 주식이 봇의 것으로 보인다.
@@ -180,8 +233,8 @@ export async function syncManualOrder(
     }
     const update = {
         ...manualStatusFromDetail(detail),
-        // 상태를 읽었으니 앞선 조회가 남긴 "조회 실패"는 지운다.
-        rejectReason: (detail.status === 'CANCELED' && cancelReason) || null,
+        // 상태를 읽었으니 앞선 조회가 남긴 "조회 실패"는 지운다. 앱이 취소하려고 적어 둔 까닭은 남는다(`updateManualOrder`).
+        rejectReason: null,
     };
     const latest = (await updateManualOrder(db, order.id, update)) ?? order;
     if (order.side === 'sell' && order.status !== 'filled' && latest.status === 'filled') {
@@ -190,65 +243,272 @@ export async function syncManualOrder(
     return latest;
 }
 
-/** 취소가 확정될 때까지 잠깐 기다려 보는 횟수와 간격. */
-const SETTLE_ATTEMPTS = 3;
-const SETTLE_INTERVAL_MS = 700;
+/** 취소가 확정되고 묶인 주식이 풀릴 때까지 잠깐 기다려 보는 횟수와 간격. */
+export const SETTLE_ATTEMPTS = 3;
+export const SETTLE_INTERVAL_MS = 700;
 
 /**
  * 취소를 내고 확정까지 잠깐 기다린다. 확정 전이면 살아 있는 주문을 그대로 돌려준다(다음 조회가 맞춘다).
  * 그 주문의 계좌 컨텍스트 안에서 부른다. 브로커가 취소를 받지 않으면 throw.
+ * `cancelReason`은 앱이 무엇을 위해 취소하는지다. 사람이 시킨 취소면 없다.
  */
 export async function cancelManualOrder(
     db: Db,
     order: ManualOrder,
     cancelReason?: string,
 ): Promise<ManualOrder> {
-    await cancelOrder(order.brokerOrderId!);
+    await requestCancel(db, order, cancelReason);
     let latest = order;
     for (let i = 0; i < SETTLE_ATTEMPTS && isLiveManualOrder(latest); i++) {
         if (i > 0) await sleep(SETTLE_INTERVAL_MS);
-        latest = await syncManualOrder(db, order, cancelReason).catch(() => latest);
+        latest = await syncManualOrder(db, order).catch(() => latest);
     }
     return latest;
 }
 
 /**
- * 이 계좌, 이 종목에 걸어 둔 한쪽 방향의 수동 주문을 모두 취소한다. 하나라도 치웠으면 true. 이미 `inOrderQueue` 안에서 부른다:
- * 정정 중이면 끝난 뒤에 새 주문을 취소하고, 다시 파는 사이 새 주문이 끼지 않는다.
+ * 취소를 낸다. 앱이 내는 취소면 까닭을 **먼저** 적는다: 취소됐는데 까닭이 없으면 사람이 거둔 것으로 읽고 예약을 끝낸다. 증권사가 받지
+ * 않은 것이 확실하면 지운다. 남겨 두면 나중에 사람이 거둔 것을 앱이 거둔 것으로 읽고 다시 건다.
  */
-export async function cancelResting(
+async function requestCancel(db: Db, order: ManualOrder, reason?: string): Promise<void> {
+    if (reason) await noteCancelReason(db, order.id, reason);
+    try {
+        await cancelOrder(order.brokerOrderId!);
+    } catch (err) {
+        if (reason && !(err instanceof UnknownOutcomeError)) {
+            await noteCancelReason(db, order.id, null);
+        }
+        throw err;
+    }
+}
+
+interface Cleared {
+    /** 하나라도 사라졌는가(취소됐거나 그사이 체결됐다). */
+    cleared: boolean;
+    /** 취소돼 풀린 수량. */
+    freed: number;
+    /** 아직 살아 있을 수 있는 것이 남았는가. */
+    stuck: boolean;
+}
+
+/**
+ * 이 계좌, 이 종목에 걸어 둔 한쪽 방향의 수동 주문을 모두 취소한다. 이미 `inOrderQueue` 안에서 부른다: 정정 중이면 끝난 뒤에 새
+ * 주문을 취소하고, 다시 파는 사이 새 주문이 끼지 않는다. `reservedOnly`면 예약이 건 것만이다. 그것은 앱이 다시 건다.
+ */
+export const cancelResting = (
     db: Db,
     symbol: string,
     side: 'buy' | 'sell',
     reason: string,
-): Promise<boolean> {
+    reservedOnly = false,
+): Promise<Cleared> =>
+    cancelAll(
+        db,
+        async () =>
+            (await getLiveManualOrders(db, symbol)).filter(
+                (o) => o.side === side && (!reservedOnly || o.conditionId != null),
+            ),
+        reason,
+    );
+
+/**
+ * 이 계좌에서 예약이 걸어 둔 매수를 종목을 가리지 않고 모두 취소해 묶인 현금을 푼다. 지금 나가야 하는 매수가 현금이 모자라 거절됐을
+ * 때다: 예약은 값에 닿은 것이 먼저다. 취소한 것은 앱이 남은 현금으로 다시 건다.
+ *
+ * 다른 종목의 줄에는 서지 않는다. 두 종목이 서로의 줄을 기다리면 둘 다 멈춘다. 취소는 새 주문을 만들지 않아 줄 밖에서도 안전하다.
+ */
+export const freeReservedCash = (db: Db): Promise<Cleared> =>
+    cancelAll(
+        db,
+        async () =>
+            (await getLiveManualOrders(db)).filter(
+                (o) => o.side === 'buy' && o.conditionId != null,
+            ),
+        'canceled-for-order',
+    );
+
+/**
+ * 이 예약의 짝(손절의 익절)이 걸어 둔 주문을 취소한다. 체결된 만큼은 그 자리에서 이 예약에서 빠진다. 풀린 주식이 넉넉해도 거둔다:
+ * 한쪽이 나간 뒤에도 다른 쪽이 살아 있으면 짝으로 건 수량보다 많이 팔린다.
+ */
+export const cancelPartner = (db: Db, o: ConditionalOrder): Promise<Cleared> =>
+    cancelAll(db, () => getPartnerOrders(db, o), 'canceled-for-exit');
+
+/** 취소부터 모두 내고 확정은 함께 기다린다. 나눠 건 익절을 하나씩 기다리면 그동안 손절이 나가지 못한다. */
+async function cancelAll(
+    db: Db,
+    pick: () => Promise<ManualOrder[]>,
+    reason: string,
+): Promise<Cleared> {
     let cleared = false;
+    let freed = 0;
     try {
-        for (const order of await getLiveManualOrders(db, symbol)) {
-            if (order.side !== side) continue;
-            const latest = await cancelManualOrder(db, order, reason)
-                // 취소를 받지 않았으면 그사이 체결됐거나 끝난 것일 수 있다. 지금 상태로 판단한다.
-                .catch(() => syncManualOrder(db, order))
-                .catch(() => order);
-            cleared ||= !isLiveManualOrder(latest);
+        let live = await pick();
+        for (const order of live) {
+            // 받지 않았으면 그사이 체결됐거나 끝난 것일 수 있다. 아래에서 지금 상태로 판단한다.
+            await requestCancel(db, order, reason).catch(() => undefined);
         }
+        for (let i = 0; i < SETTLE_ATTEMPTS && live.length > 0; i++) {
+            if (i > 0) await sleep(SETTLE_INTERVAL_MS);
+            const still: ManualOrder[] = [];
+            for (const order of live) {
+                const latest = await syncManualOrder(db, order).catch(() => order);
+                if (isLiveManualOrder(latest)) {
+                    still.push(latest);
+                    continue;
+                }
+                cleared = true;
+                freed += latest.quantity - latest.filledQuantity;
+            }
+            live = still;
+        }
+        return { cleared, freed, stuck: live.length > 0 };
     } catch (err) {
-        console.error('[manual-orders] 걸린 주문 취소 실패', { symbol, side, error: String(err) });
+        console.error('[manual-orders] 걸린 주문 취소 실패', { reason, error: String(err) });
+        return { cleared, freed, stuck: true };
     }
-    return cleared;
 }
 
-/** 지금 상태를 알게 됐으면 true. */
-async function refreshOne(db: Db, order: ManualOrder): Promise<boolean> {
-    const age = Date.now() - order.createdAt.getTime();
-    if (!order.brokerOrderId) {
-        // 주문을 내다가 서버가 멈췄다. 나갔는지 알 수 없으니 "미체결"로 두지 않고 확인을 안내한다.
-        if (order.status === 'submitted' && age > LOST_SUBMIT_MS) {
-            await updateManualOrder(db, order.id, { status: 'error', rejectReason: 'no-order-id' });
+/**
+ * 이 예약이 낸 주문을 증권사에 다시 묻고, 아직 끝나지 않았으면 그것을 준다. 하루가 지난 주문은 여기서 닫힌다: 장부만 보면 어제
+ * 주문이 살아 있는 것으로 보여, 이미 사라진 것의 취소를 기다리게 된다. 묻지 못했으면 아는 대로 준다. 이미 `inOrderQueue` 안에서
+ * 부른다.
+ */
+export async function openOrderOf(db: Db, conditionId: number): Promise<ManualOrder | undefined> {
+    const known = await getOpenReservationOrder(db, conditionId);
+    if (!known) return undefined;
+    const order = known.brokerOrderId ? known : await adoptLost(db, known).catch(() => null);
+    // 번호가 없는 주문을 넘기면 지금 서 있는 줄을 다시 기다린다.
+    if (order?.brokerOrderId) await refreshOne(db, order).catch(() => false);
+    return getOpenReservationOrder(db, conditionId);
+}
+
+/**
+ * 예약을 취소한다. 증권사에 걸어 둔 주문이 있으면 그것도 취소한다. 없는 예약이거나 이미 나갔거나 끝났으면 null이다.
+ *
+ * 예약부터 닫는다. 그래야 취소하는 사이 크론이 다시 걸지 않는다. 늦어서 다 체결됐으면 예약은 `triggered`로 돌아온다
+ * (`settleReservation`). 증권사가 취소를 받지 않아 주문이 살아 있으면 예약을 되돌리고 throw한다.
+ */
+export async function cancelReservation(
+    db: Db,
+    id: number,
+): Promise<{ reservation: ConditionalOrder; order: ManualOrder | null } | null> {
+    const found = await getConditionalOrder(db, id);
+    if (!found) return null;
+    return inOrderQueue(found.broker, found.symbol, async () => {
+        const canceled = await resolveConditionalOrder(db, id, 'canceled');
+        if (!canceled) return null;
+        let order = (await openOrderOf(db, id)) ?? null;
+        // 번호를 모르는 주문은 취소할 수 없다. 나중에 찾으면 크론이 취소한다(`_lib/resting.ts`).
+        if (order?.brokerOrderId) {
+            const live = order;
+            try {
+                order = await cancelManualOrder(db, live);
+            } catch (err) {
+                order = await syncManualOrder(db, live).catch(() => live);
+                if (isLiveManualOrder(order)) {
+                    await reopenConditionalOrder(db, id);
+                    throw err;
+                }
+            }
         }
-        return false;
+        return { reservation: (await getConditionalOrder(db, id)) ?? canceled, order };
+    });
+}
+
+/**
+ * 번호를 모르는 이 주문일 수 있는 것을 증권사의 목록에서 찾는다. 장부에 이미 있는 것은 뺀다. 조회 실패는 throw. 봇이 지금 내고
+ * 있는 같은 주문이 있으면 그것과 가를 수 없어 null이다.
+ */
+async function findLost(db: Db, order: ManualOrder): Promise<BrokerOrderSummary[] | null> {
+    const at = order.createdAt.getTime();
+    const priceOf = (price: string | number | null) =>
+        price == null ? null : limitPriceText(Number(price));
+    const near = (
+        await listBrokerOrders(order.symbol, kstDate(new Date(at - DAY_MS)), kstDate(new Date()))
+    ).filter((o) => {
+        const orderedAt = o.orderedAt.getTime();
+        return (
+            !o.amended &&
+            o.side === (order.side === 'buy' ? 'BUY' : 'SELL') &&
+            Math.abs(o.quantity - order.quantity) < 1e-6 &&
+            priceOf(o.limitPrice) === priceOf(order.limitPrice) &&
+            orderedAt >= at - LOST_BEFORE_MS &&
+            orderedAt <= at + LOST_AFTER_MS
+        );
+    });
+    const ids = near.map((o) => o.orderId);
+    const [bot, manual] = await Promise.all([
+        getTrackedTossOrderIds(db, ids),
+        getManualBrokerOrderIds(db, ids),
+    ]);
+    const free = near.filter((o) => !bot.has(o.orderId) && !manual.has(o.orderId));
+    const isBotSending = async () =>
+        (await getPendingSubmittedOrders(db)).some(
+            (o) =>
+                !o.tossOrderId &&
+                o.symbol === order.symbol &&
+                o.side === order.side &&
+                o.quantity === order.quantity,
+        );
+    return free.length > 0 && order.limitPrice == null && (await isBotSending()) ? null : free;
+}
+
+/**
+ * 주문 번호를 모르는 주문(답을 못 받았다, 번호를 못 읽었다, 적기 전에 서버가 멈췄다)을 증권사의 목록에서 찾아 잇는다. 하나뿐이면
+ * 그 주문이고, 하나도 없으면 접수되지 않은 것이다. 목록을 못 읽었거나 둘 이상이면 짐작하지 않고 확인을 안내한다. 둘 이상인 채로 그날이
+ * 끝났으면 가장 많이 체결된 것으로 본다: 그 예약이 며칠이고 멈춰 있으면 안 되고, 체결된 것을 안 된 것으로 읽으면 두 번 산다.
+ *
+ * 이미 `inOrderQueue` 안에서 부른다. 지금 나가고 있는 같은 주문을 제 것으로 잇거나, 조회 둘이 겹쳐 한쪽이 방금 이은 것을 다른 쪽이
+ * "접수되지 않았다"고 닫으면 안 된다.
+ */
+async function adoptLost(db: Db, seen: ManualOrder): Promise<ManualOrder | null> {
+    const order = await getManualOrder(db, seen.id);
+    if (!order || order.brokerOrderId || order.resolvedAt) return order ?? null;
+    const waited = Date.now() - order.createdAt.getTime() > LOST_SUBMIT_MS;
+    // 정정으로 생긴 행은 원주문이 끝날 때 맞춘다(`settleReplacement`).
+    const found = isReplacement(order)
+        ? null
+        : await findLost(db, order).catch((err) => {
+              console.warn('[manual-orders] 주문을 찾지 못함', {
+                  id: order.id,
+                  error: String(err),
+              });
+              return null;
+          });
+    const isSure = found?.length === 1 || nextOpenAfter(order) <= Date.now();
+    const mine = isSure && found?.sort((a, b) => b.filledQuantity - a.filledQuantity)[0];
+    if (mine) {
+        const update = { status: 'pending', brokerOrderId: mine.orderId, rejectReason: null };
+        return (await updateManualOrder(db, order.id, { ...update, ifNoNumber: true })) ?? null;
     }
-    const overdue = age > DAY_ORDER_MS;
+    if (found?.length === 0 && waited) {
+        const update = { status: 'rejected', rejectReason: NOT_ACCEPTED, resolvedAt: new Date() };
+        return (await updateManualOrder(db, order.id, { ...update, ifNoNumber: true })) ?? null;
+    }
+    if (order.status === 'submitted' && waited) {
+        await updateManualOrder(db, order.id, { status: 'error', rejectReason: 'no-order-id' });
+    }
+    return null;
+}
+
+/** 이 종목에서 번호를 모르는 주문을 지금 찾아 잇는다. 그래야 그것이 묶은 주식을 풀 수 있다. 이미 `inOrderQueue` 안에서 부른다. */
+export async function adoptLostOrders(db: Db, symbol: string): Promise<void> {
+    for (const order of await getUnresolvedManualOrders(db)) {
+        if (order.symbol === symbol && !order.brokerOrderId) {
+            await adoptLost(db, order).catch(() => null);
+        }
+    }
+}
+
+/** 지금 상태를 알게 됐으면 true. 번호를 모르는 주문은 그 종목의 줄에 서서 찾는다. */
+async function refreshOne(db: Db, row: ManualOrder): Promise<boolean> {
+    const order = row.brokerOrderId
+        ? row
+        : await inOrderQueue(row.broker, row.symbol, () => adoptLost(db, row));
+    if (!order?.brokerOrderId || order.resolvedAt) return order != null;
+    // 주문은 모두 당일 유효다. 그 거래일이 지났는데도 브로커가 끝났다고 말하지 않으면 끝난 것으로 닫는다.
+    const overdue = Date.now() >= tradingDayEnd(order.createdAt);
     let latest: ManualOrder;
     try {
         latest = await runWithBroker(order.broker, () => syncManualOrder(db, order));
@@ -257,6 +517,12 @@ async function refreshOne(db: Db, order: ManualOrder): Promise<boolean> {
             id: order.id,
             error: err instanceof Error ? err.message : String(err),
         });
+        // 당일 주문은 그 거래일을 넘겨 살아 있을 수 없고, 체결됐으면 내역에 있다. 다음 장이 열리도록 어느 목록에도 없으면 체결되지
+        // 않고 사라진 것이다. 닫지 않으면 그 예약은 다시 걸리지도, 지켜보지도 않는다.
+        if (overdue && err instanceof OrderNotFoundError && nextOpenAfter(order) <= Date.now()) {
+            await updateManualOrder(db, order.id, closedUnfilled(order));
+            return true;
+        }
         // 하루가 지나도록 묻지 못했으면 결말을 모른다. "미체결"로 남겨 두지 않는다(조회가 되살아나면 다시 맞춰진다).
         if (overdue && order.status !== 'error') {
             await updateManualOrder(db, order.id, {
@@ -267,12 +533,32 @@ async function refreshOne(db: Db, order: ManualOrder): Promise<boolean> {
         return false;
     }
     if (overdue && !latest.resolvedAt) {
-        await updateManualOrder(db, order.id, {
-            status: latest.filledQuantity > 0 ? 'partial' : 'expired',
-            resolvedAt: new Date(),
-        });
+        await updateManualOrder(db, order.id, closedUnfilled(latest));
     }
     return true;
+}
+
+/** 그날이 끝나 사라진 당일 주문. 그때까지 체결된 것은 남는다. */
+const closedUnfilled = ({ filledQuantity }: ManualOrder) => ({
+    status: filledQuantity > 0 ? 'partial' : 'expired',
+    resolvedAt: new Date(),
+});
+/** 이 주문의 거래일이 끝난 뒤 처음 열리는 정규장. */
+const nextOpenAfter = ({ createdAt }: ManualOrder) =>
+    nextSession(new Date(tradingDayEnd(createdAt)), 'open').getTime();
+
+/**
+ * 이 종목에 걸어 둔 주문을 증권사에 다시 물어 그사이의 체결을 적는다. 못 물어도 던지지 않는다. 그 계좌의 컨텍스트 안에서 부른다.
+ * 수동 몫과 예약의 수량을 바꾸기 전에 부른다: 앞선 체결을 나중에 알게 되면 셈이 틀어진다.
+ */
+export async function settleResting(db: Db, symbol: string): Promise<void> {
+    try {
+        for (const resting of await getLiveManualOrders(db, symbol)) {
+            await syncManualOrder(db, resting).catch(() => undefined);
+        }
+    } catch (err) {
+        console.warn('[manual-orders] 걸린 주문을 읽지 못함', { symbol, error: String(err) });
+    }
 }
 
 let turn = 0;

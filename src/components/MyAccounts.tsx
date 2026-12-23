@@ -9,6 +9,7 @@ import {
     signedUsd,
     tone,
     usd,
+    withoutReserved,
     type RecentEvent,
 } from '@/lib/trade';
 import { useConditions, useManualOrders } from '@/lib/useMyOrders';
@@ -32,7 +33,9 @@ export function MyAccounts() {
     });
     const orders = useManualOrders();
     const conditions = useConditions();
-    const waiting = orders.data?.filter(isLiveOrder).length;
+    const waiting =
+        orders.data &&
+        withoutReserved(orders.data, conditions.data ?? []).filter(isLiveOrder).length;
     const reserved = conditions.data?.filter((c) => c.status === 'active').length;
     const recent =
         orders.data && conditions.data ? recentEvents(orders.data, conditions.data) : null;
