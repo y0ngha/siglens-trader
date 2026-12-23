@@ -3,7 +3,12 @@ import { activeBroker, configuredBrokers } from '../../lib/broker-context.js';
 import { fetchStockSplits } from '../../lib/data/fmp-splits.js';
 import type { LivePriceDetail } from '../../lib/data/live-price.js';
 import type { Db } from '../../lib/db/index.js';
-import { isUsHolding, type BrokerHoldingLike } from '../../lib/db/holdings-sync.js';
+import {
+    heldBefore,
+    isUsHolding,
+    type BrokerHoldingLike,
+    type HeldThen,
+} from '../../lib/db/holdings-sync.js';
 import { getManualNetBySymbol } from '../../lib/db/manual-orders.js';
 import {
     enqueueNotification,
@@ -14,12 +19,10 @@ import {
 import {
     applyStockSplit,
     getPriceMarks,
-    heldBefore,
     markBrokerSettled,
     setPriceMarks,
     splitsAppliedSince,
     type AppliedSplit,
-    type HeldThen,
     type PriceMark,
 } from '../../lib/db/stock-splits.js';
 import { etDateOf, etDayStart, etMinutesOfDay, regularSession } from '../../lib/market-session.js';
@@ -352,7 +355,7 @@ export async function settleSplitsByHoldings(
         if (!wanted(symbol) || settledBrokers.includes(activeBroker())) continue;
         // 장부와 견주지 않는다. 앱 밖에서 사고판 주식은 장부에 없다. 견줄 기록이 없으면 아직이라고 하지 않는다: 모르는 채로
         // 손절을 며칠씩 막을 수는 없다(루트 원칙 7).
-        const before = await heldBefore(db, symbol, effectiveAt);
+        const before = (await heldBefore(db, effectiveAt))?.[symbol];
         const holding = holdingOf(holdings, symbol);
         if (before && isUnsplit(before, holding, ledger.get(symbol) ?? 0, Number(factor))) {
             behind.add(symbol);

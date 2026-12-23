@@ -29,10 +29,10 @@ import {
     isUsHolding,
     manualShortfallMessages,
     quantityMismatchMessages,
+    type HeldSnapshot,
 } from '../../lib/db/holdings-sync.js';
 import { getManualBrokerOrderIds, getManualNetBySymbol } from '../../lib/db/manual-orders.js';
 import { refreshManualOrders } from '../_lib/manual-orders.js';
-import type { HeldSnapshot } from '../../lib/db/stock-splits.js';
 import { settleSplitsByHoldings } from '../_lib/stock-splits.js';
 import { getOrder, listBrokerOrders } from '../../lib/trading/orders.js';
 import { cancelOrder, getHoldings } from '../../lib/trading/account.js';

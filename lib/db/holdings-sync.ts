@@ -1,7 +1,8 @@
 import crypto from 'node:crypto';
-import { and, eq } from 'drizzle-orm';
+import { and, desc, eq, lt, sql } from 'drizzle-orm';
+import { brokerScope } from './broker-scope.js';
 import type { Db } from './index.js';
-import { positions } from './schema.js';
+import { cronRuns, positions } from './schema.js';
 import { openPosition } from './queries.js';
 
 /**
@@ -284,4 +285,31 @@ export async function applyHoldingsSync(
         }
     });
     return { applied: todo.length };
+}
+
+/** 한 종목의 그때 보유. `ledger`는 그때 장부에 있던 수량(봇 + 앱에서 산 몫)이다. */
+export interface HeldThen {
+    quantity: number;
+    avgPrice: number;
+    ledger: number;
+}
+/** reconcile이 런마다 `cron_runs.summary.held`에 남기는 그 계좌의 보유. */
+export type HeldSnapshot = Record<string, HeldThen>;
+
+/** `at` 앞의 마지막 대조가 남긴 이 계좌의 보유. 보유를 읽지 못한 대조는 남기지 않는다. */
+export async function heldBefore(db: Db, at: Date): Promise<HeldSnapshot | undefined> {
+    const rows = await db
+        .select({ summary: cronRuns.summary })
+        .from(cronRuns)
+        .where(
+            and(
+                eq(cronRuns.cronType, 'reconcile'),
+                lt(cronRuns.startedAt, at),
+                brokerScope(cronRuns.broker),
+                sql`${cronRuns.summary} ? 'held'`,
+            ),
+        )
+        .orderBy(desc(cronRuns.startedAt))
+        .limit(1);
+    return (rows[0]?.summary as { held: HeldSnapshot } | undefined)?.held;
 }

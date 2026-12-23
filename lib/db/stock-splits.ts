@@ -1,6 +1,5 @@
 import { and, asc, desc, eq, gte, inArray, lt, lte, sql } from 'drizzle-orm';
 import { activeBroker } from '../broker-context.js';
-import { brokerScope } from './broker-scope.js';
 import type { HoldingsSyncItem } from './holdings-sync.js';
 import type { Db } from './index.js';
 import { conditionalOrders, cronRuns, positions, priceMarks, stockSplits } from './schema.js';
@@ -265,33 +264,6 @@ export async function markBrokerSettled(db: Db, id: number): Promise<void> {
         .update(stockSplits)
         .set({ settledBrokers: sql`${stockSplits.settledBrokers} || ${broker}::jsonb` })
         .where(eq(stockSplits.id, id));
-}
-
-/** 한 종목의 그때 보유. `ledger`는 그때 장부에 있던 수량(봇 + 앱에서 산 몫)이다. */
-export interface HeldThen {
-    quantity: number;
-    avgPrice: number;
-    ledger: number;
-}
-/** reconcile이 `cron_runs.summary.held`에 남기는 그 계좌의 보유. */
-export type HeldSnapshot = Record<string, HeldThen>;
-
-/** `at` 앞의 마지막 대조 때 이 계좌에 있던 이 종목. 없던 종목이면 undefined, 대조한 적이 없어도 undefined. */
-export async function heldBefore(db: Db, symbol: string, at: Date): Promise<HeldThen | undefined> {
-    const rows = await db
-        .select({ summary: cronRuns.summary })
-        .from(cronRuns)
-        .where(
-            and(
-                eq(cronRuns.cronType, 'reconcile'),
-                lt(cronRuns.startedAt, at),
-                brokerScope(cronRuns.broker),
-                sql`${cronRuns.summary} ? 'held'`,
-            ),
-        )
-        .orderBy(desc(cronRuns.startedAt))
-        .limit(1);
-    return (rows[0]?.summary as { held: HeldSnapshot } | undefined)?.held[symbol];
 }
 
 /** 이 종목에 마지막으로 분할을 반영한 시각. 그 앞의 분석은 옛 기준의 가격으로 말한다. */
