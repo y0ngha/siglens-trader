@@ -1,5 +1,12 @@
 # Changelog
 
+# [0.49.0](https://github.com/y0ngha/siglens-trader/compare/v0.48.0...v0.49.0) (2026-12-23)
+
+
+### Features
+
+* 장마다의 시세, 정규장만 ON/OFF, 말로 읽는 분석, 보유에서 바로 거는 손절과 익절 ([#120](https://github.com/y0ngha/siglens-trader/issues/120)) ([4de8605](https://github.com/y0ngha/siglens-trader/commit/4de86057d15c386cc7ae156eb455bb8553353f27))
+
 # [0.48.0](https://github.com/y0ngha/siglens-trader/compare/v0.47.1...v0.48.0) (2026-12-22)
 
 
