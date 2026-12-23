@@ -508,8 +508,8 @@ describe('PositionsPage', () => {
                     '손절 $90.00',
                 ),
             );
-            expect(screen.getAllByRole('button', { name: /^IBM/ })[0]).not.toHaveTextContent(
-                '손절',
+            expect(screen.getAllByRole('button', { name: /^IBM/ })[0]).toHaveTextContent(
+                '손절 없음',
             );
         });
 

@@ -75,12 +75,12 @@ export function TradesPage() {
 
     if (isLoading) return <LoadingSkeleton />;
     if (error) return <ErrorMessage error={error as Error} />;
-    if (!data || data.length === 0) return <EmptyState message="거래 내역이 없습니다" />;
+    if (!data || data.length === 0) return <EmptyState message="봇 거래가 없습니다" />;
 
     return (
         <div className="space-y-4">
             <div className="flex items-center justify-between">
-                <h1 className="text-lg font-semibold">거래 내역</h1>
+                <h1 className="text-lg font-semibold">봇 거래</h1>
                 <span className="text-xs text-neutral-500">{filteredTrades.length}건</span>
             </div>
 

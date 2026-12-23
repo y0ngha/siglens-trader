@@ -88,7 +88,7 @@ describe('TradesPage', () => {
         renderWithQuery(<TradesPage />);
 
         await waitFor(() => {
-            expect(screen.getByText('거래 내역')).toBeInTheDocument();
+            expect(screen.getByRole('heading', { name: '봇 거래' })).toBeInTheDocument();
         });
 
         expect(screen.getByText('AAPL')).toBeInTheDocument();
@@ -156,7 +156,7 @@ describe('TradesPage', () => {
         renderWithQuery(<TradesPage />);
 
         await waitFor(() => {
-            expect(screen.getByText('거래 내역이 없습니다')).toBeInTheDocument();
+            expect(screen.getByText('봇 거래가 없습니다')).toBeInTheDocument();
         });
     });
 

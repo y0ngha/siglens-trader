@@ -174,7 +174,7 @@ describe('MyOrders', () => {
             'NVDA 5주 매수 주문($190.00)을 취소했습니다.',
         );
         // 취소하면 아래 줄이 올라온다. 이어서 닿은 손가락이 그 줄까지 취소하지 않는다.
-        const next = screen.getByRole('button', { name: 'AAPL 매도 3주 취소' });
+        const next = screen.getByRole('button', { name: 'AAPL 손절 3주 취소' });
         expect(next).toBeDisabled();
         await waitFor(() => expect(next).toBeEnabled(), { timeout: 2000 });
         await user.click(next);
@@ -335,7 +335,7 @@ describe('MyOrders', () => {
         it('가격 예약: 조건 가격과 수량을 고친다', async () => {
             mocked.getConditions.mockResolvedValue([reservation()]);
             const user = renderList();
-            await user.click(await screen.findByRole('button', { name: 'AAPL 매도 3주 수정' }));
+            await user.click(await screen.findByRole('button', { name: 'AAPL 손절 3주 수정' }));
             field('조건 가격', '148');
             await user.click(screen.getByRole('button', { name: '수정하기' }));
             expect(mocked.amendCondition).toHaveBeenCalledWith(1, { triggerPrice: 148 });
@@ -344,7 +344,7 @@ describe('MyOrders', () => {
         it('worst: 가격 예약에서 수량만 고치면 수량만 보낸다. 시세를 못 읽는 동안에도 줄일 수 있어야 한다', async () => {
             mocked.getConditions.mockResolvedValue([reservation()]);
             const user = renderList();
-            await user.click(await screen.findByRole('button', { name: 'AAPL 매도 3주 수정' }));
+            await user.click(await screen.findByRole('button', { name: 'AAPL 손절 3주 수정' }));
             field('바꿀 수량', '1');
             await user.click(screen.getByRole('button', { name: '수정하기' }));
             expect(mocked.amendCondition).toHaveBeenCalledWith(1, { quantity: 1 });
@@ -369,7 +369,7 @@ describe('MyOrders', () => {
             ]);
             const user = renderList();
             expect(await screen.findByText('시가보다 3% 내리면')).toBeInTheDocument();
-            await user.click(screen.getByRole('button', { name: 'AAPL 매도 3주 수정' }));
+            await user.click(screen.getByRole('button', { name: 'AAPL 손절 3주 수정' }));
             expect(screen.getByLabelText('내리면 %')).toHaveValue('3');
             await user.click(screen.getByRole('button', { name: '내리면 % 늘리기' }));
             await user.click(screen.getByRole('button', { name: '수정하기' }));
@@ -437,7 +437,11 @@ describe('MyOrders', () => {
             // 평가 1,100 + 280, 원가 1,000 + 300.
             expect(await screen.findByText('$1,380.00')).toBeInTheDocument();
             expect(screen.getByTestId('total-pnl')).toHaveTextContent('+$80.00 (+6.15%)');
-            expect(items()[0]).toBe('AAPL10주, 평단 $100.00, 봇 4주$110.00+$100.00 (+10.00%)');
+            await waitFor(() =>
+                expect(items()[0]).toBe(
+                    'AAPL10주, 평단 $100.00, 봇 4주, 손절 없음$110.00+$100.00 (+10.00%)',
+                ),
+            );
             expect(items()[1]).toContain('-$20.00 (-6.67%)');
             await user.click(screen.getByRole('button', { name: /^AAPL/ }));
             expect(onPick).toHaveBeenCalledWith('AAPL', 'toss');
@@ -455,7 +459,38 @@ describe('MyOrders', () => {
             ]);
             renderList({ tab: 'holdings' });
             await waitFor(() => expect(items()[1]).toContain('손절 $270.00, 익절 $330.00$280.00'));
-            expect(items()[0]).not.toContain('손절');
+            expect(items()[0]).toContain('손절 없음');
+            expect(screen.getByText(/증권사 평가 기준/)).toHaveTextContent('손절 없음 1종목');
+        });
+
+        it('익절만 있어도 손절이 없는 종목이다. 봇의 것뿐인 종목은 세지 않는다', async () => {
+            mocked.getConditions.mockResolvedValue([
+                reservation({
+                    broker: 'toss',
+                    symbol: 'AAPL',
+                    quantity: 6,
+                    condition: 'price_gte',
+                    triggerPrice: '130',
+                }),
+            ]);
+            const [aapl, tsla] = account.holdings!;
+            const user = renderList({
+                account: {
+                    ...account,
+                    holdings: [aapl!, { ...tsla!, botQuantity: tsla!.quantity, manualQuantity: 0 }],
+                },
+            });
+            await user.click(await screen.findByRole('tab', { name: '보유' }));
+            expect(items()[0]).toContain('익절 $130.00, 손절 없음');
+            expect(items()[1]).not.toContain('손절');
+            expect(screen.getByText(/증권사 평가 기준/)).toHaveTextContent('손절 없음 1종목');
+        });
+
+        it('worst: 예약을 못 읽었으면 손절이 없다고 하지 않는다', async () => {
+            mocked.getConditions.mockRejectedValue(new Error('down'));
+            renderList({ tab: 'holdings' });
+            await screen.findByText('$1,380.00');
+            expect(screen.queryByText(/손절 없음/)).not.toBeInTheDocument();
         });
 
         it('손절이 내 주식보다 적게 걸려 있으면 수량을 적고 눈에 띄게 한다', async () => {

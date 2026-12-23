@@ -31,6 +31,7 @@ import {
     rememberRegularOnly,
     rememberSymbol,
     reservationName,
+    reservedShares,
     signedUsd,
     splitLevels,
     splitPlan,
@@ -724,5 +725,19 @@ describe('손절, 익절칸', () => {
         expect(
             withExitPrice(draft({ mode: 'price', stop: '2.3', target: '3' }), 'target', 2.95, 2.9),
         ).toEqual({ mode: 'price', stop: '2.30', target: '2.95' });
+    });
+});
+
+describe('reservedShares', () => {
+    const c = (over: Partial<ConditionalOrder>) =>
+        ({ id: 1, side: 'sell', quantity: 20, groupId: null, ...over }) as ConditionalOrder;
+    it('손절과 익절 한 쌍은 한 번만 센다. 따로 건 것은 더하고, 매수는 뺀다', () => {
+        expect(reservedShares([c({ groupId: 'a' }), c({ id: 2, groupId: 'a' })])).toBe(20);
+        expect(reservedShares([c({ groupId: 'a' }), c({ id: 2, groupId: 'a', quantity: 5 })])).toBe(
+            20,
+        );
+        expect(reservedShares([c({}), c({ id: 2, quantity: 5 })])).toBe(25);
+        expect(reservedShares([c({ side: 'buy' })])).toBe(0);
+        expect(reservedShares([])).toBe(0);
     });
 });

@@ -161,9 +161,12 @@ export function PositionsPage() {
                                 ) : (
                                     <Holdings
                                         account={{ ...a, holdings }}
-                                        reserved={(conditions.data ?? []).filter(
-                                            (c) => c.status === 'active' && c.broker === a.broker,
-                                        )}
+                                        reserved={
+                                            conditions.data?.filter(
+                                                (c) =>
+                                                    c.status === 'active' && c.broker === a.broker,
+                                            ) ?? null
+                                        }
                                         onPick={(symbol) => open(symbol, a.broker)}
                                     />
                                 )}

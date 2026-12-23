@@ -16,6 +16,7 @@ import {
     describeExits,
     errorText,
     exitsOf,
+    hasNoStop,
     isNoAnswer,
     isLiveOrder,
     orderStatus,
@@ -24,6 +25,7 @@ import {
     reasonText,
     recentOutcomes,
     reservationName,
+    reservedAction,
     shortDateTime,
     sideLabel,
     sideTone,
@@ -117,7 +119,9 @@ export function MyOrders({
             {tab === 'holdings' && (
                 <Holdings
                     account={account}
-                    reserved={reserved.filter((c) => c.broker === account.broker)}
+                    reserved={
+                        conditions.data ? reserved.filter((c) => c.broker === account.broker) : null
+                    }
                     onPick={(symbol) => onPick(symbol, account.broker)}
                 />
             )}
@@ -342,6 +346,7 @@ export function Waiting({
                             <WaitingRow
                                 symbol={r.symbol}
                                 side={r.side}
+                                what={reservedAction(r)}
                                 quantity={r.quantity}
                                 main={describeCondition(r)}
                                 sub={[
@@ -429,6 +434,7 @@ export function Waiting({
 function WaitingRow({
     symbol,
     side,
+    what = sideLabel(side),
     quantity,
     main,
     sub,
@@ -442,6 +448,8 @@ function WaitingRow({
 }: {
     symbol: string;
     side: string;
+    /** 매수, 매도, 손절, 익절. */
+    what?: string;
     quantity: number;
     main: string;
     sub: Array<string | null>;
@@ -453,12 +461,12 @@ function WaitingRow({
     onPick?: () => void;
     busy: boolean;
 }) {
-    const name = `${symbol} ${sideLabel(side)} ${quantity}주`;
+    const name = `${symbol} ${what} ${quantity}주`;
     const button = 'min-h-11 min-w-12 shrink-0 rounded px-2 text-xs disabled:opacity-40';
     const facts = (
         <>
             <span className="block text-sm">
-                <span className={sideTone(side)}>{sideLabel(side)}</span>{' '}
+                <span className={sideTone(side)}>{what}</span>{' '}
                 <span className="font-medium">{symbol}</span> {quantity}주
             </span>
             <span className="block text-neutral-200 tabular-nums">{main}</span>
@@ -603,8 +611,8 @@ export function Holdings({
     onPick,
 }: {
     account: Account;
-    /** 이 계좌에 걸려 있는 예약. */
-    reserved: ConditionalOrder[];
+    /** 이 계좌에 걸려 있는 예약. 아직 못 읽었으면 null이다("손절 없음"이라고 하지 않는다). */
+    reserved: ConditionalOrder[] | null;
     onPick: (symbol: string) => void;
 }) {
     if (account.holdings == null) {
@@ -626,6 +634,11 @@ export function Holdings({
     const known = account.holdings.filter((h) => h.avgPrice > 0);
     const cost = known.reduce((sum, h) => sum + h.avgPrice * h.quantity, 0);
     const pnl = known.reduce((sum, h) => sum + h.currentPrice * h.quantity, 0) - cost;
+    const unprotected = reserved
+        ? account.holdings.filter(
+              (h) => h.manualQuantity > 0 && hasNoStop(exitsOf(reserved, h.symbol)),
+          ).length
+        : 0;
     return (
         <>
             <p className="mt-2 flex items-baseline justify-between text-xs text-neutral-400">
@@ -633,7 +646,10 @@ export function Holdings({
                     {brokerLabel(account.broker)} 평가금액{' '}
                     <span className="font-mono text-neutral-100">{usd(value)}</span>
                     {/* 정규장 밖에서는 종목 머리의 가격과 다를 수 있다. */}
-                    <span className="block text-neutral-500">증권사 평가 기준</span>
+                    <span className="block text-neutral-500">
+                        증권사 평가 기준
+                        {unprotected > 0 && `, 손절 없음 ${unprotected}종목`}
+                    </span>
                 </span>
                 {cost > 0 && (
                     <span className={`font-mono ${tone(pnl)}`} data-testid="total-pnl">
@@ -646,7 +662,7 @@ export function Holdings({
                     <HoldingRow
                         key={h.symbol}
                         holding={h}
-                        exits={exitsOf(reserved, h.symbol)}
+                        exits={reserved && exitsOf(reserved, h.symbol)}
                         onPick={() => onPick(h.symbol)}
                     />
                 ))}
@@ -661,8 +677,8 @@ function HoldingRow({
     onPick,
 }: {
     holding: AccountHolding;
-    /** 이 종목에 걸어 둔 매도 예약. */
-    exits: ConditionalOrder[];
+    /** 이 종목에 걸어 둔 매도 예약. 못 읽었으면 null이다. */
+    exits: ConditionalOrder[] | null;
     onPick: () => void;
 }) {
     const pnl = (h.currentPrice - h.avgPrice) * h.quantity;
@@ -678,8 +694,9 @@ function HoldingRow({
                     <span className="text-2xs block text-neutral-500">
                         {h.quantity}주{h.avgPrice > 0 && `, 평단 ${usd(h.avgPrice)}`}
                         {h.botQuantity > 0 && `, 봇 ${h.botQuantity}주`}
+                        {h.manualQuantity > 0 && exits?.length === 0 && ', 손절 없음'}
                     </span>
-                    {exits.length > 0 && (
+                    {exits != null && exits.length > 0 && (
                         <span
                             className={`text-2xs block ${
                                 stopFallsShort(exits, h.manualQuantity)

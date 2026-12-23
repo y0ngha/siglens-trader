@@ -34,6 +34,7 @@ import {
     rememberRegularOnly,
     rememberSymbol,
     reservationName,
+    reservedShares,
     SESSION_NAMES,
     sideLabel,
     signed,
@@ -176,9 +177,7 @@ export function TradePage() {
     const pendingSell = live
         .filter((o) => o.side === 'sell')
         .reduce((sum, o) => sum + o.quantity - o.filledQuantity, 0);
-    const reservedSell = reserved
-        .filter((c) => c.side === 'sell')
-        .reduce((sum, c) => sum + c.quantity, 0);
+    const reservedSell = reservedShares(reserved);
     // 적던 주문은 그 종목, 그 계좌의 것이다.
     useEffect(() => setPopup(null), [symbol, broker]);
     const avgPrice = holding && holding.avgPrice > 0 ? holding.avgPrice : null;

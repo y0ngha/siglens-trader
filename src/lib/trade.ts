@@ -111,8 +111,22 @@ export function describeCondition(
 /** 예약을 이름으로. 매도 예약은 가격이 내려가면 손절, 올라가면 익절이다. */
 const exitName = (o: Pick<ConditionalOrder, 'condition'>) =>
     o.condition === 'price_lte' ? '손절' : o.condition === 'price_gte' ? '익절' : '매도';
+/** 무엇을 하는 예약인가: 매수, 손절, 익절, 매도. */
+export const reservedAction = (o: Pick<ConditionalOrder, 'side' | 'condition'>) =>
+    o.side === 'buy' ? '매수' : exitName(o);
 export const reservationName = (o: Pick<ConditionalOrder, 'side' | 'condition'>) =>
-    `${o.side === 'buy' ? '매수' : exitName(o)} 예약`;
+    `${reservedAction(o)} 예약`;
+
+/** 매도 예약이 묶고 있는 수량. 손절과 익절 한 쌍은 하나만 나가므로 한 번만 센다. */
+export function reservedShares(reserved: ConditionalOrder[]): number {
+    const byPair = new Map<string, number>();
+    for (const c of reserved) {
+        if (c.side !== 'sell') continue;
+        const pair = c.groupId ?? `alone-${c.id}`;
+        byPair.set(pair, Math.max(byPair.get(pair) ?? 0, c.quantity));
+    }
+    return [...byPair.values()].reduce((sum, quantity) => sum + quantity, 0);
+}
 
 /** 예약 가운데 이 종목의 매도 예약만. 낮은 가격(손절)부터, 가격이 없는 것은 뒤에. */
 export const exitsOf = (reserved: ConditionalOrder[], symbol: string): ConditionalOrder[] => {
@@ -142,13 +156,17 @@ export function describeExits(exits: ConditionalOrder[], held: number): string {
         .slice(0, MAX_EXITS_SHOWN)
         .map((o) => describeExit(o) + (o.quantity === held ? '' : ` (${o.quantity}주)`));
     const rest = exits.length - shown.length;
-    const has = (condition: OrderCondition) => exits.some((o) => o.condition === condition);
+    const hasTarget = exits.some((o) => o.condition === 'price_gte');
     return (
         shown.join(', ') +
         (rest > 0 ? ` 외 ${rest}건` : '') +
-        (has('price_gte') && !has('price_lte') ? ', 손절 없음' : '')
+        (hasTarget && hasNoStop(exits) ? ', 손절 없음' : '')
     );
 }
+
+/** 가격이 내려가면 파는 예약이 하나도 없다. */
+export const hasNoStop = (exits: ConditionalOrder[]) =>
+    !exits.some((o) => o.condition === 'price_lte');
 
 /** 손절이 걸려 있는데 내 주식을 다 지키지 못한다(산 뒤에 더 샀다). 같은 가격대에 나눠 건 것은 합쳐서 센다. */
 export const stopFallsShort = (exits: ConditionalOrder[], held: number) => {

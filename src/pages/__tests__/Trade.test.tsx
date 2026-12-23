@@ -703,7 +703,7 @@ describe('TradePage: 화면', () => {
             reservation({ id: 8, side: 'buy', triggerPrice: '60' }),
         ]);
         const user = renderPage('/trade?symbol=AAPL');
-        await user.click(await screen.findByRole('button', { name: '손절 $90.00 수정' }));
+        await user.click(await screen.findByRole('button', { name: '내 3주: 손절 $90.00 수정' }));
         expect(popup().getByTestId('stop-target')).toHaveTextContent('price /');
         // 매수 예약은 이 창의 것이 아니다.
         const row = popup().getByRole('listitem');

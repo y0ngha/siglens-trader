@@ -86,6 +86,8 @@ export function MyPosition({
                                   : 'text-neutral-200'
                         }
                     >
+                        {/* 아래 봇의 줄에도 손절이 있다. 섞여 있으면 누구의 것인지 적는다. */}
+                        {h.botQuantity > 0 && `내 ${h.manualQuantity}주: `}
                         {placed
                             ? describeExits(placed, h.manualQuantity)
                             : exits
