@@ -1351,12 +1351,15 @@ describe('meritz orders', () => {
         });
     });
 
-    it('listBrokerOrders: 정정으로 생긴 주문은 뺀다 (봇은 정정하지 않으므로 봇의 주문일 수 없다)', async () => {
+    it('listBrokerOrders: 정정으로 생긴 주문은 표시해 준다 (봇은 정정하지 않으므로 봇의 주문일 수 없다)', async () => {
         const o = seedOrder({ limit: 150 });
-        seedOrder({ limit: 151, amendOf: o.no });
+        const amended = seedOrder({ limit: 151, amendOf: o.no });
         const { listBrokerOrders } = await orders();
         const rows = await listBrokerOrders('AAPL', '2026-12-22', '2026-12-22');
-        expect(rows.map((r) => r.orderId)).toEqual([`20261222-${o.no}`]);
+        expect(rows.map((r) => [r.orderId, r.amended])).toEqual([
+            [`20261222-${o.no}`, false],
+            [`20261222-${amended.no}`, true],
+        ]);
     });
 
     it('listBrokerOrders: 시작일을 하루 앞당겨 조회하고 종목, 방향, 수량, KST 시각을 정규화한다', async () => {
@@ -1387,10 +1390,21 @@ describe('meritz orders', () => {
                 symbol: 'AAPL',
                 side: 'SELL',
                 quantity: 4,
+                filledQuantity: 4,
+                avgFilledPrice: 9,
                 status: 'FILLED',
                 orderedAt: new Date('2026-12-22T06:00:10.000Z'), // 2026-12-22 15:00:10 KST
+                filledAt: new Date('2026-12-22T06:00:10.000Z'),
+                amended: false,
             },
-            expect.objectContaining({ orderId: '20261222-101', side: 'BUY', status: 'CANCELED' }),
+            expect.objectContaining({
+                orderId: '20261222-101',
+                side: 'BUY',
+                filledQuantity: 0,
+                avgFilledPrice: null,
+                filledAt: null,
+                status: 'CANCELED',
+            }),
         ]);
     });
 

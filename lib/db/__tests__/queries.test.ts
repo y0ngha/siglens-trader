@@ -2460,18 +2460,21 @@ describe('mean-reversion decision/review queries', () => {
     });
 
     describe('getSymbolsSoldSince (A1)', () => {
-        it('unions sold-trade symbols and non-terminal sell order symbols since a cutoff', async () => {
+        it('unions closed positions, sold-trade symbols and non-terminal sell order symbols since a cutoff', async () => {
             const since = new Date('2026-01-05T05:00:00Z');
             const db = createMockDb([{ symbol: 'NVDA' }]);
             const result = await getSymbolsSoldSince(db as unknown as Db, since);
             expect(result).toEqual(new Set(['NVDA']));
-            expect(db.selectDistinct).toHaveBeenCalledTimes(2);
+            expect(db.selectDistinct).toHaveBeenCalledTimes(3);
 
-            const tradesQuery = new PgDialect().sqlToQuery(db._chain.where.mock.calls[0]![0]);
+            const closedQuery = new PgDialect().sqlToQuery(db._chain.where.mock.calls[0]![0]);
+            expect(closedQuery.sql).toContain(`"positions"."closed_at" >= $1`);
+
+            const tradesQuery = new PgDialect().sqlToQuery(db._chain.where.mock.calls[1]![0]);
             expect(tradesQuery.sql).toContain(`"trades"."side" = $1`);
             expect(tradesQuery.sql).toContain(`"trades"."executed_at" >= $2`);
 
-            const orderQuery = new PgDialect().sqlToQuery(db._chain.where.mock.calls[1]![0]);
+            const orderQuery = new PgDialect().sqlToQuery(db._chain.where.mock.calls[2]![0]);
             expect(orderQuery.sql).toContain(`"order_tracking"."side" = $1`);
             expect(orderQuery.sql).toContain(`"order_tracking"."submitted_at" >= $2`);
             expect(orderQuery.sql).toContain(`NOT IN ('rejected', 'canceled')`);

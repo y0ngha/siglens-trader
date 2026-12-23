@@ -292,14 +292,19 @@ export interface HeldThen {
     quantity: number;
     avgPrice: number;
     ledger: number;
+    /** 앞의 대조에서 넘겨받은 것이면 그때의 시각(ISO). 없으면 이 대조의 시각이다. */
+    at?: string;
 }
 /** reconcile이 런마다 `cron_runs.summary.held`에 남기는 그 계좌의 보유. */
 export type HeldSnapshot = Record<string, HeldThen>;
 
 /** `at` 앞의 마지막 대조가 남긴 이 계좌의 보유. 보유를 읽지 못한 대조는 남기지 않는다. */
-export async function heldBefore(db: Db, at: Date): Promise<HeldSnapshot | undefined> {
+export async function heldBefore(
+    db: Db,
+    at: Date,
+): Promise<{ at: Date; held: HeldSnapshot } | undefined> {
     const rows = await db
-        .select({ summary: cronRuns.summary })
+        .select({ at: cronRuns.startedAt, summary: cronRuns.summary })
         .from(cronRuns)
         .where(
             and(
@@ -311,5 +316,6 @@ export async function heldBefore(db: Db, at: Date): Promise<HeldSnapshot | undef
         )
         .orderBy(desc(cronRuns.startedAt))
         .limit(1);
-    return (rows[0]?.summary as { held: HeldSnapshot } | undefined)?.held;
+    const [run] = rows;
+    return run && { at: run.at, held: (run.summary as { held: HeldSnapshot }).held };
 }

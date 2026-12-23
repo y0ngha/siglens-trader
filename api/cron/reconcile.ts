@@ -26,14 +26,13 @@ import { checkConsistency, autoRecoverFilledOrders } from '../../lib/db/recovery
 import {
     diffHoldings,
     excludeManualHoldings,
-    isUsHolding,
     manualShortfallMessages,
     quantityMismatchMessages,
-    type HeldSnapshot,
 } from '../../lib/db/holdings-sync.js';
 import { getManualBrokerOrderIds, getManualNetBySymbol } from '../../lib/db/manual-orders.js';
 import { refreshManualOrders } from '../_lib/manual-orders.js';
 import { settleSplitsByHoldings } from '../_lib/stock-splits.js';
+import { hasManualStake, kstDate, settleOutsideSales } from '../_lib/outside-sales.js';
 import { getOrder, listBrokerOrders } from '../../lib/trading/orders.js';
 import { cancelOrder, getHoldings } from '../../lib/trading/account.js';
 import { isFinitePositive } from '../../lib/validation.js';
@@ -59,8 +58,6 @@ const CANCEL_RETRY_LIMIT_MS = 6 * 60 * 60 * 1000;
 const ADOPT_WINDOW_BEFORE_MS = 2 * 60 * 1000;
 const ADOPT_WINDOW_AFTER_MS = 10 * 60 * 1000;
 
-/** KST 달력 날짜 `YYYY-MM-DD` — Toss 주문 목록의 from/to 기준. */
-const kstDate = (d: Date) => new Date(d.getTime() + 9 * 3_600_000).toISOString().slice(0, 10);
 const HOLDINGS_MAIL_TTL_SEC = 86_400;
 
 async function handler(req: Request): Promise<Response> {
@@ -404,6 +401,7 @@ async function handler(req: Request): Promise<Response> {
                         )
                     ).filter(
                         (b) =>
+                            !b.amended &&
                             b.symbol.toUpperCase() === order.symbol.toUpperCase() &&
                             b.side === (order.side === 'sell' ? 'SELL' : 'BUY') &&
                             Math.abs(b.quantity - order.quantity) < 1e-6 &&
@@ -547,7 +545,8 @@ async function handler(req: Request): Promise<Response> {
 
         // Holdings reconciliation — compare broker holdings vs DB open positions.
         // Skipped in dry_run: DB positions are simulated, so comparing against the real
-        // broker account would produce constant false-positive alerts.
+        // broker account would produce constant false-positive alerts. Manually bought shares
+        // and reservations are real there too: with those, only sales outside the app are settled.
         // Filter to US-only: the system trades only US equities; Korean/manual holdings
         // would cause constant false-positive "broker holding without DB position" alerts.
         //
@@ -573,9 +572,10 @@ async function handler(req: Request): Promise<Response> {
         const skipHoldingsCheck = marketClosedToday && nothingToReconcile;
 
         let holdingsMismatchCount = 0;
-        /** 이번에 읽은 보유. 다음 분할 때 증권사가 새 수량을 반영했는지를 이것과 견준다(`heldBefore`). */
-        let held: HeldSnapshot | null = null;
-        if (tradingMode !== 'dry_run' && !skipHoldingsCheck) {
+        /** 고친 것(`lines`)과, 다음 런이 견줄 이번의 보유(`held`). 대조하지 않았으면 비워 둔다. */
+        let outside: Awaited<ReturnType<typeof settleOutsideSales>> | null = null;
+        const simulated = tradingMode === 'dry_run';
+        if (!skipHoldingsCheck && (!simulated || (await hasManualStake(db)))) {
             const holdings = await getHoldings().catch((err) => {
                 holdingsCheckFailed = 1;
                 holdingsError = err instanceof Error ? err.message : String(err);
@@ -584,7 +584,7 @@ async function handler(req: Request): Promise<Response> {
             });
             if (holdings) {
                 // 체결됐는데 `pending`으로 남은 수동 주문은 수동 몫에서 빠진다 — 대조 전에 브로커에 다시 묻는다.
-                await refreshManualOrders(db).catch(() => undefined);
+                const unknown = await refreshManualOrders(db).catch(() => null);
                 // 증권사가 분할을 먼저 반영했으면 장부를 맞춘 뒤에 견준다. 아직 반영하지 않은 증권사의 차이는 불일치가 아니다.
                 const lagging = await settleSplitsByHoldings(db, holdings, startedAt).catch(
                     (err): ReadonlySet<string> => {
@@ -592,37 +592,47 @@ async function handler(req: Request): Promise<Response> {
                         return new Set();
                     },
                 );
+                // 증권사 앱에서 판 주식은 장부를 맞춘 뒤에 견준다. 수동 주문을 다시 묻지 못했으면 다음 런이 한다.
+                if (unknown) {
+                    const skip = new Set([...lagging, ...unknown]);
+                    outside = await settleOutsideSales(db, holdings, skip, startedAt).catch(
+                        (err) => {
+                            console.error('[reconcile] 앱 밖 매도 확인 실패', err);
+                            return null;
+                        },
+                    );
+                }
+                if (outside?.lines.length) {
+                    await notifyError(
+                        '증권사 앱에서 판 주식을 장부에 반영했습니다',
+                        outside.lines.join('\n'),
+                    );
+                }
                 const [openPositions, managedSymbols, manualNet] = await Promise.all([
                     getOpenPositions(db),
                     getBotManagedSymbols(db),
                     getManualNetBySymbol(db),
                 ]);
-                held = Object.fromEntries(
-                    holdings.filter(isUsHolding).map(({ symbol, quantity, avgPrice }) => {
-                        const key = symbol.toUpperCase();
-                        const bot = openPositions.find((p) => p.symbol === key)?.quantity ?? 0;
-                        const ledger = bot + (manualNet.get(key) ?? 0);
-                        return [key, { quantity, avgPrice, ledger }];
-                    }),
-                );
                 // 비교는 대시보드 "Toss 보유 동기화"와 같은 함수다. 경보는 수량 불일치만 —
                 // 평단 차이는 동기화로 고치되 10분마다 메일을 보낼 일은 아니다.
-                const mismatches = quantityMismatchMessages(
-                    // 앱에서 수동으로 산 주식은 봇의 것이 아니다 — 덜어내고 대조한다.
-                    diffHoldings(
-                        openPositions,
-                        excludeManualHoldings(holdings, openPositions, manualNet),
-                        managedSymbols,
-                    ).filter((i) => !lagging.has(i.symbol)),
-                );
-                // 수동 몫이 가릴 수 있는 봇 장부 오류 — 덜어낸 비교에는 안 잡히므로 따로 알린다.
-                mismatches.push(
-                    ...manualShortfallMessages(
-                        holdings.filter((h) => !lagging.has(h.symbol)),
-                        openPositions,
-                        manualNet,
-                    ),
-                );
+                // 앱에서 수동으로 산 주식은 봇의 것이 아니다 — 덜어내고 대조한다. 모의 포지션은 견줄 것이 없다.
+                const mismatches = simulated
+                    ? []
+                    : [
+                          ...quantityMismatchMessages(
+                              diffHoldings(
+                                  openPositions,
+                                  excludeManualHoldings(holdings, openPositions, manualNet),
+                                  managedSymbols,
+                              ).filter((i) => !lagging.has(i.symbol)),
+                          ),
+                          // 수동 몫이 가릴 수 있는 봇 장부 오류 — 덜어낸 비교에는 안 잡히므로 따로 알린다.
+                          ...manualShortfallMessages(
+                              holdings.filter((h) => !lagging.has(h.symbol)),
+                              openPositions,
+                              manualNet,
+                          ),
+                      ];
 
                 holdingsMismatchCount = mismatches.length;
                 // 같은 불일치는 하루 한 번만 메일로 보낸다. 사람이 고칠 때까지 10분마다 같은 경보가
@@ -663,7 +673,10 @@ async function handler(req: Request): Promise<Response> {
                 recoveryFailed: recovery.failed,
                 consistencyAlerts: consistency.alerts.length,
                 holdingsMismatches: holdingsMismatchCount,
-                ...(held ? { held } : {}),
+                ...(outside && {
+                    held: outside.held,
+                    ...(outside.lines.length > 0 && { outsideSales: outside.lines }),
+                }),
                 ...(skipHoldingsCheck ? { holdingsCheckSkipped: 'market_closed' } : {}),
                 brokerPollFailures,
                 holdingsCheckFailed,

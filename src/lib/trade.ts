@@ -370,6 +370,7 @@ const ORDER_STATUS: Record<string, string> = {
     replaced: '정정',
     expired: '만료',
     error: '확인 필요',
+    outside: '체결',
 };
 export const orderStatus = (status: string) => ORDER_STATUS[status] ?? status;
 
@@ -627,7 +628,7 @@ export function recentOutcomes(
     const recent = (at: string) => now - Date.parse(at) < DAY_MS;
     const mine = orders.filter((o) => recent(o.resolvedAt ?? o.createdAt));
     return {
-        filled: mine.filter((o) => o.filledQuantity > 0).length,
+        filled: mine.filter((o) => o.filledQuantity > 0 || o.status === 'outside').length,
         failed:
             mine.filter((o) => o.status === 'rejected' || o.status === 'error').length +
             conditions.filter(

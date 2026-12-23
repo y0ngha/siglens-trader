@@ -458,6 +458,12 @@ describe('botExitFacts: 봇이 언제 파는가', () => {
 });
 
 describe('recentOutcomes: 자는 사이 어떻게 됐나', () => {
+    it('증권사 앱에서 판 것도 체결이다. 봇의 주식이어도 센다', () => {
+        const at = '2026-12-22T15:00:00Z';
+        const sale = { status: 'outside', filledQuantity: 0, createdAt: at, resolvedAt: at };
+        expect(recentOutcomes([sale as ManualOrder], [], Date.parse(at) + 1000).filled).toBe(1);
+    });
+
     const now = Date.parse('2026-12-22T18:00:00Z');
     const order = (over: Partial<ManualOrder>) =>
         ({

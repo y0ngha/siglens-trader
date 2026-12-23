@@ -1,7 +1,14 @@
 import { tossFetch, TossApiError } from './client.js';
 import { isWithin, type ExtendedPrice, type SessionWindow } from '../../market-session.js';
 import { parseDecimal } from '../../validation.js';
-import { delay, limitPriceText, mapStatus, positiveOrNull, validateOrderInputs } from '../_util.js';
+import {
+    dateOrNull,
+    delay,
+    limitPriceText,
+    mapStatus,
+    positiveOrNull,
+    validateOrderInputs,
+} from '../_util.js';
 import { UnknownOutcomeError } from '../types.js';
 import type {
     IssueOrderRequest,
@@ -36,7 +43,11 @@ interface OrderRaw {
     orderId: string;
     status: TossOrderStatus;
     canceledAt?: string | null;
-    execution?: { filledQuantity?: string; averageFilledPrice?: string | null };
+    execution?: {
+        filledQuantity?: string;
+        averageFilledPrice?: string | null;
+        filledAt?: string | null;
+    };
 }
 
 export async function getOrder(orderId: string): Promise<OrderDetail> {
@@ -223,6 +234,7 @@ interface OrderListRaw {
         quantity: string;
         status: TossOrderStatus;
         orderedAt: string;
+        execution?: OrderRaw['execution'];
     }>;
     nextCursor?: string | null;
     hasNext?: boolean;
@@ -251,8 +263,11 @@ export async function listBrokerOrders(
                 symbol: o.symbol,
                 side: o.side,
                 quantity: parseDecimal(o.quantity, NaN),
+                filledQuantity: parseDecimal(o.execution?.filledQuantity, 0),
+                avgFilledPrice: positiveOrNull(o.execution?.averageFilledPrice),
                 status: o.status,
                 orderedAt,
+                filledAt: dateOrNull(o.execution?.filledAt),
             });
         }
     };

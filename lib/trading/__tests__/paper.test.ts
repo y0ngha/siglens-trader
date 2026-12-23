@@ -173,7 +173,8 @@ describe('가상 계좌: 주문 조회', () => {
         expect(await on('2026-12-22', '2026-12-23')).toEqual(['BUY:FILLED', 'SELL:FILLED']);
         expect(await on('2026-12-24', '2026-12-25')).toEqual([]);
         const [first] = await paper.listBrokerOrders('AAPL', '2026-12-22', '2026-12-22');
-        expect(first).toMatchObject({ symbol: 'AAPL', quantity: 1 });
+        expect(first).toMatchObject({ symbol: 'AAPL', quantity: 1, filledQuantity: 1 });
+        expect(first.avgFilledPrice).toBeGreaterThan(0);
         expect(first.orderedAt).toEqual(new Date('2026-12-22T14:50:00Z'));
     });
 

@@ -67,14 +67,22 @@ export interface OAuth2TokenResponse {
     expires_in: number | string; // 메리츠는 스펙상 문자열
 }
 
-// 브로커 주문 목록의 한 건 — reconcile이 id 없는 주문을 종목·방향·수량·시각으로 맞춰 볼 때 쓴다
+// 브로커 주문 목록의 한 건 — reconcile이 id 없는 주문을 종목·방향·수량·시각으로 맞춰 보고, 앱 밖에서 판 주식을 찾을 때
+// 쓴다. 증권사 앱에서 낸 주문도 들어 있다(2026-12-23 토스 · 메리츠 실계좌에서 확인).
 export interface BrokerOrderSummary {
     orderId: string;
     symbol: string;
     side: OrderSide;
     quantity: number;
+    /** 체결된 수량. 못 읽었으면 0이다(체결이 없는 것으로 본다). */
+    filledQuantity: number;
+    avgFilledPrice: number | null;
     status: TossOrderStatus;
     orderedAt: Date;
+    /** 체결 시각. 체결이 없거나 못 읽었으면 null. */
+    filledAt: Date | null;
+    /** 정정으로 생긴 주문. 봇은 정정하지 않으므로 봇의 주문일 수 없다. */
+    amended?: boolean;
 }
 
 /** 호가 한 줄. */

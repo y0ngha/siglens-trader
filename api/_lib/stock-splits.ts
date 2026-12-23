@@ -358,9 +358,13 @@ export async function settleSplitsByHoldings(
         if (!wanted(symbol) || settledBrokers.includes(activeBroker())) continue;
         // 장부와 견주지 않는다. 앱 밖에서 사고판 주식은 장부에 없다. 견줄 기록이 없으면 아직이라고 하지 않는다: 모르는 채로
         // 손절을 며칠씩 막을 수는 없다(루트 원칙 7).
-        const before = (await heldBefore(db, effectiveAt))?.[symbol];
+        const before = (await heldBefore(db, effectiveAt))?.held[symbol];
         const holding = holdingOf(holdings, symbol);
-        if (before && isUnsplit(before, holding, ledger.get(symbol) ?? 0, Number(factor))) {
+        if (
+            before &&
+            before.quantity > 0 &&
+            isUnsplit(before, holding, ledger.get(symbol) ?? 0, Number(factor))
+        ) {
             behind.add(symbol);
         } else {
             await markBrokerSettled(db, id);

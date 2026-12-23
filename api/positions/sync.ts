@@ -5,9 +5,7 @@ import {
     finishCronRun,
     getBotManagedSymbols,
     getConfigValue,
-    getNeedsReviewSymbols,
     getOpenPositions,
-    getPendingSubmittedOrders,
     startCronRun,
 } from '../../lib/db/queries.js';
 import type { Db } from '../../lib/db/index.js';
@@ -23,6 +21,7 @@ import {
 import { getManualNetBySymbol } from '../../lib/db/manual-orders.js';
 import { refreshManualOrders } from '../_lib/manual-orders.js';
 import { settleSplitsByHoldings } from '../_lib/stock-splits.js';
+import { EXECUTE_LOCK_KEY, unsettledBotSymbols } from '../_lib/holdings-sync.js';
 import { getHoldings } from '../../lib/trading/account.js';
 import { acquireLockDetailed, releaseLock } from '../../lib/lock.js';
 import { brokerKey } from '../_lib/brokers.js';
@@ -37,13 +36,10 @@ import { activeBroker, configuredBrokers, runWithBroker } from '../../lib/broker
  * trades에는 쓰지 않는다 — 장부 교정은 체결이 아니다. 감사는 `cron_runs`(`holdings_sync`).
  */
 
-const EXECUTE_LOCK_KEY = 'cron:execute:lock';
 const RECONCILE_LOCK_KEY = 'cron:reconcile:lock';
 const LOCK_TTL_SEC = 120;
 /** 수동 주문을 다시 묻는 데 쓰는 시간. 잡고 있는 크론 락보다 짧아야 한다. */
 const REFRESH_BUDGET_MS = 60_000;
-/** 이보다 오래된 `needs_review`는 사람이 이미 봤다고 본다. */
-const NEEDS_REVIEW_LOOKBACK_MS = 7 * 24 * 60 * 60 * 1000;
 
 export type SyncBlockReason = 'dry_run' | 'orders_in_flight';
 
@@ -57,11 +53,7 @@ interface SyncState {
 async function readState(db: Db): Promise<SyncState> {
     const mode = (await getConfigValue<string>(db, 'trading_mode')) ?? 'dry_run';
     if (mode === 'dry_run') return { mode, blockedBy: 'dry_run', blockingSymbols: [] };
-    const [inflight, needsReview] = await Promise.all([
-        getPendingSubmittedOrders(db),
-        getNeedsReviewSymbols(db, new Date(Date.now() - NEEDS_REVIEW_LOOKBACK_MS)),
-    ]);
-    const blockingSymbols = [...new Set([...inflight.map((o) => o.symbol), ...needsReview])].sort();
+    const blockingSymbols = await unsettledBotSymbols(db);
     return {
         mode,
         blockedBy: blockingSymbols.length > 0 ? 'orders_in_flight' : null,

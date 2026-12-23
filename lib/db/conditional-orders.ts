@@ -242,7 +242,7 @@ export async function hasPriceExits(
 
 /** 그것들을 취소한다. 이미 발동한 것은 건드리지 않는다. 취소한 행 수를 돌려준다. */
 export async function cancelPriceExits(
-    db: Db,
+    db: Pick<Db, 'update'>,
     broker: string,
     symbol: string,
     note: string,

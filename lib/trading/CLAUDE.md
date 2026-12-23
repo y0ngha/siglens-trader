@@ -169,8 +169,10 @@ How it differs from Toss — each of these shaped the implementation:
   order was replaced is read only from an amend row pointing at it: the spec does not say which row carries
   `rctf_cnfr_qty`, and reading it off the live amended row would close an order that is still working.
   `modifyOrder` always sends the **whole remaining quantity** — the spec does not say whether `odqt` is the quantity to
-  move or the new order's quantity, and the full remainder means the same thing either way. `listBrokerOrders` leaves
-  amend rows out: the bot never amends, so they cannot be the bot's orders.
+  move or the new order's quantity, and the full remainder means the same thing either way. `listBrokerOrders` marks
+  them `amended`: the bot never amends, so they cannot be the bot's orders, but shares sold in the broker's own app can be.
+- `listBrokerOrders` reads `/orders/history` **and** `/orders/today` and merges them by number: the spec does not say whether the history
+  holds today's orders. Orders placed in the broker's own app are in the list (seen on real accounts at both brokers, 2026-12-23).
 
 Unverified against a live account (the spec is silent) — check on the first real order:
 the timezone of `oder_exec_ymdh` (read as KST; reconcile's adoption window depends on it), whether `oder_date` is the
