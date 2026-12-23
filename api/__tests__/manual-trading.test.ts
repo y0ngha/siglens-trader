@@ -896,11 +896,20 @@ describe('POST /api/orders', () => {
             });
 
             it('worst: 내 주식이 남았는지 셀 수 없으니 손절을 지우지 않는다', async () => {
-                m.sellable.mockResolvedValue(10);
-                m.holdings.mockResolvedValue([us('AAPL', 3)]);
-                await order({ ...sell, quantity: 2 });
-                expect(m.sell).toHaveBeenCalled();
+                // 봇 3주와 내 4주. 봇의 3주는 증권사에서 이미 팔렸고 장부에는 아직 있다. 내 2주를 팔면 2주가 남는데, 장부의
+                // 봇 몫 3주를 빼면 하나도 없는 것으로 보인다.
+                const sellTwo = async () => {
+                    m.sellable.mockResolvedValueOnce(7).mockResolvedValueOnce(2);
+                    m.holdings.mockResolvedValue([us('AAPL', 2)]);
+                    expect((await order({ ...sell, quantity: 2 })).status).toBe(200);
+                };
+                await sellTwo();
+                expect(m.holdings).toHaveBeenCalled();
                 expect(m.cancelExits).not.toHaveBeenCalled();
+                // 봇의 매도가 없으면 남은 2주는 봇의 것이다.
+                m.botOrders.mockResolvedValue([]);
+                await sellTwo();
+                expect(m.cancelExits).toHaveBeenCalledTimes(1);
             });
         });
 
