@@ -151,7 +151,7 @@ describe('MyOrders', () => {
                 condition: 'at_open',
                 triggerPrice: null,
                 state: 'scheduled',
-                startsAt: '2026-12-23T14:31:00Z',
+                startsAt: new Date(2026, 11, 23, 23, 31).toISOString(),
             }),
             reservation({ id: 3, status: 'expired', state: null }),
             reservation({
@@ -175,7 +175,8 @@ describe('MyOrders', () => {
         expect(rows[2]).toContain('손절, 익절 세트');
         // 사유에 섞인 코드는 말로 바꾼다.
         expect(rows[2]).toContain('주문 거절: 주문 가능 금액이 부족합니다');
-        expect(rows[3]).toMatch(/장이 열리면 시장가23:31에 메리츠로 주문, .*까지/);
+        // 다른 날이면 날짜도 적는다(시험을 도는 곳의 시간대에 따라 오늘일 수도, 내일일 수도 있다).
+        expect(rows[3]).toMatch(/장이 열리면 시장가(12\. 23\. )?23:31에 메리츠로 주문, .*까지/);
         expect(rows[4]).toMatch(/익절 AAPL 3주\$170\.00 지정가메리츠에 주문됨, .*까지/);
     });
 
