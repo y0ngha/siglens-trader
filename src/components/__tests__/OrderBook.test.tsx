@@ -120,6 +120,19 @@ describe('OrderBook', () => {
         expect(screen.queryByText(/잔량이 없어/)).not.toBeInTheDocument();
     });
 
+    it('worst: 호가가 지금 가격과 떨어져 있으면 앞 장의 것일 수 있다고 적는다', async () => {
+        const warning = '지금 가격과 떨어진 호가입니다. 앞 장의 호가일 수 있습니다.';
+        renderBook({ price: 200 });
+        await screen.findByRole('button', { name: '매도 호가 $201.00, 100주' });
+        expect(screen.queryByText(warning)).not.toBeInTheDocument();
+        // 매도 1호가(201)보다 1% 넘게 높은 가격에 거래되고 있다.
+        renderBook({ price: 204 });
+        expect(await screen.findByText(warning)).toBeInTheDocument();
+        // 매수 1호가(199)보다 1% 넘게 낮은 가격도 같다.
+        renderBook({ price: 196 });
+        await vi.waitFor(() => expect(screen.getAllByText(warning)).toHaveLength(2));
+    });
+
     it('worst: 조회에 실패해도 가격표로 고를 수 있다', async () => {
         mocked.getOrderbook.mockRejectedValue(new Error('down'));
         renderBook();
