@@ -176,6 +176,17 @@ export function SymbolChart({
     const hasDrawings =
         drawings.markers.length + drawings.lines.length + drawings.levels.length > 0;
     const drawnKinds = new Set<string>((shown ?? drawings).levels.map((l) => l.kind));
+    /** 점선으로 그은 가격: 내 평단과, 지금 그려져 있는 분석의 가격. */
+    const priceLines: Array<[name: string, color: string]> = [
+        ...(avgPrice == null
+            ? []
+            : [[`내 평단 ${usd(avgPrice)}`, colors.mine] as [string, string]]),
+        ...(showDrawings
+            ? LEVEL_LEGEND.filter((l) => drawnKinds.has(l.kind)).map(
+                  ({ kind, label }): [string, string] => [label, colors.level[kind]],
+              )
+            : []),
+    ];
     return (
         <div className={CHART_TAB}>
             {picker}
@@ -222,59 +233,74 @@ export function SymbolChart({
                         />
                     )}
                 </div>
-                <div className="text-2xs mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-neutral-500">
-                    {Object.entries(colors.ma).map(([period, color]) => (
-                        <span key={period}>
-                            <span style={{ color }}>━</span> {maName(period, timeframe)}
-                        </span>
-                    ))}
-                    {avgPrice != null && (
-                        <span>
-                            <span style={{ color: colors.mine }}>┄</span> 내 평단 {usd(avgPrice)}
-                        </span>
+                <div
+                    className="border-line text-2xs mt-2 space-y-2 border-t pt-2.5 text-neutral-400"
+                    role="group"
+                    aria-label="선 이름"
+                >
+                    <ul className="flex flex-wrap justify-between gap-x-1 gap-y-1.5">
+                        {Object.entries(colors.ma).map(([period, color]) => (
+                            <LineName key={period} color={color}>
+                                {maName(period, timeframe)}
+                            </LineName>
+                        ))}
+                    </ul>
+                    {priceLines.length > 0 && (
+                        <ul className="grid grid-cols-3 gap-x-2 gap-y-1.5 sm:grid-cols-6">
+                            {priceLines.map(([name, color]) => (
+                                <LineName key={name} color={color} dashed>
+                                    {name}
+                                </LineName>
+                            ))}
+                        </ul>
                     )}
-                    {showDrawings &&
-                        LEVEL_LEGEND.filter((l) => drawnKinds.has(l.kind)).map(
-                            ({ kind, label }) => (
-                                <span key={kind}>
-                                    <span style={{ color: colors.level[kind] }}>┄</span> {label}
-                                </span>
-                            ),
-                        )}
                 </div>
                 {hasDrawings && (
-                    <ToggleRow name="작도" className="mt-1.5">
-                        <button
-                            type="button"
-                            aria-label={`작도 ${showDrawings ? '끄기' : '켜기'}`}
-                            aria-pressed={showDrawings}
-                            onClick={() => setShowDrawings((v) => !v)}
-                            className="border-line-strong min-h-11 shrink-0 rounded border px-3 text-xs text-neutral-300"
-                        >
-                            모두 {showDrawings ? '끄기' : '켜기'}
-                        </button>
-                        {showDrawings &&
-                            layers.map((layer) => (
-                                <Toggle
-                                    key={layer}
-                                    on={!hidden.has(layer)}
-                                    onClick={() =>
-                                        setHidden((prev) => {
-                                            const next = new Set(prev);
-                                            if (!next.delete(layer)) next.add(layer);
-                                            return next;
-                                        })
-                                    }
-                                >
-                                    {layer}
-                                </Toggle>
-                            ))}
-                    </ToggleRow>
-                )}
-                {showDrawings && hasDrawings && drawings.analyzedAt && (
-                    <p className="text-2xs mt-1 text-neutral-500">
-                        AI 분석 {shortDateTime(drawings.analyzedAt)}
-                    </p>
+                    <div
+                        className="border-line mt-2.5 border-t pt-1"
+                        role="group"
+                        aria-label="작도"
+                    >
+                        <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs text-neutral-500">
+                                작도{' '}
+                                {showDrawings && drawings.analyzedAt && (
+                                    <span className="text-2xs">
+                                        (AI 분석 {shortDateTime(drawings.analyzedAt)})
+                                    </span>
+                                )}
+                            </span>
+                            <button
+                                type="button"
+                                aria-label={`작도 ${showDrawings ? '끄기' : '켜기'}`}
+                                aria-pressed={showDrawings}
+                                onClick={() => setShowDrawings((v) => !v)}
+                                className="min-h-11 shrink-0 pl-3 text-xs text-blue-400"
+                            >
+                                모두 {showDrawings ? '끄기' : '켜기'}
+                            </button>
+                        </div>
+                        {showDrawings && (
+                            // 종류가 많으면 옆으로 넘긴다. 카드 끝까지 이어져야 더 있는 줄 안다.
+                            <div className="scrollbar-hide -mx-3 flex gap-1.5 overflow-x-auto px-3">
+                                {layers.map((layer) => (
+                                    <Toggle
+                                        key={layer}
+                                        on={!hidden.has(layer)}
+                                        onClick={() =>
+                                            setHidden((prev) => {
+                                                const next = new Set(prev);
+                                                if (!next.delete(layer)) next.add(layer);
+                                                return next;
+                                            })
+                                        }
+                                    >
+                                        {layer}
+                                    </Toggle>
+                                ))}
+                            </div>
+                        )}
+                    </div>
                 )}
             </div>
         </div>
@@ -363,28 +389,43 @@ function PickedPrice({
     );
 }
 
-/** 끄고 켜는 것들의 한 줄. 종류가 많으면 옆으로 넘긴다. 여러 줄이 되면 차트가 화면 밖으로 밀린다. */
-function ToggleRow({
-    name,
-    className = '',
+/** 선 하나의 이름과 견본. 견본을 글자(━, ┄)로 적으면 아이폰에서 점선이 실처럼 가늘어 색을 알아볼 수 없다. */
+function LineName({
+    color,
+    dashed = false,
     children,
 }: {
-    name: string;
-    className?: string;
+    color: string;
+    dashed?: boolean;
     children: React.ReactNode;
 }) {
     return (
-        <div
-            className={`flex min-w-0 items-center gap-2 ${className}`}
-            role="group"
-            aria-label={name}
-        >
+        <li className="flex items-center gap-1 whitespace-nowrap">
+            <span
+                aria-hidden="true"
+                className="h-[3px] w-3.5 shrink-0"
+                style={{
+                    background: dashed
+                        ? `repeating-linear-gradient(90deg, ${color} 0 3px, transparent 3px 5.5px)`
+                        : color,
+                }}
+            />
+            {children}
+        </li>
+    );
+}
+
+/** 이름과, 끄고 켜는 것들의 한 줄. */
+function ToggleRow({ name, children }: { name: string; children: React.ReactNode }) {
+    return (
+        <div className="flex min-w-0 items-center gap-2" role="group" aria-label={name}>
             <span className="shrink-0 text-xs text-neutral-500">{name}</span>
             <div className="scrollbar-hide flex min-w-0 gap-1.5 overflow-x-auto">{children}</div>
         </div>
     );
 }
 
+/** 켜면 칠하고 끄면 테두리만 남긴다. 줄을 그어 지우면 못 쓰는 버튼으로 읽힌다. */
 function Toggle({
     on,
     onClick,
@@ -399,8 +440,10 @@ function Toggle({
             type="button"
             aria-pressed={on}
             onClick={onClick}
-            className={`min-h-11 shrink-0 rounded px-3 text-xs ${
-                on ? 'bg-fill text-neutral-200' : 'bg-card text-neutral-600 line-through'
+            className={`min-h-11 shrink-0 rounded border px-3 text-xs ${
+                on
+                    ? 'border-fill-strong bg-fill-strong text-neutral-100'
+                    : 'border-line-strong text-neutral-500'
             }`}
         >
             {children}

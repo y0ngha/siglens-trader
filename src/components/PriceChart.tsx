@@ -511,7 +511,11 @@ function Chart({
             <div className="mt-1.5 flex items-center justify-between gap-2">
                 {toolbar}
                 {/* 두 손가락 확대가 어려운 한 손용. 차트 위에 두면 가격을 고르려던 손가락이 이 버튼에 닿는다. */}
-                <div className="ml-auto flex gap-1" role="group" aria-label="차트 확대">
+                <div
+                    className="border-line-strong divide-line-strong ml-auto flex shrink-0 divide-x rounded border"
+                    role="group"
+                    aria-label="차트 확대"
+                >
                     {(
                         [
                             ['축소', '−', () => zoom(ZOOM_STEP)],
@@ -524,7 +528,7 @@ function Chart({
                             type="button"
                             aria-label={name}
                             onClick={onClick}
-                            className="bg-fill active:bg-fill-strong min-h-11 min-w-11 rounded text-xs text-neutral-300"
+                            className={`active:bg-fill-strong min-h-11 min-w-11 px-2 text-neutral-300 ${text.length > 1 ? 'text-xs' : 'text-lg'}`}
                         >
                             {text}
                         </button>

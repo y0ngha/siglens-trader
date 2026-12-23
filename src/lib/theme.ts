@@ -42,7 +42,8 @@ const PALETTES = {
             resistance: '#c92a2a',
             entry: '#1f5fd6',
             stop: '#b84a0a',
-            target: '#0b7068',
+            // 지지의 초록과 멀게. 범례의 짧은 견본으로도 갈려야 한다.
+            target: '#0e7490',
             pattern: '#6b717d',
         },
         drawings: ['#0891b2', '#c27803', '#d6336c', '#5c940d', '#6d3fd1', '#a16207'],
@@ -63,7 +64,7 @@ const PALETTES = {
             resistance: '#ff7b7b',
             entry: '#7ab0ff',
             stop: '#ff9b57',
-            target: '#3fcfc0',
+            target: '#45cfe8',
             pattern: '#a9adb6',
         },
         drawings: ['#22d3ee', '#f59e0b', '#f472b6', '#a3e635', '#a78bfa', '#fde047'],
