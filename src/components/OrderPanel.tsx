@@ -156,7 +156,23 @@ export function OrderPanel({
     }, [kind, limitText, price]);
 
     const label = sideLabel(side);
-    const quantity = Number(quantityText) || 0;
+    const splitting = kind === 'reserve' && when === 'price' && splits > 1;
+    const typedQuantity = Number(quantityText) || 0;
+    const rows = splitting
+        ? (edited ?? splitRows(typedQuantity, Number(triggerText), Number(splitEndText), splits))
+        : null;
+    useEffect(() => setEdited(null), [triggerText, splitEndText, splits, when]);
+    // 나눠 걸면 회차의 합이 보내는 수량이다. 수량 칸을 따로 믿으면 확인한 것보다 많이 나갈 수 있다.
+    const quantity = rows
+        ? rows.reduce((sum, r) => sum + (Number(r.quantity) || 0), 0)
+        : typedQuantity;
+    const split = rows && readSplits(rows, price);
+    const tranches = split && split.problem == null ? split.tranches : null;
+    const editRow = (index: number, change: Partial<SplitRow>) => {
+        const next = rows!.map((r, i) => (i === index ? { ...r, ...change } : r));
+        setEdited(next);
+        setQuantityText(String(next.reduce((sum, r) => sum + (Number(r.quantity) || 0), 0)));
+    };
     // 팔려고 거는 것은 남아 있어야 하는 것(손절, 익절)이라 30일로 시작한다.
     const validDays = chosenDays ?? (side === 'sell' ? 30 : 1);
     const limitPrice = Number(limitText);
@@ -191,19 +207,6 @@ export function OrderPanel({
         previousClose: quote?.previousClose ?? null,
         marketOpen: quote?.marketOpen ?? false,
     });
-    const splitting = kind === 'reserve' && when === 'price' && splits > 1;
-    const rows = splitting
-        ? (edited ?? splitRows(quantity, Number(triggerText), Number(splitEndText), splits))
-        : null;
-    useEffect(() => setEdited(null), [triggerText, splitEndText, splits, when]);
-    const split = rows && readSplits(rows, price);
-    const tranches = split && split.problem == null ? split.tranches : null;
-    const editRow = (index: number, change: Partial<SplitRow>) => {
-        const next = rows!.map((r, i) => (i === index ? { ...r, ...change } : r));
-        setEdited(next);
-        setQuantityText(String(next.reduce((sum, r) => sum + (Number(r.quantity) || 0), 0)));
-    };
-
     const problem =
         kind !== 'limit' && price == null
             ? '시세를 읽지 못했습니다. 지정가로는 주문할 수 있습니다'
@@ -283,7 +286,8 @@ export function OrderPanel({
             : kind === 'limit'
               ? `${symbol} ${quantity}주 ${usd(limitPrice)} 지정가 ${label}`
               : tranches
-                ? `${symbol} ${quantity}주 ${tranches.length}번에 나눠 ${label}, 평균 ${usd(amount! / quantity)}`
+                ? // 방향까지 적는다. 확인하는 사이 가격이 회차를 모두 지나치면 손절로 건 것이 익절이 된다.
+                  `가격이 ${split!.condition === 'price_gte' ? '오르면' : '내리면'} ${symbol} ${quantity}주 ${tranches.length}번에 나눠 ${label}, 평균 ${usd(amount! / quantity)}`
                 : `${conditionText} ${symbol} ${quantity}주 시장가 ${label}`;
     const farPrice =
         kind === 'limit' &&
@@ -337,6 +341,7 @@ export function OrderPanel({
             }
             setNotice(result);
             setQuantityText('1');
+            setEdited(null);
             onPlaced(order.resolvedAt == null && order.status !== 'filled', result);
         },
         onError: (err) => {

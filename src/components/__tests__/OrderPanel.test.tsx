@@ -678,7 +678,9 @@ describe('OrderPanel: 예약', () => {
             renderPanel();
             split('3', '190', '170', '10');
             expect(rows()).toEqual(['190.00 4', '180.00 3', '170.00 3']);
-            expect(summary()).toBe('토스에서 NVDA 10주 3번에 나눠 매수, 평균 $181.00');
+            expect(summary()).toBe(
+                '토스에서 가격이 내리면 NVDA 10주 3번에 나눠 매수, 평균 $181.00',
+            );
             expect(screen.getByText('$1,810.00')).toBeInTheDocument();
             await press();
             await waitFor(() => expect(mocked.createCondition).toHaveBeenCalledTimes(3));
@@ -770,6 +772,31 @@ describe('OrderPanel: 예약', () => {
                 'price_lte',
                 'price_lte',
             ]);
+        });
+
+        it('worst: 확인하는 사이 가격이 회차를 모두 지나치면 다시 확인받는다. 손절로 건 것이 익절이 된다', async () => {
+            const { rerender } = renderPanel({ holding, firstSide: 'sell' });
+            split('2', '199', '198', '2');
+            expect(summary()).toContain('가격이 내리면');
+            await press(1);
+            rerender({ quote: { ...quote, price: 197 } });
+            expect(summary()).toContain('가격이 오르면');
+            expect(submitButton()).not.toHaveTextContent('한 번 더');
+            expect(mocked.createCondition).not.toHaveBeenCalled();
+        });
+
+        it('worst: 다른 주문을 내고 돌아오면 고쳤던 회차가 남아 있지 않다. 수량 칸은 1인데 9주가 나가면 안 된다', async () => {
+            const mine = { ...holding, quantity: 13, botQuantity: 0, manualQuantity: 13 };
+            renderPanel({ holding: mine, firstSide: 'sell' });
+            split('3', '210', '230', '9');
+            set('2회 가격', '215');
+            fireEvent.click(screen.getByRole('radio', { name: '시장가' }));
+            await press();
+            await screen.findByRole('status');
+            fireEvent.click(screen.getByRole('radio', { name: '예약' }));
+            expect(screen.getByLabelText('수량')).toHaveValue('1');
+            expect(rows()).toEqual(['210.00 1', '220.00 ', '230.00 ']);
+            expect(submitButton()).toBeDisabled();
         });
 
         it('worst: 팔 수 있는 것보다 많이 나누면 막는다', () => {
