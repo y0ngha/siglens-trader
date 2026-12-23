@@ -439,7 +439,7 @@ describe('MyOrders', () => {
             expect(screen.getByTestId('total-pnl')).toHaveTextContent('+$80.00 (+6.15%)');
             expect(items()[0]).toBe('AAPL10주, 평단 $100.00, 봇 4주$110.00+$100.00 (+10.00%)');
             expect(items()[1]).toContain('-$20.00 (-6.67%)');
-            await user.click(screen.getByRole('button', { name: 'AAPL 선택' }));
+            await user.click(screen.getByRole('button', { name: /^AAPL/ }));
             expect(onPick).toHaveBeenCalledWith('AAPL', 'toss');
         });
 

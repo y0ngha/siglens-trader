@@ -306,9 +306,11 @@ describe('TradePage: 계좌와 종목', () => {
                 expect(screen.getByTestId('quote-change')).toHaveTextContent('▲ +10.00 (+5.00%)');
                 // 끝난 정규장의 값은 아래 줄에 따로 있다.
                 expect(screen.getByTestId('regular-session')).toHaveTextContent(
-                    /^정규장 \+2\.04%\$200\.00시가\$197\.00고가\$203\.00저가\$195\.50거래량4500만$/,
+                    /^정규장\$200\.00시가\$197\.00고가\$203\.00저가\$195\.50거래량4500만시간외 거래량12만$/,
                 );
-                expect(screen.getByText(name)).toHaveTextContent(`${name} 거래량 12만`);
+                expect(screen.getByText(name).parentElement).toHaveTextContent(
+                    `${name}정규장 +2.04%`,
+                );
                 expect(screen.getByText('NVIDIA Corp')).toBeInTheDocument();
                 // 차트와 분석의 현재가도 지금 거래되는 가격이다. 정규장 가격은 따로 넘긴다.
                 expect(screen.getByTestId('chart')).toHaveTextContent('NVDA:210:');
@@ -421,7 +423,7 @@ describe('TradePage: 계좌와 종목', () => {
         expect(screen.getByRole('radio', { name: /토스/ })).not.toHaveTextContent('주');
         await user.click(chip);
         expect(await screen.findByRole('heading', { name: 'AAPL' })).toBeInTheDocument();
-        expect(screen.getByRole('radio', { name: /토스/ })).toHaveTextContent('AAPL 13주');
+        expect(screen.getByRole('radio', { name: /토스/ })).toHaveTextContent('토스 13주');
     });
 
     it('보합은 화살표 없이', async () => {
@@ -607,6 +609,48 @@ describe('TradePage: 화면', () => {
         await user.click(popup().getByRole('button', { name: '매수' }));
         await user.click(popup().getByRole('button', { name: /^한 번 더 누르면/ }));
         expect(await popup().findByRole('alert')).toHaveTextContent('주문 가능 금액이 부족');
+    });
+
+    it('창에서 샀으면 알림에서 바로 손절, 익절을 건다', async () => {
+        const filled = { status: 'filled', filledQuantity: 2, filledPrice: '200' } as const;
+        mockedApi.placeOrder.mockResolvedValue({
+            order: order({ symbol: 'AAPL', side: 'buy', ...filled }),
+        });
+        const user = renderPage('/trade?symbol=AAPL&view=analysis');
+        await user.click(await screen.findByRole('button', { name: '매수' }));
+        await waitFor(() =>
+            expect(popup().getByTestId('order-summary')).toHaveTextContent('시장가 매수'),
+        );
+        await user.click(popup().getByRole('button', { name: '매수' }));
+        await user.click(popup().getByRole('button', { name: /^한 번 더 누르면/ }));
+        // 다른 계좌나 종목으로 옮기면 그쪽 주식에 걸게 된다. 돌아오면 다시 걸 수 있다.
+        const next = () => screen.queryByRole('button', { name: '손절, 익절 걸기' });
+        await waitFor(() => expect(next()).toBeInTheDocument());
+        await user.click(screen.getByRole('radio', { name: /가상계좌/ }));
+        expect(next()).not.toBeInTheDocument();
+        await user.click(screen.getByRole('radio', { name: /토스/ }));
+        await user.click(next()!);
+        expect(popup().getByTestId('stop-target')).toBeInTheDocument();
+        // 어느 계좌의 주식에 거는지 창에 적혀 있다.
+        expect(screen.getByRole('dialog')).toHaveTextContent('토스 AAPL');
+        expect(screen.queryByText(/매수했습니다/)).not.toBeInTheDocument();
+    });
+
+    it('처음 산 종목은 보유를 다시 읽는 동안 못 읽었다고 하지 않는다', async () => {
+        const filled = { status: 'filled', filledQuantity: 2, filledPrice: '200' } as const;
+        mockedApi.placeOrder.mockResolvedValue({
+            order: order({ symbol: 'NVDA', side: 'buy', ...filled }),
+        });
+        const user = renderPage('/trade?symbol=NVDA&view=analysis');
+        await user.click(await screen.findByRole('button', { name: '매수' }));
+        await waitFor(() =>
+            expect(popup().getByTestId('order-summary')).toHaveTextContent('시장가 매수'),
+        );
+        mockedApi.getAccounts.mockReturnValue(new Promise(() => {}));
+        await user.click(popup().getByRole('button', { name: '매수' }));
+        await user.click(popup().getByRole('button', { name: /^한 번 더 누르면/ }));
+        await user.click(await screen.findByRole('button', { name: '손절, 익절 걸기' }));
+        expect(popup().getByRole('alert')).toHaveTextContent('보유 수량을 확인하는 중…');
     });
 
     it('정규장만 스위치는 차트와 분석이 같이 쓰고, 다음에 열어도 그대로다', async () => {

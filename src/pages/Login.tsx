@@ -27,7 +27,7 @@ export function LoginPage() {
               : null;
 
     return (
-        <main className="flex min-h-dvh items-center justify-center bg-[#0a0a0a] p-4 text-[#fafafa]">
+        <main className="bg-page text-ink flex min-h-dvh items-center justify-center p-4">
             <div className="w-full max-w-sm">
                 <h1 className="text-center text-lg font-semibold">Siglens Trader</h1>
 
@@ -47,7 +47,7 @@ export function LoginPage() {
                             required
                             value={email}
                             onChange={(e) => setEmail(e.target.value)}
-                            className="rounded-md border border-[#262626] bg-[#141414] px-3 py-2 text-sm text-[#fafafa] outline-none focus:border-neutral-500"
+                            className="border-line bg-card text-ink rounded-md border px-3 py-2 text-sm outline-none focus:border-neutral-500"
                         />
                     </label>
 
@@ -60,7 +60,7 @@ export function LoginPage() {
                             required
                             value={password}
                             onChange={(e) => setPassword(e.target.value)}
-                            className="rounded-md border border-[#262626] bg-[#141414] px-3 py-2 text-sm text-[#fafafa] outline-none focus:border-neutral-500"
+                            className="border-line bg-card text-ink rounded-md border px-3 py-2 text-sm outline-none focus:border-neutral-500"
                         />
                     </label>
 
@@ -73,7 +73,7 @@ export function LoginPage() {
                     <button
                         type="submit"
                         disabled={login.isPending}
-                        className="mt-2 rounded-md bg-[#fafafa] px-3 py-2 text-sm font-medium text-[#0a0a0a] transition-opacity disabled:opacity-50"
+                        className="bg-ink text-page mt-2 rounded-md px-3 py-2 text-sm font-medium transition-opacity disabled:opacity-50"
                     >
                         {login.isPending ? '로그인 중…' : '로그인'}
                     </button>

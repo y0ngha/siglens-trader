@@ -9,7 +9,8 @@ import {
 } from '@/lib/api';
 import { Badge } from '@/components/Badge';
 import { CARD, Panel } from '@/components/Panel';
-import { LEVEL_LEGEND, MA_LEGEND, MY_LINE_COLOR, PriceChart } from '@/components/PriceChart';
+import { LEVEL_LEGEND, PriceChart } from '@/components/PriceChart';
+import { usePalette } from '@/lib/theme';
 import { PriceLadder, type OrderLine } from '@/components/PriceLadder';
 import { signalLabel, signalVariant } from '@/lib/analysis-labels';
 import { FLOW_BARS, maName, readGroups, type Flow, type Reading, type Tone } from '@/lib/readings';
@@ -49,7 +50,7 @@ function TimeframePicker({
                     aria-checked={timeframe === value}
                     onClick={() => onChange(timeframe)}
                     className={`min-h-11 flex-1 rounded text-xs ${
-                        timeframe === value ? 'bg-[#262626] text-neutral-100' : 'text-neutral-500'
+                        timeframe === value ? 'bg-fill-strong text-neutral-100' : 'text-neutral-500'
                     }`}
                 >
                     {label}
@@ -98,6 +99,7 @@ export function SymbolChart({
     const [hidden, setHidden] = useState<ReadonlySet<string>>(new Set());
     const [picked, setPicked] = useState<{ price: number; y: number } | null>(null);
     useEffect(() => setPicked(null), [symbol, timeframe]);
+    const colors = usePalette();
     const [panes, setPanes] = useState(readPanes);
     const togglePane = (name: PaneName) => {
         const next = PANE_NAMES.filter((n) => panes.includes(n) !== (n === name));
@@ -129,13 +131,9 @@ export function SymbolChart({
     }, [all, hidden]);
     const myLines = useMemo(
         () => [
-            ...(avgPrice == null ? [] : [{ price: avgPrice, title: '평단', color: MY_LINE_COLOR }]),
-            ...orderLines.map((l) => ({
-                price: l.price,
-                title: l.text,
-                color: MY_LINE_COLOR,
-            })),
-            ...(picked ? [{ price: picked.price, title: '', color: PICKED_COLOR }] : []),
+            ...(avgPrice == null ? [] : [{ price: avgPrice, title: '평단' }]),
+            ...orderLines.map((l) => ({ price: l.price, title: l.text })),
+            ...(picked ? [{ price: picked.price, title: '', picked: true }] : []),
         ],
         [avgPrice, orderLines, picked],
     );
@@ -210,22 +208,22 @@ export function SymbolChart({
                         />
                     )}
                 </div>
-                <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-neutral-500">
-                    {MA_LEGEND.map(({ period, color }) => (
+                <div className="text-2xs mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-neutral-500">
+                    {Object.entries(colors.ma).map(([period, color]) => (
                         <span key={period}>
                             <span style={{ color }}>━</span> {maName(period, timeframe)}
                         </span>
                     ))}
                     {avgPrice != null && (
                         <span>
-                            <span style={{ color: MY_LINE_COLOR }}>┄</span> 내 평단 {usd(avgPrice)}
+                            <span style={{ color: colors.mine }}>┄</span> 내 평단 {usd(avgPrice)}
                         </span>
                     )}
                     {showDrawings &&
                         LEVEL_LEGEND.filter((l) => drawnKinds.has(l.kind)).map(
-                            ({ kind, label, color }) => (
+                            ({ kind, label }) => (
                                 <span key={kind}>
-                                    <span style={{ color }}>┄</span> {label}
+                                    <span style={{ color: colors.level[kind] }}>┄</span> {label}
                                 </span>
                             ),
                         )}
@@ -248,7 +246,7 @@ export function SymbolChart({
                             aria-label={`작도 ${showDrawings ? '끄기' : '켜기'}`}
                             aria-pressed={showDrawings}
                             onClick={() => setShowDrawings((v) => !v)}
-                            className="min-h-11 shrink-0 rounded border border-[#333] px-3 text-xs text-neutral-300"
+                            className="border-line-strong min-h-11 shrink-0 rounded border px-3 text-xs text-neutral-300"
                         >
                             모두 {showDrawings ? '끄기' : '켜기'}
                         </button>
@@ -271,7 +269,7 @@ export function SymbolChart({
                     </ToggleRow>
                 )}
                 {showDrawings && hasDrawings && drawings.analyzedAt && (
-                    <p className="mt-1 text-[10px] text-neutral-500">
+                    <p className="text-2xs mt-1 text-neutral-500">
                         AI 분석 {shortDateTime(drawings.analyzedAt)}
                     </p>
                 )}
@@ -282,7 +280,6 @@ export function SymbolChart({
 
 const CHART_TAB = 'flex flex-col gap-3';
 
-const PICKED_COLOR = '#facc15';
 const PICKED_HEIGHT = 52;
 
 /** 차트에서 고른 가격과 그 가격으로 할 수 있는 것. 고른 선을 가리지 않게 위에(자리가 없으면 아래에) 띄운다. */
@@ -304,7 +301,7 @@ function PickedPrice({
 }) {
     const above = price > now;
     const actions: Array<{ action: PriceAction; text: string; color: string }> = [
-        { action: 'buy', text: above ? '매수 예약' : '매수', color: 'bg-green-500 text-black' },
+        { action: 'buy', text: above ? '매수 예약' : '매수', color: 'bg-green-500 text-on-buy' },
     ];
     if (canSell && above) {
         actions.push({ action: 'sell', text: '매도', color: 'bg-red-500 text-white' });
@@ -313,7 +310,7 @@ function PickedPrice({
         actions.push({
             action: above ? 'target' : 'stop',
             text: above ? '익절' : '손절',
-            color: 'bg-[#404040] text-neutral-50',
+            color: 'bg-fill-press text-neutral-50',
         });
     }
     return (
@@ -321,7 +318,7 @@ function PickedPrice({
             role="group"
             aria-label="고른 가격"
             style={{ top: y > PICKED_HEIGHT + 8 ? y - PICKED_HEIGHT - 4 : y + 8 }}
-            className="absolute left-0 z-20 flex items-center gap-1 rounded-lg border border-[#404040] bg-[#1c1c1c] p-1 shadow-lg"
+            className="border-line-strong bg-fill absolute left-0 z-20 flex items-center gap-1 rounded-lg border p-1 shadow-lg"
         >
             <span className="px-1.5 text-sm font-semibold tabular-nums">
                 {usd(price)}
@@ -376,7 +373,7 @@ function Toggle({
             aria-pressed={on}
             onClick={onClick}
             className={`min-h-11 shrink-0 rounded px-3 text-xs ${
-                on ? 'bg-[#1f1f1f] text-neutral-200' : 'bg-[#141414] text-neutral-600 line-through'
+                on ? 'bg-fill text-neutral-200' : 'bg-card text-neutral-600 line-through'
             }`}
         >
             {children}
@@ -391,7 +388,7 @@ function RegularOnly({ on, onChange }: { on: boolean; onChange: (on: boolean) =>
             type="button"
             aria-pressed={on}
             onClick={() => onChange(!on)}
-            className="min-h-11 shrink-0 rounded border border-[#333] px-2 text-[10px] leading-tight text-neutral-400"
+            className="border-line-strong text-2xs min-h-11 shrink-0 rounded border px-2 leading-tight text-neutral-400"
         >
             정규장만{' '}
             <span
@@ -602,7 +599,7 @@ const STRIP_CLASS: Record<Tone, string> = {
 /** 같은 것을 재는 지표 한 묶음. 줄마다 무엇이, 지금 어떤 상태로 며칠째인지, 그 앞은 어땠는지. 띠의 폭이 모두 같아 언제 같이 바뀌었는지 보인다. */
 function Readings({ name, items }: { name: string; items: Reading[] }) {
     return (
-        <div className="border-t border-[#333] py-3 first:border-0 first:pt-0 last:pb-0">
+        <div className="border-line-strong border-t py-3 first:border-0 first:pt-0 last:pb-0">
             <h4 className="mb-2 text-xs font-semibold text-neutral-200">{name}</h4>
             <dl className="space-y-3">
                 {items.map((r) => (
@@ -877,12 +874,12 @@ export function AnalyzeButton({
                 type="button"
                 disabled={busy}
                 onClick={() => start.mutate()}
-                className="min-h-11 rounded bg-[#262626] px-3 text-xs text-neutral-100 disabled:opacity-50"
+                className="bg-fill-strong min-h-11 rounded px-3 text-xs text-neutral-100 disabled:opacity-50"
             >
                 {busy ? '분석 중…' : fresh ? '새로 받기' : '분석 받기'}
             </button>
             {message && (
-                <span role="status" className="text-right text-[11px] text-yellow-500">
+                <span role="status" className="text-2xs text-right text-yellow-500">
                     {message}
                 </span>
             )}

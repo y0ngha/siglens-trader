@@ -591,13 +591,13 @@ function store(key: string, value: string): void {
 }
 
 /**
- * 봇이 이 포지션을 언제 파는가, 항목별로. 규칙을 못 읽었으면 null이다. 봇은 하루 한 번 마감 전에 판단하고(그래서 "종가" 목표다)
- * 손절만 수시로 본다. `noStop`은 손절가가 없을 때 적을 말이고, 없으면 손절 항목을 뺀다.
+ * 봇이 이 포지션을 언제 파는가, 항목별로. 규칙을 못 읽었으면 null이다. 봇은 하루 한 번 마감 전에 판단하고(그때 이 가격을 넘으면
+ * 판다) 손절만 수시로 본다. `noStop`은 손절가가 없을 때 적을 말이고, 없으면 손절 항목을 뺀다.
  */
 export function botExitFacts(
     p: Position,
     noStop?: string,
-): Array<[name: '종가 목표' | '손절' | '보유', value: string]> | null {
+): Array<[name: '마감 때 매도' | '손절' | '보유 기한', value: string]> | null {
     if (!p.exitRule || !p.maxHoldDays) return null;
     const held =
         p.holdDays == null
@@ -607,14 +607,14 @@ export function botExitFacts(
     if (p.exitRule === 'index') {
         return [
             ['손절', '없음'],
-            ['보유', held],
+            ['보유 기한', held],
         ];
     }
     const stop = p.stopPrice ? usd(Number(p.stopPrice)) : noStop;
     return [
-        ['종가 목표', p.targetPrice ? usd(Number(p.targetPrice)) : '5일선'],
+        ['마감 때 매도', `${p.targetPrice ? usd(Number(p.targetPrice)) : '5일선'} 넘으면`],
         ...(stop ? [['손절', stop] as ['손절', string]] : []),
-        ['보유', held],
+        ['보유 기한', held],
     ];
 }
 

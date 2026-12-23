@@ -1,5 +1,5 @@
 import type { ChartData } from '@/lib/api';
-import { LEVEL_LEGEND, MY_LINE_COLOR } from '@/components/PriceChart';
+import { usePalette } from '@/lib/theme';
 import {
     signed,
     splitLevels,
@@ -24,7 +24,6 @@ const actionLabel = (action: LevelAction, price: number, avgPrice: number | null
     if (action === 'target') return gain > 0 ? '익절' : '매도';
     return gain < 0 ? '손절' : '매도';
 };
-const colorOf = (kind: PriceLevel['kind']) => LEVEL_LEGEND.find((l) => l.kind === kind)?.color;
 
 /** 그 가격에서 할 수 있는 것. 위에서는 익절만, 아래에서는 매수와 손절만이다(이미 지난 가격으로는 걸 수 없다). */
 function actionsFor(kind: PriceLevel['kind'], isAbove: boolean, canSell: boolean): LevelAction[] {
@@ -58,6 +57,7 @@ export function PriceLadder({
     canSell: boolean;
     onPick: (action: LevelAction, price: number) => void;
 }) {
+    const colors = usePalette();
     const { above, below } = splitLevels(levels, price);
     const rows: Array<{
         price: number;
@@ -68,12 +68,12 @@ export function PriceLadder({
     }> = [
         ...above.map((l) => ({
             ...l,
-            color: colorOf(l.kind),
+            color: colors.level[l.kind],
             actions: actionsFor(l.kind, true, canSell),
         })),
         ...below.map((l) => ({
             ...l,
-            color: colorOf(l.kind),
+            color: colors.level[l.kind],
             actions: actionsFor(l.kind, false, canSell),
         })),
         ...(avgPrice == null
@@ -83,7 +83,7 @@ export function PriceLadder({
                       price: avgPrice,
                       name: '내 평단',
                       note: `${quantity}주`,
-                      color: MY_LINE_COLOR,
+                      color: colors.mine,
                       actions: [],
                   },
               ]),
@@ -91,7 +91,7 @@ export function PriceLadder({
             price: o.price,
             name: o.text,
             note: `${o.quantity}주`,
-            color: MY_LINE_COLOR,
+            color: colors.mine,
             actions: [],
         })),
         { price, name: '현재가', note: undefined, color: undefined, actions: [] },
@@ -118,7 +118,7 @@ export function PriceLadder({
                 );
                 const line = 'flex w-full items-center gap-1.5 text-left';
                 const chip = (action: LevelAction) => (
-                    <span className="block w-11 shrink-0 rounded bg-[#2a2a2a] py-1.5 text-center text-xs text-neutral-100">
+                    <span className="bg-fill-strong block w-11 shrink-0 rounded py-1.5 text-center text-xs text-neutral-100">
                         {actionLabel(action, row.price, avgPrice)}
                     </span>
                 );
@@ -177,14 +177,15 @@ export function LevelChips({
     levels: PriceLevel[];
     onPick: (price: number) => void;
 }) {
+    const colors = usePalette();
     return levels.map((l, i) => (
         <button
             key={`${l.kind}:${l.price}:${i}`}
             type="button"
             onClick={() => onPick(l.price)}
-            className="min-h-11 shrink-0 rounded bg-[#262626] px-3 text-xs text-neutral-200"
+            className="bg-fill-strong min-h-11 shrink-0 rounded px-3 text-xs text-neutral-200"
         >
-            <span style={{ color: colorOf(l.kind) }}>{l.name}</span>{' '}
+            <span style={{ color: colors.level[l.kind] }}>{l.name}</span>{' '}
             <span className="tabular-nums">{usd(l.price)}</span>
         </button>
     ));

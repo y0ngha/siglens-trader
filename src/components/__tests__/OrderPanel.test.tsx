@@ -223,6 +223,37 @@ describe('OrderPanel: 시장가', () => {
         }
     });
 
+    it('한 주도 살 수 없으면 "0주까지"라고 하지 않는다', () => {
+        renderPanel({ account: { ...account, cash: 49.06 } });
+        expect(summary()).toBe('현금 $49.06로는 1주를 살 수 없습니다');
+        expect(submitButton()).toBeDisabled();
+    });
+
+    it.each([
+        ['buy', '매수', true],
+        ['sell', '매도', false],
+    ] as const)('%s 체결 뒤에 손절, 익절로 이어 간다', async (side, name, bought) => {
+        const onSetExits = vi.fn();
+        mocked.placeOrder.mockResolvedValue({ order: order({ side }) });
+        renderPanel({ holding, firstSide: side, onSetExits });
+        await press();
+        expect(await screen.findByRole('status')).toHaveTextContent(`${name}했습니다.`);
+        const next = screen.queryByRole('button', { name: '손절, 익절 걸기' });
+        expect(next != null).toBe(bought);
+        if (next) fireEvent.click(next);
+        expect(onSetExits).toHaveBeenCalledTimes(bought ? 1 : 0);
+    });
+
+    it('worst: 사고 나서 계좌를 바꾸면 손절, 익절로 잇지 않는다. 다른 계좌의 주식에 걸게 된다', async () => {
+        const { rerender } = renderPanel({ onSetExits: vi.fn() });
+        await press();
+        const next = () => screen.queryByRole('button', { name: '손절, 익절 걸기' });
+        await waitFor(() => expect(next()).toBeInTheDocument());
+        rerender({ account: { ...account, broker: 'meritz' } });
+        expect(next()).not.toBeInTheDocument();
+        expect(screen.getByRole('status')).toHaveTextContent('매수했습니다.');
+    });
+
     it('수량 버튼은 1주 밑으로 내려가지 않고, 비우면 입력하라고 말한다', async () => {
         renderPanel();
         fireEvent.click(screen.getByRole('button', { name: '수량 줄이기' }));
@@ -641,6 +672,79 @@ describe('OrderPanel: 분석이 낸 가격', () => {
         expect(summary()).toBe('토스에서 NVDA 1주 $190.00 지정가 매수');
         await user.click(screen.getByRole('radio', { name: '매도' }));
         expect(chips()).toEqual(['저항 $210.00', '목표 $220.00']);
+    });
+
+    /** "~에 사면" 아래의 줄들. */
+    const exits = () =>
+        [
+            ...(screen
+                .queryByText(/에 사면$/)
+                ?.closest('dl')
+                ?.querySelectorAll('div') ?? []),
+        ].map((row) => row.textContent);
+
+    it('사려는 가격에서 익절과 손절이 어디인지 가까운 것부터 둘씩 적는다. 가격을 바꾸면 다시 센다', () => {
+        renderPanel({
+            levels: [
+                ...levels,
+                { price: 230, kind: 'resistance' },
+                { price: 170, kind: 'support' },
+            ],
+        });
+        expect(screen.getByText('$200.00에 사면')).toBeInTheDocument();
+        expect(exits()).toEqual([
+            '익절 (저항)$210.00 +5.0%',
+            '익절 (목표)$220.00 +10.0%',
+            '손절 (지지)$190.00 -5.0%',
+            '손절$180.00 -10.0%',
+        ]);
+        fireEvent.click(screen.getByRole('radio', { name: '지정가' }));
+        set('가격', '175');
+        expect(screen.getByText('$175.00에 사면')).toBeInTheDocument();
+        // 위로 올라온 지지는 저항이다.
+        expect(exits()).toEqual([
+            '익절 (저항)$190.00 +8.6%',
+            '익절 (저항)$210.00 +20.0%',
+            '손절 (지지)$170.00 -2.9%',
+        ]);
+        // 가격을 지우면 지금 가격에서 센다.
+        set('가격', '');
+        expect(screen.getByText('$200.00에 사면')).toBeInTheDocument();
+    });
+
+    it('예약은 그 조건 가격에서, 나눠 걸면 평균 가격에서 센다', () => {
+        renderPanel({ levels });
+        fireEvent.click(screen.getByRole('radio', { name: '예약' }));
+        set('조건 가격', '195');
+        expect(screen.getByText('$195.00에 사면')).toBeInTheDocument();
+        set('나눠 걸기', '3');
+        set('마지막 가격', '185');
+        // 5주를 셋으로 나누면 앞 회차부터 2, 2, 1주다: (195×2 + 190×2 + 185) ÷ 5.
+        set('수량', '5');
+        expect(screen.getByText('평균 $191.00에 사면')).toBeInTheDocument();
+        expect(exits()[0]).toBe('익절 (저항)$210.00 +9.9%');
+    });
+
+    it('팔 때는 평단에서 얼마를 버는지 적는다. 평단을 모르면 적지 않는다', () => {
+        const { rerender } = renderPanel({ levels, holding, firstSide: 'sell' });
+        const gain = () => screen.queryByText('예상 손익')?.nextSibling;
+        expect(exits()).toEqual([]);
+        set('수량', '2');
+        expect(gain()).toHaveTextContent('+$40.00 (+11.1%)');
+        expect(gain()).toHaveClass('text-green-400');
+        fireEvent.click(screen.getByRole('radio', { name: '지정가' }));
+        set('가격', '171');
+        expect(gain()).toHaveTextContent('-$18.00 (-5.0%)');
+        expect(gain()).toHaveClass('text-red-400');
+        rerender({ holding: { ...holding, avgPrice: 0 } });
+        expect(gain()).toBeUndefined();
+    });
+
+    it('시세도 가격도 없으면 익절과 손절을 지어내지 않는다', () => {
+        const { rerender } = renderPanel({ levels, quote: undefined });
+        expect(exits()).toEqual([]);
+        rerender({ levels: [], quote });
+        expect(exits()).toEqual([]);
     });
 
     it('가격 예약을 쓰는 중이면 조건 가격이 된다', async () => {

@@ -3,7 +3,6 @@ import { isAuthenticated } from '../_lib/auth.js';
 import { getDb } from '../_lib/db.js';
 import {
     finishCronRun,
-    getBotManagedSymbols,
     getConfigValue,
     getOpenPositions,
     startCronRun,
@@ -13,12 +12,10 @@ import {
     actionableItems,
     applyHoldingsSync,
     diffHoldings,
-    excludeManualHoldings,
     hashSyncItems,
     HoldingsSyncConflictError,
     type HoldingsSyncItem,
 } from '../../lib/db/holdings-sync.js';
-import { getManualNetBySymbol } from '../../lib/db/manual-orders.js';
 import { refreshManualOrders } from '../_lib/manual-orders.js';
 import { settleSplitsByHoldings } from '../_lib/stock-splits.js';
 import { EXECUTE_LOCK_KEY, unsettledBotSymbols } from '../_lib/holdings-sync.js';
@@ -62,25 +59,15 @@ async function readState(db: Db): Promise<SyncState> {
 }
 
 async function computeItems(db: Db): Promise<HoldingsSyncItem[]> {
-    // 체결됐는데 `pending`으로 남은 수동 주문은 수동 몫에서 빠져 봇 포지션으로 흡수된다 — reconcile처럼 먼저 다시 묻는다.
+    // 결말이 안 난 수동 매도가 있으면 보유가 왜 줄었는지 모른다 — reconcile처럼 먼저 다시 묻는다.
     const unknown = await refreshManualOrders(db, { budgetMs: REFRESH_BUDGET_MS });
     const holdings = await getHoldings();
     // 분할로 바뀐 수량은 브로커 값으로 덮지 않고 분할로 반영한다. 덮으면 손절가와 예약이 옛 기준으로 남는다.
     const lagging = await settleSplitsByHoldings(db, holdings, new Date());
-    const [openPositions, managedSymbols, manualNet] = await Promise.all([
-        getOpenPositions(db),
-        getBotManagedSymbols(db),
-        getManualNetBySymbol(db),
-    ]);
-    // 앱에서 수동으로 산 주식은 봇 포지션에 흡수하지 않는다 — reconcile과 같은 기준.
     const items = actionableItems(
-        diffHoldings(
-            openPositions,
-            excludeManualHoldings(holdings, openPositions, manualNet),
-            managedSymbols,
-        ).filter((i) => !lagging.has(i.symbol)),
+        diffHoldings(await getOpenPositions(db), holdings).filter((i) => !lagging.has(i.symbol)),
     );
-    // 수동 주문이 체결됐는지 모르는 종목의 차이는 그 주식일 수 있다. 봇의 것으로 고치지 않는다.
+    // 수동 주문이 체결됐는지 모르는 종목의 차이는 그 주식일 수 있다. 봇의 장부를 고치지 않는다.
     const unsure = items.map((i) => i.symbol).filter((symbol) => unknown.has(symbol));
     if (unsure.length > 0) {
         throw new Error(`${unsure.join(', ')} 수동 주문의 체결 여부를 확인하지 못했습니다`);

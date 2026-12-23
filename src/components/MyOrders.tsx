@@ -73,7 +73,7 @@ export function MyOrders({
     ].filter(Boolean);
 
     return (
-        <section className="rounded-lg border border-[#262626] bg-[#141414] p-3">
+        <section className="border-line bg-card rounded-lg border p-3">
             <div className="flex gap-1" role="tablist" aria-label="내 주문">
                 {(
                     [
@@ -94,7 +94,7 @@ export function MyOrders({
                                 : tab === value
                                   ? 'text-neutral-100'
                                   : 'text-neutral-500'
-                        } ${tab === value ? 'bg-[#262626] font-medium' : ''}`}
+                        } ${tab === value ? 'bg-fill-strong font-medium' : ''}`}
                     >
                         {text}
                     </button>
@@ -292,7 +292,7 @@ export function Waiting({
                     대기 중인 주문이 없습니다.
                 </p>
             )}
-            <ul className="divide-y divide-[#262626]">
+            <ul className="divide-line divide-y">
                 {orders.map((o) => {
                     const key = `order-${o.id}`;
                     const rest = o.quantity - o.filledQuantity;
@@ -410,7 +410,7 @@ export function Waiting({
                     disabled={busy}
                     onClick={all.press}
                     className={`mt-2 min-h-11 w-full rounded text-xs disabled:opacity-40 ${
-                        all.armed ? 'bg-red-500 text-white' : 'bg-[#1f1f1f] text-neutral-300'
+                        all.armed ? 'bg-red-500 text-white' : 'bg-fill text-neutral-300'
                     }`}
                 >
                     {cancelAll.isPending
@@ -462,10 +462,10 @@ function WaitingRow({
                 <span className="font-medium">{symbol}</span> {quantity}주
             </span>
             <span className="block text-neutral-200 tabular-nums">{main}</span>
-            <span className="block text-[11px] text-neutral-400">
+            <span className="text-2xs block text-neutral-400">
                 {sub.filter(Boolean).join(', ')}
             </span>
-            {note && <span className="block text-[11px] text-yellow-500">{note}</span>}
+            {note && <span className="text-2xs block text-yellow-500">{note}</span>}
         </>
     );
     return (
@@ -488,7 +488,7 @@ function WaitingRow({
                     disabled={busy}
                     onClick={onEdit}
                     aria-label={`${name} ${editing ? '닫기' : editLabel}`}
-                    className={`${button} bg-[#1f1f1f] text-neutral-200`}
+                    className={`${button} bg-fill text-neutral-200`}
                 >
                     {editing ? '닫기' : editLabel}
                 </button>
@@ -500,7 +500,7 @@ function WaitingRow({
                     disabled={busy}
                     onClick={onCancel}
                     aria-label={`${name} 취소`}
-                    className={`${button} bg-[#2a1a1a] text-red-400`}
+                    className={`${button} bg-red-500/10 text-red-400`}
                 >
                     취소
                 </button>
@@ -550,7 +550,7 @@ function EditForm({
         <div className="mt-2 grid grid-cols-2 gap-2">
             {field && (
                 <div>
-                    <p className="mb-0.5 text-[11px] text-neutral-500">{field.label}</p>
+                    <p className="text-2xs mb-0.5 text-neutral-500">{field.label}</p>
                     <Stepper
                         label={field.label}
                         decimal
@@ -567,7 +567,7 @@ function EditForm({
                 </div>
             )}
             <div>
-                <p className="mb-0.5 text-[11px] text-neutral-500">수량</p>
+                <p className="text-2xs mb-0.5 text-neutral-500">수량</p>
                 <Stepper
                     label="바꿀 수량"
                     value={quantityText}
@@ -588,7 +588,7 @@ function EditForm({
                 type="button"
                 disabled={!valid || busy}
                 onClick={far || more ? press : save}
-                className="col-span-2 min-h-11 rounded bg-neutral-200 text-sm font-semibold text-black disabled:opacity-40"
+                className="bg-ink text-page col-span-2 min-h-11 rounded text-sm font-semibold disabled:opacity-40"
             >
                 {busy ? '처리 중…' : armed ? `한 번 더 누르면 ${submitLabel}` : submitLabel}
             </button>
@@ -596,7 +596,8 @@ function EditForm({
     );
 }
 
-function Holdings({
+/** 한 계좌의 보유 목록. 줄을 누르면 그 종목을 연다. */
+export function Holdings({
     account,
     reserved,
     onPick,
@@ -621,7 +622,10 @@ function Holdings({
         );
     }
     const value = account.holdings.reduce((sum, h) => sum + h.currentPrice * h.quantity, 0);
-    const cost = account.holdings.reduce((sum, h) => sum + h.avgPrice * h.quantity, 0);
+    // 평단을 모르는 종목은 손익을 셀 수 없다.
+    const known = account.holdings.filter((h) => h.avgPrice > 0);
+    const cost = known.reduce((sum, h) => sum + h.avgPrice * h.quantity, 0);
+    const pnl = known.reduce((sum, h) => sum + h.currentPrice * h.quantity, 0) - cost;
     return (
         <>
             <p className="mt-2 flex items-baseline justify-between text-xs text-neutral-400">
@@ -632,12 +636,12 @@ function Holdings({
                     <span className="block text-neutral-500">증권사 평가 기준</span>
                 </span>
                 {cost > 0 && (
-                    <span className={`font-mono ${tone(value - cost)}`} data-testid="total-pnl">
-                        {signedUsd(value - cost)} ({signed((value / cost - 1) * 100)}%)
+                    <span className={`font-mono ${tone(pnl)}`} data-testid="total-pnl">
+                        {signedUsd(pnl)} ({signed((pnl / cost) * 100)}%)
                     </span>
                 )}
             </p>
-            <ul className="mt-1 divide-y divide-[#262626]">
+            <ul className="divide-line mt-1 divide-y">
                 {account.holdings.map((h) => (
                     <HoldingRow
                         key={h.symbol}
@@ -667,18 +671,17 @@ function HoldingRow({
             <button
                 type="button"
                 onClick={onPick}
-                aria-label={`${h.symbol} 선택`}
                 className="flex min-h-11 w-full items-center justify-between gap-2 py-2 text-left"
             >
                 <span>
                     <span className="text-sm font-medium">{h.symbol}</span>
-                    <span className="block text-[11px] text-neutral-500">
+                    <span className="text-2xs block text-neutral-500">
                         {h.quantity}주{h.avgPrice > 0 && `, 평단 ${usd(h.avgPrice)}`}
                         {h.botQuantity > 0 && `, 봇 ${h.botQuantity}주`}
                     </span>
                     {exits.length > 0 && (
                         <span
-                            className={`block text-[11px] ${
+                            className={`text-2xs block ${
                                 stopFallsShort(exits, h.manualQuantity)
                                     ? 'text-yellow-500'
                                     : 'text-neutral-300'
@@ -775,17 +778,17 @@ function History({
     }
     return (
         <>
-            <ul className="divide-y divide-[#262626]">
+            <ul className="divide-line divide-y">
                 {rows.map((r) => (
                     <li key={r.key} className="flex items-start justify-between gap-2 py-2 text-xs">
                         <span className="min-w-0">
                             <span className={sideTone(r.side)}>{sideLabel(r.side)}</span>{' '}
                             <span className="font-medium">{r.symbol}</span> {r.quantity}주
-                            <span className="block text-[11px] text-neutral-500">
+                            <span className="text-2xs block text-neutral-500">
                                 {shortDateTime(r.at)}, {brokerLabel(r.broker)}, {r.how}
                             </span>
                             {r.note && (
-                                <span className="block text-[11px] text-yellow-500">{r.note}</span>
+                                <span className="text-2xs block text-yellow-500">{r.note}</span>
                             )}
                         </span>
                         <span
@@ -805,7 +808,7 @@ function History({
                 <button
                     type="button"
                     onClick={onMore}
-                    className="mt-2 min-h-11 w-full rounded bg-[#1f1f1f] text-xs text-neutral-300"
+                    className="bg-fill mt-2 min-h-11 w-full rounded text-xs text-neutral-300"
                 >
                     더 보기
                 </button>

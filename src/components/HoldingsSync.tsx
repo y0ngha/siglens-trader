@@ -18,7 +18,6 @@ import {
 const ACTION_LABEL: Record<HoldingsSyncItem['action'], string> = {
     update: '수정',
     close: '닫기',
-    open: '열기',
 };
 
 function fmtPrice(n: number): string {
@@ -26,9 +25,6 @@ function fmtPrice(n: number): string {
 }
 
 function describe(it: HoldingsSyncItem): { db: string; broker: string } {
-    if (it.action === 'open') {
-        return { db: '없음', broker: `${it.broker.quantity}주 @ ${fmtPrice(it.broker.avgPrice)}` };
-    }
     const db = `${it.db.quantity}주 @ ${fmtPrice(it.db.avgPrice)}`;
     if (it.action === 'close') return { db, broker: `${it.brokerQuantity}주` };
     return { db, broker: `${it.broker.quantity}주 @ ${fmtPrice(it.broker.avgPrice)}` };
@@ -81,10 +77,11 @@ export function HoldingsSync({ broker }: { broker?: string } = {}) {
         preview != null && preview.blockedBy == null && items.length > 0 && !!preview.hash;
 
     return (
-        <section className="rounded-lg border border-[#262626] bg-[#141414] p-4">
+        <section className="border-line bg-card rounded-lg border p-4">
             <h2 className="text-sm font-semibold">{name} 보유 동기화</h2>
-            <p className="mt-1 text-[10px] text-neutral-600">
-                봇 장부의 수량과 평단을 실제 보유에 맞춥니다.
+            <p className="text-2xs mt-1 text-neutral-600">
+                봇 장부의 수량과 평단을 실제 보유에 맞춥니다. 직접 산 주식은 봇의 것으로 넣지
+                않습니다.
             </p>
 
             <div className="mt-3 flex flex-wrap gap-2">
@@ -92,7 +89,7 @@ export function HoldingsSync({ broker }: { broker?: string } = {}) {
                     type="button"
                     disabled={busy}
                     onClick={() => previewMutation.mutate()}
-                    className="min-h-[44px] rounded border border-[#262626] px-3 py-1 text-xs text-neutral-300 hover:bg-[#1f1f1f] disabled:opacity-50"
+                    className="border-line hover:bg-fill min-h-[44px] rounded border px-3 py-1 text-xs text-neutral-300 disabled:opacity-50"
                 >
                     {previewMutation.isPending ? '비교 중…' : `${name}와 비교`}
                 </button>
@@ -131,7 +128,7 @@ export function HoldingsSync({ broker }: { broker?: string } = {}) {
                 </p>
             )}
             {preview && preview.blockedBy !== 'dry_run' && items.length === 0 && (
-                <p className="mt-3 text-xs text-green-400">DB와 {name} 보유가 일치합니다.</p>
+                <p className="mt-3 text-xs text-green-400">고칠 것이 없습니다.</p>
             )}
 
             {items.length > 0 && (
@@ -151,7 +148,7 @@ export function HoldingsSync({ broker }: { broker?: string } = {}) {
                                 return (
                                     <tr
                                         key={`${it.action}-${it.symbol}`}
-                                        className="border-t border-[#262626]"
+                                        className="border-line border-t"
                                     >
                                         <td className="py-1 pr-3 font-mono">{it.symbol}</td>
                                         <td className="py-1 pr-3 text-neutral-400">{d.db}</td>

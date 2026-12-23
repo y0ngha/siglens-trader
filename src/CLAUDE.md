@@ -10,7 +10,10 @@ Mobile-first PWA dashboard for monitoring and controlling the auto-trading syste
 - `VersionBadge.tsx`는 번들·서버 버전을 **따로** 표기한다(푸터). 하나만 보여주면 "새 서버 + 옛 번들"을
   구분할 수 없어 목적이 죽는다.
 - TanStack Query for all server state. 10s refetch interval, 5s staleTime.
-- Dark theme: bg #0a0a0a, surface #141414, border #262626, text #fafafa.
+- **색은 역할로 부른다**(`index.css`의 `@theme`): `page` 바탕 · `card` 상자 · `fill` / `fill-strong` / `fill-press` 버튼 · `line` / `line-strong` 줄 · `ink` 글자. `bg-[#141414]`처럼 값을 직접 적지 않는다 —
+  라이트와 다크 두 벌이고, 회색과 빨강 · 초록 등 Tailwind의 이름도 모드마다 값이 다르다(숫자가 작을수록 진한 글자). `text-white`는 빨강 · 파랑 버튼 위에서만 쓴다. 기본은 라이트, 바꾸는 곳은
+  더보기 메뉴(넓은 화면은 위쪽 메뉴)이고 이 기기에 남는다(`lib/theme.ts`; 첫 그림 전에 `index.html`이 정한다). 차트처럼 직접 칠하는 것과 그 색으로 적는 글자는 `usePalette()`에서 가져온다.
+  글자는 `text-2xs`(12px)보다 작게 쓰지 않는다(메뉴의 알림 숫자 제외).
 - Mobile-first: `min-h-dvh`, safe area padding, 44px touch targets.
 - Watchlist max 50 items (`MAX_WATCHLIST_SIZE` in `api/config.ts`, mirrored in `src/mocks/handlers.ts`).
 - Trading mode and risk settings require explicit "저장" button (not auto-save).
@@ -18,16 +21,19 @@ Mobile-first PWA dashboard for monitoring and controlling the auto-trading syste
   돈이 걸린 예외(봇의 손절도 멈춘다, 거절될 수 있다, 30일 유효)뿐이고 한 문장이다. 짧게, 증권 앱에서 쓰는 말로. 줄표와 가운뎃점은 화면에 쓰지 않는다. 서버가 준 사유의 영문 코드는
   `reasonText`가 말로 바꾸고, 서버가 문장으로 준 사정(일부 체결, 확인 필요)은 화면이 다른 말로 덮지 않는다.
 - **정보의 구분**(`components/Panel.tsx`): 덩어리마다 작은 회색 제목과 상자(`Panel`)로 나누고 상자 사이로 바탕을 보인다. 제목 없이 카드만 필요하면 `CARD`. 짧은 값 여럿은 이름을 값 위에
-  적은 한 줄(`Facts`)로 놓는다 — 문장이나 "이름 값 이름 값"으로 잇지 않는다. 봇이 언제 파는지(`botExitFacts`: 종가 목표 · 손절 · 보유)는 매매 · 포지션 · 상태 화면이 같은 모양으로 적는다.
+  적은 한 줄(`Facts`)로 놓는다 — 문장이나 "이름 값 이름 값"으로 잇지 않는다. 봇이 언제 파는지(`botExitFacts`: 마감 때 매도 · 손절 · 보유 기한)는 매매 · 포지션 · 상태 화면이 같은 모양으로 적는다.
+- Positions page (`/positions`): 모든 계좌의 주식을 **봇이 산 것과 직접 산 것으로 나눠** 보여준다. 봇의 것은 언제 파는지와 청산 버튼, 직접 산 것은 매매 화면과 같은 보유 목록(`MyOrders.tsx`의
+  `Holdings`; 섞인 종목은 봇 몫을 뺀 수량)이다. 줄을 누르면 그 계좌에서 그 종목이 열린다. 한 계좌의 보유를 못 읽었으면 몇 종목인지 적지 않는다.
 - Trade page (`/trade`, `pages/Trade.tsx`): 위는 고른 종목(탭 넷 — 차트 · 주문 · 분석 · 뉴스), 아래는 내 주문(대기 · 보유 · 내역).
     - 계좌 · 종목 · 탭 · 시간축은 주소(`?account=&symbol=&view=&tf=`)에 둔다 — 새로고침해도 보던 자리다. 주소가 비어 있으면 마지막에 본 종목과
       계좌를 연다(`lib/trade.ts`의 `trade:recent` · `trade:account`, 이 기기의 localStorage). 검색칸을 누르면 최근 본 종목이 나오고, 그 아래 단추로 보유 종목 사이를 오간다.
       계좌를 한 번 읽은 뒤에는 다시 읽기가 실패해도 화면을 지우지 않는다(적던 주문과 취소 버튼이 남아야 한다).
-    - **머리의 가격은 지금 거래되는 가격이다**: 정규장 밖이면 그 장(데이장 · 프리장 · 애프터장)의 가격이 크게 보이고, 끝난 정규장의 종가 · 시가 · 고가 · 저가 · 거래량은 선 아래의 한 줄에 "정규장"이라고 적는다(`Quote.extended`). 손익, 지정가 기본값,
+    - **머리의 가격은 지금 거래되는 가격이다**: 정규장 밖이면 그 장(데이장 · 프리장 · 애프터장)의 가격이 크게 보이고 정규장의 등락은 그 옆에 작게 적는다(`Quote.extended`). 머리는 내려 읽는 동안 위에 붙어 있다(`--top`). 끝난 정규장의 종가 · 시가 · 고가 · 저가 · 거래량은 차트 탭의 차트 아래에만 둔다(`DayFacts`). 손익, 지정가 기본값,
       호가창의 가운데, 분석의 현재가가 모두 이 값이다. 정규장만 보는 차트의 오늘 봉에만 정규장 가격을 넣는다(`regularPrice`). 15초 넘게 새 시세가 없으면 흐리게 하고 묵은 시세라고 적는다(`QuoteWarning` — 주문 창이 머리를 덮으므로 창 안에도 놓는다).
-    - 현재가 · 전일 대비 · 시가 · 고가 · 저가 · 거래량은 5초마다 갱신한다. 차트 · 분석 · 뉴스 탭 아래에는 매도 / 매수 버튼이 붙어 있고, 누르면 주문 창이 그쪽으로 뜬다.
+    - **위쪽은 짧게**: 계좌(이름 · 이 종목의 수량 · 현금)와 검색이 한 줄, 보유 종목이 한 줄, 머리, 내 보유, 탭이다. 폰에서 차트와 주문칸이 바로 보여야 한다. 여기에 줄을 더하면 그만큼 밀려 내려간다.
+    - 시세는 5초마다 갱신한다. 차트 · 분석 · 뉴스 탭 아래에는 매도 / 매수 버튼이 붙어 있고, 누르면 주문 창이 그쪽으로 뜬다.
       주문 탭과 주문 창에서는 같은 자리에 주문 버튼과 그 결과가 붙는다(`sticky`) — 호가창이 길어도 버튼이 화면 밖으로 밀리지 않는다. 아래에 붙는 것의 자리는 `--dock`(`index.css`: 폰은 하단 메뉴 위, 넓은 화면과 창 안은 맨 아래)이다.
-    - **창**(`components/Sheet.tsx`, `<dialog>`): 차트나 분석을 보다가 내는 주문, 손절, 익절은 탭을 옮기지 않고 보던 화면 위에 창으로 뜬다. 닫으면 보던 자리 그대로다. 무엇이 떠 있는지는 `Trade.tsx`의
+    - **창**(`components/Sheet.tsx`, `<dialog>`; 높이는 내용이 정한다 — 안쪽에 `flex-1`을 쓰면 아이폰에서 접힌다): 차트나 분석을 보다가 내는 주문, 손절, 익절은 탭을 옮기지 않고 보던 화면 위에 창으로 뜬다. 닫으면 보던 자리 그대로다. 무엇이 떠 있는지는 `Trade.tsx`의
       `popup` 하나다 — 종목이나 계좌가 바뀌면 닫는다(고른 가격은 그 종목의 것이다). 주문이 나가면 창을 닫고 결과를 위에 잠깐 띄운다(`Toast.tsx`; 대기로 걸렸으면 거기서 목록으로 간다). **거절되거나 답을 못
       받았으면 닫지 않는다.** 다 팔렸으면 손절 · 익절 창을 닫고, 보유를 못 읽은 동안은 닫지 않고 그렇다고 말한다. 자판이 올라오면 그 위로 올린다(`visualViewport` — iOS는 화면 높이를 줄여 주지 않는다).
     - **두 번 누르기**(`lib/useConfirm.ts`): 돈이 움직이는 버튼은 같은 버튼을 두 번 눌러야 나간다. 방금 나타난 버튼(0.6초)과 너무 빠른 두 번째 누름(0.4초)은 받지 않고, 5초가 지나거나 내용이
@@ -43,7 +49,8 @@ Mobile-first PWA dashboard for monitoring and controlling the auto-trading syste
       모두 `Trade.tsx`의 `pickPrice` 한곳으로 온다. 매수 · 매도는 그 가격으로 채운 주문 창이, 손절 · 익절은 손절 · 익절 창이 보던 화면 위에 뜬다. **현재가보다 높은 매수와 낮은 매도는 지정가가 아니라 예약으로
       시작한다**(`orderStart`) — 지정가로 내면 기다리지 않고 바로 체결된다. 고른 것만으로 주문이 나가는 길은 없다(두 번 눌러야 나간다).
     - **주문 탭**(`components/OrderPanel.tsx`): 맨 위에 분석이 낸 가격(매수는 지지 · 진입, 매도는 저항 · 목표), 왼쪽 호가창(`OrderBook.tsx`, 2초마다, 위아래 5단계; 받은 단계가 모자라면 나머지는 잔량 없는 가격으로 채운다; 지금 가격과 1% 넘게 떨어져 있으면 앞 장의 호가일 수 있다고 적는다), 오른쪽 주문칸(지정가 ·
-      시장가 · 예약). 호가를 누르면 그 가격의 지정가가 된다(가격 예약을 쓰는 중이면 조건 가격이 된다). 버튼 위에 어느 계좌에서 무엇을 얼마에 언제까지 내는지 적고, 결과도 그 자리에
+      시장가 · 예약). 호가를 누르면 그 가격의 지정가가 된다(가격 예약을 쓰는 중이면 조건 가격이 된다). 살 때는 그 가격에 사면 익절과 손절이 어디인지(분석이 낸 가격을 가까운 것부터 둘씩, 몇 %인지), 팔 때는 평단에서 얼마를 버는지 적는다. 시장가로 사서 바로 체결됐으면 결과 옆에
+      `손절, 익절 걸기`가 나온다. 버튼 위에 어느 계좌에서 무엇을 얼마에 언제까지 내는지 적고, 결과도 그 자리에
       적는다. 정규장이 아니면 `장 시작에 예약`으로 한 번에 바꾼다. 시세를 못 읽으면 시장가와 예약이 잠기고, 장이 닫혀 있으면 지정가로
       시작한다. 지정가 칸은 현재가로 한 번만 채운다(시세를 따라 움직이면 누르는 순간의 가격이 본 가격과 다르다). 팔 수 있는 수량은 봇 몫과
       대기 중인 매도를 뺀 것이다. 예약의 조건은 `readReservation`(`lib/trade.ts`)이 읽는다 — 걸자마자 나갈 조건은 받지 않는다.
@@ -55,7 +62,7 @@ Mobile-first PWA dashboard for monitoring and controlling the auto-trading syste
       패턴·추세선 선분과 지지·저항·진입·손절·목표 가격선, AI 분석이 없으면 siglens-core의 기본 지지 / 저항; 묶음(서버가 주는 `layer`)마다 따로 끄고 켠다) +
       평단과 걸어 둔 주문의 점선(작도를 꺼도 남는다) + 아래 창의 RSI · MACD(하나씩 접고 편다, 이 기기에 기억한다 — `trade:panes`).
       지표 창은 처음에 다 만들어 두고 `setVisible`로 숨긴다: 켤 때마다 만들면 보던 확대 · 위치가 흔들린다. 창을 펴면 차트가 그만큼 길어진다. 마지막 봉이 오늘(ET) 봉이면 실시간 가격을 따라간다. 차트는 종목 · 시간축마다 한 번만 만들고
-      갱신은 데이터만 바꾼다(보던 확대·위치 유지). 폰에서는 지지와 저항의 이름표를 가까운 것 하나씩만 붙이고, 같은 봉의 표식은 하나로 합친다. 내 선(평단 · 대기 주문)은 흰색이다. 세로 터치는 페이지 스크롤로 넘긴다. 확대는 두 손가락 · 휠 · 왼쪽 위 버튼, 십자선은 봉의 종가에 달라붙지 않고
+      갱신은 데이터만 바꾼다(보던 확대·위치 유지). 폰에서는 지지와 저항의 이름표를 가까운 것 하나씩만 붙이고, 같은 봉의 표식은 하나로 합친다. 내 선(평단 · 대기 주문)은 글자색 하나다. 세로 터치는 페이지 스크롤로 넘긴다. 확대는 두 손가락 · 휠 · 왼쪽 위 버튼, 십자선은 봉의 종가에 달라붙지 않고
       손가락을 따라간다(고른 가격이 그 값이다). 차트를 못 읽어도 주문은 막지 않는다. 데이터는 `lib/useChart.ts` 하나로 읽는다(매매 화면 · 차트 · 분석이 같은 캐시).
     - **분석 · 뉴스**(`components/SymbolInsight.tsx`): AI 분석(앞의 세 줄, 펼치면 전문 · 시장 대비 등락 · 패턴 · 캔들 · 전략 해석), 기본 분석(AI 없이, siglens-core), 지지와 저항,
       최근 신호, 봇의 매수 조건(일봉에서만). **기본 분석은 말이 먼저고 숫자가 뒤다**(`lib/readings.ts`: 강세 / 약세, 과매수 / 과매도, 매집 중 / 분산 중, 유입 중 / 유출 중) — 상태는 모두 서버의
@@ -66,11 +73,11 @@ Mobile-first PWA dashboard for monitoring and controlling the auto-trading syste
       다시 읽는다. 버튼이 뜰 때도 한 번 물어 돌고 있으면 이어서 기다리고, 기다리다 화면을 떠나면 결과를 묵은 것으로 적어 둔다 — 돌아왔을 때 그사이 끝난
       분석이 바로 보인다. 30분 안에 받은 분석이 있으면 버튼이 `새로 받기`로 바뀌어 한 번 더 누르면 재분석한다.
 - 홈 화면 앱은 화면 끝까지 그려진다(`index.html`의 `viewport-fit=cover`와 `black-translucent`): 위아래 여백은 `env(safe-area-inset-*)`로 비우고, 상태바 자리는 `index.css`의
-  `body::before`가 바탕색으로 덮는다(스크롤한 글자가 시계에 겹치지 않게). 화면 위에 붙는 것은 `top-[env(safe-area-inset-top)]`, 아래에 붙는 것은 `--dock`(하단 메뉴 높이 + `env(safe-area-inset-bottom)`)이다.
+  `body::before`가 어두운 색으로 덮는다(시계 글자는 늘 흰색이라 라이트에서도 어둡다). 화면 위에 붙는 것은 `top-(--top)`(폰은 상태바 아래, 넓은 화면은 위쪽 메뉴 아래), 아래에 붙는 것은 `--dock`(하단 메뉴 높이 + `env(safe-area-inset-bottom)`)이다.
 - 화면 확대는 꺼 둔다: `index.html` viewport의 `maximum-scale=1, user-scalable=no`와 `index.css`의 `html { touch-action: pan-x pan-y }`(iOS Safari는 viewport 쪽을 무시해서 CSS가 실제로 막는다). 차트의 핀치 확대는 lightweight-charts가 직접 처리하므로 그대로 된다.
 - 입력칸 글자는 터치 기기에서 16px 이상이다(`index.css`의 `(max-width: 640px), (pointer: coarse)` 규칙) — iOS Safari가 16px 미만 입력칸에 포커스하면 화면을 확대한다. 입력칸에 더 작은 글자 크기를 강제하지 말 것(`!important` 금지).
 - Status page: 맨 위에 내 계좌(`components/MyAccounts.tsx`: 계좌마다 현금 + 모든 주식, 대기와 예약, 지난 24시간의 체결과 실패), 그 아래가 봇: portfolio overview, position targets table
-  (매수가 · 현재가 · 종가 목표 · 손절 · 보유), watchlist ON/OFF color badges, skipped trade alerts. `오늘의 판단`은 끝난 계좌의 판단을 모두 더하고, 아직인 계좌가 있으면 그렇게 적는다.
+  (매수가 · 현재가 · 마감 때 매도 · 손절 · 보유 기한), watchlist ON/OFF color badges, skipped trade alerts. `오늘의 판단`은 끝난 계좌의 판단을 모두 더하고, 아직인 계좌가 있으면 그렇게 적는다.
 
 ## React Query Pattern
 
@@ -103,8 +110,8 @@ The handlers in `src/mocks/handlers.ts` provide full in-memory state for all das
 
 ## Design
 
-- Minimal, dark, no unnecessary chrome
-- Green (#22c55e) for profit/buy, Red (#ef4444) for loss/sell
+- Minimal, light by default with a dark option, no unnecessary chrome
+- Green for profit/buy, red for loss/sell
 - Cards with subtle borders, clean typography
 - Accessible: semantic HTML, aria-labels, focus-visible, combobox pattern for search
 

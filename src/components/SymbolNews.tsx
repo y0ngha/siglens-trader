@@ -41,7 +41,9 @@ export function SymbolNews({ symbol }: { symbol: string }) {
                         aria-checked={market === value}
                         onClick={() => setMarket(value)}
                         className={`min-h-11 flex-1 rounded text-xs ${
-                            market === value ? 'bg-[#262626] text-neutral-100' : 'text-neutral-500'
+                            market === value
+                                ? 'bg-fill-strong text-neutral-100'
+                                : 'text-neutral-500'
                         }`}
                     >
                         {value ? '시장' : symbol}
@@ -78,7 +80,7 @@ function BigMoves({ symbol }: { symbol: string }) {
                     {notice}
                 </p>
             ) : (
-                <ul className="divide-y divide-[#262626]">
+                <ul className="divide-line divide-y">
                     {data!.days.map((day, i) => (
                         <li key={day.date}>
                             <MoveRow day={day} isMarket={symbol === MARKET_SYMBOL} open={i === 0} />
@@ -111,7 +113,7 @@ function MoveRow({ day, isMarket, open }: { day: MoveDay; isMarket: boolean; ope
                     )
                 )}
                 {day.withMarket && (
-                    <span className="rounded bg-[#1f1f1f] px-1.5 py-0.5 text-[10px] text-neutral-300">
+                    <span className="bg-fill text-2xs rounded px-1.5 py-0.5 text-neutral-300">
                         시장도 함께 {day.changePct > 0 ? '상승' : '하락'}
                     </span>
                 )}
@@ -190,7 +192,7 @@ function LatestNews({ symbol }: { symbol: string }) {
 
 function Headlines({ items }: { items: NewsHeadline[] }) {
     return (
-        <ul className="divide-y divide-[#1f1f1f]">
+        <ul className="divide-line divide-y">
             {items.map((n) => (
                 <li key={n.id} className="text-sm">
                     <a

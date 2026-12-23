@@ -810,8 +810,10 @@ describe('StatusPage', () => {
         ] as never);
         renderWithQuery(<StatusPage />);
         const mobile = await screen.findByTestId('position-targets-mobile');
-        expect(mobile.children[0]).toHaveTextContent(/손절없음보유2 \/ 5거래일$/);
-        expect(mobile.children[1]).toHaveTextContent(/종가 목표5일선손절계산 전보유최대 10거래일$/);
+        expect(mobile.children[0]).toHaveTextContent(/손절없음보유 기한2 \/ 5거래일$/);
+        expect(mobile.children[1]).toHaveTextContent(
+            /마감 때 매도5일선 넘으면손절계산 전보유 기한최대 10거래일$/,
+        );
         expect(screen.queryByText(/684\.20/)).not.toBeInTheDocument();
         expect(screen.queryByText(/610\.00/)).not.toBeInTheDocument();
     });
@@ -1086,7 +1088,7 @@ describe('StatusPage', () => {
         expect(mobileSection).toHaveTextContent('NVDA');
         expect(mobileSection).toHaveTextContent('매수가');
         expect(mobileSection).toHaveTextContent('현재가');
-        expect(mobileSection).toHaveTextContent('종가 목표');
+        expect(mobileSection).toHaveTextContent('마감 때 매도');
         expect(mobileSection).toHaveTextContent('보유');
     });
 
@@ -1209,7 +1211,7 @@ describe('StatusPage', () => {
         renderWithQuery(<StatusPage />);
 
         await waitFor(() => {
-            expect(screen.getAllByText('$123.45').length).toBeGreaterThanOrEqual(1);
+            expect(screen.getAllByText('$123.45 넘으면').length).toBeGreaterThanOrEqual(1);
         });
         expect(screen.getAllByText('-').length).toBeGreaterThanOrEqual(1);
     });

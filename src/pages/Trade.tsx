@@ -233,6 +233,11 @@ export function TradePage() {
         setListTab('open');
         listRef.current?.scrollIntoView?.({ block: 'start' });
     };
+    /** 방금 산 주식의 손절, 익절. */
+    const setExits = () => {
+        setToast(null);
+        setPopup({ kind: 'exit', draft: EMPTY_EXIT });
+    };
     /** 주문칸. 창에서는 그 창의 방향과 가격으로 시작하고, 주문 탭에서는 `null`이다. */
     const orderPanel = (opened: Extract<Popup, { kind: 'order' }> | null) =>
         symbol && (
@@ -254,6 +259,7 @@ export function TradePage() {
                     setToast(result);
                 }}
                 onShowOpen={showOpenOrders}
+                onSetExits={setExits}
                 levels={levels}
             />
         );
@@ -261,40 +267,41 @@ export function TradePage() {
     return (
         <div className="mx-auto flex max-w-xl flex-col gap-3">
             <h1 className="sr-only">매매</h1>
-            <div className="flex gap-2" role="radiogroup" aria-label="계좌">
-                {accounts.data.map((a) => {
-                    const held = a.holdings?.find((h) => h.symbol === symbol)?.quantity ?? 0;
-                    return (
-                        <button
-                            key={a.broker}
-                            type="button"
-                            role="radio"
-                            aria-checked={a.broker === account.broker}
-                            onClick={() => {
-                                rememberAccount(a.broker);
-                                update({ account: a.broker });
-                            }}
-                            className={`min-h-11 flex-1 rounded-lg border px-3 py-1.5 text-left ${
-                                a.broker === account.broker
-                                    ? 'border-neutral-300 bg-[#1f1f1f]'
-                                    : 'border-[#262626] bg-[#141414]'
-                            }`}
-                        >
-                            <span className="flex justify-between gap-1 text-[11px] text-neutral-400">
-                                {brokerLabel(a.broker)}
-                                {held > 0 && (
-                                    <span className="text-neutral-200">
-                                        {symbol} {held}주
-                                    </span>
-                                )}
-                            </span>
-                            <span className="block text-sm tabular-nums">
-                                <span className="text-[11px] text-neutral-400">현금 </span>
-                                {a.cash != null ? usd(a.cash) : '조회 실패'}
-                            </span>
-                        </button>
-                    );
-                })}
+            {/* 검색 결과는 이 줄의 폭을 다 쓴다. */}
+            <div className="relative flex flex-wrap gap-2">
+                <div className="flex gap-1.5" role="radiogroup" aria-label="계좌">
+                    {accounts.data.map((a) => {
+                        const held = a.holdings?.find((h) => h.symbol === symbol)?.quantity ?? 0;
+                        const chosen = a.broker === account.broker;
+                        return (
+                            <button
+                                key={a.broker}
+                                type="button"
+                                role="radio"
+                                aria-checked={chosen}
+                                onClick={() => {
+                                    rememberAccount(a.broker);
+                                    update({ account: a.broker });
+                                }}
+                                className={`bg-card min-h-12 rounded-lg border px-2.5 text-left text-xs ${
+                                    chosen ? 'border-ink' : 'border-line text-neutral-400'
+                                }`}
+                            >
+                                <span className="font-medium">{brokerLabel(a.broker)}</span>
+                                {held > 0 && <span className="text-2xs"> {held}주</span>}
+                                <span className="text-2xs block text-neutral-400 tabular-nums">
+                                    현금 {a.cash != null ? usd(a.cash) : '조회 실패'}
+                                </span>
+                            </button>
+                        );
+                    })}
+                </div>
+                <TickerSearch
+                    onSelect={(r) => update({ symbol: r.symbol })}
+                    placeholder="종목 검색"
+                    recent={recent}
+                    className="min-w-28 flex-1"
+                />
             </div>
             {accounts.isRefetchError && (
                 <p role="alert" className="text-xs text-yellow-500">
@@ -306,15 +313,10 @@ export function TradePage() {
                     {brokerLabel(account.broker)} 계좌를 조회하지 못했습니다: {account.error}
                 </p>
             )}
-            <TickerSearch
-                onSelect={(r) => update({ symbol: r.symbol })}
-                placeholder="종목 검색"
-                recent={recent}
-            />
             {/* 보유 종목 사이를 바로 오간다. 목록은 차트와 분석 아래 멀리 있다. */}
             {(account.holdings?.length ?? 0) > 0 && (
                 <div
-                    className="scrollbar-hide -mt-1 flex gap-1.5 overflow-x-auto"
+                    className="scrollbar-hide -mt-1.5 -mr-3 flex gap-1.5 overflow-x-auto pr-3"
                     role="group"
                     aria-label="보유 종목"
                 >
@@ -328,10 +330,10 @@ export function TradePage() {
                             type="button"
                             aria-pressed={h.symbol === symbol}
                             onClick={() => update({ symbol: h.symbol })}
-                            className={`min-h-11 shrink-0 rounded-lg px-3 text-xs ${
+                            className={`bg-card min-h-11 shrink-0 rounded-lg border px-3 text-xs ${
                                 h.symbol === symbol
-                                    ? 'bg-[#262626] text-neutral-100'
-                                    : 'bg-[#141414] text-neutral-300'
+                                    ? 'border-ink font-medium'
+                                    : 'border-line text-neutral-300'
                             }`}
                         >
                             {h.symbol}{' '}
@@ -346,8 +348,9 @@ export function TradePage() {
             )}
 
             {symbol && (
-                <div ref={topRef} className="flex scroll-mt-2 flex-col gap-3">
-                    <section className={CARD}>
+                <div ref={topRef} className="flex flex-col gap-3">
+                    {/* 내려 읽는 동안에도 무엇을 얼마에 보고 있는지 남는다. */}
+                    <section className="border-line bg-page sticky top-(--top) z-20 -mx-3 border-b px-3 py-2">
                         <QuoteHeader
                             symbol={symbol}
                             quote={quote.data}
@@ -366,7 +369,7 @@ export function TradePage() {
                             onExit={(draft) => setPopup({ kind: 'exit', draft })}
                         />
                     )}
-                    <div className="flex border-b border-[#262626]" role="tablist">
+                    <div className="border-line flex border-b" role="tablist">
                         {VIEWS.map(([value, text]) => (
                             <button
                                 key={value}
@@ -390,19 +393,22 @@ export function TradePage() {
                     </div>
 
                     {view === 'chart' && (
-                        <SymbolChart
-                            symbol={symbol}
-                            timeframe={timeframe}
-                            onTimeframe={(tf) => update({ tf })}
-                            regularOnly={regularOnly}
-                            onRegularOnly={chooseRegularOnly}
-                            livePrice={price}
-                            regularPrice={regularPrice}
-                            avgPrice={avgPrice}
-                            orderLines={orderLines}
-                            canSell={canSell}
-                            onPick={pickPrice}
-                        />
+                        <>
+                            <SymbolChart
+                                symbol={symbol}
+                                timeframe={timeframe}
+                                onTimeframe={(tf) => update({ tf })}
+                                regularOnly={regularOnly}
+                                onRegularOnly={chooseRegularOnly}
+                                livePrice={price}
+                                regularPrice={regularPrice}
+                                avgPrice={avgPrice}
+                                orderLines={orderLines}
+                                canSell={canSell}
+                                onPick={pickPrice}
+                            />
+                            <DayFacts quote={quote.data} />
+                        </>
                     )}
                     {view === 'order' && <section className={CARD}>{orderPanel(null)}</section>}
                     {view === 'analysis' && (
@@ -427,7 +433,7 @@ export function TradePage() {
 
                     {view !== 'order' && (
                         // 차트나 뉴스를 보다가 엄지로 바로 주문 창을 연다. 모바일에서는 하단 메뉴 바로 위에 붙는다.
-                        <div className="sticky bottom-(--dock) z-10 -mx-3 flex gap-2 border-t border-[#262626] bg-[#0a0a0a] px-3 py-2">
+                        <div className="border-line bg-page sticky bottom-(--dock) z-10 -mx-3 flex gap-2 border-t px-3 py-2">
                             {(['sell', 'buy'] as const).map((s) => (
                                 <button
                                     key={s}
@@ -437,7 +443,7 @@ export function TradePage() {
                                     }
                                     className={`min-h-12 flex-1 rounded-lg text-sm font-semibold ${
                                         s === 'buy'
-                                            ? 'bg-green-500 text-black'
+                                            ? 'text-on-buy bg-green-500'
                                             : 'bg-red-500 text-white'
                                     }`}
                                 >
@@ -451,7 +457,14 @@ export function TradePage() {
             {symbol && popup && (
                 <Sheet
                     label={popup.kind === 'order' ? '주문' : '손절, 익절'}
-                    head={<SheetHead symbol={symbol} quote={quote.data} price={price} />}
+                    head={
+                        <SheetHead
+                            broker={account.broker}
+                            symbol={symbol}
+                            quote={quote.data}
+                            price={price}
+                        />
+                    }
                     onClose={() => setPopup(null)}
                 >
                     {warning}
@@ -459,12 +472,15 @@ export function TradePage() {
                         orderPanel(popup)
                     ) : avgPrice == null ? (
                         <p role="alert" className="text-sm text-yellow-500">
-                            보유 수량을 확인하지 못했습니다.
+                            {/* 처음 산 종목은 보유를 다시 읽을 때까지 평단이 없다. */}
+                            {accounts.isFetching
+                                ? '보유 수량을 확인하는 중…'
+                                : '보유 수량을 확인하지 못했습니다.'}
                         </p>
                     ) : (
                         <>
                             {exits && exits.length > 0 && (
-                                <div className="mb-3 border-b border-[#262626] pb-3">
+                                <div className="border-line mb-3 border-b pb-3">
                                     <Waiting orders={[]} reservations={exits} />
                                 </div>
                             )}
@@ -494,7 +510,16 @@ export function TradePage() {
                 </Sheet>
             )}
             {toast && (
-                <Toast message={toast} onClose={() => setToast(null)} onShowOpen={showOpenOrders} />
+                <Toast
+                    message={toast}
+                    onClose={() => setToast(null)}
+                    onShowOpen={showOpenOrders}
+                    onSetExits={
+                        toast.bought?.symbol === symbol && toast.bought.broker === broker
+                            ? setExits
+                            : undefined
+                    }
+                />
             )}
 
             <div ref={listRef}>
@@ -546,12 +571,14 @@ function QuoteWarning({
     );
 }
 
-/** 창의 머리: 무엇을 지금 얼마에. */
+/** 창의 머리: 어느 계좌에서 무엇을 지금 얼마에. */
 function SheetHead({
+    broker,
     symbol,
     quote,
     price,
 }: {
+    broker: string;
     symbol: string;
     quote: Quote | undefined;
     price: number | null;
@@ -559,6 +586,7 @@ function SheetHead({
     const changePct = (quote?.extended ?? quote)?.changePct;
     return (
         <p className="truncate font-semibold tabular-nums">
+            <span className="text-sm font-normal text-neutral-400">{brokerLabel(broker)}</span>{' '}
             {symbol} {price != null && usd(price)}{' '}
             {changePct != null && (
                 <span className={`text-sm font-normal ${tone(changePct)}`}>
@@ -573,7 +601,8 @@ function SheetHead({
 const STALE_MS = 15_000;
 const shares = new Intl.NumberFormat('ko-KR', { notation: 'compact', maximumFractionDigits: 1 });
 
-/** 종목 이름과 지금 거래되는 가격. 정규장 밖이면 그 장의 가격이 크게 보이고, 정규장 종가는 아래에 적는다. */
+const sessionOf = (quote: Quote | undefined) =>
+    quote?.session ?? (quote?.marketOpen ? 'regular' : 'closed');
 const OLD_TRADE_MIN = 10;
 /** 방금 난 체결이면 적지 않는다. */
 function agoText(ms: number): string | null {
@@ -582,6 +611,7 @@ function agoText(ms: number): string | null {
     return minutes < 60 ? `${minutes}분 전 체결` : `${Math.floor(minutes / 60)}시간 전 체결`;
 }
 
+/** 종목 이름과 지금 거래되는 가격. 정규장 밖이면 그 장의 가격이 크게 보인다. */
 function QuoteHeader({
     symbol,
     quote,
@@ -601,34 +631,10 @@ function QuoteHeader({
     const outside = quote?.extended ?? null;
     const price = outside?.price ?? quote?.price ?? null;
     const { change, changePct } = outside ?? quote ?? { change: null, changePct: null };
-    const session = quote?.session ?? (quote?.marketOpen ? 'regular' : 'closed');
+    const session = sessionOf(quote);
     const isOutside = session !== 'regular' && session !== 'closed';
     // 한산한 종목의 시간외 가격은 몇 시간 전 체결일 수 있다.
     const tradedAgo = outside?.at == null ? null : agoText(updatedAt - outside.at);
-    const fact = (name: string, value: number | null | undefined, format = usd): Fact[] =>
-        value == null ? [] : [[name, format(value)]];
-    const facts = [
-        // 정규장 밖에서는 끝난 장의 값이다. 지금 장의 고가로 읽으면 안 된다.
-        ...(quote?.price != null && isOutside
-            ? [
-                  [
-                      <>
-                          정규장{' '}
-                          {quote.changePct != null && (
-                              <span className={tone(quote.changePct)}>
-                                  {signed(quote.changePct)}%
-                              </span>
-                          )}
-                      </>,
-                      usd(quote.price),
-                  ] as const,
-              ]
-            : []),
-        ...fact('시가', quote?.open),
-        ...fact('고가', quote?.dayHigh),
-        ...fact('저가', quote?.dayLow),
-        ...fact('거래량', quote?.volume, shares.format),
-    ];
     return (
         <>
             <div className="flex items-start justify-between gap-3">
@@ -638,28 +644,24 @@ function QuoteHeader({
                         <p className="min-w-0 truncate text-xs text-neutral-400">{quote?.name}</p>
                     </div>
                     {quote && (
-                        <p
-                            className={`text-xs ${session === 'closed' ? 'text-neutral-400' : 'text-green-400'}`}
-                        >
-                            {SESSION_NAMES[session]}
-                            {outside?.volume != null && (
-                                <span className="text-neutral-400">
-                                    {' '}
-                                    거래량 {shares.format(outside.volume)}
+                        <p className="flex flex-wrap gap-x-2 text-xs text-neutral-400">
+                            <span className={session === 'closed' ? '' : 'text-green-400'}>
+                                {SESSION_NAMES[session]}
+                            </span>
+                            {tradedAgo && <span>{tradedAgo}</span>}
+                            {isOutside && !outside && (
+                                <span className={quote.extendedFailed ? 'text-yellow-500' : ''}>
+                                    {quote.extendedFailed
+                                        ? '시세를 읽지 못했습니다'
+                                        : '아직 체결 없음'}
                                 </span>
                             )}
-                            {tradedAgo && <span className="text-neutral-400"> {tradedAgo}</span>}
-                            {isOutside && !outside && (
-                                <span
-                                    className={
-                                        quote.extendedFailed
-                                            ? 'text-yellow-500'
-                                            : 'text-neutral-400'
-                                    }
-                                >
-                                    {quote.extendedFailed
-                                        ? ' 시세를 읽지 못했습니다'
-                                        : ' 아직 체결 없음'}
+                            {isOutside && quote.changePct != null && (
+                                <span>
+                                    정규장{' '}
+                                    <span className={tone(quote.changePct)}>
+                                        {signed(quote.changePct)}%
+                                    </span>
                                 </span>
                             )}
                         </p>
@@ -681,11 +683,28 @@ function QuoteHeader({
                 </div>
             </div>
             {warning}
-            {facts.length > 0 && (
-                <div className="mt-2 border-t border-[#262626] pt-2" data-testid="regular-session">
-                    <Facts items={facts} />
-                </div>
-            )}
         </>
+    );
+}
+
+/** 오늘 정규장의 값. 차트 아래에만 둔다: 다른 탭에서는 자리만 차지한다. */
+function DayFacts({ quote }: { quote: Quote | undefined }) {
+    const fact = (name: string, value: number | null | undefined, format = usd): Fact[] =>
+        value == null ? [] : [[name, format(value)]];
+    const session = sessionOf(quote);
+    const facts = [
+        // 정규장 밖에서는 끝난 장의 값이다. 지금 장의 고가로 읽으면 안 된다.
+        ...(session === 'regular' || session === 'closed' ? [] : fact('정규장', quote?.price)),
+        ...fact('시가', quote?.open),
+        ...fact('고가', quote?.dayHigh),
+        ...fact('저가', quote?.dayLow),
+        ...fact('거래량', quote?.volume, shares.format),
+        ...fact('시간외 거래량', quote?.extended?.volume, shares.format),
+    ];
+    if (facts.length === 0) return null;
+    return (
+        <section className={CARD} data-testid="regular-session">
+            <Facts items={facts} />
+        </section>
     );
 }

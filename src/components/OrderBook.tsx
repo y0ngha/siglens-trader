@@ -74,7 +74,7 @@ export function OrderBook({
                 aria-label={`${kind === 'ask' ? '매도' : '매수'} 호가 ${usd(level.price)}${
                     level.quantity == null ? '' : `, ${count.format(level.quantity)}주`
                 }`}
-                className="relative flex min-h-11 w-full items-center justify-between gap-1 overflow-hidden rounded px-1.5 font-mono active:bg-[#2a2a2a]"
+                className="active:bg-fill-strong relative flex min-h-11 w-full items-center justify-between gap-1 overflow-hidden rounded px-1.5 font-mono"
             >
                 <span
                     aria-hidden="true"
@@ -84,7 +84,7 @@ export function OrderBook({
                     style={{ width: `${((level.quantity ?? 0) / most) * 100}%` }}
                 />
                 <span
-                    className={`relative text-[13px] ${
+                    className={`relative text-xs ${
                         previousClose == null
                             ? 'text-neutral-200'
                             : tone(level.price - previousClose)
@@ -93,7 +93,7 @@ export function OrderBook({
                     {priceText(level.price)}
                 </span>
                 {level.quantity != null && (
-                    <span className="relative text-[11px] text-neutral-400">
+                    <span className="text-2xs relative text-neutral-400">
                         {(level.quantity >= 10_000 ? compact : count).format(level.quantity)}
                     </span>
                 )}
@@ -114,19 +114,19 @@ export function OrderBook({
                         disabled={price == null}
                         onClick={() => price != null && onPick(price)}
                         aria-label={price == null ? '현재가 없음' : `현재가 ${usd(price)}`}
-                        className="flex min-h-11 w-full items-center justify-between gap-1 border-y border-[#333] px-1.5 font-mono text-[13px] font-semibold"
+                        className="border-line-strong flex min-h-11 w-full items-center justify-between gap-1 border-y px-1.5 font-mono text-xs font-semibold"
                     >
                         {price == null ? '-' : priceText(price)}
-                        <span className="text-[10px] font-normal text-neutral-500">현재가</span>
+                        <span className="text-2xs font-normal text-neutral-500">현재가</span>
                     </button>
                     <ul aria-label="매수 호가">{bids.map((l) => row(l, 'bid'))}</ul>
                     {far && (
-                        <p className="mt-1 text-[11px] break-keep text-yellow-500">
+                        <p className="text-2xs mt-1 break-keep text-yellow-500">
                             지금 가격과 떨어진 호가입니다. 앞 장의 호가일 수 있습니다.
                         </p>
                     )}
                     {!live && data !== undefined && (
-                        <p className="mt-1 text-[10px] text-neutral-500">
+                        <p className="text-2xs mt-1 text-neutral-500">
                             호가 잔량이 없어 가격만 표시합니다.
                         </p>
                     )}

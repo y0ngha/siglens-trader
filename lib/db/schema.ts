@@ -428,8 +428,8 @@ export interface ManualFill {
  * 수동 체결이 `trades`에 들어가면 봇의 일일 거래 한도와 손실 차단기를 먹고, `positions`에 들어가면 봇이 그 주식을
  * 제 규칙으로 판다.
  *
- * 체결된 수량의 종목별 순합(매수 − 매도)이 "앱에서 수동으로 산 주식"이고, reconcile·보유 동기화는 브로커 보유에서
- * 그만큼을 빼고 봇 포지션과 대조한다(`lib/db/holdings-sync.ts`의 `excludeManualHoldings`).
+ * 체결된 수량의 종목별 순합(매수 − 매도)이 "앱에서 수동으로 산 주식"이다. 봇 장부보다 많은 주식은 모두 운영자의 것이고
+ * (`lib/db/holdings-sync.ts`의 `diffHoldings`), 이 몫은 앱 밖에서 판 주식이 누구의 것인지 셀 때 쓴다.
  */
 export const manualOrders = pgTable(
     'manual_orders',

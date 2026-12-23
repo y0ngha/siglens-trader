@@ -38,7 +38,7 @@ export function MyPosition({
     const placed = exits?.length ? exits : null;
     // 걸어 둔 것은 가격으로 보여준다. 이미 손실이 커서 평단 대비 손절이 지난 가격일 때도 현재가를 기준으로 시작한다.
     const passed = price != null && price <= h.avgPrice * (1 - STOP_PRESETS[0] / 100);
-    const row = 'border-t border-[#262626]';
+    const row = 'border-t border-line';
     return (
         <section aria-label="내 보유" className={CARD}>
             <div className="flex items-start justify-between gap-2">
@@ -75,7 +75,7 @@ export function MyPosition({
                     onClick={() =>
                         onExit({ ...EMPTY_EXIT, mode: placed || passed ? 'price' : 'pct' })
                     }
-                    className={`${row} mt-2 flex min-h-11 w-full items-center justify-between gap-2 text-left text-xs`}
+                    className={`${row} mt-2 flex min-h-11 w-full items-center justify-between gap-2 text-left text-xs ${h.botQuantity > 0 ? '' : '-mb-3'}`}
                 >
                     <span
                         className={

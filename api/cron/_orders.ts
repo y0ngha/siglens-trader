@@ -14,6 +14,7 @@ import {
 } from '../../lib/db/queries.js';
 import { executeBuyOrder } from '../../lib/trading/orders.js';
 import { botSellable, sellForBot } from '../_lib/bot-sell.js';
+import { unbookedAdvice } from '../_lib/holdings-sync.js';
 import { realizedPnlForSell } from '../../lib/strategy/pnl.js';
 import { isFinitePositive, safeNumber } from '../../lib/validation.js';
 import type { EmailDispatcher } from '../../lib/notification/dispatch.js';
@@ -598,7 +599,7 @@ export async function executeEntry(
                 });
                 await notifyError(
                     `체결 수동확인 필요: ${symbol}`,
-                    `buy 주문이 예상과 다르게 체결됨 (의도 ${quantity}주, 체결 ${filledQ}, 체결가 ${orderResult.avgFilledPrice ?? '없음'}). 수동 기록 필요.`,
+                    `buy 주문이 예상과 다르게 체결됨 (의도 ${quantity}주, 체결 ${filledQ}, 체결가 ${orderResult.avgFilledPrice ?? '없음'}). ${unbookedAdvice('buy')}`,
                 ).catch((e) => console.error('[email]', e));
                 return {
                     executed: false,

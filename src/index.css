@@ -7,23 +7,106 @@
     src: url('/fonts/PretendardVariable-subset.woff2') format('woff2');
 }
 
+/*
+ * 색은 역할로 부른다(page 바탕, card 상자, fill 버튼, line 줄, ink 글자). 여기 값이 라이트이고, 다크는 아래에서 덮어쓴다.
+ * 회색과 빨강, 초록 등은 Tailwind의 이름을 그대로 쓰되 값만 바꾼다: 숫자가 작을수록 진한 글자다(두 모드에서 같다).
+ * 작은 글자도 읽히게 글자색은 바탕과의 대비를 4.5 안팎보다 크게 잡았다.
+ */
 @theme {
     --font-sans: 'Pretendard', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-    --font-mono: 'SF Mono', 'Fira Code', 'Fira Mono', Menlo, Consolas, monospace;
+    /* 숫자도 같은 글꼴로 쓴다. 자리만 맞춘다(.font-mono). */
+    --font-mono: var(--font-sans);
 
-    --color-surface: #141414;
-    --color-border: #262626;
-    --color-profit: #22c55e;
-    --color-loss: #ef4444;
+    --text-2xs: 0.75rem;
+    --text-2xs--line-height: 1.45;
+    --text-xs: 0.8125rem;
+    --text-xs--line-height: 1.5;
+    --text-sm: 0.9375rem;
+    --text-sm--line-height: 1.5;
+
+    --color-page: #f2f4f6;
+    --color-card: #ffffff;
+    --color-fill: #f2f4f6;
+    --color-fill-strong: #e5e8ec;
+    --color-fill-press: #d3d7dd;
+    --color-line: #e5e8ec;
+    --color-line-strong: #c8cdd5;
+    --color-ink: #191b1f;
+    --color-on-buy: #ffffff;
+
+    --color-neutral-50: #191b1f;
+    --color-neutral-100: #22252b;
+    --color-neutral-200: #33363d;
+    --color-neutral-300: #474b54;
+    --color-neutral-400: #5a5f6a;
+    --color-neutral-500: #6b717d;
+    --color-neutral-600: #7d838f;
+    --color-neutral-700: #d3d7dd;
+    --color-neutral-800: #e5e8ec;
+    --color-green-400: #0f7a3d;
+    --color-green-500: #138a45;
+    --color-red-400: #c92a2a;
+    --color-red-500: #d63031;
+    --color-yellow-400: #8f5f00;
+    --color-yellow-500: #8f5f00;
+    --color-orange-400: #b84a0a;
+    --color-amber-400: #9a5b00;
+    --color-blue-400: #1f5fd6;
+    --color-violet-400: #6d3fd1;
+    --color-teal-400: #0b7068;
+    --color-purple-400: #7c35c9;
+}
+
+:root {
+    color-scheme: light;
+}
+/* 순검정에 순백 글자는 번져 보인다. 바탕을 조금 띄우고 글자를 조금 눌렀다. */
+:root[data-theme='dark'] {
+    color-scheme: dark;
+
+    --color-page: #121316;
+    --color-card: #1b1d21;
+    --color-fill: #25282d;
+    --color-fill-strong: #30343a;
+    --color-fill-press: #41464e;
+    --color-line: #2b2e34;
+    --color-line-strong: #474c55;
+    --color-ink: #eceef1;
+    --color-on-buy: #0b1a11;
+
+    --color-neutral-50: #f4f5f7;
+    --color-neutral-100: #e6e8ec;
+    --color-neutral-200: #d8dbe0;
+    --color-neutral-300: #c5c8cf;
+    --color-neutral-400: #a9adb6;
+    --color-neutral-500: #8d919b;
+    --color-neutral-600: #747882;
+    --color-neutral-700: #474c55;
+    --color-neutral-800: #30343a;
+    --color-green-400: #4fd58a;
+    --color-green-500: #2fbf6b;
+    --color-red-400: #ff7b7b;
+    --color-red-500: #e5484d;
+    --color-yellow-400: #e5b53d;
+    --color-yellow-500: #e5b53d;
+    --color-orange-400: #ff9b57;
+    --color-amber-400: #f0b040;
+    --color-blue-400: #7ab0ff;
+    --color-violet-400: #b39bff;
+    --color-teal-400: #3fcfc0;
+    --color-purple-400: #c79bff;
 }
 
 :root {
     /* 화면 아래에 붙는 것이 서는 자리: 하단 메뉴 바로 위. 메뉴가 없는 넓은 화면과, 메뉴를 덮는 창 안에서는 맨 아래다. */
     --dock: calc(3.25rem + env(safe-area-inset-bottom));
+    /* 화면 위에 붙는 것이 서는 자리: 폰은 상태바 바로 아래, 넓은 화면은 위쪽 메뉴 아래다. */
+    --top: env(safe-area-inset-top);
 }
 @media (min-width: 40rem) {
     :root {
         --dock: 0px;
+        --top: calc(env(safe-area-inset-top) + 4.3125rem);
     }
 }
 dialog {
@@ -48,13 +131,13 @@ html {
      */
     touch-action: pan-x pan-y;
     /* 화면을 어떤 칸으로 옮길 때(scrollIntoView) 그 칸이 상태바 밑에 들어가지 않게. */
-    scroll-padding-top: env(safe-area-inset-top);
+    scroll-padding-top: var(--top);
 }
 
 body {
     margin: 0;
-    background: #0a0a0a;
-    color: #fafafa;
+    background: var(--color-page);
+    color: var(--color-ink);
     font-family: var(--font-sans);
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
@@ -62,7 +145,8 @@ body {
 
 /*
  * 홈 화면 앱은 화면 끝까지 그려지고 상태바가 그 위에 겹친다(index.html의 viewport-fit=cover와 black-translucent).
- * 안전 영역만큼 띄우고, 스크롤한 내용이 시계와 배터리 글자에 겹치지 않게 상태바 자리를 바탕색으로 덮는다.
+ * 안전 영역만큼 띄우고, 스크롤한 내용이 시계와 배터리 글자에 겹치지 않게 상태바 자리를 덮는다. 그 글자는 늘 흰색이라 라이트에서도
+ * 어두운 색이다.
  */
 @supports (padding: env(safe-area-inset-top)) {
     body {
@@ -75,7 +159,7 @@ body {
         inset: 0 0 auto;
         z-index: 40;
         height: env(safe-area-inset-top);
-        background: #0a0a0a;
+        background: #121316;
     }
 }
 
@@ -87,6 +171,16 @@ body {
     textarea {
         font-size: 16px;
     }
+}
+
+/* 고르는 칸도 입력칸과 같은 높이로. 사파리는 제 모양을 고집해 높이를 무시한다. 층 밖에 두어야 px-2 같은 여백이 화살표를 덮지 않는다. */
+select {
+    appearance: none;
+    padding-right: 1.75rem;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%23808590' stroke-width='1.5'%3E%3Cpath d='m3 4.5 3 3 3-3'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 0.5rem center;
+    background-size: 0.875rem;
 }
 
 @layer base {
@@ -101,6 +195,10 @@ body {
     [type='button']:disabled {
         cursor: not-allowed;
     }
+}
+
+.font-mono {
+    font-variant-numeric: tabular-nums;
 }
 
 @layer utilities {

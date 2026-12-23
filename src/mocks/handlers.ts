@@ -990,7 +990,7 @@ export const handlers = [
         return HttpResponse.json({ success: true });
     }),
 
-    // Toss 보유 동기화 — 첫 열린 포지션에 수량 +1·평단 차이가 있는 것처럼 보여 준다.
+    // 보유 동기화 — 첫 열린 포지션이 실제로는 한 주 적고 평단이 다른 것처럼 보여 준다.
     http.get('/api/positions/sync', () => {
         const pos = positions.find((p) => p.status === 'open');
         const items = pos
@@ -1000,8 +1000,8 @@ export const handlers = [
                       symbol: pos.symbol,
                       positionId: pos.id,
                       db: { quantity: pos.quantity, avgPrice: Number(pos.avgPrice) },
-                      broker: { quantity: pos.quantity + 1, avgPrice: Number(pos.avgPrice) - 0.4 },
-                      brokerQuantity: pos.quantity + 1,
+                      broker: { quantity: pos.quantity - 1, avgPrice: Number(pos.avgPrice) - 0.4 },
+                      brokerQuantity: pos.quantity - 1,
                       quantityMismatch: true,
                   },
               ]
@@ -1017,7 +1017,7 @@ export const handlers = [
     http.post('/api/positions/sync', () => {
         const pos = positions.find((p) => p.status === 'open');
         if (!pos) return HttpResponse.json({ applied: 0, items: [] });
-        pos.quantity += 1;
+        pos.quantity -= 1;
         pos.avgPrice = (Number(pos.avgPrice) - 0.4).toFixed(2);
         return HttpResponse.json({ applied: 1, items: [] });
     }),

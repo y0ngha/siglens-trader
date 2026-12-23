@@ -39,7 +39,7 @@ export function VersionBadge() {
         serverVersion !== bundle;
 
     return (
-        <p className="mt-3 text-[10px] leading-4 text-neutral-600 sm:text-[11px]">
+        <p className="text-2xs sm:text-2xs mt-3 leading-4 text-neutral-600">
             <span title="브라우저가 들고 있는 SPA 번들 버전">앱 {bundle}</span>
             {typeof serverVersion === 'string' && (
                 <>
@@ -48,7 +48,7 @@ export function VersionBadge() {
                 </>
             )}
             {stale && (
-                <span className="ml-1.5 text-amber-500" role="status">
+                <span className="ml-1.5 text-yellow-500" role="status">
                     (새로고침 필요. 옛 번들이 캐시돼 있습니다)
                 </span>
             )}

@@ -114,7 +114,7 @@ function indexDipLabel(s: IndexDipStats): string {
     return `${s.closed}건, 승률 ${(s.winRate * 100).toFixed(0)}%, 평균 ${signedPct(s.avgReturn)}`;
 }
 
-const EXIT_COLUMNS = ['종가 목표', '손절', '보유'] as const;
+const EXIT_COLUMNS = ['마감 때 매도', '손절', '보유 기한'] as const;
 
 function computePositionView(p: Position) {
     const avg = parseFloat(p.avgPrice);
@@ -277,7 +277,7 @@ export function StatusPage() {
                     {/* 상태 지표 */}
                     <div className="space-y-2">
                         <h2 className="text-xs font-medium text-neutral-500">상태 지표</h2>
-                        <div className="divide-y divide-[#262626] rounded-lg border border-[#262626] bg-[#141414]">
+                        <div className="divide-line border-line bg-card divide-y rounded-lg border">
                             <div className="flex items-center justify-between px-4 py-2.5">
                                 <span className="text-xs text-neutral-400">시스템</span>
                                 <div className="flex items-center gap-2">
@@ -347,7 +347,7 @@ export function StatusPage() {
                                         {watchlistItems.slice(0, 5).map((w) => (
                                             <span
                                                 key={w.symbol}
-                                                className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                                                className={`text-2xs rounded px-1.5 py-0.5 font-medium ${
                                                     w.enabled !== false
                                                         ? 'bg-green-500/10 text-green-400'
                                                         : 'bg-red-500/10 text-red-400'
@@ -357,7 +357,7 @@ export function StatusPage() {
                                             </span>
                                         ))}
                                         {watchlistItems.length > 5 && (
-                                            <span className="text-[10px] text-neutral-500">
+                                            <span className="text-2xs text-neutral-500">
                                                 +{watchlistItems.length - 5}개
                                             </span>
                                         )}
@@ -375,7 +375,7 @@ export function StatusPage() {
                                 지수 저가 마감 (가상 기록)
                             </h2>
                             <div
-                                className="divide-y divide-[#262626] rounded-lg border border-[#262626] bg-[#141414]"
+                                className="divide-line border-line bg-card divide-y rounded-lg border"
                                 data-testid="index-dip"
                             >
                                 {(
@@ -395,7 +395,7 @@ export function StatusPage() {
                                             <span className="font-mono text-xs text-neutral-300">
                                                 {indexDipLabel(data.indexDip![group])}
                                             </span>
-                                            <p className="text-[10px] text-neutral-600">
+                                            <p className="text-2xs text-neutral-600">
                                                 백테스트 {baseline}
                                             </p>
                                         </div>
@@ -418,7 +418,7 @@ export function StatusPage() {
                     {/* 계좌 상태 */}
                     <div className="space-y-2">
                         <h2 className="text-xs font-medium text-neutral-500">봇의 포지션</h2>
-                        <div className="divide-y divide-[#262626] rounded-lg border border-[#262626] bg-[#141414]">
+                        <div className="divide-line border-line bg-card divide-y rounded-lg border">
                             <div className="px-4 py-2.5">
                                 <div className="flex items-center justify-between">
                                     <span className="text-xs text-neutral-400">보유 종목</span>
@@ -439,14 +439,14 @@ export function StatusPage() {
                                             return (
                                                 <span
                                                     key={p.id}
-                                                    className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${chipClass}`}
+                                                    className={`text-2xs rounded px-1.5 py-0.5 font-medium ${chipClass}`}
                                                 >
                                                     {p.symbol}
                                                 </span>
                                             );
                                         })}
                                         {openPositions.length > 5 && (
-                                            <span className="text-[10px] text-neutral-500">
+                                            <span className="text-2xs text-neutral-500">
                                                 +{openPositions.length - 5}개
                                             </span>
                                         )}
@@ -557,7 +557,7 @@ export function StatusPage() {
                                         return (
                                             <div
                                                 key={p.id}
-                                                className="rounded-lg border border-[#262626] bg-[#141414] px-3 py-2.5"
+                                                className="border-line bg-card rounded-lg border px-3 py-2.5"
                                             >
                                                 <p className="text-xs font-semibold">{p.symbol}</p>
                                                 <div className="mt-1.5 grid grid-cols-2 gap-x-4 gap-y-1 text-xs">
@@ -588,12 +588,12 @@ export function StatusPage() {
                                 </div>
                                 {/* Desktop: table */}
                                 <div
-                                    className="hidden rounded-lg border border-[#262626] bg-[#141414] sm:block"
+                                    className="border-line bg-card hidden rounded-lg border sm:block"
                                     data-testid="position-targets-table"
                                 >
-                                    <table className="w-full text-[11px]">
+                                    <table className="text-2xs w-full">
                                         <thead>
-                                            <tr className="border-b border-[#262626] text-neutral-500">
+                                            <tr className="border-line border-b text-neutral-500">
                                                 <th className="px-3 py-2 text-left font-medium">
                                                     종목
                                                 </th>
@@ -613,7 +613,7 @@ export function StatusPage() {
                                                 ))}
                                             </tr>
                                         </thead>
-                                        <tbody className="divide-y divide-[#262626]">
+                                        <tbody className="divide-line divide-y">
                                             {openPositions.map((p) => {
                                                 const { avg, cur, profitable } =
                                                     computePositionView(p);
@@ -671,24 +671,24 @@ export function StatusPage() {
                                                 <span className="text-xs font-medium text-yellow-400">
                                                     {trade.symbol}
                                                 </span>
-                                                <span className="text-[10px] text-yellow-500/70">
+                                                <span className="text-2xs text-yellow-500">
                                                     잔고 부족
                                                 </span>
                                             </div>
                                             <div className="flex items-center gap-2">
-                                                <span className="text-[10px] text-yellow-500/50">
+                                                <span className="text-2xs text-yellow-500">
                                                     {timeAgo(trade.executedAt)}
                                                 </span>
                                                 <button
                                                     type="button"
                                                     onClick={() => dismissMutation.mutate(trade.id)}
-                                                    className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded px-2 text-[10px] text-yellow-400 hover:bg-yellow-500/10 active:bg-yellow-500/10"
+                                                    className="text-2xs flex min-h-[44px] min-w-[44px] items-center justify-center rounded px-2 text-yellow-400 hover:bg-yellow-500/10 active:bg-yellow-500/10"
                                                 >
                                                     확인
                                                 </button>
                                             </div>
                                         </div>
-                                        <p className="mt-0.5 text-[11px] text-yellow-500/60">
+                                        <p className="text-2xs mt-0.5 text-yellow-500">
                                             {trade.reason}
                                         </p>
                                     </div>
@@ -756,7 +756,7 @@ export function StatusPage() {
                             <span className="ml-1 text-neutral-600">({recentTrades.length})</span>
                         )}
                     </h2>
-                    <div className="divide-y divide-[#262626] rounded-lg border border-[#262626] bg-[#141414] md:max-h-[calc(100vh-12rem)] md:overflow-y-auto">
+                    <div className="divide-line border-line bg-card divide-y rounded-lg border md:max-h-[calc(100vh-12rem)] md:overflow-y-auto">
                         {recentTrades.length > 0 ? (
                             recentTrades.map((trade) => (
                                 <div
@@ -768,7 +768,7 @@ export function StatusPage() {
                                             {trade.symbol}
                                         </span>
                                         <span
-                                            className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                                            className={`text-2xs rounded px-1.5 py-0.5 font-medium ${
                                                 trade.side === 'buy'
                                                     ? 'bg-green-500/10 text-green-400'
                                                     : 'bg-red-500/10 text-red-400'
@@ -778,7 +778,7 @@ export function StatusPage() {
                                         </span>
                                     </div>
                                     <div className="flex items-center gap-3">
-                                        <span className="font-mono text-sm text-[#fafafa]">
+                                        <span className="text-ink font-mono text-sm">
                                             {formatUsd(Number(trade.price))}
                                         </span>
                                         <span className="text-xs text-neutral-500">

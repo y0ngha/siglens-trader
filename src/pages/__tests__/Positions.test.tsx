@@ -2,6 +2,7 @@ import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { vi, describe, it, expect, beforeEach } from 'vitest';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
 import { PositionsPage } from '../Positions';
 import { api, ApiError } from '@/lib/api';
 
@@ -10,6 +11,8 @@ vi.mock('@/lib/api', async (orig) => ({
     api: {
         getPositions: vi.fn(),
         closePosition: vi.fn(),
+        getAccounts: vi.fn(),
+        getConditions: vi.fn(),
     },
 }));
 
@@ -19,7 +22,20 @@ function renderWithQuery(component: React.ReactElement) {
     const queryClient = new QueryClient({
         defaultOptions: { queries: { retry: false } },
     });
-    return render(<QueryClientProvider client={queryClient}>{component}</QueryClientProvider>);
+    return render(
+        <QueryClientProvider client={queryClient}>
+            <MemoryRouter initialEntries={['/positions']}>
+                <Routes>
+                    <Route path="/positions" element={component} />
+                    <Route path="*" element={<Elsewhere />} />
+                </Routes>
+            </MemoryRouter>
+        </QueryClientProvider>,
+    );
+}
+function Elsewhere() {
+    const { pathname, search } = useLocation();
+    return <p data-testid="url">{pathname + search}</p>;
 }
 
 const mockPositions = [
@@ -48,6 +64,8 @@ const mockPositions = [
 describe('PositionsPage', () => {
     beforeEach(() => {
         vi.clearAllMocks();
+        mockedApi.getAccounts.mockResolvedValue([]);
+        mockedApi.getConditions.mockResolvedValue([]);
     });
 
     it('shows loading skeleton initially', () => {
@@ -62,17 +80,15 @@ describe('PositionsPage', () => {
         renderWithQuery(<PositionsPage />);
 
         await waitFor(() => {
-            expect(screen.getByText('봇 포지션')).toBeInTheDocument();
+            expect(screen.getByRole('heading', { name: '봇이 산 주식 2' })).toBeInTheDocument();
         });
 
         expect(screen.getByText('AAPL')).toBeInTheDocument();
-        expect(screen.getByText('매수')).toBeInTheDocument();
-        expect(screen.getByText('10')).toBeInTheDocument();
+        expect(screen.getByText('10주')).toBeInTheDocument();
         expect(screen.getByText('$150.00')).toBeInTheDocument();
 
         expect(screen.getByText('TSLA')).toBeInTheDocument();
-        expect(screen.getByText('매도')).toBeInTheDocument();
-        expect(screen.getByText('5')).toBeInTheDocument();
+        expect(screen.getByText('5주')).toBeInTheDocument();
         expect(screen.getByText('$200.00')).toBeInTheDocument();
     });
 
@@ -82,8 +98,9 @@ describe('PositionsPage', () => {
         renderWithQuery(<PositionsPage />);
 
         await waitFor(() => {
-            expect(screen.getByText('활성 포지션이 없습니다')).toBeInTheDocument();
+            expect(screen.getByRole('heading', { name: '봇이 산 주식 0' })).toBeInTheDocument();
         });
+        expect(screen.getByText('없습니다.')).toBeInTheDocument();
     });
 
     it('shows error message on failure', async () => {
@@ -271,8 +288,8 @@ describe('PositionsPage', () => {
             (term) => term.closest('dl')!.textContent,
         );
         expect(rules).toEqual([
-            '종가 목표$168.20손절$121.00보유3 / 10거래일',
-            '손절없음보유1 / 5거래일',
+            '마감 때 매도$168.20 넘으면손절$121.00보유 기한3 / 10거래일',
+            '손절없음보유 기한1 / 5거래일',
         ]);
     });
 
@@ -386,6 +403,151 @@ describe('PositionsPage', () => {
 
         await waitFor(() => {
             expect(screen.getByText('30분 전')).toBeInTheDocument();
+        });
+    });
+
+    describe('직접 산 주식', () => {
+        const held = (
+            symbol: string,
+            manual: number,
+            botQuantity = 0,
+            manualAvgPrice: number | null = 100,
+        ) => ({
+            symbol,
+            quantity: manual + botQuantity,
+            avgPrice: 100,
+            currentPrice: 110,
+            botQuantity,
+            manualQuantity: Math.floor(manual),
+            manualAvgPrice,
+        });
+        const account = (broker: string, holdings: ReturnType<typeof held>[] | null) => ({
+            broker,
+            cash: 0,
+            holdings,
+            error: holdings ? null : '조회 실패',
+        });
+
+        it('모든 계좌의 종목을 봇과 나눠 보여준다. 섞인 종목은 봇 몫을 뺀다', async () => {
+            mockedApi.getPositions.mockResolvedValue([{ ...mockPositions[0]!, broker: 'meritz' }]);
+            mockedApi.getAccounts.mockResolvedValue([
+                account('toss', [held('IBM', 3), held('LAES', 40)]),
+                account('meritz', [held('AAPL', 5, 10, 50), held('MSFT', 0, 7)]),
+            ]);
+            renderWithQuery(<PositionsPage />);
+            expect(
+                await screen.findByRole('heading', { name: '직접 산 주식 3' }),
+            ).toBeInTheDocument();
+            expect(screen.getByRole('button', { name: /^LAES/ })).toHaveTextContent('40주');
+            // 평단과 손익도 내 몫의 것이다. 증권사 평단($100)은 봇의 것이 섞여 있다.
+            const mixed = screen.getByRole('button', { name: /^AAPL 5주/ });
+            expect(mixed).toHaveTextContent('5주, 평단 $50.00');
+            expect(mixed).toHaveTextContent('+$300.00 (+120.00%)');
+        });
+
+        it('내 몫의 평단을 셀 수 없으면 손익을 지어내지 않는다. 합계에도 넣지 않는다', async () => {
+            mockedApi.getPositions.mockResolvedValue([]);
+            mockedApi.getAccounts.mockResolvedValue([
+                account('toss', [held('IBM', 3), held('AAPL', 5, 10, null)]),
+            ]);
+            renderWithQuery(<PositionsPage />);
+            const row = await screen.findByRole('button', { name: /^AAPL 5주/ });
+            expect(row).not.toHaveTextContent('평단');
+            expect(row).not.toHaveTextContent('%');
+            expect(screen.getByTestId('total-pnl')).toHaveTextContent('+$30.00 (+10.00%)');
+        });
+
+        it('소수 주도 빠뜨리지 않는다. 1주가 안 되는 것도 내 것이다', async () => {
+            mockedApi.getPositions.mockResolvedValue([]);
+            mockedApi.getAccounts.mockResolvedValue([
+                account('toss', [held('IBM', 3.6), held('LAES', 0.7)]),
+            ]);
+            renderWithQuery(<PositionsPage />);
+            expect(await screen.findByRole('button', { name: /^IBM 3\.6주/ })).toBeInTheDocument();
+            expect(screen.getByRole('button', { name: /^LAES 0\.7주/ })).toBeInTheDocument();
+        });
+
+        it('결과를 확인하는 중인 봇 매수는 봇 쪽에 적는다. 어느 쪽에도 없으면 사라진 것처럼 보인다', async () => {
+            mockedApi.getPositions.mockResolvedValue([
+                { ...mockPositions[0]!, broker: 'meritz', quantity: 10 },
+            ]);
+            mockedApi.getAccounts.mockResolvedValue([
+                account('meritz', [held('AAPL', 5, 14, null), held('MSFT', 0, 7, null)]),
+            ]);
+            renderWithQuery(<PositionsPage />);
+            const waiting = await screen.findAllByText('봇 매수의 결과를 확인하는 중입니다.');
+            expect(waiting.map((w) => w.parentElement!.textContent)).toEqual([
+                'AAPL 메리츠 4주봇 매수의 결과를 확인하는 중입니다.',
+                'MSFT 메리츠 7주봇 매수의 결과를 확인하는 중입니다.',
+            ]);
+            expect(screen.getByRole('heading', { name: '직접 산 주식 1' })).toBeInTheDocument();
+        });
+
+        it('걸어 둔 손절과 익절을 그 계좌의 종목에만 적는다', async () => {
+            mockedApi.getPositions.mockResolvedValue([]);
+            mockedApi.getAccounts.mockResolvedValue([
+                account('toss', [held('IBM', 3)]),
+                account('meritz', [held('IBM', 4)]),
+            ]);
+            mockedApi.getConditions.mockResolvedValue([
+                {
+                    id: 1,
+                    broker: 'meritz',
+                    symbol: 'IBM',
+                    side: 'sell',
+                    quantity: 4,
+                    condition: 'price_lte',
+                    triggerPrice: '90',
+                    status: 'active',
+                    createdAt: '2026-12-22T00:00:00Z',
+                },
+            ] as never);
+            renderWithQuery(<PositionsPage />);
+            await waitFor(() =>
+                expect(screen.getAllByRole('button', { name: /^IBM/ })[1]).toHaveTextContent(
+                    '손절 $90.00',
+                ),
+            );
+            expect(screen.getAllByRole('button', { name: /^IBM/ })[0]).not.toHaveTextContent(
+                '손절',
+            );
+        });
+
+        it('줄을 누르면 그 계좌의 그 종목을 연다. 봇의 종목도 같다', async () => {
+            mockedApi.getPositions.mockResolvedValue([{ ...mockPositions[0]!, broker: 'meritz' }]);
+            mockedApi.getAccounts.mockResolvedValue([account('toss', [held('IBM', 3)])]);
+            const user = userEvent.setup();
+            const { unmount } = renderWithQuery(<PositionsPage />);
+            await user.click(await screen.findByRole('button', { name: /^IBM/ }));
+            expect(screen.getByTestId('url')).toHaveTextContent('/trade?symbol=IBM&account=toss');
+            unmount();
+            renderWithQuery(<PositionsPage />);
+            await user.click(await screen.findByRole('button', { name: /^AAPL 메리츠/ }));
+            expect(screen.getByTestId('url')).toHaveTextContent(
+                '/trade?symbol=AAPL&account=meritz',
+            );
+        });
+
+        it('worst: 한 계좌의 보유를 못 읽었으면 없다고도, 몇 종목이라고도 하지 않는다', async () => {
+            mockedApi.getPositions.mockResolvedValue([]);
+            mockedApi.getAccounts.mockResolvedValue([account('toss', []), account('meritz', null)]);
+            renderWithQuery(<PositionsPage />);
+            expect(await screen.findByText('토스: 없습니다.')).toBeInTheDocument();
+            expect(screen.getByText('메리츠 보유 종목을 불러오지 못했습니다.')).toBeInTheDocument();
+            expect(screen.getByRole('heading', { name: '직접 산 주식' })).toBeInTheDocument();
+        });
+
+        it('봇의 목록을 못 읽어도 직접 산 주식은 보인다. 계좌를 못 읽었으면 그렇게 적는다', async () => {
+            mockedApi.getPositions.mockRejectedValue(new Error('Server down'));
+            mockedApi.getAccounts.mockResolvedValue([account('toss', [held('IBM', 3)])]);
+            const { unmount } = renderWithQuery(<PositionsPage />);
+            expect(await screen.findByText('오류: Server down')).toBeInTheDocument();
+            expect(await screen.findByRole('button', { name: /^IBM/ })).toBeInTheDocument();
+            unmount();
+            mockedApi.getPositions.mockResolvedValue([]);
+            mockedApi.getAccounts.mockRejectedValue(new Error('down'));
+            renderWithQuery(<PositionsPage />);
+            expect(await screen.findByText('계좌를 불러오지 못했습니다.')).toBeInTheDocument();
         });
     });
 });
