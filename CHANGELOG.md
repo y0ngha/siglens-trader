@@ -1,5 +1,13 @@
 # Changelog
 
+# [0.51.0](https://github.com/y0ngha/siglens-trader/compare/v0.50.1...v0.51.0) (2026-12-23)
+
+
+### Features
+
+* 주식 분할을 알아보고 장부에 자동으로 반영한다 ([#123](https://github.com/y0ngha/siglens-trader/issues/123)) ([33556bd](https://github.com/y0ngha/siglens-trader/commit/33556bdbece8271a6bb0cd2101b887e2766f0f79))
+* 증권사 앱에서 판 주식을 장부에 자동으로 맞춘다 ([#124](https://github.com/y0ngha/siglens-trader/issues/124)) ([e4d73f1](https://github.com/y0ngha/siglens-trader/commit/e4d73f12ee9a6914add08ce6402b7fed3d072409))
+
 ## [0.50.1](https://github.com/y0ngha/siglens-trader/compare/v0.50.0...v0.50.1) (2026-12-23)
 
 
