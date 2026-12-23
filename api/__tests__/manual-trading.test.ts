@@ -395,6 +395,8 @@ describe('GET /api/accounts', () => {
                         currentPrice: 110,
                         botQuantity: 10,
                         manualQuantity: 3,
+                        // 결과를 모르는 봇 매수가 섞여 있어 내 몫의 평단을 셀 수 없다.
+                        manualAvgPrice: null,
                     },
                 ],
             },
@@ -407,6 +409,23 @@ describe('GET /api/accounts', () => {
                 ],
             },
         ]);
+    });
+
+    it.each([
+        ['봇이 $100에 산 10주와 내가 $50에 산 5주', 15, 1250 / 15, [10, '100'], 50],
+        ['봇의 것이 없으면 증권사 평단 그대로다', 5, 50, null, 50],
+        ['증권사 평단을 못 읽었다', 15, 0, [10, '100'], null],
+        ['장부와 맞지 않아 음수가 된다', 15, 60, [10, '100'], null],
+        ['모두 봇의 것이다', 10, 100, [10, '100'], null],
+    ] as const)('내 몫의 평단: %s', async (_name, quantity, avgPrice, bot, expected) => {
+        m.holdings.mockResolvedValue([us('AAPL', quantity, { avgPrice })]);
+        m.openPositions.mockResolvedValue(
+            bot ? [{ symbol: 'AAPL', quantity: bot[0], avgPrice: bot[1] }] : [],
+        );
+        m.claimed.mockResolvedValue(new Map());
+        const [{ holdings }] = await (await accountsGET(get('/api/accounts'))).json();
+        const mine = holdings[0].manualAvgPrice;
+        expect(mine == null ? null : Number(mine.toFixed(6))).toBe(expected);
     });
 
     it('dry_run에서는 봇 포지션이 모의라 봇 몫이 0이다', async () => {

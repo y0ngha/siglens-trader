@@ -34,6 +34,8 @@ export interface OpenPositionLike {
 export const HOLDINGS_QTY_EPSILON = 0.01;
 /** 매입금액이 이 비율 안이면 같다고 본다. 수수료와 소수 주 때문에 조금 다를 수 있다. */
 const SAME_COST = 0.02;
+/** 이보다 크게 바뀐 수량만 분할로 본다. 비싼 봇 포지션 옆에서 한두 주 산 것도 매입금액은 거의 그대로다. */
+const SPLIT_STEP = 1.15;
 /** 평단 허용오차 — 반 센트. 그보다 작은 차이는 표시 반올림이다. */
 export const HOLDINGS_PRICE_EPSILON = 0.005;
 
@@ -58,54 +60,71 @@ export type HoldingsSyncItem =
           /** 브로커 원 수량(소수 주 포함). 0이 아니면 정수로 내린 값이 0이었다는 뜻이다. */
           brokerQuantity: number;
       };
-/** 장부와 보유의 차이. `orphan`은 봇의 주문이 장부에 오르지 않은 것일 수 있어 알리기만 한다. */
-export type HoldingsDiff =
-    | HoldingsSyncItem
-    | { action: 'orphan'; symbol: string; brokerQuantity: number };
-
 export function isUsHolding(h: Pick<BrokerHoldingLike, 'currency' | 'marketCountry'>): boolean {
     return h.currency === 'USD' || h.marketCountry === 'US';
 }
 
+/** 매입금액은 그대로인데 수량만 크게 바뀌었는가. 사고판 것이 아니라 아직 알아보지 못한 주식 분할이다. */
+function looksSplit(
+    then: { quantity: number; avgPrice: number },
+    now: { quantity: number; avgPrice: number },
+): boolean {
+    const cost = then.quantity * then.avgPrice;
+    const ratio = now.quantity / then.quantity;
+    return (
+        cost > 0 &&
+        Math.abs((now.quantity * now.avgPrice) / cost - 1) < SAME_COST &&
+        (ratio >= SPLIT_STEP || ratio <= 1 / SPLIT_STEP)
+    );
+}
+
 /**
- * 브로커 보유에서 **봇의 것일 수 있는 만큼만** 남긴다: 봇 포지션과 대조할 수량이다.
- *
- * 봇이 사면 반드시 주문 기록이 남는다. 그래서 봇 포지션과 아직 장부에 오르지 않은 봇 주문(`unbooked`)을 넘는 주식은 운영자가 직접
- * 산 것이다(이 앱에서든 증권사 앱에서든). 봇의 것으로 넣으면 봇이 제 규칙으로 판다. 동기화는 `unbooked`를 주지 않는다: 봇 포지션을
- * 새로 만들지도 늘리지도 않는다.
- *
- * 앱에서 산 몫(`manualNet`)은 그 전에 뺀다. 다만 실제로 봇 몫 위에 얹혀 있는 만큼만이다: `min(manualNet, 보유 − 봇 포지션)`.
- * 수동으로 산 주식을 앱 밖에서 팔았으면 장부에는 남아 있어도 계좌에는 없다 — 그만큼을 그대로 빼면 봇 포지션이 모자란 것처럼
- * 보이고, 동기화가 봇 포지션을 줄여 버린다.
- *
- * 매입금액은 그대로인데 수량만 다르면 산 것이 아니라 아직 알아보지 못한 주식 분할이다. 그대로 두어 불일치로 알린다.
- *
- * 봇 포지션과 직접 산 주식이 섞인 종목은 브로커 평단이 두 몫의 평균이라 봇 포지션의 평단으로 쓸 수 없다 → 평단을 0으로
- * 내려 `diffHoldings`가 DB 평단을 유지하게 한다.
+ * 봇 주문의 결과를 모르는데 봇 장부에 없는 주식이 있다: 그 주문이 체결된 것일 수 있다. 운영자가 산 것일 수도 있어 고치지 않고
+ * 알린다. 앱에서 산 몫(`manualNet`)은 뺀다.
  */
-export function botHoldings<H extends BrokerHoldingLike>(
-    holdings: readonly H[],
+export function orphanMessages(
+    holdings: readonly BrokerHoldingLike[],
     openPositions: readonly OpenPositionLike[],
     manualNet: ReadonlyMap<string, number>,
-    unbooked: ReadonlyMap<string, number> = new Map(),
-): H[] {
-    return holdings.map((h) => {
-        const position = openPositions.find((p) => p.symbol === h.symbol);
-        const bot = Number(position?.quantity ?? 0);
-        const paid = bot * Number(position?.avgPrice ?? 0);
-        if (paid > 0 && Math.abs((h.quantity * h.avgPrice) / paid - 1) < SAME_COST) return h;
-        const manual = Math.min(manualNet.get(h.symbol) ?? 0, Math.max(0, h.quantity - bot));
-        const quantity = Math.min(h.quantity - manual, bot + (unbooked.get(h.symbol) ?? 0));
-        if (quantity === h.quantity) return h;
-        // 봇 포지션이 없는 종목은 평단을 남긴다 — 남은 수량이 있으면 고아 체결로 보고돼야 한다.
-        return { ...h, quantity, avgPrice: bot > 0 ? 0 : h.avgPrice };
+    unbooked: ReadonlyMap<string, number>,
+): string[] {
+    const botQty = new Map(openPositions.map((p) => [p.symbol, Number(p.quantity)]));
+    return holdings.filter(isUsHolding).flatMap((h) => {
+        const extra =
+            h.quantity - (botQty.get(h.symbol) ?? 0) - Math.max(0, manualNet.get(h.symbol) ?? 0);
+        const maybe = Math.floor(Math.min(extra, unbooked.get(h.symbol) ?? 0) + 1e-9);
+        return maybe > 0
+            ? [
+                  `${h.symbol}: 결과를 모르는 봇 주문이 있습니다. 봇 장부에 없는 주식 가운데 ${maybe}주가 그 주문의 것일 수 있습니다`,
+              ]
+            : [];
+    });
+}
+
+/**
+ * 봇과 직접 산 주식이 섞인 종목의 알아보지 못한 분할. 장부만으로는 산 것과 가릴 수 없어 앞의 대조가 남긴 보유와 견준다.
+ * 봇의 것뿐인 종목은 `diffHoldings`가 불일치로 낸다.
+ */
+export function mixedSplitMessages(
+    then: HeldSnapshot | undefined,
+    holdings: readonly BrokerHoldingLike[],
+    openPositions: readonly OpenPositionLike[],
+): string[] {
+    return openPositions.flatMap(({ symbol, quantity }) => {
+        const before = then?.[symbol];
+        const now = holdings.find((h) => h.symbol === symbol && isUsHolding(h));
+        return before && now && before.quantity > Number(quantity) && looksSplit(before, now)
+            ? [
+                  `${symbol}: 매입금액은 그대로인데 ${before.quantity}주가 ${now.quantity}주로 바뀌었습니다. 주식 분할인지 확인하세요`,
+              ]
+            : [];
     });
 }
 
 /**
  * 수동 몫이 **가리는** 불일치 — 봇 포지션이 있는 종목에서 `브로커 보유 < 봇 포지션 + 앱에서 산 주식`인 경우.
  *
- * `botHoldings`는 그 차이를 "수동 주식을 앱 밖에서 팔았다"로 읽고 봇 수량을 그대로 둔다. 그런데 같은 숫자는
+ * `diffHoldings`는 그 차이를 "수동 주식을 앱 밖에서 팔았다"로 읽고 봇 수량을 그대로 둔다. 그런데 같은 숫자는
  * **장부에 오르지 않은 봇 매도**로도 나온다(봇 10주 · 수동 5주인데 브로커 11주: 봇 매도 4주가 빠졌을 수 있다) — 그대로 두면
  * 봇의 다음 청산이 운영자의 주식을 판다. 어느 쪽인지 장부만으로는 알 수 없으므로 알린다. 봇 포지션이 닫히면 사라진다.
  */
@@ -126,25 +145,30 @@ export function manualShortfallMessages(
 }
 
 /**
- * DB 열린 포지션과 브로커 보유의 차이. 순수 함수.
+ * 봇의 열린 포지션과 브로커 보유의 차이. 순수 함수.
  *
- * - 열린 포지션은 **모두** 본다(봇 장부에 있으면 봇 소관).
- * - 보유는 `botHoldings`를 거친 것이다 — 운영자가 같은 계좌에 직접 산 주식은 장부 불일치가 아니다.
+ * - **봇 장부보다 많은 주식은 운영자가 직접 산 것이다**(이 앱에서든 증권사 앱에서든, 감시 종목이든 아니든). 봇이 사면 반드시 주문
+ *   기록과 포지션이 남는다. 차이로 보지 않으므로 동기화는 봇 포지션을 새로 만들지도 늘리지도 않는다. 봇의 것으로 넣으면 봇이 제
+ *   규칙으로 판다. 섞인 종목의 브로커 평단은 두 몫의 평균이라 쓰지 않는다.
+ * - 매입금액은 그대로인데 수량만 크게 늘었으면 산 것이 아니라 분할이다. 불일치로 낸다.
  * - `positions.quantity`가 정수라 브로커 소수 주는 내린다. 내린 값이 0이면 "없음"과 같다.
  */
 export function diffHoldings(
     openPositions: readonly OpenPositionLike[],
     holdings: readonly BrokerHoldingLike[],
-): HoldingsDiff[] {
-    const usHoldings = holdings.filter(isUsHolding);
-    const brokerBySymbol = new Map(usHoldings.map((h) => [h.symbol, h]));
-    const items: HoldingsDiff[] = [];
+): HoldingsSyncItem[] {
+    const brokerBySymbol = new Map(holdings.filter(isUsHolding).map((h) => [h.symbol, h]));
+    const items: HoldingsSyncItem[] = [];
 
     for (const pos of openPositions) {
         const dbQty = Number(pos.quantity);
         const dbAvg = Number(pos.avgPrice);
         const broker = brokerBySymbol.get(pos.symbol);
-        const rawQty = broker ? broker.quantity : 0;
+        const mixed =
+            broker != null &&
+            broker.quantity > dbQty &&
+            !looksSplit({ quantity: dbQty, avgPrice: dbAvg }, broker);
+        const rawQty = mixed ? dbQty : (broker?.quantity ?? 0);
         const brokerQty = Math.floor(rawQty + 1e-9);
         if (!broker || brokerQty <= 0) {
             items.push({
@@ -158,11 +182,9 @@ export function diffHoldings(
         }
         const quantityMismatch = Math.abs(dbQty - rawQty) > HOLDINGS_QTY_EPSILON;
         // 평단을 못 읽었으면(0) DB 값을 유지한다 — 0으로 덮으면 손익·노출이 깨진다.
-        const targetAvg = broker.avgPrice > 0 ? broker.avgPrice : dbAvg;
+        const targetAvg = !mixed && broker.avgPrice > 0 ? broker.avgPrice : dbAvg;
         const priceMismatch = Math.abs(dbAvg - targetAvg) > HOLDINGS_PRICE_EPSILON;
         if (!quantityMismatch && !priceMismatch) continue;
-        // 소수 주만 다른 경우(DB 3 vs 브로커 3.4)는 내린 값이 DB와 같아 정수 장부로 고칠 것이
-        // 없다 — 항목은 남겨 경보(`quantityMismatch`)에 쓰고, 적용에서는 `actionableItems`가 뺀다.
         items.push({
             action: 'update',
             symbol: pos.symbol,
@@ -173,29 +195,21 @@ export function diffHoldings(
             quantityMismatch,
         });
     }
-
-    const dbSymbols = new Set(openPositions.map((p) => p.symbol));
-    for (const h of usHoldings) {
-        if (dbSymbols.has(h.symbol)) continue;
-        const qty = Math.floor(h.quantity + 1e-9);
-        if (qty > 0) items.push({ action: 'orphan', symbol: h.symbol, brokerQuantity: qty });
-    }
-
     return items.sort((a, b) => a.symbol.localeCompare(b.symbol));
 }
 
-/** 장부를 실제로 바꾸는 항목만 — 소수 주 차이뿐인 `update`와, 알리기만 하는 `orphan`은 적용할 것이 없다. */
-export function actionableItems(items: readonly HoldingsDiff[]): HoldingsSyncItem[] {
+/** 장부를 실제로 바꾸는 항목만 — 소수 주 차이뿐인 `update`는 적용할 것이 없다. */
+export function actionableItems(items: readonly HoldingsSyncItem[]): HoldingsSyncItem[] {
     return items.filter(
-        (it): it is HoldingsSyncItem =>
-            it.action === 'close' ||
-            (it.action === 'update' &&
-                (it.db.quantity !== it.broker.quantity || it.db.avgPrice !== it.broker.avgPrice)),
+        (it) =>
+            it.action !== 'update' ||
+            it.db.quantity !== it.broker.quantity ||
+            it.db.avgPrice !== it.broker.avgPrice,
     );
 }
 
 /** reconcile 경보 문구 — 수량 불일치만(평단 차이는 경보하지 않는다). */
-export function quantityMismatchMessages(items: readonly HoldingsDiff[]): string[] {
+export function quantityMismatchMessages(items: readonly HoldingsSyncItem[]): string[] {
     const out: string[] = [];
     for (const it of items) {
         if (it.action === 'update' && it.quantityMismatch) {
@@ -205,10 +219,6 @@ export function quantityMismatchMessages(items: readonly HoldingsDiff[]): string
         } else if (it.action === 'close') {
             out.push(
                 `${it.symbol}: DB ${it.db.quantity}주 vs 브로커 ${it.brokerQuantity}주 (불일치)`,
-            );
-        } else if (it.action === 'orphan') {
-            out.push(
-                `${it.symbol}: 봇 주문의 결과를 모르는데 증권사에 봇 장부에 없는 ${it.brokerQuantity}주가 있습니다`,
             );
         }
     }

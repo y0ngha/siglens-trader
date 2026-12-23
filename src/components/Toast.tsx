@@ -6,8 +6,8 @@ export interface ToastMessage {
     text: string;
     /** 대기 목록에 남아 있다. 바로 그 목록으로 갈 수 있게 한다. */
     open?: boolean;
-    /** 방금 샀다. 손절, 익절을 이어서 걸 수 있다. */
-    bought?: boolean;
+    /** 방금 산 것. 손절, 익절을 이어서 걸 수 있다. */
+    bought?: { broker: string; symbol: string };
 }
 
 /** 창에서 끝낸 일의 결과 한 줄. 화면 위에 떠서 아래의 버튼을 가리거나 밀지 않고, 잠시 지나면 사라진다. */
@@ -20,7 +20,8 @@ export function Toast({
     message: ToastMessage;
     onClose: () => void;
     onShowOpen: () => void;
-    onSetExits: () => void;
+    /** 방금 산 주식의 손절, 익절을 거는 창을 연다. 그사이 다른 종목이나 계좌로 옮겼으면 없다. */
+    onSetExits?: () => void;
 }) {
     useEffect(() => {
         const timer = setTimeout(onClose, SHOWN_MS);
@@ -43,7 +44,7 @@ export function Toast({
                     대기 목록
                 </button>
             )}
-            {message.bought && (
+            {message.bought && onSetExits && (
                 <button
                     type="button"
                     onClick={onSetExits}

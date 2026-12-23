@@ -407,13 +407,19 @@ describe('PositionsPage', () => {
     });
 
     describe('직접 산 주식', () => {
-        const held = (symbol: string, manualQuantity: number, botQuantity = 0) => ({
+        const held = (
+            symbol: string,
+            manual: number,
+            botQuantity = 0,
+            manualAvgPrice: number | null = 100,
+        ) => ({
             symbol,
-            quantity: manualQuantity + botQuantity,
+            quantity: manual + botQuantity,
             avgPrice: 100,
             currentPrice: 110,
             botQuantity,
-            manualQuantity,
+            manualQuantity: Math.floor(manual),
+            manualAvgPrice,
         });
         const account = (broker: string, holdings: ReturnType<typeof held>[] | null) => ({
             broker,
@@ -426,18 +432,55 @@ describe('PositionsPage', () => {
             mockedApi.getPositions.mockResolvedValue([{ ...mockPositions[0]!, broker: 'meritz' }]);
             mockedApi.getAccounts.mockResolvedValue([
                 account('toss', [held('IBM', 3), held('LAES', 40)]),
-                account('meritz', [held('AAPL', 5, 10), held('MSFT', 0, 7)]),
+                account('meritz', [held('AAPL', 5, 10, 50), held('MSFT', 0, 7)]),
             ]);
             renderWithQuery(<PositionsPage />);
             expect(
                 await screen.findByRole('heading', { name: '직접 산 주식 3' }),
             ).toBeInTheDocument();
-            expect(screen.getByRole('button', { name: 'LAES 선택' })).toHaveTextContent('40주');
-            const mixed = screen.getByRole('button', { name: 'AAPL 선택' });
-            expect(mixed).toHaveTextContent('5주, 평단 $100.00');
-            expect(mixed).toHaveTextContent('+$50.00');
-            // 봇의 것뿐인 종목은 위에만 있다.
-            expect(screen.queryByRole('button', { name: 'MSFT 선택' })).not.toBeInTheDocument();
+            expect(screen.getByRole('button', { name: /^LAES/ })).toHaveTextContent('40주');
+            // 평단과 손익도 내 몫의 것이다. 증권사 평단($100)은 봇의 것이 섞여 있다.
+            const mixed = screen.getByRole('button', { name: /^AAPL 5주/ });
+            expect(mixed).toHaveTextContent('5주, 평단 $50.00');
+            expect(mixed).toHaveTextContent('+$300.00 (+120.00%)');
+        });
+
+        it('내 몫의 평단을 셀 수 없으면 손익을 지어내지 않는다. 합계에도 넣지 않는다', async () => {
+            mockedApi.getPositions.mockResolvedValue([]);
+            mockedApi.getAccounts.mockResolvedValue([
+                account('toss', [held('IBM', 3), held('AAPL', 5, 10, null)]),
+            ]);
+            renderWithQuery(<PositionsPage />);
+            const row = await screen.findByRole('button', { name: /^AAPL 5주/ });
+            expect(row).not.toHaveTextContent('평단');
+            expect(row).not.toHaveTextContent('%');
+            expect(screen.getByTestId('total-pnl')).toHaveTextContent('+$30.00 (+10.00%)');
+        });
+
+        it('소수 주도 빠뜨리지 않는다. 1주가 안 되는 것도 내 것이다', async () => {
+            mockedApi.getPositions.mockResolvedValue([]);
+            mockedApi.getAccounts.mockResolvedValue([
+                account('toss', [held('IBM', 3.6), held('LAES', 0.7)]),
+            ]);
+            renderWithQuery(<PositionsPage />);
+            expect(await screen.findByRole('button', { name: /^IBM 3\.6주/ })).toBeInTheDocument();
+            expect(screen.getByRole('button', { name: /^LAES 0\.7주/ })).toBeInTheDocument();
+        });
+
+        it('결과를 확인하는 중인 봇 매수는 봇 쪽에 적는다. 어느 쪽에도 없으면 사라진 것처럼 보인다', async () => {
+            mockedApi.getPositions.mockResolvedValue([
+                { ...mockPositions[0]!, broker: 'meritz', quantity: 10 },
+            ]);
+            mockedApi.getAccounts.mockResolvedValue([
+                account('meritz', [held('AAPL', 5, 14, null), held('MSFT', 0, 7, null)]),
+            ]);
+            renderWithQuery(<PositionsPage />);
+            const waiting = await screen.findAllByText('봇 매수의 결과를 확인하는 중입니다.');
+            expect(waiting.map((w) => w.parentElement!.textContent)).toEqual([
+                'AAPL 메리츠 4주봇 매수의 결과를 확인하는 중입니다.',
+                'MSFT 메리츠 7주봇 매수의 결과를 확인하는 중입니다.',
+            ]);
+            expect(screen.getByRole('heading', { name: '직접 산 주식 1' })).toBeInTheDocument();
         });
 
         it('걸어 둔 손절과 익절을 그 계좌의 종목에만 적는다', async () => {
@@ -461,11 +504,11 @@ describe('PositionsPage', () => {
             ] as never);
             renderWithQuery(<PositionsPage />);
             await waitFor(() =>
-                expect(screen.getAllByRole('button', { name: 'IBM 선택' })[1]).toHaveTextContent(
+                expect(screen.getAllByRole('button', { name: /^IBM/ })[1]).toHaveTextContent(
                     '손절 $90.00',
                 ),
             );
-            expect(screen.getAllByRole('button', { name: 'IBM 선택' })[0]).not.toHaveTextContent(
+            expect(screen.getAllByRole('button', { name: /^IBM/ })[0]).not.toHaveTextContent(
                 '손절',
             );
         });
@@ -475,11 +518,11 @@ describe('PositionsPage', () => {
             mockedApi.getAccounts.mockResolvedValue([account('toss', [held('IBM', 3)])]);
             const user = userEvent.setup();
             const { unmount } = renderWithQuery(<PositionsPage />);
-            await user.click(await screen.findByRole('button', { name: 'IBM 선택' }));
+            await user.click(await screen.findByRole('button', { name: /^IBM/ }));
             expect(screen.getByTestId('url')).toHaveTextContent('/trade?symbol=IBM&account=toss');
             unmount();
             renderWithQuery(<PositionsPage />);
-            await user.click(await screen.findByRole('button', { name: 'AAPL 열기' }));
+            await user.click(await screen.findByRole('button', { name: /^AAPL 메리츠/ }));
             expect(screen.getByTestId('url')).toHaveTextContent(
                 '/trade?symbol=AAPL&account=meritz',
             );
@@ -499,7 +542,7 @@ describe('PositionsPage', () => {
             mockedApi.getAccounts.mockResolvedValue([account('toss', [held('IBM', 3)])]);
             const { unmount } = renderWithQuery(<PositionsPage />);
             expect(await screen.findByText('오류: Server down')).toBeInTheDocument();
-            expect(await screen.findByRole('button', { name: 'IBM 선택' })).toBeInTheDocument();
+            expect(await screen.findByRole('button', { name: /^IBM/ })).toBeInTheDocument();
             unmount();
             mockedApi.getPositions.mockResolvedValue([]);
             mockedApi.getAccounts.mockRejectedValue(new Error('down'));

@@ -694,7 +694,8 @@ export function OrderPanel({
                                 대기 목록
                             </button>
                         )}
-                        {notice.bought && onSetExits && (
+                        {/* 결과를 띄워 둔 채 계좌를 바꾸면 다른 계좌의 주식에 걸게 된다. */}
+                        {notice.bought?.broker === account.broker && onSetExits && (
                             <button
                                 type="button"
                                 onClick={onSetExits}
@@ -791,8 +792,8 @@ interface Notice {
     text: string;
     /** 대기 목록에 남아 있다. */
     open?: boolean;
-    /** 방금 샀다. 손절, 익절을 이어서 걸 수 있다. */
-    bought?: boolean;
+    /** 방금 산 것. 손절, 익절을 이어서 걸 수 있다. */
+    bought?: { broker: string; symbol: string };
 }
 
 function describeResult(order: ManualOrder): Notice {
@@ -800,7 +801,9 @@ function describeResult(order: ManualOrder): Notice {
         const at = order.filledPrice ? `${usd(Number(order.filledPrice))}에 ` : '';
         return {
             ok: true,
-            bought: order.side === 'buy',
+            ...(order.side === 'buy' && {
+                bought: { broker: order.broker, symbol: order.symbol },
+            }),
             text: `${order.symbol} ${order.filledQuantity}주를 ${at}${sideLabel(order.side)}했습니다.`,
         };
     }

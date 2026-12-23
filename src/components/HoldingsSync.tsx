@@ -128,7 +128,7 @@ export function HoldingsSync({ broker }: { broker?: string } = {}) {
                 </p>
             )}
             {preview && preview.blockedBy !== 'dry_run' && items.length === 0 && (
-                <p className="mt-3 text-xs text-green-400">DB와 {name} 보유가 일치합니다.</p>
+                <p className="mt-3 text-xs text-green-400">고칠 것이 없습니다.</p>
             )}
 
             {items.length > 0 && (

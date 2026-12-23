@@ -1,5 +1,6 @@
 import { isEtRegularSessionOpen } from '@y0ngha/siglens-core';
 import { getDb } from '../_lib/db.js';
+import { unbookedAdvice } from '../_lib/holdings-sync.js';
 import { isFinitePositive } from '../../lib/validation.js';
 import { isAuthenticated } from '../_lib/auth.js';
 import {
@@ -265,7 +266,7 @@ async function approveOrder(
                 await dispatcher
                     .notifyError(
                         `체결 수동확인 필요: ${order.symbol}`,
-                        `${order.symbol} 주문이 예상과 다르게 체결됨 (의도 ${actualQuantity}주, 체결 ${filledQ}, 체결가 ${result.avgFilledPrice ?? '없음'}). 수동 기록 필요.`,
+                        `${order.symbol} 주문이 예상과 다르게 체결됨 (의도 ${actualQuantity}주, 체결 ${filledQ}, 체결가 ${result.avgFilledPrice ?? '없음'}). ${unbookedAdvice(order.side)}`,
                     )
                     .catch((e) => console.error('[email]', e));
                 return Response.json(

@@ -1367,6 +1367,57 @@ describe('직접 산 주식은 봇의 것이 되지 않는다', () => {
         expect(await positions()).toEqual([[10, 95.5, 60, 'open']]);
     });
 
+    it('worst: 봇 60주 옆에서 1주를 샀다. 매입금액이 거의 그대로여도 분할이 아니다', async () => {
+        await position(60, { avgPrice: '20' });
+        const holding = (qty: string, avg: string) => {
+            meritz.holdings = [{ symbol: 'AAPL', exch: 'OQ', qty, sellable: qty, avg }];
+        };
+        holding('60', '20');
+        await later(-10);
+        vi.setSystemTime(NOW);
+        holding('61', '20.01');
+        await reconcile();
+        expect(mails()).toEqual([]);
+        expect((await sync()).items).toEqual([]);
+    });
+
+    it('worst: 섞인 종목이 분할됐는데 목록에 없으면 한 번 알린다', async () => {
+        await position(10, { avgPrice: '100' });
+        const holding = (qty: string, avg: string) => {
+            meritz.holdings = [{ symbol: 'AAPL', exch: 'OQ', qty, sellable: qty, avg }];
+        };
+        holding('15', '83.3333');
+        await later(-10);
+        vi.setSystemTime(NOW);
+        ctx.mail.mockClear();
+        holding('150', '8.33333');
+        await reconcile();
+        await later(10);
+        expect(mails()).toEqual([
+            [
+                '보유 정합성 불일치 (1건)',
+                'AAPL: 매입금액은 그대로인데 15주가 150주로 바뀌었습니다. 주식 분할인지 확인하세요',
+            ],
+        ]);
+        expect(await positions()).toEqual([[10, 100, 60, 'open']]);
+    });
+
+    it('이미 반영한 분할이면 알리지 않는다', async () => {
+        await position(1, { avgPrice: '100' });
+        const holding = (qty: string, avg: string) => {
+            meritz.holdings = [{ symbol: 'AAPL', exch: 'OQ', qty, sellable: qty, avg }];
+        };
+        holding('201', '83.3333');
+        await later(-10);
+        vi.setSystemTime(NOW);
+        ctx.mail.mockClear();
+        await db.insert(schema.stockSplits).values({ ...SPLIT, appliedAt: NOW });
+        await db.update(schema.positions).set({ quantity: 10, avgPrice: '10' });
+        holding('2010', '8.33333');
+        await reconcile();
+        expect(mails()).toEqual([]);
+    });
+
     it.each([
         ['확인 필요로 끝난 매수', {}],
         ['시간이 넘은 매수', { status: 'timeout' }],
@@ -1379,7 +1430,7 @@ describe('직접 산 주식은 봇의 것이 되지 않는다', () => {
         expect(mails()).toEqual([
             [
                 '보유 정합성 불일치 (1건)',
-                'AAPL: 봇 주문의 결과를 모르는데 증권사에 봇 장부에 없는 4주가 있습니다',
+                'AAPL: 결과를 모르는 봇 주문이 있습니다. 봇 장부에 없는 주식 가운데 4주가 그 주문의 것일 수 있습니다',
             ],
         ]);
         expect(await positions()).toEqual([]);

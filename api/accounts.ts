@@ -13,15 +13,34 @@ import { getBuyingPower, getHoldings } from '../lib/trading/account.js';
  *
  * 한 계좌의 조회 실패는 그 계좌의 `error`로만 남는다 — 현금·보유를 0이나 빈 목록으로 채우지 않는다.
  */
+interface BotStake {
+    quantity: number;
+    /** 봇이 산 값의 합. 아직 포지션이 되지 않은 매수가 있으면 모른다(NaN). */
+    cost: number;
+}
 /** 봇 몫 = 열린 포지션 + 아직 포지션이 되지 않은 봇 매수 — 수동 매도 가드(`orders.ts`)와 같은 기준. */
-async function botQuantities(db: ReturnType<typeof getDb>): Promise<Map<string, number>> {
+async function botStakes(db: ReturnType<typeof getDb>): Promise<Map<string, BotStake>> {
     const [positions, claimed] = await Promise.all([
         getOpenPositions(db),
         getBotClaimedBuyQuantities(db, new Date(Date.now() - 7 * 24 * 60 * 60 * 1000)),
     ]);
-    const out = new Map(claimed);
-    for (const p of positions) out.set(p.symbol, (out.get(p.symbol) ?? 0) + p.quantity);
+    const out = new Map([...claimed].map(([s, quantity]) => [s, { quantity, cost: NaN }]));
+    for (const p of positions) {
+        const before = out.get(p.symbol) ?? { quantity: 0, cost: 0 };
+        out.set(p.symbol, {
+            quantity: before.quantity + p.quantity,
+            cost: before.cost + p.quantity * Number(p.avgPrice),
+        });
+    }
     return out;
+}
+
+/** 내 몫의 평단. 증권사는 계좌 전체의 평단만 주므로 봇이 산 값을 뺀다. 셀 수 없으면 null이다. */
+function manualAvgPrice(h: { quantity: number; avgPrice: number }, bot: BotStake | undefined) {
+    if (!(h.avgPrice > 0)) return null;
+    if (!bot) return h.avgPrice;
+    const avg = (h.quantity * h.avgPrice - bot.cost) / (h.quantity - bot.quantity);
+    return Number.isFinite(avg) && avg > 0 ? avg : null;
 }
 
 async function handler(req: Request): Promise<Response> {
@@ -38,11 +57,13 @@ async function handler(req: Request): Promise<Response> {
                 const [cash, holdings, positions] = await Promise.allSettled([
                     getBuyingPower('USD'),
                     getHoldings(),
-                    botIsLive ? botQuantities(db) : Promise.resolve(new Map<string, number>()),
+                    botIsLive ? botStakes(db) : Promise.resolve(new Map<string, BotStake>()),
                 ]);
                 const failed = [cash, holdings, positions].find((r) => r.status === 'rejected');
-                const botQty =
-                    positions.status === 'fulfilled' ? positions.value : new Map<string, number>();
+                const stakes =
+                    positions.status === 'fulfilled'
+                        ? positions.value
+                        : new Map<string, BotStake>();
                 return {
                     broker,
                     cash: cash.status === 'fulfilled' ? cash.value : null,
@@ -50,7 +71,8 @@ async function handler(req: Request): Promise<Response> {
                     holdings:
                         holdings.status === 'fulfilled' && positions.status === 'fulfilled'
                             ? holdings.value.filter(isUsHolding).map((h) => {
-                                  const bot = Math.min(botQty.get(h.symbol) ?? 0, h.quantity);
+                                  const stake = stakes.get(h.symbol);
+                                  const bot = Math.min(stake?.quantity ?? 0, h.quantity);
                                   return {
                                       symbol: h.symbol,
                                       quantity: h.quantity,
@@ -58,6 +80,7 @@ async function handler(req: Request): Promise<Response> {
                                       currentPrice: h.currentPrice,
                                       botQuantity: bot,
                                       manualQuantity: Math.floor(h.quantity - bot + 1e-9),
+                                      manualAvgPrice: manualAvgPrice(h, stake),
                                   };
                               })
                             : null,

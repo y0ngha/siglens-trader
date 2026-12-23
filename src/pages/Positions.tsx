@@ -81,6 +81,9 @@ export function PositionsPage() {
 
     if (isLoading) return <LoadingSkeleton />;
 
+    // 봇의 목록을 못 읽었으면 무엇이 빠졌는지 알 수 없다.
+    const unbooked = data ? (accounts.data ?? []).flatMap((a) => unbookedOf(a, data)) : [];
+
     return (
         <div className="mx-auto max-w-xl space-y-5">
             <h1 className="text-lg font-semibold">포지션</h1>
@@ -101,7 +104,8 @@ export function PositionsPage() {
                 {error ? (
                     <ErrorMessage error={error as Error} />
                 ) : (
-                    data?.length === 0 && (
+                    data?.length === 0 &&
+                    unbooked.length === 0 && (
                         <p className={`${CARD} text-xs text-neutral-500`}>없습니다.</p>
                     )
                 )}
@@ -119,6 +123,15 @@ export function PositionsPage() {
                             }}
                             onOpen={() => open(position.symbol, position.broker)}
                         />
+                    ))}
+                    {unbooked.map((u) => (
+                        <li key={`${u.broker}:${u.symbol}`} className={`${CARD} text-xs`}>
+                            <span className="text-sm font-semibold">{u.symbol}</span>{' '}
+                            {brokerLabel(u.broker)} {u.quantity}주
+                            <span className="block text-neutral-400">
+                                봇 매수의 결과를 확인하는 중입니다.
+                            </span>
+                        </li>
                     ))}
                 </ul>
             </section>
@@ -163,11 +176,27 @@ export function PositionsPage() {
     );
 }
 
-/** 이 계좌에서 직접 산 주식. 봇과 섞인 종목은 봇 몫을 뺀다. 보유를 못 읽었으면 null이다. */
+/** 이 계좌에서 직접 산 주식. 봇과 섞인 종목은 봇 몫을 뺀다(소수 주도 내 것이다). 보유를 못 읽었으면 null이다. */
 const mineOf = (account: Account) =>
     account.holdings
-        ?.filter((h) => h.manualQuantity > 0)
-        .map((h) => ({ ...h, quantity: h.manualQuantity, botQuantity: 0 })) ?? null;
+        ?.filter((h) => h.quantity - h.botQuantity > 1e-6)
+        .map((h) => ({
+            ...h,
+            quantity: Number((h.quantity - h.botQuantity).toFixed(6)),
+            // 섞인 종목의 증권사 평단은 두 몫의 평균이다. 셀 수 없으면 적지 않는다.
+            avgPrice: h.botQuantity > 0 ? (h.manualAvgPrice ?? 0) : h.avgPrice,
+            botQuantity: 0,
+        })) ?? null;
+
+/** 봇의 주식인데 아직 포지션에 오르지 않은 것: 결과를 확인하는 중인 봇 매수. */
+const unbookedOf = (account: Account, positions: Position[]) =>
+    (account.holdings ?? []).flatMap((h) => {
+        const booked = positions.find(
+            (p) => p.symbol === h.symbol && p.broker === account.broker,
+        )?.quantity;
+        const rest = h.botQuantity - (booked ?? 0);
+        return rest > 0 ? [{ symbol: h.symbol, broker: account.broker, quantity: rest }] : [];
+    });
 
 function SectionTitle({ name, count }: { name: string; count: number | undefined }) {
     return (
@@ -198,7 +227,6 @@ function BotPosition({
             <button
                 type="button"
                 onClick={onOpen}
-                aria-label={`${position.symbol} 열기`}
                 className="flex min-h-11 w-full items-center justify-between gap-2 text-left"
             >
                 <span className="flex items-center gap-2">

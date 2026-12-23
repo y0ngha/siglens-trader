@@ -48,7 +48,7 @@ export function VersionBadge() {
                 </>
             )}
             {stale && (
-                <span className="ml-1.5 text-amber-500" role="status">
+                <span className="ml-1.5 text-yellow-500" role="status">
                     (새로고침 필요. 옛 번들이 캐시돼 있습니다)
                 </span>
             )}

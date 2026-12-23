@@ -191,7 +191,7 @@ export async function settleOutsideSales(
         // 앱은 정수 주로 센다. 소수로 판 것은 올려서 본다.
         const found = Math.ceil(sells.reduce((sum, o) => sum + o.left, 0) - EPSILON);
         const explained = found > gone - EPSILON;
-        // 보유가 그대로면 다시 볼 것이 없다. 보유 동기화로 봇에게 넘겨 장부만 늘었을 뿐이다.
+        // 보유가 그대로면 다시 볼 것이 없다. 장부만 늘었을 뿐이다.
         const dropped = seen.quantity < then.quantity;
         if (!explained && (short > 0 || (orphaned && dropped))) return then;
         if (sells.length === 0) return seen;

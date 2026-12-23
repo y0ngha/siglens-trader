@@ -98,7 +98,7 @@ describe('HoldingsSync', () => {
         mockedApi.previewHoldingsSync.mockResolvedValue({ ...preview, items: [], hash: 'e' });
         renderIt();
         await userEvent.click(screen.getByRole('button', { name: 'Toss와 비교' }));
-        expect(await screen.findByText('DB와 Toss 보유가 일치합니다.')).toBeInTheDocument();
+        expect(await screen.findByText('고칠 것이 없습니다.')).toBeInTheDocument();
         expect(screen.queryByRole('button', { name: /전체 적용/ })).toBeNull();
     });
 
@@ -113,7 +113,7 @@ describe('HoldingsSync', () => {
         renderIt();
         await userEvent.click(screen.getByRole('button', { name: 'Toss와 비교' }));
         expect(await screen.findByText(/dry_run 모드/)).toBeInTheDocument();
-        expect(screen.queryByText('DB와 Toss 보유가 일치합니다.')).toBeNull();
+        expect(screen.queryByText('고칠 것이 없습니다.')).toBeNull();
     });
 
     it('shows the diff but blocks applying while orders are in flight', async () => {

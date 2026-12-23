@@ -24,13 +24,17 @@ import { createEmailDispatcher } from '../../lib/notification/dispatch.js';
 import { readDigestHour } from '../_lib/digest-hour.js';
 import { checkConsistency, autoRecoverFilledOrders } from '../../lib/db/recovery.js';
 import {
-    botHoldings,
     diffHoldings,
+    heldBefore,
+    mixedSplitMessages,
+    orphanMessages,
     manualShortfallMessages,
     quantityMismatchMessages,
 } from '../../lib/db/holdings-sync.js';
 import { getManualBrokerOrderIds, getManualNetBySymbol } from '../../lib/db/manual-orders.js';
+import { splitsAppliedSince } from '../../lib/db/stock-splits.js';
 import { claimsSince, refreshManualOrders } from '../_lib/manual-orders.js';
+import { unbookedAdvice } from '../_lib/holdings-sync.js';
 import { settleSplitsByHoldings } from '../_lib/stock-splits.js';
 import { hasManualStake, kstDate, settleOutsideSales } from '../_lib/outside-sales.js';
 import { getOrder, listBrokerOrders } from '../../lib/trading/orders.js';
@@ -252,7 +256,7 @@ async function handler(req: Request): Promise<Response> {
                         });
                         await notifyError(
                             `체결 수동확인 필요: ${order.symbol}`,
-                            `주문 ${order.tossOrderId} FILLED 이나 체결수량(${detail.filledQuantity})이 의도수량(${order.quantity})과 불일치하거나 소수점. 수동 기록 필요.`,
+                            `주문 ${order.tossOrderId} FILLED 이나 체결수량(${detail.filledQuantity})이 의도수량(${order.quantity})과 불일치하거나 소수점. ${unbookedAdvice(order.side)}`,
                         );
                         results.push({
                             id: order.id,
@@ -290,7 +294,7 @@ async function handler(req: Request): Promise<Response> {
                             });
                             await notifyError(
                                 `부분체결 후 취소, 수동 확인: ${order.symbol}`,
-                                `${order.side} 주문 ${order.tossOrderId} 가 ${detail.filledQuantity}주 부분체결 후 취소됨. 평균체결가 ${detail.avgFilledPrice}. trade/position 수동 기록 필요.`,
+                                `${order.side} 주문 ${order.tossOrderId} 가 ${detail.filledQuantity}주 부분체결 후 취소됨. 평균체결가 ${detail.avgFilledPrice}. ${unbookedAdvice(order.side)}`,
                             );
                             results.push({
                                 id: order.id,
@@ -344,7 +348,7 @@ async function handler(req: Request): Promise<Response> {
                             });
                             await notifyError(
                                 `부분체결 타임아웃, 수동 확인: ${order.symbol}`,
-                                `${order.side} 주문 ${order.tossOrderId} 가 30분 경과 부분체결(${detail.filledQuantity}주 @ ${detail.avgFilledPrice}). 잔량 취소 시도함. 수동 기록 필요.`,
+                                `${order.side} 주문 ${order.tossOrderId} 가 30분 경과 부분체결(${detail.filledQuantity}주 @ ${detail.avgFilledPrice}). 잔량 취소 시도함. ${unbookedAdvice(order.side)}`,
                             );
                             results.push({
                                 id: order.id,
@@ -608,29 +612,34 @@ async function handler(req: Request): Promise<Response> {
                         outside.lines.join('\n'),
                     );
                 }
-                const [openPositions, manualNet, unbooked] = await Promise.all([
+                const [openPositions, manualNet, unbooked, before] = await Promise.all([
                     getOpenPositions(db),
                     getManualNetBySymbol(db),
                     getUnbookedBotQuantities(db, claimsSince()),
+                    heldBefore(db, startedAt).catch(() => undefined),
                 ]);
+                const settled = holdings.filter((h) => !lagging.has(h.symbol));
+                // 이미 반영한 분할은 앞의 기록과 기준이 다르다.
+                const splits = before ? await splitsAppliedSince(db, before.at) : [];
                 // 비교는 대시보드 "Toss 보유 동기화"와 같은 함수다. 경보는 수량 불일치만 —
                 // 평단 차이는 동기화로 고치되 10분마다 메일을 보낼 일은 아니다.
-                // 직접 산 주식은 봇의 것이 아니다 — 덜어내고 대조한다. 모의 포지션은 견줄 것이 없다.
+                // 직접 산 주식은 차이가 아니다. 모의 포지션은 견줄 것이 없다.
                 const mismatches = simulated
                     ? []
                     : [
                           ...quantityMismatchMessages(
-                              diffHoldings(
-                                  openPositions,
-                                  botHoldings(holdings, openPositions, manualNet, unbooked),
-                              ).filter((i) => !lagging.has(i.symbol)),
+                              diffHoldings(openPositions, holdings).filter(
+                                  (i) => !lagging.has(i.symbol),
+                              ),
+                          ),
+                          ...orphanMessages(settled, openPositions, manualNet, unbooked),
+                          ...mixedSplitMessages(
+                              before?.held,
+                              settled.filter((h) => !splits.some((s) => s.symbol === h.symbol)),
+                              openPositions,
                           ),
                           // 수동 몫이 가릴 수 있는 봇 장부 오류 — 덜어낸 비교에는 안 잡히므로 따로 알린다.
-                          ...manualShortfallMessages(
-                              holdings.filter((h) => !lagging.has(h.symbol)),
-                              openPositions,
-                              manualNet,
-                          ),
+                          ...manualShortfallMessages(settled, openPositions, manualNet),
                       ];
 
                 holdingsMismatchCount = mismatches.length;

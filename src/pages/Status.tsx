@@ -671,12 +671,12 @@ export function StatusPage() {
                                                 <span className="text-xs font-medium text-yellow-400">
                                                     {trade.symbol}
                                                 </span>
-                                                <span className="text-2xs text-yellow-500/70">
+                                                <span className="text-2xs text-yellow-500">
                                                     잔고 부족
                                                 </span>
                                             </div>
                                             <div className="flex items-center gap-2">
-                                                <span className="text-2xs text-yellow-500/50">
+                                                <span className="text-2xs text-yellow-500">
                                                     {timeAgo(trade.executedAt)}
                                                 </span>
                                                 <button
@@ -688,7 +688,7 @@ export function StatusPage() {
                                                 </button>
                                             </div>
                                         </div>
-                                        <p className="text-2xs mt-0.5 text-yellow-500/60">
+                                        <p className="text-2xs mt-0.5 text-yellow-500">
                                             {trade.reason}
                                         </p>
                                     </div>

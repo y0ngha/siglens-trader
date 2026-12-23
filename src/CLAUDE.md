@@ -62,7 +62,7 @@ Mobile-first PWA dashboard for monitoring and controlling the auto-trading syste
       패턴·추세선 선분과 지지·저항·진입·손절·목표 가격선, AI 분석이 없으면 siglens-core의 기본 지지 / 저항; 묶음(서버가 주는 `layer`)마다 따로 끄고 켠다) +
       평단과 걸어 둔 주문의 점선(작도를 꺼도 남는다) + 아래 창의 RSI · MACD(하나씩 접고 편다, 이 기기에 기억한다 — `trade:panes`).
       지표 창은 처음에 다 만들어 두고 `setVisible`로 숨긴다: 켤 때마다 만들면 보던 확대 · 위치가 흔들린다. 창을 펴면 차트가 그만큼 길어진다. 마지막 봉이 오늘(ET) 봉이면 실시간 가격을 따라간다. 차트는 종목 · 시간축마다 한 번만 만들고
-      갱신은 데이터만 바꾼다(보던 확대·위치 유지). 폰에서는 지지와 저항의 이름표를 가까운 것 하나씩만 붙이고, 같은 봉의 표식은 하나로 합친다. 내 선(평단 · 대기 주문)은 흰색이다. 세로 터치는 페이지 스크롤로 넘긴다. 확대는 두 손가락 · 휠 · 왼쪽 위 버튼, 십자선은 봉의 종가에 달라붙지 않고
+      갱신은 데이터만 바꾼다(보던 확대·위치 유지). 폰에서는 지지와 저항의 이름표를 가까운 것 하나씩만 붙이고, 같은 봉의 표식은 하나로 합친다. 내 선(평단 · 대기 주문)은 글자색 하나다. 세로 터치는 페이지 스크롤로 넘긴다. 확대는 두 손가락 · 휠 · 왼쪽 위 버튼, 십자선은 봉의 종가에 달라붙지 않고
       손가락을 따라간다(고른 가격이 그 값이다). 차트를 못 읽어도 주문은 막지 않는다. 데이터는 `lib/useChart.ts` 하나로 읽는다(매매 화면 · 차트 · 분석이 같은 캐시).
     - **분석 · 뉴스**(`components/SymbolInsight.tsx`): AI 분석(앞의 세 줄, 펼치면 전문 · 시장 대비 등락 · 패턴 · 캔들 · 전략 해석), 기본 분석(AI 없이, siglens-core), 지지와 저항,
       최근 신호, 봇의 매수 조건(일봉에서만). **기본 분석은 말이 먼저고 숫자가 뒤다**(`lib/readings.ts`: 강세 / 약세, 과매수 / 과매도, 매집 중 / 분산 중, 유입 중 / 유출 중) — 상태는 모두 서버의
@@ -110,8 +110,8 @@ The handlers in `src/mocks/handlers.ts` provide full in-memory state for all das
 
 ## Design
 
-- Minimal, dark, no unnecessary chrome
-- Green (#22c55e) for profit/buy, Red (#ef4444) for loss/sell
+- Minimal, light by default with a dark option, no unnecessary chrome
+- Green for profit/buy, red for loss/sell
 - Cards with subtle borders, clean typography
 - Accessible: semantic HTML, aria-labels, focus-visible, combobox pattern for search
 

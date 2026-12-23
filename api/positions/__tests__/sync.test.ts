@@ -30,10 +30,6 @@ vi.mock('../../../lib/db/holdings-sync', async (orig) => {
     return { ...real, applyHoldingsSync: (...a: unknown[]) => mockApply(...a) };
 });
 
-const mockManualNet = vi.fn();
-vi.mock('../../../lib/db/manual-orders', () => ({
-    getManualNetBySymbol: () => mockManualNet() ?? Promise.resolve(new Map()),
-}));
 const mockRefresh = vi.fn();
 vi.mock('../../_lib/manual-orders', () => ({
     refreshManualOrders: (...a: unknown[]) => mockRefresh(...a) ?? Promise.resolve(new Set()),
@@ -119,12 +115,9 @@ describe('GET /api/positions/sync', () => {
     });
 
     it('worst: 봇 장부보다 많은 주식은 내 것이다. 봇 포지션을 늘리지도 새로 만들지도 않는다', async () => {
-        // 앱에서 산 기록이 있든(3주) 없든, 봇이 가진 종목이든(AAPL 5주) 아니든 같다.
+        // 봇이 가진 종목이든(AAPL 5주) 아니든 같다.
         mockGetHoldings.mockResolvedValue([holding('AAPL', 15, 188), holding('NVDA', 200, 132)]);
-        for (const mine of [new Map(), new Map([['AAPL', 3]])]) {
-            mockManualNet.mockResolvedValueOnce(mine);
-            expect((await (await GET(req('GET'))).json()).items).toEqual([]);
-        }
+        expect((await (await GET(req('GET'))).json()).items).toEqual([]);
     });
 
     it('worst: 수동 주문의 체결 여부를 모르는 종목은 고치지 않는다. 그 차이가 수동으로 산 주식일 수 있다', async () => {

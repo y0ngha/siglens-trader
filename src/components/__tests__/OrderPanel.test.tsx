@@ -244,6 +244,16 @@ describe('OrderPanel: 시장가', () => {
         expect(onSetExits).toHaveBeenCalledTimes(bought ? 1 : 0);
     });
 
+    it('worst: 사고 나서 계좌를 바꾸면 손절, 익절로 잇지 않는다. 다른 계좌의 주식에 걸게 된다', async () => {
+        const { rerender } = renderPanel({ onSetExits: vi.fn() });
+        await press();
+        const next = () => screen.queryByRole('button', { name: '손절, 익절 걸기' });
+        await waitFor(() => expect(next()).toBeInTheDocument());
+        rerender({ account: { ...account, broker: 'meritz' } });
+        expect(next()).not.toBeInTheDocument();
+        expect(screen.getByRole('status')).toHaveTextContent('매수했습니다.');
+    });
+
     it('수량 버튼은 1주 밑으로 내려가지 않고, 비우면 입력하라고 말한다', async () => {
         renderPanel();
         fireEvent.click(screen.getByRole('button', { name: '수량 줄이기' }));

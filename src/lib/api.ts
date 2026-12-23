@@ -392,6 +392,8 @@ export interface AccountHolding {
     botQuantity: number;
     /** 수동으로 팔 수 있는 수량(봇 몫 제외). */
     manualQuantity: number;
+    /** 내 몫의 평단. 봇과 섞여 셀 수 없으면 null이다. */
+    manualAvgPrice?: number | null;
 }
 
 export interface Account {

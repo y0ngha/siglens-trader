@@ -622,7 +622,10 @@ export function Holdings({
         );
     }
     const value = account.holdings.reduce((sum, h) => sum + h.currentPrice * h.quantity, 0);
-    const cost = account.holdings.reduce((sum, h) => sum + h.avgPrice * h.quantity, 0);
+    // 평단을 모르는 종목은 손익을 셀 수 없다.
+    const known = account.holdings.filter((h) => h.avgPrice > 0);
+    const cost = known.reduce((sum, h) => sum + h.avgPrice * h.quantity, 0);
+    const pnl = known.reduce((sum, h) => sum + h.currentPrice * h.quantity, 0) - cost;
     return (
         <>
             <p className="mt-2 flex items-baseline justify-between text-xs text-neutral-400">
@@ -633,8 +636,8 @@ export function Holdings({
                     <span className="block text-neutral-500">증권사 평가 기준</span>
                 </span>
                 {cost > 0 && (
-                    <span className={`font-mono ${tone(value - cost)}`} data-testid="total-pnl">
-                        {signedUsd(value - cost)} ({signed((value / cost - 1) * 100)}%)
+                    <span className={`font-mono ${tone(pnl)}`} data-testid="total-pnl">
+                        {signedUsd(pnl)} ({signed((pnl / cost) * 100)}%)
                     </span>
                 )}
             </p>
@@ -668,7 +671,6 @@ function HoldingRow({
             <button
                 type="button"
                 onClick={onPick}
-                aria-label={`${h.symbol} 선택`}
                 className="flex min-h-11 w-full items-center justify-between gap-2 py-2 text-left"
             >
                 <span>

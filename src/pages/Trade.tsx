@@ -268,8 +268,8 @@ export function TradePage() {
         <div className="mx-auto flex max-w-xl flex-col gap-3">
             <h1 className="sr-only">매매</h1>
             {/* 검색 결과는 이 줄의 폭을 다 쓴다. */}
-            <div className="relative flex gap-2">
-                <div className="flex shrink-0 gap-1.5" role="radiogroup" aria-label="계좌">
+            <div className="relative flex flex-wrap gap-2">
+                <div className="flex gap-1.5" role="radiogroup" aria-label="계좌">
                     {accounts.data.map((a) => {
                         const held = a.holdings?.find((h) => h.symbol === symbol)?.quantity ?? 0;
                         const chosen = a.broker === account.broker;
@@ -290,7 +290,7 @@ export function TradePage() {
                                 <span className="font-medium">{brokerLabel(a.broker)}</span>
                                 {held > 0 && <span className="text-2xs"> {held}주</span>}
                                 <span className="text-2xs block text-neutral-400 tabular-nums">
-                                    {a.cash != null ? usd(a.cash) : '조회 실패'}
+                                    현금 {a.cash != null ? usd(a.cash) : '조회 실패'}
                                 </span>
                             </button>
                         );
@@ -300,7 +300,7 @@ export function TradePage() {
                     onSelect={(r) => update({ symbol: r.symbol })}
                     placeholder="종목 검색"
                     recent={recent}
-                    className="min-w-0 flex-1"
+                    className="min-w-28 flex-1"
                 />
             </div>
             {accounts.isRefetchError && (
@@ -457,7 +457,14 @@ export function TradePage() {
             {symbol && popup && (
                 <Sheet
                     label={popup.kind === 'order' ? '주문' : '손절, 익절'}
-                    head={<SheetHead symbol={symbol} quote={quote.data} price={price} />}
+                    head={
+                        <SheetHead
+                            broker={account.broker}
+                            symbol={symbol}
+                            quote={quote.data}
+                            price={price}
+                        />
+                    }
                     onClose={() => setPopup(null)}
                 >
                     {warning}
@@ -465,7 +472,10 @@ export function TradePage() {
                         orderPanel(popup)
                     ) : avgPrice == null ? (
                         <p role="alert" className="text-sm text-yellow-500">
-                            보유 수량을 확인하지 못했습니다.
+                            {/* 처음 산 종목은 보유를 다시 읽을 때까지 평단이 없다. */}
+                            {accounts.isFetching
+                                ? '보유 수량을 확인하는 중…'
+                                : '보유 수량을 확인하지 못했습니다.'}
                         </p>
                     ) : (
                         <>
@@ -504,7 +514,11 @@ export function TradePage() {
                     message={toast}
                     onClose={() => setToast(null)}
                     onShowOpen={showOpenOrders}
-                    onSetExits={setExits}
+                    onSetExits={
+                        toast.bought?.symbol === symbol && toast.bought.broker === broker
+                            ? setExits
+                            : undefined
+                    }
                 />
             )}
 
@@ -557,12 +571,14 @@ function QuoteWarning({
     );
 }
 
-/** 창의 머리: 무엇을 지금 얼마에. */
+/** 창의 머리: 어느 계좌에서 무엇을 지금 얼마에. */
 function SheetHead({
+    broker,
     symbol,
     quote,
     price,
 }: {
+    broker: string;
     symbol: string;
     quote: Quote | undefined;
     price: number | null;
@@ -570,6 +586,7 @@ function SheetHead({
     const changePct = (quote?.extended ?? quote)?.changePct;
     return (
         <p className="truncate font-semibold tabular-nums">
+            <span className="text-sm font-normal text-neutral-400">{brokerLabel(broker)}</span>{' '}
             {symbol} {price != null && usd(price)}{' '}
             {changePct != null && (
                 <span className={`text-sm font-normal ${tone(changePct)}`}>

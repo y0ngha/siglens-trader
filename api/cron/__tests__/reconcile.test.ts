@@ -1112,7 +1112,7 @@ describe('reconcile cron handler', () => {
             expect(body.holdings).toEqual({ mismatchCount: 1 });
             expect(mockSendErrorEmail).toHaveBeenCalledWith(
                 expect.anything(),
-                expect.stringContaining('DB 10주 vs 브로커 11주'),
+                expect.stringContaining('봇 장부에 없는 주식 가운데 1주'),
                 expect.anything(),
             );
         });

@@ -623,9 +623,34 @@ describe('TradePage: 화면', () => {
         );
         await user.click(popup().getByRole('button', { name: '매수' }));
         await user.click(popup().getByRole('button', { name: /^한 번 더 누르면/ }));
-        await user.click(await screen.findByRole('button', { name: '손절, 익절 걸기' }));
+        // 다른 계좌나 종목으로 옮기면 그쪽 주식에 걸게 된다. 돌아오면 다시 걸 수 있다.
+        const next = () => screen.queryByRole('button', { name: '손절, 익절 걸기' });
+        await waitFor(() => expect(next()).toBeInTheDocument());
+        await user.click(screen.getByRole('radio', { name: /가상계좌/ }));
+        expect(next()).not.toBeInTheDocument();
+        await user.click(screen.getByRole('radio', { name: /토스/ }));
+        await user.click(next()!);
         expect(popup().getByTestId('stop-target')).toBeInTheDocument();
+        // 어느 계좌의 주식에 거는지 창에 적혀 있다.
+        expect(screen.getByRole('dialog')).toHaveTextContent('토스 AAPL');
         expect(screen.queryByText(/매수했습니다/)).not.toBeInTheDocument();
+    });
+
+    it('처음 산 종목은 보유를 다시 읽는 동안 못 읽었다고 하지 않는다', async () => {
+        const filled = { status: 'filled', filledQuantity: 2, filledPrice: '200' } as const;
+        mockedApi.placeOrder.mockResolvedValue({
+            order: order({ symbol: 'NVDA', side: 'buy', ...filled }),
+        });
+        const user = renderPage('/trade?symbol=NVDA&view=analysis');
+        await user.click(await screen.findByRole('button', { name: '매수' }));
+        await waitFor(() =>
+            expect(popup().getByTestId('order-summary')).toHaveTextContent('시장가 매수'),
+        );
+        mockedApi.getAccounts.mockReturnValue(new Promise(() => {}));
+        await user.click(popup().getByRole('button', { name: '매수' }));
+        await user.click(popup().getByRole('button', { name: /^한 번 더 누르면/ }));
+        await user.click(await screen.findByRole('button', { name: '손절, 익절 걸기' }));
+        expect(popup().getByRole('alert')).toHaveTextContent('보유 수량을 확인하는 중…');
     });
 
     it('정규장만 스위치는 차트와 분석이 같이 쓰고, 다음에 열어도 그대로다', async () => {
