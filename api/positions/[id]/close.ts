@@ -154,7 +154,8 @@ async function closeInAccount(
             }).catch(() => {});
             return Response.json(
                 {
-                    error: `주문하지 못했습니다: ${err instanceof Error ? err.message : String(err)}`,
+                    // 예외는 "나가지 않았다"가 아니다. 그렇게 말하면 다시 눌러 두 번 판다.
+                    error: `주문이 나갔는지 확인하지 못했습니다. 증권사 앱에서 확인한 뒤 다시 시도하세요: ${err instanceof Error ? err.message : String(err)}`,
                 },
                 { status: 502 },
             );
