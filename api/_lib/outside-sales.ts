@@ -18,6 +18,7 @@ import { applyOutsideSales, getBookedSales, type OutsideSale } from '../../lib/d
 import { getConfigValue, getOpenPositions, getTrackedTossOrderIds } from '../../lib/db/queries.js';
 import { splitsAppliedSince } from '../../lib/db/stock-splits.js';
 import { acquireLockDetailed, releaseLock } from '../../lib/lock.js';
+import { getHoldings, getSellableQuantity } from '../../lib/trading/account.js';
 import { listBrokerOrders } from '../../lib/trading/orders.js';
 import type { BrokerOrderSummary } from '../../lib/trading/types.js';
 import { brokerKey } from './brokers.js';
@@ -94,10 +95,27 @@ function allot(sells: readonly Sell[], gone: number, mine: number, since: Date):
     return sales;
 }
 
-/** 이 종목에 결말이 나지 않은 봇 주문이나, 번호를 아직 받지 못한 수동 주문이 있는가. 증권사 목록에는 앱 밖의 것처럼 보인다. */
-const isInFlight = async (db: Db, symbol: string) =>
-    (await unsettledBotSymbols(db)).includes(symbol) ||
-    (await getUnresolvedManualOrders(db)).some((o) => o.symbol === symbol && !o.brokerOrderId);
+/**
+ * 결말이 나지 않은 봇 주문이나, 번호를 아직 받지 못한 수동 주문이 있는 종목. 보유와 장부 가운데 한쪽만 움직였을 수 있고, 증권사
+ * 목록에는 앱 밖의 주문처럼 보인다.
+ */
+const inFlight = async (db: Db) =>
+    new Set([
+        ...(await unsettledBotSymbols(db)),
+        ...(await getUnresolvedManualOrders(db))
+            .filter((o) => !o.brokerOrderId)
+            .map((o) => o.symbol),
+    ]);
+
+/** 지금 계좌에 있는 이 종목의 수량. 보유 목록이 잠깐 비어 올 수 있어, 매도 가능 수량까지 묻고 많은 쪽을 믿는다. */
+async function sharesNow(symbol: string): Promise<number> {
+    const [holdings, sellable] = await Promise.all([
+        getHoldings(),
+        getSellableQuantity(symbol).catch(() => null),
+    ]);
+    const row = holdings.find((h) => isUsHolding(h) && h.symbol.toUpperCase() === symbol);
+    return Math.max(row?.quantity ?? 0, sellable ?? 0);
+}
 
 /** 매매 크론이 포지션을 보고 파는 사이에 장부를 바꾸지 않는다. 락을 못 잡으면 하지 않고 null이다. */
 async function underExecuteLock<T>(fn: () => Promise<T>): Promise<T | null> {
@@ -132,12 +150,14 @@ export async function settleOutsideSales(
     now: Date,
 ): Promise<{ lines: string[]; held: HeldSnapshot }> {
     const mode = (await getConfigValue<string>(db, 'trading_mode')) ?? 'dry_run';
-    const [positions, manual, last] = await Promise.all([
+    const [positions, manual, last, unsettled] = await Promise.all([
         // `dry_run`의 포지션은 모의라 계좌에 없다.
         mode === 'dry_run' ? [] : getOpenPositions(db),
         getManualShares(db),
         heldBefore(db, now),
+        inFlight(db),
     ]);
+    const wait = new Set([...skip, ...unsettled]);
     const broker = activeBroker();
     const rows = new Map(holdings.filter(isUsHolding).map((h) => [h.symbol.toUpperCase(), h]));
     const lines: string[] = [];
@@ -152,24 +172,27 @@ export async function settleOutsideSales(
         const position = positions.find((p) => p.symbol === symbol);
         const [bot, mine] = [position?.quantity ?? 0, manual.get(symbol)?.net ?? 0];
         const short = Math.max(0, bot + mine - Math.floor(seen.quantity + EPSILON));
-        // 보유는 그대로인데 장부가 늘었을 뿐이다(보유 동기화로 봇에게 넘겼다).
-        if (short === 0 && seen.quantity >= then.quantity) return seen;
-        if (skip.has(symbol) || (await isInFlight(db, symbol))) return then;
         const since = new Date(then.at);
         // 그사이 분할을 반영했으면 두 기록의 기준이 다르다.
         if ((await splitsAppliedSince(db, since)).some((s) => s.symbol === symbol)) return seen;
+        const sells = await unbookedSells(db, symbol, since, now);
+        // 판 뒤에 앱에서 산 주식은 그 매도의 것일 수 없다. 체결 시각을 모르면 가리지 못한다.
+        const times = sells.map((o) => (o.filledAt ?? now).getTime());
+        const lastSale = new Date(Math.max(since.getTime(), ...times));
+        const owned = (await getManualShares(db, lastSale)).get(symbol)?.net ?? 0;
         const sold = Math.min(short, Math.ceil(gone - EPSILON));
-        const fromMine = Math.min(mine, sold);
+        const fromMine = Math.min(mine, owned, sold);
         const fromBot = sold - fromMine;
         /** 내 주식은 남지 않았는데 손절이나 익절이 걸려 있다. */
         const orphaned =
             seen.quantity - (bot - fromBot) < 1 && (await hasPriceExits(db, broker, symbol));
 
-        const sells = await unbookedSells(db, symbol, since, now);
         // 앱은 정수 주로 센다. 소수로 판 것은 올려서 본다.
         const found = Math.ceil(sells.reduce((sum, o) => sum + o.left, 0) - EPSILON);
         const explained = found > gone - EPSILON;
-        if (!explained && (short > 0 || orphaned)) return then;
+        // 보유가 그대로면 다시 볼 것이 없다. 보유 동기화로 봇에게 넘겨 장부만 늘었을 뿐이다.
+        const dropped = seen.quantity < then.quantity;
+        if (!explained && (short > 0 || (orphaned && dropped))) return then;
         if (sells.length === 0) return seen;
         const sales = allot(sells, gone, fromMine, since);
         const change =
@@ -177,9 +200,9 @@ export async function settleOutsideSales(
         // 판 뒤에 새로 건 것은 둔다.
         const soldAt = Math.max(since.getTime(), ...sales.map((s) => s.soldAt.getTime()));
         const exitsBefore = orphaned ? new Date(soldAt) : null;
-        // 목록을 읽는 사이에 앱이 낸 주문이 섞였을 수 있다. 다시 본다.
+        // 고치기 직전에 다시 본다: 목록을 읽는 사이에 앱이 낸 주문이 섞였을 수 있고, 보유가 한 번 비어 왔을 수 있다.
         const apply = async () =>
-            (await isInFlight(db, symbol))
+            (await inFlight(db)).has(symbol) || (await sharesNow(symbol)) > seen.quantity + EPSILON
                 ? null
                 : applyOutsideSales(db, symbol, sales, change, exitsBefore);
         const canceled = change ? await underExecuteLock(apply) : await apply();
@@ -208,7 +231,14 @@ export async function settleOutsideSales(
             const none: HeldThen = { quantity: 0, avgPrice: 0, ledger: 0 };
             const then = { at: last.at.toISOString(), ...(last.held[symbol] ?? none) };
             const gone = then.quantity - quantity - (then.ledger - entry.ledger);
-            if (gone > EPSILON && now.getTime() - Date.parse(then.at) < MAX_GAP_MS) {
+            /** 앱이 판 것이 보유에 아직 나타나지 않았다. 한 번만 기다린다: 같은 사이에 앱 밖에서 샀을 수도 있다. */
+            const late = gone < -EPSILON && entry.ledger < then.ledger && !last.held[symbol]?.at;
+            if (now.getTime() - Date.parse(then.at) >= MAX_GAP_MS) {
+                // 지금부터 다시 센다.
+            } else if (wait.has(symbol) || late) {
+                // 보유와 장부가 어긋난 채로 적으면, 다음 런이 재는 차이가 틀어진다.
+                entry = then;
+            } else if (gone > EPSILON) {
                 // 한 종목의 실패가 다른 종목을 막지 않는다. 다음 런이 다시 본다.
                 entry = await settle(symbol, entry, then, gone).catch((err) => {
                     console.warn('[outside-sales] 맞추지 못함', symbol, String(err));

@@ -1,4 +1,4 @@
-import { and, desc, eq, gt, inArray, isNull, like, ne, or, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, inArray, isNull, like, lte, ne, or, sql } from 'drizzle-orm';
 import type { Db, DbOrTx } from './index.js';
 import { manualOrders, stockSplits } from './schema.js';
 import { brokerScope } from './broker-scope.js';
@@ -247,7 +247,11 @@ export async function getUnresolvedManualOrders(db: Db): Promise<ManualOrder[]> 
  * 남아 나중에 앱에서 산 주식을 지워 버리고(−10 뒤 +10 = 0), 그 주식이 봇 보유 대조에 "장부에 없는 보유"로 잡혀
  * 동기화가 봇 포지션으로 흡수한다. 그냥 더한 합은 `flow`로 따로 준다: 계좌의 보유가 앱 때문에 얼마나 움직였는지는 그쪽이 맞다.
  */
-export async function getManualShares(db: Db): Promise<Map<string, { net: number; flow: number }>> {
+export async function getManualShares(
+    db: Db,
+    /** 주면 이때까지 낸 주문만 센다. */
+    placedBy?: Date,
+): Promise<Map<string, { net: number; flow: number }>> {
     const splits = await db
         .select({
             symbol: stockSplits.symbol,
@@ -264,7 +268,13 @@ export async function getManualShares(db: Db): Promise<Map<string, { net: number
             createdAt: manualOrders.createdAt,
         })
         .from(manualOrders)
-        .where(and(gt(manualOrders.filledQuantity, 0), brokerScope(manualOrders.broker)))
+        .where(
+            and(
+                gt(manualOrders.filledQuantity, 0),
+                placedBy && lte(manualOrders.createdAt, placedBy),
+                brokerScope(manualOrders.broker),
+            ),
+        )
         .orderBy(manualOrders.id);
     const fills = rows.flatMap((row) => {
         const recorded = row.fills.reduce((sum, fill) => sum + fill.quantity, 0);

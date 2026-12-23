@@ -410,19 +410,26 @@ export async function settleSplitsByHoldings(
             return [];
         });
         // 이틀에 겹쳐 적혀 있으면 나중 것이 맞다.
-        const split = listed
-            .sort((a, b) => (a.date < b.date ? 1 : -1))
-            .find(
+        const begun = listed
+            .filter(
                 (s) =>
                     s.date >= dayAfter(now, -BROKER_LAG_DAYS) &&
                     shareFactor(s) !== 1 &&
-                    // 나누어떨어지지 않는 몫은 증권사가 현금으로 준다.
-                    Math.abs(quantity * shareFactor(s) - held) <
-                        (s.denominator === 1 ? 0.01 : 1.01) &&
                     started(s) &&
                     dated(s),
-            );
-        if (!split) continue;
+            )
+            .sort((a, b) => (a.date < b.date ? 1 : -1));
+        const split = begun.find(
+            (s) =>
+                // 나누어떨어지지 않는 몫은 증권사가 현금으로 준다.
+                Math.abs(quantity * shareFactor(s) - held) < (s.denominator === 1 ? 0.01 : 1.01),
+        );
+        if (!split) {
+            // 평단은 새 기준인데 수량이 맞지 않는다: 앱 밖에서 산 주식이 섞여 있다. 장이 열려 가격으로 알 때까지, 몇 주가 봇의
+            // 것인지 셀 수 없다.
+            if (only && bot && begun.length > 0) throw new Error(MIXED_SPLIT);
+            continue;
+        }
         const effectiveAt = new Date(listedStart(split));
         const seenAt = mark && mark.at < effectiveAt ? mark.at : null;
         const applied = await reflect(db, symbol, split, effectiveAt, seenAt);
@@ -433,6 +440,8 @@ export async function settleSplitsByHoldings(
     return behind;
 }
 
+const MIXED_SPLIT =
+    '주식 분할이 반영되는 중이라 봇의 주식과 가를 수 없습니다. 장이 열린 뒤 다시 시도하세요';
 /** 장부에 반영한 분할을 증권사가 아직 반영하지 않아 팔 수 없을 때 하는 말. */
 export const AWAITING_SPLIT = '증권사가 아직 주식 분할을 반영하지 않았습니다.';
 
