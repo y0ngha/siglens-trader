@@ -702,11 +702,17 @@ describe('OrderPanel: 분석이 낸 가격', () => {
         expect(screen.getByText('$200.00에 사면')).toBeInTheDocument();
     });
 
-    it('예약은 그 조건 가격에서 센다', () => {
+    it('예약은 그 조건 가격에서, 나눠 걸면 평균 가격에서 센다', () => {
         renderPanel({ levels });
         fireEvent.click(screen.getByRole('radio', { name: '예약' }));
         set('조건 가격', '195');
         expect(screen.getByText('$195.00에 사면')).toBeInTheDocument();
+        set('나눠 걸기', '3');
+        set('마지막 가격', '185');
+        // 5주를 셋으로 나누면 앞 회차부터 2, 2, 1주다: (195×2 + 190×2 + 185) ÷ 5.
+        set('수량', '5');
+        expect(screen.getByText('평균 $191.00에 사면')).toBeInTheDocument();
+        expect(exits()[0]).toBe('익절 (저항)$210.00 +9.9%');
     });
 
     it('팔 때는 평단에서 얼마를 버는지 적는다. 평단을 모르면 적지 않는다', () => {

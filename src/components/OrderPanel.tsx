@@ -218,8 +218,8 @@ export function OrderPanel({
           ? amountPrice * quantity
           : null;
     const cost = side === 'sell' && avgPrice != null ? avgPrice * quantity : 0;
-    /** 이 가격에 사면 어디서 팔지: 분석이 낸 가격을 가까운 것부터 둘씩. */
-    const buyAt = side === 'buy' ? amountPrice || price : null;
+    /** 이 가격(나눠 걸면 평균)에 사면 어디서 팔지: 분석이 낸 가격을 가까운 것부터 둘씩. */
+    const buyAt = side !== 'buy' ? null : tranches ? amount! / quantity : amountPrice || price;
     const exits = (
         [
             ['target', '익절'],
@@ -622,7 +622,10 @@ export function OrderPanel({
                         </dl>
                         {buyAt != null && exits.length > 0 && (
                             <dl className="border-line text-2xs space-y-0.5 border-t pt-2 text-neutral-400">
-                                <p className="text-neutral-500">{usd(buyAt)}에 사면</p>
+                                <p className="text-neutral-500">
+                                    {tranches && '평균 '}
+                                    {usd(buyAt)}에 사면
+                                </p>
                                 {exits.map((l) => (
                                     <Line
                                         key={`${l.name}:${l.price}`}
