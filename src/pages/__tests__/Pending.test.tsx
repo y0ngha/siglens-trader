@@ -290,6 +290,20 @@ describe('PendingPage', () => {
         expect(screen.getByText('AAPL')).toBeInTheDocument();
     });
 
+    it('worst: 체결은 됐는데 장부에 못 적은 승인을 "승인하지 못했다"고 하지 않는다', async () => {
+        const booked =
+            '주문은 체결됐지만 장부에 적지 못했습니다. 다시 승인하지 마세요. 증권사에 물어 장부에 자동으로 반영됩니다.';
+        mockedApi.getPending.mockResolvedValue(mockOrders);
+        mockedApi.approveOrder.mockRejectedValue(
+            new ApiError(500, JSON.stringify({ error: booked })),
+        );
+        renderWithQuery(<PendingPage />);
+        await screen.findByText('AAPL');
+        await approve('AAPL');
+        expect(await screen.findByText(booked)).toBeInTheDocument();
+        expect(screen.queryByText(/승인하지 못했습니다/)).not.toBeInTheDocument();
+    });
+
     it('shows error feedback and restores order on reject failure', async () => {
         const user = humanUser();
         mockedApi.getPending.mockResolvedValue(mockOrders);

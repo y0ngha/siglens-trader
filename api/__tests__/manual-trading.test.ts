@@ -659,7 +659,8 @@ describe('POST /api/orders', () => {
             m.byRequest.mockResolvedValue(first);
             const res = await order({ ...buy, requestId });
             expect(res.status).toBe(200);
-            expect((await res.json()).order).toEqual(first);
+            // 화면이 새 주문의 성공으로 읽지 않게 따로 알린다.
+            expect(await res.json()).toEqual({ order: first, duplicate: true });
             expect(m.insert).not.toHaveBeenCalled();
             expect(m.buy).not.toHaveBeenCalled();
         });
@@ -905,7 +906,10 @@ describe('POST /api/orders', () => {
 
         describe('다시 살 때 옛 손절, 익절을 먼저 치운다', () => {
             const buyIt = () => order({ ...sell, side: 'buy' });
-            beforeEach(() => void m.hasExits.mockResolvedValue(true));
+            beforeEach(() => {
+                m.hasExits.mockResolvedValue(true);
+                m.sellable.mockResolvedValue(0);
+            });
             it('worst: 증권사 앱에서 다 판 뒤 다시 사면 옛 손절이 1분 안에 새 주식을 판다. 주문을 내기 전에 취소한다', async () => {
                 m.holdings.mockResolvedValue([]);
                 expect((await buyIt()).status).toBe(200);
@@ -939,14 +943,27 @@ describe('POST /api/orders', () => {
         });
 
         describe('다 팔았으면 남은 손절, 익절 예약을 취소한다', () => {
-            const left = (quantity: number) => m.holdings.mockResolvedValue([us('AAPL', quantity)]);
+            /** 팔고 난 뒤의 보유 수량. 매도 가능 수량은 따로 주지 않으면 그와 같다. */
+            let after: { sellable: number | null };
+            const left = (quantity: number, sellable: number | null = quantity) => {
+                m.holdings.mockResolvedValue(quantity > 0 ? [us('AAPL', quantity)] : []);
+                after = { sellable };
+            };
             const canceled = () => m.cancelExits.mock.calls.map((c) => c.slice(1, 3));
-            beforeEach(() => void m.hasExits.mockResolvedValue(true));
+            beforeEach(() => {
+                m.hasExits.mockResolvedValue(true);
+                left(0);
+                m.sell.mockImplementation(async () => {
+                    m.sellable.mockResolvedValueOnce(after.sellable);
+                    return { status: 'filled', orderId: 's-1', avgFilledPrice: 51 };
+                });
+            });
 
             it('내 주식이 남지 않았을 때만. 봇의 주식만 남은 것도 다 판 것이다', async () => {
                 left(2);
                 await order(sell);
                 expect(canceled()).toEqual([]);
+                left(0);
                 m.holdings.mockResolvedValue([us('MSFT', 5)]);
                 await order(sell);
                 expect(canceled()).toEqual([['toss', 'AAPL']]);
@@ -958,6 +975,25 @@ describe('POST /api/orders', () => {
                     ['toss', 'AAPL'],
                     ['meritz', 'AAPL'],
                 ]);
+            });
+
+            it('worst: 보유가 비어서 왔는데 매도 가능 수량이 남아 있거나 모르면 지우지 않는다. 못 읽은 것이 0으로 올 수 있다', async () => {
+                left(0, 7);
+                await order(sell);
+                left(0, null);
+                await order(sell);
+                // 종목 행은 있는데 수량이 깨져 0이 된 경우도 같다.
+                left(0, 7);
+                m.holdings.mockResolvedValue([us('aapl', 0)]);
+                await order(sell);
+                expect(canceled()).toEqual([]);
+            });
+
+            it('메리츠가 종목을 소문자로 줘도 내 주식이다', async () => {
+                left(7, 0); // 7주를 들고 있지만 지정가 매도가 묶고 있어 지금 팔 수 있는 것은 없다
+                m.holdings.mockResolvedValue([us('aapl', 7)]);
+                await order(sell);
+                expect(canceled()).toEqual([]);
             });
 
             it('worst: 아직 포지션이 아닌 봇 매수는 체결된 만큼만 봇 것이다. 모르면 손절을 지우지 않는다', async () => {
@@ -998,6 +1034,7 @@ describe('POST /api/orders', () => {
             });
 
             it('나중에 체결된 매도도 같다. 이미 체결로 적은 주문을 다시 물을 때는 하지 않는다', async () => {
+                m.sellable.mockResolvedValue(0);
                 const resting = {
                     id: 3,
                     broker: 'meritz',

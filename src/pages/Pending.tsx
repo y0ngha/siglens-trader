@@ -6,7 +6,7 @@ import { Badge } from '@/components/Badge';
 import { EmptyState } from '@/components/EmptyState';
 import { ErrorMessage } from '@/components/ErrorMessage';
 import { LoadingSkeleton } from '@/components/LoadingSkeleton';
-import { errorText, sideLabel, usd } from '@/lib/trade';
+import { errorText, failureText, sideLabel, usd } from '@/lib/trade';
 import { useConfirm } from '@/lib/useConfirm';
 
 function timeRemaining(expiresAt: string): string {
@@ -57,7 +57,7 @@ export function PendingPage() {
             if (context?.previous) {
                 queryClient.setQueryData(['pending'], context.previous);
             }
-            setFeedback({ type: 'error', message: `승인하지 못했습니다: ${errorText(err)}` });
+            setFeedback({ type: 'error', message: failureText(err, '승인하지 못했습니다') });
         },
         onSettled: () => queryClient.invalidateQueries({ queryKey: ['pending'] }),
     });

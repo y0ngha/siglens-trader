@@ -201,7 +201,7 @@ async function send(
                       },
                       502,
                   )
-                : json({ order: already });
+                : json({ order: already, duplicate: true });
         }
     }
     let quantity = wanted;

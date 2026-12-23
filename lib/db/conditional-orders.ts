@@ -182,14 +182,18 @@ export async function expireConditionalOrders(db: Db, now: Date): Promise<number
  */
 export async function settleConditionGroup(
     db: Db,
-    groupId: string,
-    exceptId: number,
+    fired: Pick<ConditionalOrder, 'id' | 'groupId' | 'broker' | 'symbol'>,
     sold: number,
 ): Promise<void> {
+    const { groupId } = fired;
+    if (groupId == null) return;
     const partner = (size: SQL) =>
         and(
             eq(conditionalOrders.groupId, groupId),
-            ne(conditionalOrders.id, exceptId),
+            // 묶음 번호는 화면이 보낸 것이다. 다른 계좌나 종목의 예약에는 손대지 않는다.
+            eq(conditionalOrders.broker, fired.broker),
+            eq(conditionalOrders.symbol, fired.symbol),
+            ne(conditionalOrders.id, fired.id),
             eq(conditionalOrders.status, 'active'),
             size,
         );

@@ -88,6 +88,8 @@ async function handler(req: Request): Promise<Response> {
             continue;
         }
         let outcome: Parameters<typeof recordConditionalOutcome>[2];
+        // 팔 수 있는 만큼만 나가므로(`upTo`) 건 수량보다 적을 수 있다.
+        let sold = order.quantity;
         try {
             const res = await submitManualOrder(db, {
                 broker: order.broker,
@@ -98,8 +100,14 @@ async function handler(req: Request): Promise<Response> {
             });
             const body = (await res.json().catch(() => ({}))) as {
                 error?: string;
-                order?: { id?: number; status?: string; rejectReason?: string | null };
+                order?: {
+                    id?: number;
+                    status?: string;
+                    quantity?: number;
+                    rejectReason?: string | null;
+                };
             };
+            sold = body.order?.quantity ?? sold;
             const note = body.error ?? `HTTP ${res.status}`;
             // 응답에 주문이 없으면 주문을 내기 전에 막힌 것이다(`submitManualOrder`는 장부에 적은 뒤의 응답에 늘 주문을 싣는다).
             if (!res.ok && !body.order && res.status >= 500) {
@@ -136,7 +144,7 @@ async function handler(req: Request): Promise<Response> {
         // 짝 조건(손절 + 익절): 주문이 나갔거나 나갔을 수 있으면 나머지를 그 수량만큼 줄인다(다 줄면 취소). 나가지 않은 것이
         // 확실하면(failed) 짝을 남긴다. 한쪽이 거절됐다고 다른 쪽 보호까지 사라지면 안 된다.
         if (order.groupId && !outcome.failed) {
-            await settleConditionGroup(db, order.groupId, order.id, order.quantity).catch((err) =>
+            await settleConditionGroup(db, order, sold).catch((err) =>
                 console.error('[conditions] 짝 조건 정리 실패', {
                     id: order.id,
                     error: String(err),

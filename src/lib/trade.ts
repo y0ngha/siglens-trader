@@ -42,6 +42,16 @@ export const sideTone = (side: string) => (side === 'buy' ? 'text-green-400' : '
 export const isNoAnswer = (err: unknown) =>
     err instanceof TypeError ||
     (err instanceof ApiError && err.status >= 500 && !err.body.trimStart().startsWith('{'));
+/**
+ * 주문을 내는 버튼의 실패. 결말을 모르면 "하지 못했다"고 단정하지 않는다: 답을 못 받았거나, 서버가 결말을 따로 말한 것(5xx)이면
+ * 그 말만 적는다.
+ */
+export const failureText = (err: unknown, failed: string): string =>
+    isNoAnswer(err)
+        ? '답을 받지 못했습니다. 주문이 나갔을 수 있으니 증권사 앱에서 확인하세요.'
+        : err instanceof ApiError && err.status >= 500
+          ? errorText(err)
+          : `${failed}: ${errorText(err)}`;
 export const errorText = (err: unknown): string =>
     isNoAnswer(err)
         ? '연결이 끊겨 답을 받지 못했습니다'

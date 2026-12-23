@@ -195,6 +195,29 @@ describe('OrderPanel: 시장가', () => {
         expect(sent()[2]).not.toBe(sent()[0]);
     });
 
+    it('worst: 앞에서 이미 나간 주문이면 새로 나간 것처럼 말하지 않는다. 다시 누르면 새 번호다', async () => {
+        const onPlaced = vi.fn();
+        mocked.placeOrder.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+        renderPanel({ onPlaced });
+        set('수량', '3');
+        await press();
+        await screen.findByRole('alert');
+        const answer = await mocked.placeOrder.getMockImplementation()!({} as never);
+        mocked.placeOrder.mockResolvedValueOnce({ ...answer, duplicate: true });
+        await press();
+        const notice = await screen.findByRole('status');
+        expect(notice).toHaveTextContent(/^앞에서 이미 나간 주문입니다\. /);
+        expect(notice).toHaveTextContent('한 번 더 내려면 다시 누르세요.');
+        // 이번에 나간 것이 아니니 적던 주문은 그대로 둔다.
+        expect(screen.getByLabelText('수량')).toHaveValue('3');
+        expect(onPlaced).not.toHaveBeenCalled();
+        await press();
+        await waitFor(() => expect(mocked.placeOrder).toHaveBeenCalledTimes(3));
+        const sent = mocked.placeOrder.mock.calls.map(([o]) => o.requestId);
+        expect(sent[1]).toBe(sent[0]);
+        expect(sent[2]).not.toBe(sent[0]);
+    });
+
     it('현금으로 살 수 없는 수량은 막는다. 비율 버튼은 살 수 있는 수량에서 센다', async () => {
         renderPanel();
         set('수량', '6');

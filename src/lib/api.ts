@@ -606,7 +606,8 @@ export const api = {
         /** 이 주문의 번호(UUID). 답을 받지 못해 같은 번호로 다시 보내면 서버가 또 내지 않고 앞의 주문을 돌려준다. */
         requestId?: string;
     }) =>
-        fetchJson<{ order: ManualOrder }>('/orders', {
+        /** `duplicate`면 이번에 낸 것이 아니라 같은 번호로 앞에서 나간 주문이다. */
+        fetchJson<{ order: ManualOrder; duplicate?: boolean }>('/orders', {
             method: 'POST',
             body: JSON.stringify(order),
         }),

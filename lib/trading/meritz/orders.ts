@@ -408,10 +408,12 @@ export async function getExtendedPrice(
     const spec = EXTENDED_PRICE[session.kind];
     if (!spec) return undefined;
     const data = await marketData(spec.path, symbol);
-    const price = positiveOrNull(data?.[spec.price]);
-    const volume = positiveOrNull(data?.[spec.volume]);
+    // 값이 없는 답은 "체결이 없다"(null)도 "그 장의 시세를 주지 않는다"(undefined)도 아니다. 읽지 못한 것이다.
+    if (!data) throw new Error('Meritz 시세 응답에 값이 없습니다');
+    const price = positiveOrNull(data[spec.price]);
+    const volume = positiveOrNull(data[spec.volume]);
     if (price == null || volume == null) return null;
-    if (session.kind === 'day' && ['0', 'N'].includes(String(data?.dytm_mkt_yn))) return null;
+    if (session.kind === 'day' && ['0', 'N'].includes(String(data.dytm_mkt_yn))) return null;
     return { price, volume, at: null };
 }
 

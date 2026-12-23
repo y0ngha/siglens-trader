@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { vi, describe, it, expect, beforeEach } from 'vitest';
 import { PositionsPage } from '../Positions';
-import { api } from '@/lib/api';
+import { api, ApiError } from '@/lib/api';
 
 vi.mock('@/lib/api', async (orig) => ({
     ...(await orig<typeof import('@/lib/api')>()),
@@ -345,6 +345,28 @@ describe('PositionsPage', () => {
         });
         // Rolled back: the position is visible again.
         expect(screen.getByLabelText('AAPL 포지션 청산')).toBeInTheDocument();
+    });
+
+    it('worst: 주문이 나갔는지 모르면 청산하지 못했다고 하지 않는다. 다시 누르면 두 번 판다', async () => {
+        const user = userEvent.setup();
+        mockedApi.getPositions.mockResolvedValue(mockPositions);
+        const unknown =
+            '주문이 나갔는지 확인하지 못했습니다. 증권사 앱에서 확인한 뒤 다시 시도하세요';
+        const close = async (error: Error) => {
+            mockedApi.closePosition.mockRejectedValueOnce(error);
+            await user.click(await screen.findByLabelText('AAPL 포지션 청산'));
+            await user.click(screen.getByLabelText('AAPL 포지션 청산'));
+        };
+        renderWithQuery(<PositionsPage />);
+        await close(new ApiError(502, JSON.stringify({ error: unknown })));
+        expect(await screen.findByText(unknown)).toBeInTheDocument();
+        await close(new TypeError('Failed to fetch'));
+        expect(
+            await screen.findByText(
+                '답을 받지 못했습니다. 주문이 나갔을 수 있으니 증권사 앱에서 확인하세요.',
+            ),
+        ).toBeInTheDocument();
+        expect(screen.queryByText(/청산하지 못했습니다/)).not.toBeInTheDocument();
     });
 
     // --- timeAgo display ---

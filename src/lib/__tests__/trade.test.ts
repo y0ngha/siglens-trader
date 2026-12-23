@@ -6,6 +6,7 @@ import {
     describeExits,
     EMPTY_EXIT,
     errorText,
+    failureText,
     exitPrices,
     exitsOf,
     integerInput,
@@ -488,6 +489,20 @@ describe('recentOutcomes: 자는 사이 어떻게 됐나', () => {
 });
 
 describe('답을 받지 못한 것', () => {
+    it('돈이 움직이는 버튼의 실패: 나가지 않은 것이 확실할 때만 "하지 못했다"고 한다', () => {
+        const say = (err: unknown) => failureText(err, '청산하지 못했습니다');
+        expect(say(new ApiError(409, '{"error":"이미 매도 주문이 있습니다"}'))).toBe(
+            '청산하지 못했습니다: 이미 매도 주문이 있습니다',
+        );
+        // 서버가 결말을 말한 5xx는 그 말만.
+        expect(say(new ApiError(502, '{"error":"주문이 나갔는지 확인하지 못했습니다"}'))).toBe(
+            '주문이 나갔는지 확인하지 못했습니다',
+        );
+        const unknown = '답을 받지 못했습니다. 주문이 나갔을 수 있으니 증권사 앱에서 확인하세요.';
+        expect(say(new TypeError('Failed to fetch'))).toBe(unknown);
+        expect(say(new ApiError(504, '<html>Gateway Timeout</html>'))).toBe(unknown);
+    });
+
     it('연결이 끊겼거나 앞단의 오류 화면이면 그렇다. 서버가 답한 오류는 아니다', () => {
         expect(isNoAnswer(new TypeError('Failed to fetch'))).toBe(true);
         expect(isNoAnswer(new ApiError(504, '<html>Gateway Timeout</html>'))).toBe(true);

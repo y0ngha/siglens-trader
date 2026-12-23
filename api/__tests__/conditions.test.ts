@@ -720,10 +720,21 @@ describe('조건 주문 감시 크론', () => {
             m.active.mockResolvedValue([row({ groupId: 'group-0001' })]);
             m.quote.mockResolvedValue({ price: 100 });
             await tick();
-            expect(m.settleGroup).toHaveBeenCalledWith({ fake: 'db' }, 'group-0001', 1, 2);
+            const fired = expect.objectContaining({ id: 1, groupId: 'group-0001', symbol: 'AAPL' });
+            expect(m.settleGroup).toHaveBeenCalledWith({ fake: 'db' }, fired, 2);
             expect(m.outcome.mock.invocationCallOrder[0]).toBeLessThan(
                 m.settleGroup.mock.invocationCallOrder[0],
             );
+        });
+
+        it('worst: 건 수량보다 적게 나갔으면 나간 만큼만 정리한다. 남은 주식의 짝까지 지우지 않는다', async () => {
+            m.active.mockResolvedValue([row({ quantity: 10, groupId: 'group-0001' })]);
+            m.quote.mockResolvedValue({ price: 100 });
+            m.submit.mockResolvedValue(
+                Response.json({ order: { id: 8, status: 'filled', quantity: 5 } }),
+            );
+            await tick();
+            expect(m.settleGroup.mock.calls[0]![2]).toBe(5);
         });
 
         it('결말을 모르는 주문(주문이 실린 502)도 나갔을 수 있으니 짝을 정리한다', async () => {

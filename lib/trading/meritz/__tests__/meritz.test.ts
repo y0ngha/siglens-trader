@@ -1294,6 +1294,15 @@ describe('meritz orders', () => {
                 ),
             );
             await expect(getExtendedPrice('AAPL', session('after'))).rejects.toThrow('점검');
+            // 200인데 값이 없는 답도 "체결 없음"이 아니다.
+            server.use(
+                http.get(`${BASE}/market/v1/overseas/prices/after`, () =>
+                    HttpResponse.json({ rsp_cd: '0000', rsp_msg: 'ok' }),
+                ),
+            );
+            await expect(getExtendedPrice('AAPL', session('after'))).rejects.toThrow(
+                '값이 없습니다',
+            );
         });
     });
 

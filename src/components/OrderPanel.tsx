@@ -267,9 +267,17 @@ export function OrderPanel({
                 requestId: (requestId.current ??= crypto.randomUUID()),
             }),
         onMutate: () => setNotice(null),
-        onSuccess: ({ order }) => {
+        onSuccess: ({ order, duplicate }) => {
             requestId.current = null;
-            setNotice(describeResult(order));
+            const result = describeResult(order);
+            if (duplicate) {
+                // 답을 못 받은 앞의 주문이다. 이번에 새로 나간 것처럼 말하면 한 번 더 산 줄 안다.
+                return setNotice({
+                    ...result,
+                    text: `앞에서 이미 나간 주문입니다. ${result.text} 한 번 더 내려면 다시 누르세요.`,
+                });
+            }
+            setNotice(result);
             setQuantityText('1');
             onPlaced(order.resolvedAt == null && order.status !== 'filled');
         },

@@ -7,7 +7,7 @@ import { EmptyState } from '@/components/EmptyState';
 import { ErrorMessage } from '@/components/ErrorMessage';
 import { LoadingSkeleton } from '@/components/LoadingSkeleton';
 import type { Position } from '@/lib/api';
-import { describeBotExit, errorText, usd } from '@/lib/trade';
+import { describeBotExit, failureText, usd } from '@/lib/trade';
 
 /**
  * Compute unrealized P&L percentage based on currentPrice vs avgPrice.
@@ -63,7 +63,7 @@ export function PositionsPage() {
                     ? `${symbol} 매도 주문을 냈습니다. ${message ?? '체결은 아직 확인하지 못했습니다.'}`
                     : `${symbol} 포지션을 청산했습니다`,
             }),
-        onError: (err) => setResult({ ok: false, text: `청산하지 못했습니다: ${errorText(err)}` }),
+        onError: (err) => setResult({ ok: false, text: failureText(err, '청산하지 못했습니다') }),
     });
 
     if (isLoading) return <LoadingSkeleton />;

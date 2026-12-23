@@ -627,7 +627,12 @@ describe('짝 예약의 정리 (실제 DB)', () => {
     it('나간 수량 이하인 짝은 취소하고, 더 큰 짝은 그만큼 줄여 남은 주식을 지킨다', async () => {
         await db.delete(schema.conditionalOrders);
         const [groupId, other] = ['g-1', 'g-2'];
-        const add = (quantity: number, group: string, status = 'active') =>
+        const add = (
+            quantity: number,
+            group: string,
+            status = 'active',
+            over: Partial<typeof schema.conditionalOrders.$inferInsert> = {},
+        ) =>
             db
                 .insert(schema.conditionalOrders)
                 .values({
@@ -640,6 +645,7 @@ describe('짝 예약의 정리 (실제 DB)', () => {
                     expiresAt: new Date(Date.now() + 86_400_000),
                     groupId: group,
                     status,
+                    ...over,
                 })
                 .returning()
                 .then((rows) => rows[0]!.id);
@@ -650,8 +656,13 @@ describe('짝 예약의 정리 (실제 DB)', () => {
             larger: await add(100, groupId),
             stranger: await add(50, other),
             done: await add(20, groupId, 'expired'),
+            // 묶음 번호는 화면이 보낸다. 같은 번호가 잘못 실려 와도 다른 계좌와 종목의 손절은 남아야 한다.
+            otherBroker: await add(50, groupId, 'active', { broker: 'meritz' }),
+            otherSymbol: await add(50, groupId, 'active', { symbol: 'NVDA' }),
         };
-        await settleConditionGroup(db, groupId, fired, 50);
+        const settle = async (id: number, sold: number) =>
+            settleConditionGroup(db, (await getConditionalOrder(db, id))!, sold);
+        await settle(fired, 50);
         const after = async (id: number) => {
             const { status, quantity } = (await getConditionalOrder(db, id))!;
             return [status, quantity];
@@ -661,7 +672,14 @@ describe('짝 예약의 정리 (실제 DB)', () => {
         expect(await after(rows.larger)).toEqual(['active', 50]);
         expect(await after(rows.stranger)).toEqual(['active', 50]);
         expect(await after(rows.done)).toEqual(['expired', 20]);
+        expect(await after(rows.otherBroker)).toEqual(['active', 50]);
+        expect(await after(rows.otherSymbol)).toEqual(['active', 50]);
         expect(await after(fired)).toEqual(['triggered', 50]);
+        // 묶음이 없는 예약이 나가면 묶음이 없는 다른 예약을 건드리지 않는다.
+        const alone = await add(50, null as never, 'triggered');
+        const bystander = await add(50, null as never);
+        await settle(alone, 50);
+        expect(await after(bystander)).toEqual(['active', 50]);
     });
 });
 
@@ -854,12 +872,13 @@ describe('다 팔면 손절, 익절 예약을 취소한다 (실제 DB, 가상 �
                 await amendConditionalOrder(db, id, { quantity: 6, groupId, expiresAt }),
             ).toMatchObject({ quantity: 6, groupId, expiresAt });
         }
-        await settleConditionGroup(db, groupId, target.id, 4);
+        const fired = (await getConditionalOrder(db, target.id))!;
+        await settleConditionGroup(db, fired, 4);
         expect(await getConditionalOrder(db, stop.id)).toMatchObject({
             status: 'active',
             quantity: 2,
         });
-        await settleConditionGroup(db, groupId, target.id, 2);
+        await settleConditionGroup(db, fired, 2);
         expect(await statusOf(stop.id)).toContain('canceled');
         expect(await statusOf(target.id)).toBe('active');
     });

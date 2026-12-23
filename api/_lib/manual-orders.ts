@@ -16,7 +16,7 @@ import {
 } from '../../lib/db/queries.js';
 import { runWithBroker } from '../../lib/broker-context.js';
 import { sleep } from '../../lib/sleep.js';
-import { cancelOrder, getHoldings } from '../../lib/trading/account.js';
+import { cancelOrder, getHoldings, getSellableQuantity } from '../../lib/trading/account.js';
 import { getOrder } from '../../lib/trading/orders.js';
 import type { OrderDetail } from '../../lib/trading/types.js';
 
@@ -82,9 +82,16 @@ export async function cancelExitsIfSoldOut(
     try {
         // 걸어 둔 것이 없으면 증권사에 묻지 않는다.
         if (!(await hasPriceExits(db, broker, symbol, placedBefore))) return;
-        const held =
-            (await getHoldings()).find((h) => h.symbol === symbol && h.marketCountry === 'US')
-                ?.quantity ?? 0;
+        // 읽지 못한 수량이 0으로 올 수 있다. 보유 목록과 매도 가능 수량이 둘 다 없다고 할 때만 없는 것이다.
+        const [holdings, sellable] = await Promise.all([
+            getHoldings(),
+            getSellableQuantity(symbol),
+        ]);
+        if (sellable == null) throw new Error('매도 가능 수량을 읽지 못했습니다');
+        const row = holdings.find(
+            (h) => h.symbol.toUpperCase() === symbol && h.marketCountry === 'US',
+        );
+        const held = Math.max(row?.quantity ?? 0, sellable);
         // 앱은 정수 주만 판다. 1주가 안 되게 남은 것은 팔 수 없다.
         if (held - (await botSharesInAccount(db, symbol)) >= 1) return;
         await cancelPriceExits(db, broker, symbol, '주식을 모두 팔아 취소했습니다.', placedBefore);
