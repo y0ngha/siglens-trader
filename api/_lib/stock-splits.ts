@@ -288,7 +288,7 @@ export async function settleSplits(
         if (prior != null) priorClose.set(symbol, prior);
         seen.set(symbol, { symbol, price, at: new Date(q.at), priorClose: prior });
     }
-    const unsettled = await splitsWithOldOrders(db, new Date(openedAt)).catch((err) => {
+    const unsettled = await splitsWithOldOrders(db).catch((err) => {
         console.error('[splits] 예약을 바꿀 분할을 읽지 못함', err);
         return [];
     });

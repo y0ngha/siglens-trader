@@ -170,7 +170,8 @@ The handler decides; `api/cron/_orders.ts` executes (dry_run ledger tx / semi_au
    (`reason: 'unconfirmed_divergence'`): a corrupt tick must not become today's close for an entry or an MA5 exit.
 4s. **Stock splits** (`_lib/stock-splits.ts` `settleSplits`, before anything is judged by these quotes) — reflects a split in the ledger, then
    re-reads the open positions. A symbol whose overnight jump could not be told apart from a split (within 30 min of the open), or whose ledger
-   update failed, has no price for the tick (`reason: 'split_unverified'`). A throw here never stops the exits.
+   update failed, is not judged this tick (`skipped_split`, one mail a day). It never counts as a missing price, so the loss breaker does not
+   market-sell it. A throw here never stops the exits.
 4a. **Sizing** (`lib/strategy/sizing.ts`) — equity = cash (`getAvailableCashUsd`) + open positions at live price, fixed
    for the run. **Any held position without a live price → equity unknown** for the tick (an avg-price mark inflated
    it by the dip, 2026-10-16 $4,079 → $4,300): the loss limit comes from the last record and nothing is bought. Slot count K: on a decision tick with known equity, from the watchlist quotes
@@ -473,20 +474,25 @@ execute는 `skipped_not_sellable`(`order.kept`)이다. 앞선 매도가 있는�
 
 왜와 한계는 루트 `CLAUDE.md` §주식 분할. 여기는 어떻게 도는가다.
 
-- `settleSplits(db, quotes, now)` — `execute`와 `conditions` 크론이 시세를 읽은 직후, 포지션과 예약을 판단하기 전에 부른다. 종목마다 적어 둔 마지막 가격(`price_marks`)과 오늘
-  정규장의 첫 시세를 견준다. 15% 넘게 벌어졌으면 분할 목록을 읽어 `splitBehind`가 그 차이를 설명하는 것을 고른다(`explain`). 받아 주는 목록의 날짜는 마지막으로 본 날의 **다음 날부터 내일까지**다.
-  그 앞으로 적힌 것은 사흘 안이고 **공급자의 전일 종가까지 새 기준으로 와 있을 때만** 받는다 — 아니면 분할 며칠 뒤의 폭락이 지난 분할로 읽혀 손절이 멈춘다. 전일 종가는 첫 체결 뒤에
-  늦게 바뀔 수 있어, 우리가 이미 반영한 분할이 아니면 개장 뒤 30분까지는 `hold`로 두고 기다린다.
-  돌려주는 `hold`는 이번 틱에 가격으로 판단하면 안 되는 종목, `priorClose`는 앞 장의 끝에 우리가 본 가격(새 기준)이다. 공급자의 전일 종가가 그것과 15% 넘게 다르면 우리 것을 쓴다(`withPriorClose`).
-- `settleSplitsByHoldings(db, holdings, now)` — `reconcile`과 보유 동기화가 브로커 보유를 장부와 견주기 전에 부른다(그 계좌의 컨텍스트). 증권사가 장이 열리기 전에 수량을 먼저 바꾸면
-  그것과 목록으로 알아본다. **아직 시작하지 않은 분할과, 적힌 날의 장을 우리가 보았는데 가격이 벌어지지 않은 분할은 보지 않는다**(증권사 앱에서 두 배로 산 것을 분할로 읽는다). 돌려주는 종목은 장부에는 반영했는데 이 증권사가 아직 바꾸지 않은 것이라
-  불일치로 알리지도, 동기화로 되돌리지도 않는다(열흘까지).
-- `applyStockSplit`(`lib/db/stock-splits.ts`) — 한 트랜잭션에서 모든 계좌를 고치고 `stock_splits`에 적는다. 같은 종목의 열흘 안 분할은 같은 분할로 보아 **한 번만** 반영한다. 새 기준은 그 거래일의
-  데이장(전날 20:00 ET)부터다. 그 뒤에 연 포지션은 건드리지 않는다. 그 뒤, 개장 전에 건 예약은 앱에 아직 옛 종가가 보였을 수 있어 **걸 때 어느 기준에서 걸 수 있었던 가격인지**로 가른다(`isOldPrice`).
-  `trades`에는 쓰지 않는다 — 분할은 체결이 아니다. 1주가 되지 않은 포지션은 닫고 예약은 취소한다.
-- 예약을 걸 때 `markPrice`가 그 종목의 가격을 적어 둔다 — 밤에 건 예약이 다음 날 분할을 만나도 견줄 가격이 있어야 한다.
-- 저장된 AI 기술적 분석은 분할 앞의 것을 쓰지 않는다(`lastSplitAt` — `/api/chart`와 지난 분석 참고).
-- 테스트: `api/__tests__/stock-splits.integration.test.ts`(실제 Postgres, 실제 크론).
+- `settleSplits(db, quotes, now)` — `execute`와 `conditions` 크론이 시세를 읽은 직후, 포지션과 예약을 판단하기 전에 부른다(포지션 청산 API도 장중이면 먼저 부른다). **어제 시각의 시세까지 거르지 않고
+  넘긴다.** 종목마다 적어 둔 마지막 가격(`price_marks`)과 오늘 정규장의 첫 시세를 견준다. 15% 넘게 벌어졌으면 분할 목록을 읽어 `splitBehind`가 그 차이를 설명하는 것을 고른다(`explain`). 그대로 받는 날짜는
+  마지막으로 본 날의 **다음 날부터 오늘까지**다. 사흘 앞까지와 내일로 적힌 것은 **공급자의 전일 종가까지 새 기준으로 와 있을 때만** 받는다 — 아니면 분할 전날이나 며칠 뒤의 폭락이 분할로 읽혀 손절이 멈춘다. 전일 종가는
+  첫 체결 뒤에 늦게 바뀔 수 있어, 우리가 이미 반영한 분할이 아니면 개장 뒤 30분까지는 `hold`로 두고 기다린다.
+  돌려주는 `hold`는 이번 틱에 가격으로 판단하면 안 되는 종목, `priorClose`는 앞 장의 끝에 우리가 본 가격(새 기준)이다. 공급자의 전일 종가와 그것이 15% 넘게 다르면 지금 가격에 가까운 쪽을 쓴다(`withPriorClose`).
+  한 종목의 실패가 다른 종목의 판단을 바꾸지 않는다.
+- 걸려 있는 예약은 **분할 뒤 첫 장에서 분할마다 한 번** 바꾼다(`settleReservations` → `rescaleOrders`, `stock_splits.orders_at`). 앞 장이 끝나기 전에 건 것은 옛 기준, 개장 뒤에 건 것은 새 기준이고, 그 사이의 것은 걸 때 거래되던
+  가격(`ref_price`)이 어느 쪽에 가까운지로 가른다. 건 때는 `created_at`, 가격이나 %를 고쳤으면 `set_at`이다(수량만 고친 것은 세지 않는다). 바꾸지 못했으면 그 종목은 `hold`다.
+- `settleSplitsByHoldings(db, holdings, now)` — 브로커 보유를 장부와 견주기 전에 부른다(`reconcile`, 보유 동기화, `isAwaitingSplit`; 그 계좌의 컨텍스트). 증권사가 장이 열리기 전에 수량을 먼저 바꾸면 그것과 목록으로 알아본다:
+  수량이 비율과 정확히 맞고, 봇의 주식이면 증권사의 평단까지 새 기준이어야 한다(증권사 앱에서 두 배로 산 것은 평단이 그대로다). 적힌 날의 장을 우리가 보았는데 가격이 벌어지지 않은 분할은 다음 장까지 두고 본다.
+  돌려주는 종목은 장부에는 반영했는데 이 증권사가 아직 바꾸지 않은 것이다. 새 수량을 한 번 보면 `settled_brokers`에 적어, 그 뒤 앱 밖에서 판 것을 "아직"으로 읽지 않는다.
+- `isAwaitingSplit(db, symbol, mixed)` — 파는 길(봇 · 수동 · 예약)과 "다 팔았으면 예약 취소"가 수량을 믿기 전에 묻는다. 최근에 나눈 종목이 아니면 증권사에 묻지 않는다. 봇의 주식과 섞여 있으면 묻는다 — 증권사가 먼저 바꿨을 때 옛
+  장부로 봇 몫을 빼면 봇의 주식을 판다.
+- `applyStockSplit`(`lib/db/stock-splits.ts`) — 종목마다 줄을 세워 한 트랜잭션에서 모든 계좌의 포지션을 고치고 `stock_splits`에 적는다. 같은 종목의 열흘 안 분할은 같은 분할로 보아 **한 번만** 반영한다. 새 기준은 그 거래일의
+  데이장(전날 20:00 ET)부터다. 그 뒤에 연 포지션은 건드리지 않는다. 그사이 보유 동기화가 증권사의 새 수량으로 덮었으면 **덮기 전의 장부에** 곱한다. `trades`에는 쓰지 않는다 — 분할은 체결이 아니다. 1주가 되지 않은 포지션은 닫고 예약은 취소한다.
+- 예약을 걸 때 `markPrice`가 그 종목의 마지막 정규장 가격을 적어 둔다 — 밤에 건 예약이 다음 날 분할을 만나도 견줄 가격이 있어야 한다.
+- 분할을 반영한 뒤에 알게 된 그 앞의 봇 체결은 자동으로 복구하지 않는다(`needs_review`).
+- 저장된 AI 기술적 분석은 분할을 반영하기 전의 것을 쓰지 않는다(`lastSplitAt` — `/api/chart`와 지난 분석 참고).
+- 테스트: `api/__tests__/stock-splits.integration.test.ts`(실제 Postgres, 실제 크론과 핸들러).
 
 ## Toss 보유 동기화 (dashboard 경로)
 

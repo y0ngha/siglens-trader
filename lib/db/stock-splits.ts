@@ -202,17 +202,14 @@ export async function applyStockSplit(db: Db, s: SplitToApply): Promise<Position
     });
 }
 
-/** 걸려 있던 예약을 아직 바꾸지 않은 분할 가운데 `before`보다 먼저 시작한 것. */
-export async function splitsWithOldOrders(db: Db, before: Date): Promise<AppliedSplit[]> {
-    return db
-        .select()
-        .from(stockSplits)
-        .where(and(isNull(stockSplits.ordersAt), lt(stockSplits.effectiveAt, before)));
+/** 걸려 있던 예약을 아직 바꾸지 않은 분할. */
+export async function splitsWithOldOrders(db: Db): Promise<AppliedSplit[]> {
+    return db.select().from(stockSplits).where(isNull(stockSplits.ordersAt));
 }
 
 /**
- * 분할 앞의 기준으로 건 예약(`isOld`)의 가격과 수량을 새 기준으로 바꾼다. 분할 하나에 한 번만 한다. 1주가 되지 않는 것은
- * 취소한다.
+ * 분할 앞의 기준으로 건 예약(`isOld`)의 가격과 수량을 새 기준으로 바꾼다. 1주가 되지 않는 것은 취소한다. 바꾼 것은
+ * 지금 정한 것이 되므로(`set_at`), 두 크론이 겹쳐도 두 번 바꾸지 않는다.
  */
 export async function rescaleOrders(
     db: Db,
@@ -224,13 +221,7 @@ export async function rescaleOrders(
     return db.transaction(async (tx) => {
         const now = new Date();
         const counts = { changed: 0, canceled: 0 };
-        // 다른 크론이 먼저 바꿨으면 손대지 않는다.
-        const mine = await tx
-            .update(stockSplits)
-            .set({ ordersAt: now })
-            .where(and(eq(stockSplits.id, split.id), isNull(stockSplits.ordersAt)))
-            .returning({ id: stockSplits.id });
-        if (mine.length === 0) return counts;
+        await tx.update(stockSplits).set({ ordersAt: now }).where(eq(stockSplits.id, split.id));
         const waiting = await tx
             .select()
             .from(conditionalOrders)
