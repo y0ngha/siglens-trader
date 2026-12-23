@@ -1,9 +1,12 @@
 import crypto from 'node:crypto';
 import type { Db } from '../../lib/db/index.js';
+import { getLiveManualOrders, getManualNetBySymbol } from '../../lib/db/manual-orders.js';
+import { hasUnbookedBotSell } from '../../lib/db/queries.js';
 import { activeBroker } from '../../lib/broker-context.js';
+import { getSellableQuantity } from '../../lib/trading/account.js';
 import { executeSellOrder } from '../../lib/trading/orders.js';
 import type { OrderOutcome } from '../../lib/trading/types.js';
-import { cancelResting, inOrderQueue } from './manual-orders.js';
+import { cancelResting, claimsSince, inOrderQueue } from './manual-orders.js';
 
 /** 토스가 반대 방향의 대기 주문 때문에 거절할 때의 코드. */
 const OPPOSITE = 'opposite-pending-order-exists';
@@ -34,6 +37,36 @@ export async function sellPastRestingBuys(
     return (await cancelResting(db, symbol, 'buy', reason))
         ? executeSellOrder(symbol, quantity, crypto.randomUUID())
         : outcome;
+}
+
+/** 앱에서 산 내 주식 가운데 매도 가능 수량에 들어 있는 것. 걸어 둔 매도가 묶은 몫은 이미 빠져 있다. */
+async function freeManualShares(db: Db, symbol: string): Promise<number> {
+    const [net, live] = await Promise.all([
+        getManualNetBySymbol(db),
+        getLiveManualOrders(db, symbol),
+    ]);
+    const tied = live
+        .filter((o) => o.side === 'sell')
+        .reduce((sum, o) => sum + o.quantity - o.filledQuantity, 0);
+    return Math.max(0, (net.get(symbol) ?? 0) - tied);
+}
+
+/**
+ * 봇이 지금 팔 수 있는 수량. 못 읽었으면 null이고, 호출부는 가드 없이 낸다(청산을 막지 않는다, 루트 원칙 7).
+ *
+ * 앞에서 낸 매도의 결말을 모르면 봇의 주식은 이미 팔렸을 수 있다. 그때 계좌에 남은 것은 수동으로 산 주식이므로 빼고 센다
+ * (`kept`). 수량까지 못 읽었으면 내지 않는다: 확인 없이 내면 그 주식을 판다. 앱에서 산 것만 안다. 증권사 앱에서 산 주식은
+ * 봇의 것과 가를 수 없다.
+ */
+export async function botSellable(
+    db: Db,
+    symbol: string,
+): Promise<{ quantity: number | null; kept: number }> {
+    const quantity = await getSellableQuantity(symbol).catch(() => null);
+    // 앞선 매도가 있는지 못 읽었으면 없는 것으로 본다. 조회 한 번의 실패가 손절을 막으면 안 된다.
+    const unsure = await hasUnbookedBotSell(db, symbol, claimsSince()).catch(() => false);
+    const kept = unsure ? await freeManualShares(db, symbol) : 0;
+    return kept > 0 ? { quantity: Math.max(0, (quantity ?? 0) - kept), kept } : { quantity, kept };
 }
 
 /**

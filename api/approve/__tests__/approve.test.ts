@@ -52,6 +52,12 @@ vi.mock('../../../lib/db/queries', () => ({
     getTodayTradeCount: (...args: unknown[]) => mockGetTodayTradeCount(...args),
     getTodayInflightOrderCount: (...args: unknown[]) => mockGetTodayInflightOrderCount(...args),
     getLatestSizing: (...args: unknown[]) => mockGetLatestSizing(...args),
+    hasUnbookedBotSell: async () => mockUnsure.on,
+}));
+const { mockUnsure } = vi.hoisted(() => ({ mockUnsure: { on: false } }));
+vi.mock('../../../lib/db/manual-orders', () => ({
+    getManualNetBySymbol: async () => new Map([['AAPL', 2]]),
+    getLiveManualOrders: async () => [],
 }));
 
 // 승인 시점 리스크 차단기 재확인용. 기본값은 "여유 있음".
@@ -813,6 +819,23 @@ describe('approve handler', () => {
 
             expect(body.note).toBe('position_already_closed');
             expect(mockInsertTrade).not.toHaveBeenCalled();
+        });
+
+        it('worst: 앞선 매도가 체결됐을 수 있으면 직접 산 주식은 팔지 않는다. 대기 주문은 되돌린다', async () => {
+            mockUnsure.on = true;
+            try {
+                mockGetConfigValue.mockResolvedValue('semi_auto');
+                mockGetPendingOrderById.mockResolvedValue(fakeSellOrder);
+                mockGetSellableQuantity.mockResolvedValue(2);
+
+                const res = await handler(makeApproveRequest(2, 'approve'));
+
+                expect(res.status).toBe(422);
+                expect((await res.json()).error).toContain('2주는 직접 산 주식이라 팔지 않습니다');
+                expect(mockExecuteSellOrder).not.toHaveBeenCalled();
+            } finally {
+                mockUnsure.on = false;
+            }
         });
 
         it('closes position fully when sell quantity >= position quantity', async () => {

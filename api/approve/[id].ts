@@ -24,9 +24,8 @@ import {
     getLatestSizing,
 } from '../../lib/db/queries.js';
 import { executeBuyOrder } from '../../lib/trading/orders.js';
-import { sellForBot } from '../_lib/bot-sell.js';
+import { botSellable, sellForBot } from '../_lib/bot-sell.js';
 import { readExitRules } from '../_lib/exit-rules.js';
-import { getSellableQuantity } from '../../lib/trading/account.js';
 import { makeEmailGate } from '../../lib/notification/gate.js';
 import { createEmailDispatcher } from '../../lib/notification/dispatch.js';
 import { readDigestHour } from '../_lib/digest-hour.js';
@@ -170,7 +169,7 @@ async function approveOrder(
             // 15분이 비는데, 그 사이 execute의 재평가 루프가 같은 포지션을 부분 청산했으면
             // 승인된 수량이 실제 보유를 넘는다. execute의 두 매도 경로와 같은 가드.
             if (order.side === 'sell') {
-                const sellable = await getSellableQuantity(order.symbol).catch(() => null);
+                const { quantity: sellable, kept } = await botSellable(db, order.symbol);
                 if (sellable != null) {
                     const clamped = Math.min(actualQuantity, Math.floor(sellable));
                     if (clamped <= 0) {
@@ -183,7 +182,10 @@ async function approveOrder(
                         );
                         return Response.json(
                             {
-                                error: `증권사에 팔 수 있는 ${order.symbol} 주식이 없습니다.`,
+                                error:
+                                    kept > 0
+                                        ? `앞에서 낸 매도가 체결된 것으로 보입니다. 남은 ${kept}주는 직접 산 주식이라 팔지 않습니다.`
+                                        : `증권사에 팔 수 있는 ${order.symbol} 주식이 없습니다.`,
                             },
                             { status: 422 },
                         );
@@ -233,8 +235,8 @@ async function approveOrder(
                 // 접수됐으나 미확정 — 거래는 reconcile cron이 확정/기록. 여기서는 기록하지 않음.
                 const msg =
                     result.status === 'partial'
-                        ? `지금까지 ${result.filledQuantity ?? '?'}주 체결됐습니다. 나머지는 체결되면 장부에 자동으로 반영됩니다.`
-                        : '체결되면 장부에 자동으로 반영됩니다.';
+                        ? `지금까지 ${result.filledQuantity ?? '?'}주 체결됐습니다.`
+                        : '아직 체결 전입니다.';
                 return Response.json(
                     { accepted: true, status: result.status, message: msg },
                     { status: 202 },

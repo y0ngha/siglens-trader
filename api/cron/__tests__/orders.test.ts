@@ -10,6 +10,7 @@ const q = {
     openPosition: vi.fn(),
     reducePositionQuantity: vi.fn(),
     updateOrderTracking: vi.fn(),
+    hasUnbookedBotSell: vi.fn(),
 };
 vi.mock('../../../lib/db/queries', () => ({
     averageIntoPosition: (...a: unknown[]) => q.averageIntoPosition(...a),
@@ -21,6 +22,12 @@ vi.mock('../../../lib/db/queries', () => ({
     openPosition: (...a: unknown[]) => q.openPosition(...a),
     reducePositionQuantity: (...a: unknown[]) => q.reducePositionQuantity(...a),
     updateOrderTracking: (...a: unknown[]) => q.updateOrderTracking(...a),
+    hasUnbookedBotSell: (...a: unknown[]) => q.hasUnbookedBotSell(...a),
+}));
+const mockManualNet = vi.fn();
+vi.mock('../../../lib/db/manual-orders', () => ({
+    getManualNetBySymbol: () => mockManualNet(),
+    getLiveManualOrders: async () => [],
 }));
 
 const mockBuy = vi.fn();
@@ -81,6 +88,7 @@ beforeEach(() => {
     q.getOpenPositionBySymbol.mockResolvedValue(null);
     q.updateOrderTracking.mockResolvedValue(undefined);
     mockSellable.mockResolvedValue(null);
+    q.hasUnbookedBotSell.mockResolvedValue(false);
     mockMinutesToClose.mockReturnValue(300);
 });
 
@@ -193,6 +201,24 @@ describe('executeExit: auto', () => {
         expect(mockSell).toHaveBeenCalledWith('NVDA', 4, expect.any(String));
         mockSellable.mockResolvedValue(0.5);
         expect((await executeExit(ctx('auto'), exitArgs)).action).toBe('skipped_not_sellable');
+    });
+
+    it('worst: an earlier sell may have filled, so what is left may be my own shares: they are not sold', async () => {
+        q.hasUnbookedBotSell.mockResolvedValue(true);
+        mockManualNet.mockResolvedValue(new Map([['NVDA', 2]]));
+        mockSellable.mockResolvedValue(2);
+        const out = await executeExit(ctx('auto'), exitArgs);
+        expect(out).toMatchObject({
+            executed: false,
+            action: 'skipped_not_sellable',
+            order: { intendedQty: 10, sellable: 0, kept: 2 },
+        });
+        expect(q.createOrderTracking).not.toHaveBeenCalled();
+        // It never went out: the bot's ten are still there next to my two.
+        mockSellable.mockResolvedValue(12);
+        mockSell.mockResolvedValue({ status: 'pending', orderId: 'o' });
+        await executeExit(ctx('auto'), exitArgs);
+        expect(mockSell).toHaveBeenCalledWith('NVDA', 10, expect.any(String));
     });
 
     it('rejected / pending / partial / short fill each leave no trade', async () => {

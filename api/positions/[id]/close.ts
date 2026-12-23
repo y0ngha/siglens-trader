@@ -13,8 +13,7 @@ import {
     updateOrderTracking,
 } from '../../../lib/db/queries.js';
 import { realizedPnlForSell } from '../../../lib/strategy/pnl.js';
-import { sellForBot } from '../../_lib/bot-sell.js';
-import { getSellableQuantity } from '../../../lib/trading/account.js';
+import { botSellable, sellForBot } from '../../_lib/bot-sell.js';
 import { fetchLivePrice } from '../../../lib/data/live-price.js';
 import { isFinitePositive } from '../../../lib/validation.js';
 
@@ -119,13 +118,16 @@ async function closeInAccount(
 
         // 브로커 보유를 넘는 수량을 주문하지 않는다(execute의 매도 경로와 동일한 클램프).
         // 읽지 못하면(`null`) 가드를 끄고 그대로 낸다 — 청산 fail-open.
-        const sellable = await getSellableQuantity(position.symbol).catch(() => null);
+        const { quantity: sellable, kept } = await botSellable(db, position.symbol);
         if (sellable != null) {
             const clamped = Math.min(sellQuantity, Math.floor(sellable));
             if (clamped <= 0) {
                 return Response.json(
                     {
-                        error: `증권사에 팔 수 있는 ${position.symbol} 주식이 없습니다. 이미 판 주식이면 설정의 보유 동기화로 장부를 맞추세요.`,
+                        error:
+                            kept > 0
+                                ? `앞에서 낸 매도가 체결된 것으로 보입니다. 남은 ${kept}주는 직접 산 주식이라 팔지 않습니다. 체결을 확인하면 장부에 자동으로 반영됩니다.`
+                                : `증권사에 팔 수 있는 ${position.symbol} 주식이 없습니다. 이미 판 주식이면 설정의 보유 동기화로 장부를 맞추세요.`,
                     },
                     { status: 409 },
                 );
@@ -185,7 +187,7 @@ async function closeInAccount(
                 {
                     accepted: true,
                     status: outcome.status,
-                    message: '체결되면 장부에 자동으로 반영됩니다.',
+                    message: '아직 체결 전입니다.',
                 },
                 { status: 202 },
             );
