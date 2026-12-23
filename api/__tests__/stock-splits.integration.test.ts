@@ -608,6 +608,14 @@ describe('가격으로 알아보기', () => {
             expect(await apply()).toEqual([30, 98, 80, 'open']);
         });
 
+        it('worst: 동기화한 뒤에 팔아 줄어든 것을 되살리지 않는다', async () => {
+            await seenThursday(1000);
+            // 3주를 30주로 맞춘 뒤 10주를 팔았다.
+            const { id } = await position({ quantity: 20, avgPrice: '98' });
+            await synced(id, { quantity: 30, avgPrice: 98 });
+            expect(await apply()).toEqual([20, 98, 80, 'open']);
+        });
+
         it('worst: 내 주식까지 봇의 것으로 적었어도 봇의 몫만 남는다. 평단은 옛 값 그대로였다', async () => {
             await seenThursday(1000);
             // 봇 3주, 나 2주. 증권사 50주에서 앱에서 산 2주만 빼고 48주를 봇의 것으로 적었다.
@@ -934,6 +942,19 @@ describe('증권사의 수량으로 알아보기', () => {
             const settledBrokers = behind ? [] : ['paper'];
             expect(await recorded()).toMatchObject([{ settledBrokers }]);
             expect(await positions()).toEqual([[30, 98, 80, 'open']]);
+            // 한 번 새 수량을 본 증권사면, 그 뒤의 차이는 분할 때문이 아니다.
+            expect((await check(3, { avgPrice: 980 })).size).toBe(behind ? 1 : 0);
+        });
+
+        it('증권사가 바꾼 뒤에 장부가 알았으면, 마지막 대조에 적힌 것이 이미 새 수량이어도 아직이라고 하지 않는다', async () => {
+            await seenThursday(1000);
+            await position();
+            await reconciled(then(30, 98));
+            ctx.splits = [TEN_FOR_ONE];
+            clock('17', '17:00');
+            await check(30, { avgPrice: 98 });
+            expect(await positions()).toEqual([[30, 98, 80, 'open']]);
+            expect((await check(30, { avgPrice: 98 })).size).toBe(0);
         });
 
         it('worst: 새 가격에 40주를 더 사서 수량이 새 수량에 가까워져도, 옛 10주는 옛 10주다', async () => {
@@ -958,7 +979,7 @@ describe('증권사의 수량으로 알아보기', () => {
         });
 
         it('가장 늦은 대조를 본다. 보유를 읽지 못한 대조는 건너뛴다', async () => {
-            await reconciled(then(30, 98), { startedAt: et('16', '16:50') });
+            await reconciled({}, { startedAt: et('16', '16:50') });
             await reconciled(then(3, 980));
             await reconciled({}, { summary: { processed: 0 }, startedAt: et('17', '16:59') });
             await splitOnFriday();
