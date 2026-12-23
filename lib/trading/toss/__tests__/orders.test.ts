@@ -512,7 +512,7 @@ describe('orders', () => {
             expect(mockTossFetch.mock.calls[2]![2].query).toMatchObject({ cursor: 'c1' });
         });
 
-        it('worst: 두 목록을 읽는 사이에 끝난 주문은 한 번만 센다. 더 체결된 쪽이 나중 것이다', async () => {
+        it('worst: 두 목록을 읽는 사이에 끝난 주문은 한 번만 센다. 나중에 읽은 쪽이 맞다', async () => {
             const filled = (quantity: string) => ({ execution: { filledQuantity: quantity } });
             mockTossFetch
                 .mockResolvedValueOnce({

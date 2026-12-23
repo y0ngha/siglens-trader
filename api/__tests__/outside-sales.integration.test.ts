@@ -736,28 +736,43 @@ describe('확실하지 않으면 고치지 않고 지금까지처럼 알린다',
         expect(await positions()).toEqual([[4, 95.5, 60, 'open']]);
     });
 
-    it('worst: 목록을 읽는 사이에 앱이 낸 매도는 번호를 적기 전이라 앱 밖의 것처럼 보인다. 결말이 날 때까지 둔다', async () => {
-        await position(10);
-        await before(10);
-        outside(3);
-        holds(7);
-        msw.use(
-            http.get(`${BASE}/trading/v1/overseas/orders/history`, async () => {
-                if ((await db.select().from(schema.orderTracking)).length > 0) return;
-                await db.insert(schema.orderTracking).values({
+    it.each(['봇', '수동'])(
+        'worst: 목록을 읽는 사이에 앱이 낸 매도(%s)는 번호를 적기 전이라 앱 밖의 것처럼 보인다. 결말이 날 때까지 둔다',
+        async (who) => {
+            await position(10);
+            await before(10);
+            outside(3);
+            holds(7);
+            const submit = async () => {
+                if (who === '수동') {
+                    return bought(3, {
+                        side: 'sell',
+                        status: 'submitted',
+                        filledQuantity: 0,
+                        resolvedAt: null,
+                    });
+                }
+                return db.insert(schema.orderTracking).values({
                     idempotencyKey: 'exec-2-AAPL-sell',
                     symbol: 'AAPL',
                     side: 'sell',
-                    quantity: 10,
+                    quantity: 3,
                     status: 'submitted',
                     submittedAt: NOW,
                     broker: 'meritz',
                 });
-            }),
-        );
-        await reconcile();
-        await untouched();
-    });
+            };
+            let sent = false;
+            msw.use(
+                http.get(`${BASE}/trading/v1/overseas/orders/history`, async () => {
+                    if (!sent) await submit();
+                    sent = true;
+                }),
+            );
+            await reconcile();
+            await untouched();
+        },
+    );
 
     it('worst: 목록을 읽는 사이에 포지션이 바뀌었으면 덮지 않는다', async () => {
         await position(10);

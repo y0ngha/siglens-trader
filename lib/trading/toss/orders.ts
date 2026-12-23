@@ -258,15 +258,13 @@ export async function listBrokerOrders(
         for (const o of res.orders ?? []) {
             const orderedAt = new Date(o.orderedAt);
             if (Number.isNaN(orderedAt.getTime())) continue;
-            const filledQuantity = parseDecimal(o.execution?.filledQuantity, 0);
-            // 두 목록을 읽는 사이에 끝난 주문은 양쪽에 다 있다. 더 체결된 쪽이 나중 것이다.
-            if ((byId.get(o.orderId)?.filledQuantity ?? -1) >= filledQuantity) continue;
+            // 두 목록을 읽는 사이에 끝난 주문은 양쪽에 다 있다. 나중에 읽은 쪽이 맞다.
             byId.set(o.orderId, {
                 orderId: o.orderId,
                 symbol: o.symbol,
                 side: o.side,
                 quantity: parseDecimal(o.quantity, NaN),
-                filledQuantity,
+                filledQuantity: parseDecimal(o.execution?.filledQuantity, 0),
                 avgFilledPrice: positiveOrNull(o.execution?.averageFilledPrice),
                 status: o.status,
                 orderedAt,

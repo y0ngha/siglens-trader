@@ -168,7 +168,7 @@ export async function settleOutsideSales(
         const sells = await unbookedSells(db, symbol, since, now);
         // 앱은 정수 주로 센다. 소수로 판 것은 올려서 본다.
         const found = Math.ceil(sells.reduce((sum, o) => sum + o.left, 0) - EPSILON);
-        const explained = found >= Math.max(1, Math.floor(gone + EPSILON));
+        const explained = found > gone - EPSILON;
         if (!explained && (short > 0 || orphaned)) return then;
         if (sells.length === 0) return seen;
         const sales = allot(sells, gone, fromMine, since);
