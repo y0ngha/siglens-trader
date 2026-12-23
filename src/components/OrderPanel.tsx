@@ -783,40 +783,39 @@ export function OrderPanel({
                     </div>
                 )}
                 {quote?.marketOpen === false && kind !== 'reserve' && (
-                    <div className="mb-2 text-xs text-neutral-400">
+                    <div className="mb-2 flex flex-wrap items-center justify-end gap-x-2 gap-y-1 text-xs text-neutral-400">
                         {kind === 'limit' && (
-                            <p className="mb-1">
+                            // 버튼이 둘이면 말은 윗줄에 둔다.
+                            <p className={waits ? 'w-full' : 'mr-auto'}>
                                 {sessionOf(quote) === 'closed'
                                     ? '장이 닫혀 있어 거절될 수 있습니다.'
                                     : `${SESSION_NAMES[sessionOf(quote)]}이라 거절될 수 있습니다.`}
                             </p>
                         )}
-                        <div className="flex gap-2">
-                            {/* 적은 가격을 버리지 않는 쪽이 먼저다. */}
-                            {waits && (
-                                <button
-                                    type="button"
-                                    onClick={() => {
-                                        setKind('reserve');
-                                        setWhen('price');
-                                        setTriggerText(limitText!);
-                                    }}
-                                    className={INSTEAD}
-                                >
-                                    {usd(limitPrice)}에 예약
-                                </button>
-                            )}
+                        {/* 적은 가격을 버리지 않는 쪽이 먼저다. */}
+                        {waits && (
                             <button
                                 type="button"
                                 onClick={() => {
                                     setKind('reserve');
-                                    setWhen('at_open');
+                                    setWhen('price');
+                                    setTriggerText(limitText!);
                                 }}
                                 className={INSTEAD}
                             >
-                                장 시작에 시장가
+                                {usd(limitPrice)}에 예약
                             </button>
-                        </div>
+                        )}
+                        <button
+                            type="button"
+                            onClick={() => {
+                                setKind('reserve');
+                                setWhen('at_open');
+                            }}
+                            className={INSTEAD}
+                        >
+                            장 시작에 시장가
+                        </button>
                     </div>
                 )}
                 {farPrice && <p className="text-xs text-yellow-500">{farPrice}</p>}
@@ -860,7 +859,7 @@ export function OrderPanel({
     );
 }
 
-const INSTEAD = 'bg-fill-strong min-h-11 flex-1 rounded px-2 text-neutral-100';
+const INSTEAD = 'bg-fill-strong min-h-11 shrink-0 rounded px-3 text-neutral-100';
 
 function Field({
     name,

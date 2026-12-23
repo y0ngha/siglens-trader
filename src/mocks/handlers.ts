@@ -1338,9 +1338,9 @@ export const handlers = [
                 levels: [
                     { price: base * 0.94, label: '지지', kind: 'support' },
                     { price: base * 1.03, label: '저항', kind: 'resistance' },
-                    { price: base * 0.98, label: '진입', kind: 'entry' },
-                    { price: base * 0.92, label: '손절', kind: 'stop' },
-                    { price: base * 1.06, label: '목표', kind: 'target' },
+                    { price: base * 0.98, label: 'AI 진입', kind: 'entry' },
+                    { price: base * 0.92, label: 'AI 손절', kind: 'stop' },
+                    { price: base * 1.06, label: 'AI 목표', kind: 'target' },
                 ],
                 analyzedAt: new Date().toISOString(),
             },
