@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.52.1](https://github.com/y0ngha/siglens-trader/compare/v0.52.0...v0.52.1) (2026-12-23)
+
+
+### Bug Fixes
+
+* 차트의 선 이름과 켜고 끄는 버튼을 정돈한다 ([#128](https://github.com/y0ngha/siglens-trader/issues/128)) ([2013b53](https://github.com/y0ngha/siglens-trader/commit/2013b5324991f859860113305e171402c1ce759e))
+
 # [0.52.0](https://github.com/y0ngha/siglens-trader/compare/v0.51.0...v0.52.0) (2026-12-23)
 
 
