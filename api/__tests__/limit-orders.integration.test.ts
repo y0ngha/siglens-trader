@@ -17,7 +17,6 @@ import {
     amendConditionalOrder,
     getConditionalOrder,
     insertConditionalOrder,
-    resolveConditionalOrder,
     settleConditionGroup,
 } from '../../lib/db/conditional-orders';
 import {
@@ -623,9 +622,9 @@ describe('장부 쿼리 (실제 DB)', () => {
         });
     });
 
-    it('감시하는 사이 고친 예약은 옛 조건으로 나가지 않는다', async () => {
+    it('worst: 판단하는 사이 수량이 바뀌었거나 끝난 예약의 주문은 적지 않는다. 적지 않으면 나가지 않는다', async () => {
         await db.delete(schema.conditionalOrders);
-        const seen = await insertConditionalOrder(db, {
+        const { id } = await insertConditionalOrder(db, {
             symbol: 'AAPL',
             side: 'sell',
             quantity: 100,
@@ -633,14 +632,44 @@ describe('장부 쿼리 (실제 DB)', () => {
             triggerPrice: 90,
             expiresAt: daysAgo(-1),
         });
-        await amendConditionalOrder(db, seen.id, { quantity: 10 });
-        expect(await resolveConditionalOrder(db, seen.id, 'triggered', 89, seen)).toBeUndefined();
-        const now = (await getConditionalOrder(db, seen.id))!;
-        expect(now).toMatchObject({ status: 'active', quantity: 10 });
-        expect(await resolveConditionalOrder(db, seen.id, 'triggered', 89, now)).toMatchObject({
-            status: 'triggered',
+        const send = (wanted: number) =>
+            insertManualOrder(db, {
+                symbol: 'AAPL',
+                side: 'sell',
+                quantity: 6,
+                clientOrderId: crypto.randomUUID(),
+                conditionId: id,
+                fires: { price: 89, wanted, left: 4 },
+            });
+        await amendConditionalOrder(db, id, { quantity: 10 });
+        await expect(send(100)).rejects.toThrow('그사이 예약이 바뀌었습니다');
+        const sent = await send(10);
+        // 낸 6주와 묶여서 못 낸 4주가 모두 아직 팔리지 않은 것이다.
+        expect(await getConditionalOrder(db, id)).toMatchObject({
+            status: 'active',
             quantity: 10,
+            firedPrice: '89',
         });
+        await updateManualOrder(db, sent.id, { status: 'canceled', resolvedAt: new Date() });
+        // 걸어 두는 지정가도 예약에 남은 것보다 많이 적을 수 없다.
+        const rest = (quantity: number) =>
+            insertManualOrder(db, {
+                symbol: 'AAPL',
+                side: 'sell',
+                quantity,
+                limitPrice: 95,
+                clientOrderId: crypto.randomUUID(),
+                conditionId: id,
+            });
+        await expect(rest(11)).rejects.toThrow('그사이 예약이 바뀌었습니다');
+        await updateManualOrder(db, (await rest(4)).id, {
+            status: 'canceled',
+            resolvedAt: new Date(),
+        });
+        await db.update(schema.conditionalOrders).set({ status: 'canceled' });
+        for (const again of [() => send(10), () => rest(4)]) {
+            await expect(again()).rejects.toThrow('그사이 예약이 바뀌었습니다');
+        }
     });
 });
 

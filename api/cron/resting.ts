@@ -1,5 +1,6 @@
 import { isEtRegularSessionOpen } from '@y0ngha/siglens-core';
 import { verifyCronSecret } from '../_lib/cron-auth.js';
+import { perBroker } from '../_lib/brokers.js';
 import { getDb } from '../_lib/db.js';
 import { refreshManualOrders } from '../_lib/manual-orders.js';
 import { cancelStray, rest, restsAtBroker, whereIs } from '../_lib/resting.js';
@@ -62,19 +63,15 @@ async function handler(req: Request): Promise<Response> {
 
     // 분할이 예약의 가격과 수량을 바꿨을 수 있어 다시 읽는다.
     const due = await readDue();
-    await Promise.all(
-        [...new Set(due.map((o) => o.broker))].map(async (broker) => {
-            for (const o of due.filter((d) => d.broker === broker)) {
-                if (Date.now() > deadline) return;
-                const quote = todaysQuote(quotes.get(o.symbol), now);
-                if (!quote || hold.has(o.symbol)) continue;
-                await rest(db, o, withPriorClose(quote, priorClose.get(o.symbol)), now).catch(
-                    (err) => console.error('[resting] 걸지 못함', { id: o.id, error: String(err) }),
-                );
-            }
-        }),
-    );
+    for (const o of due) {
+        if (Date.now() > deadline) break;
+        const quote = todaysQuote(quotes.get(o.symbol), now);
+        if (!quote || hold.has(o.symbol)) continue;
+        await rest(db, o, withPriorClose(quote, priorClose.get(o.symbol)), now).catch((err) =>
+            console.error('[resting] 걸지 못함', { id: o.id, error: String(err) }),
+        );
+    }
     return Response.json({ due: due.length });
 }
 
-export const GET = handler;
+export const GET = perBroker(handler);

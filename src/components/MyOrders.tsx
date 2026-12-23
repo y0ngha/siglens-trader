@@ -213,8 +213,9 @@ const cancelOne = async ({ order, reservation }: CancelTarget) => {
 /** 취소하면 아래 줄이 올라온다. 이어서 닿은 손가락이 그 줄까지 취소하지 않게 잠깐 받지 않는다. */
 const AFTER_CANCEL_MS = 1000;
 interface QuantityChange {
-    /** 고치기 시작할 때 보여준 수량. */
+    /** 고치기 시작할 때 보여준 남은 수량과, 그때까지 체결된 수량(예약). */
     from: number;
+    filled: number;
     to: number;
 }
 
@@ -332,7 +333,7 @@ export function Waiting({
                 return null;
             }
             const { order: amended } = await api.amendCondition(reservation!.id, {
-                ...(quantity && { quantity: quantity.to, remaining: quantity.from }),
+                ...(quantity && { quantity: quantity.to, filled: quantity.filled }),
                 ...(value == null
                     ? {}
                     : reservation!.triggerBasis
@@ -466,6 +467,7 @@ export function Waiting({
                                                   : null
                                         }
                                         quantity={r.quantity}
+                                        filled={r.filledQuantity}
                                         submitLabel="수정하기"
                                         busy={busy}
                                         onSubmit={(value, quantity) =>
@@ -607,6 +609,7 @@ function EditForm({
     field,
     toward,
     quantity,
+    filled = 0,
     submitLabel,
     busy,
     onSubmit,
@@ -616,6 +619,8 @@ function EditForm({
     /** 지정가가 어느 쪽으로 움직이면 바로 체결될 수 있나: 매수는 위(1), 매도는 아래(-1). 예약은 서버가 막아 준다. */
     toward?: 1 | -1;
     quantity: number;
+    /** 이 예약이 지금까지 체결한 수량. */
+    filled?: number;
     submitLabel: string;
     busy: boolean;
     onSubmit: (value: number | null, quantity: QuantityChange | null) => void;
@@ -623,6 +628,7 @@ function EditForm({
     const [valueText, setValueText] = useState(field?.value ?? '');
     // 고치는 사이 일부 체결되면 남은 수량이 줄어든다. 처음 보여준 수량에서 바꿨는지를 본다.
     const [from] = useState(quantity);
+    const [filledThen] = useState(filled);
     const [quantityText, setQuantityText] = useState(String(from));
     const value = Number(valueText);
     const nextQuantity = Number(quantityText);
@@ -631,7 +637,7 @@ function EditForm({
     const save = () =>
         onSubmit(
             field && value !== Number(field.value) ? value : null,
-            nextQuantity === from ? null : { from, to: nextQuantity },
+            nextQuantity === from ? null : { from, filled: filledThen, to: nextQuantity },
         );
     const change = field && !field.step ? value / Number(field.value) - 1 : 0;
     // 잘못 친 숫자가 그대로 나가지 않게: 가격이 크게 바뀌거나 수량이 늘면 두 번 누른다.

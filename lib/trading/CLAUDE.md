@@ -50,7 +50,8 @@ The bot sends market orders only. The 매매 screen (`api/orders.ts`) also uses:
   stop order — the server watches those (`api/cron/conditions.ts`).
 - **What the operator did to our order in the broker's own app** — `OrderDetail.quantity` is what the order still stands for (Meritz reports a partial
   cancel as a separate row; it is subtracted), and `replacedBy` is the order that continues an amended one. Meritz names the original on the new
-  row, so it is known; Toss does not say, so it is missing and the caller must not guess. A refused amend is never `replacedBy`.
+  row, so it is known; Toss does not say, so it is missing and the caller must not guess. A refused amend is never `replacedBy`. `wasCanceled` tells a
+  cancel order from the broker dropping the remainder by itself (Meritz status `3`); missing when the broker cannot tell.
 - **`getOrder` throws `OrderNotFoundError` when the broker answered that it has no such order**, and any other error when it could not answer. Only
   the first is evidence that a day order is gone.
 - **`OrderDetail.canceledAt` / `BrokerOrderSummary.limitPrice`** — when it was canceled (a cancel during the session means the operator took it

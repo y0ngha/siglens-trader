@@ -76,7 +76,7 @@ export async function getRecentConditionalOrders(db: Db, limit = 100): Promise<C
         .limit(limit);
 }
 
-/** 걸려 있는 조건 주문 — 감시 크론은 컨텍스트 밖에서 불러 전 계좌의 것을 본다. */
+/** 걸려 있는 예약(계좌 컨텍스트 안이면 그 계좌만). */
 export async function getActiveConditionalOrders(db: Db): Promise<ConditionalOrder[]> {
     return db
         .select()
@@ -86,40 +86,20 @@ export async function getActiveConditionalOrders(db: Db): Promise<ConditionalOrd
 }
 
 /**
- * active → `status`. 이미 다른 상태면 undefined — 한 조건이 두 번 나가지 않게 하는 유일한 관문이다
- * (감시 틱이 겹치거나, 발동과 취소가 같은 순간에 와도 하나만 이긴다).
+ * active → 취소, 또는 주문을 낼 수 없어 실패. 이미 끝난 예약이면 undefined. 다 체결돼 끝나는 것(`triggered`)은 여기가 아니라 주문을
+ * 장부에 적는 트랜잭션이 적는다(`settleReservation`).
  */
-export async function resolveConditionalOrder(
+export async function endConditionalOrder(
     db: Db,
     id: number,
-    status: 'triggered' | 'canceled',
-    firedPrice?: number | null,
-    /** 판단할 때 본 행. 그사이 고쳤으면 잡지 않는다 — 고치기 전의 조건과 수량으로 주문이 나가면 안 된다. */
-    seen?: Pick<ConditionalOrder, 'condition' | 'quantity' | 'triggerPrice' | 'triggerPct'>,
+    status: 'canceled' | 'failed',
+    // "증권사가 받지 않았습니다" 같은 앞의 까닭은 끝난 예약의 것이 아니다.
+    note: string | null = null,
 ): Promise<ConditionalOrder | undefined> {
     const rows = await db
         .update(conditionalOrders)
-        .set({
-            status,
-            resolvedAt: new Date(),
-            firedPrice: firedPrice == null ? undefined : String(firedPrice),
-            // "증권사가 받지 않았습니다" 같은 앞의 까닭은 끝난 예약의 것이 아니다.
-            note: null,
-        })
-        .where(
-            and(
-                eq(conditionalOrders.id, id),
-                eq(conditionalOrders.status, 'active'),
-                ...(seen
-                    ? [
-                          eq(conditionalOrders.condition, seen.condition),
-                          eq(conditionalOrders.quantity, seen.quantity),
-                          sql`${conditionalOrders.triggerPrice} is not distinct from ${seen.triggerPrice}`,
-                          sql`${conditionalOrders.triggerPct} is not distinct from ${seen.triggerPct}`,
-                      ]
-                    : []),
-            ),
-        )
+        .set({ status, resolvedAt: new Date(), note })
+        .where(and(eq(conditionalOrders.id, id), eq(conditionalOrders.status, 'active')))
         .returning();
     return rows[0];
 }
@@ -172,38 +152,6 @@ export async function amendConditionalOrder(
     return rows[0];
 }
 
-/** 발동한 조건의 결과 — 낸 수동 주문, 또는 주문이 거부·실패한 사유(`failed`). */
-export async function recordConditionalOutcome(
-    db: Db,
-    id: number,
-    outcome: { failed: boolean; manualOrderId?: number; note?: string },
-): Promise<void> {
-    await db
-        .update(conditionalOrders)
-        .set({
-            status: outcome.failed ? 'failed' : 'triggered',
-            manualOrderId: outcome.manualOrderId,
-            note: outcome.note,
-        })
-        .where(eq(conditionalOrders.id, id));
-}
-
-/**
- * triggered → active. 발동을 잡았지만 주문을 **내기 전에** 일시 장애로 막힌 조건을 다음 틱이 다시 보게 한다.
- * 주문이 나갔을 수 있는 수량에는 부르지 않는다 — 두 번째 주문이 된다. 일부만 나갔으면 `quantity`는 내지 못한 나머지다.
- */
-export async function reactivateConditionalOrder(
-    db: Db,
-    id: number,
-    note: string,
-    quantity?: number,
-): Promise<void> {
-    await db
-        .update(conditionalOrders)
-        .set({ status: 'active', resolvedAt: null, firedPrice: null, note, quantity })
-        .where(and(eq(conditionalOrders.id, id), eq(conditionalOrders.status, 'triggered')));
-}
-
 /** canceled → active. 증권사가 취소를 받지 않아 걸어 둔 주문이 살아 있다. 취소했다고 적어 두면 화면에서 사라진다. */
 export async function reopenConditionalOrder(db: Db, id: number): Promise<void> {
     await db
@@ -212,7 +160,7 @@ export async function reopenConditionalOrder(db: Db, id: number): Promise<void> 
         .where(and(eq(conditionalOrders.id, id), eq(conditionalOrders.status, 'canceled')));
 }
 
-/** 살아 있는 예약을 증권사에 걸지 못한 까닭. 걸었으면 null로 지운다. */
+/** 살아 있는 예약이 아직 나가지 못한 까닭. 풀렸으면 null로 지운다. */
 export async function noteCondition(db: Db, id: number, note: string | null): Promise<void> {
     await db
         .update(conditionalOrders)

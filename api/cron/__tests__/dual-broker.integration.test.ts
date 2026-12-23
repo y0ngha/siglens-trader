@@ -623,7 +623,13 @@ describe('두 계좌 동시 운용 (paper + meritz, 실제 Postgres)', () => {
             const { GET } = await import('../conditions');
             const res = await GET(cronReq('conditions'));
             expect(res.status).toBe(200);
-            return res.json();
+            // 계좌마다 따로 돈다. 모두 더한다.
+            const { brokers } = (await res.json()) as {
+                brokers: Record<string, Record<string, number>>;
+            };
+            const total = (key: string) =>
+                Object.values(brokers).reduce((sum, b) => sum + (b[key] ?? 0), 0);
+            return { active: total('active'), expired: total('expired'), fired: total('fired') };
         };
         const condition = async (id: number) =>
             (
@@ -698,7 +704,7 @@ describe('두 계좌 동시 운용 (paper + meritz, 실제 Postgres)', () => {
             // 잔고가 잠깐 비어 왔을 수 있다. 한 번의 답으로 손절을 끝내지 않는다.
             expect(await watch()).toMatchObject({ fired: 0 });
             expect((await condition(order.id)).status).toBe('active');
-            expect(await watch()).toMatchObject({ fired: 1 });
+            await watch();
             const failed = await condition(order.id);
             expect(failed.status).toBe('failed');
             expect(failed.note).toContain('팔 수 있는 NONE 주식이 없습니다');
@@ -778,42 +784,6 @@ describe('두 계좌 동시 운용 (paper + meritz, 실제 Postgres)', () => {
             expect(await manualCount()).toBe(before);
         }, 60_000);
 
-        it('주문 전의 일시 장애로 되돌린 조건은 다음 틱에 다시 나간다. 이미 끝난 조건은 되돌리지 않는다', async () => {
-            const { reactivateConditionalOrder, resolveConditionalOrder } =
-                await import('../../../lib/db/conditional-orders');
-            const [row] = await db
-                .insert(schema.conditionalOrders)
-                .values({
-                    broker: 'paper',
-                    symbol: 'FLAT',
-                    side: 'sell',
-                    quantity: 1,
-                    condition: 'price_lte',
-                    triggerPrice: '120',
-                    expiresAt: new Date(Date.now() + 86_400_000),
-                })
-                .returning();
-            await resolveConditionalOrder(db, row.id, 'triggered', 111);
-            await reactivateConditionalOrder(db, row.id, '다시 시도합니다: HTTP 502');
-            expect(await condition(row.id)).toMatchObject({
-                status: 'active',
-                firedPrice: null,
-                resolvedAt: null,
-                note: '다시 시도합니다: HTTP 502',
-            });
-            expect(await watch()).toMatchObject({ fired: 1 });
-            const done = await condition(row.id);
-            expect(done.status).toBe('triggered');
-            expect(done.manualOrderId).not.toBeNull();
-            // triggered가 아닌 조건(취소·만료·실패)은 되살아나지 않는다.
-            const [canceled] = await db
-                .select()
-                .from(schema.conditionalOrders)
-                .where(eq(schema.conditionalOrders.status, 'canceled'));
-            await reactivateConditionalOrder(db, canceled.id, 'x');
-            expect((await condition(canceled.id)).status).toBe('canceled');
-        }, 60_000);
-
         it('목록은 걸려 있는 것을 먼저 보여준다', async () => {
             await conditions({
                 broker: 'paper',
@@ -830,15 +800,7 @@ describe('두 계좌 동시 운용 (paper + meritz, 실제 Postgres)', () => {
             ).json()) as Array<{ status: string }>;
             expect(rows[0].status).toBe('active');
             expect(rows.map((r) => r.status).sort()).toEqual(
-                [
-                    'active',
-                    'canceled',
-                    'expired',
-                    'failed',
-                    'triggered',
-                    'triggered',
-                    'triggered',
-                ].sort(),
+                ['active', 'canceled', 'expired', 'failed', 'triggered', 'triggered'].sort(),
             );
         }, 60_000);
 

@@ -178,7 +178,9 @@ export function StopTargetForm({
                             triggerPrice: at,
                             quantity,
                             // 보유는 이미 준 체결을 아는데 예약은 아직 모를 수 있다. 적은 수량은 지금 가진 것에서 센 것이다.
-                            remaining: Math.min(plan.old.quantity, maxQuantity),
+                            filled:
+                                (plan.old.filledQuantity ?? 0) +
+                                Math.max(0, plan.old.quantity - maxQuantity),
                             // 오늘까지였던 예약도 여기서 고치면 새로 건 것과 같은 기간이다.
                             validDays: VALID_DAYS,
                             ...(joins && { groupId }),

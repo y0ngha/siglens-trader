@@ -422,9 +422,12 @@ export interface ConditionalOrder {
     broker: string;
     symbol: string;
     side: 'buy' | 'sell';
-    /** 남은 수량(증권사에 걸린 주문에서 이미 체결된 `filledQuantity`는 빠져 있다). */
+    /** 남은 수량. 걸려 있으면 증권사 앱에 보이는 수와 같다. */
     quantity: number;
+    /** 이 예약이 지금까지 체결한 수량. */
     filledQuantity?: number;
+    /** 지금 나가 있는 주문이 시장가인가. */
+    atMarket?: boolean;
     condition: OrderCondition;
     triggerPrice: string | null;
     triggerBasis: TriggerBasis | null;
@@ -682,9 +685,10 @@ export const api = {
     amendCondition: (
         id: number,
         changes: {
-            /** 화면이 보여준 남은 수량 `remaining`을 몇 주로 바꿀지. 고치는 사이 체결된 만큼은 서버가 뺀다. */
+            /** 남은 수량을 몇 주로 바꿀지. */
             quantity?: number;
-            remaining?: number;
+            /** 그 수량을 정할 때 화면이 알던 체결 수량(`filledQuantity`). 그 뒤로 더 체결된 만큼은 서버가 뺀다. */
+            filled?: number;
             triggerPrice?: number;
             triggerPct?: number;
             /** 지금부터 다시 센 유효 기간. 빼면 그대로다. */

@@ -50,6 +50,10 @@ export interface OrderDetail {
     avgFilledPrice: number | null;
     /** 취소된 시각(ISO). 취소되지 않았거나 모르면 null. */
     canceledAt: string | null;
+    /** 취소 주문으로 취소됐다. 증권사나 거래소가 스스로 거둔 것이면 false. 가르지 못하면 없다. */
+    wasCanceled?: boolean;
+    /** 거절된 까닭. 증권사가 말하지 않으면 없다. */
+    rejectReason?: string;
     /** 정정돼 이 주문을 잇는 새 주문(`REPLACED`일 때). 증권사가 말하지 않으면 없다. */
     replacedBy?: Replacement;
 }

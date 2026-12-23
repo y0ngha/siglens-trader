@@ -1,5 +1,5 @@
 {
-  "id": "d7ea2cdc-b403-4c31-bffd-bd8ec3bb0bbb",
+  "id": "3dd356fe-2632-4e88-840f-86084e3719bd",
   "prevId": "d4005fe2-1563-4bea-a293-d2054eb0e873",
   "version": "7",
   "dialect": "postgresql",
@@ -776,6 +776,12 @@
         "reject_reason": {
           "name": "reject_reason",
           "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "cancel_requested_at": {
+          "name": "cancel_requested_at",
+          "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": false
         },

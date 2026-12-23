@@ -472,7 +472,7 @@ describe('StopTargetForm', () => {
                 expect(mockedApi.amendCondition).toHaveBeenCalledWith(7, {
                     triggerPrice: 95,
                     quantity: 3,
-                    remaining: 3,
+                    filled: 0,
                     // 주문칸에서 오늘까지로 건 것이어도 여기서 옮기면 30일이다.
                     validDays: 30,
                 }),
@@ -526,10 +526,10 @@ describe('StopTargetForm', () => {
             await user.click(submitButton());
             await user.click(submitButton());
             await waitFor(() => expect(mockedApi.amendCondition).toHaveBeenCalled());
-            // 10주에서 셌다고 하면 서버가 체결된 3주를 또 뺀다.
+            // 3주의 체결은 이미 알고 적은 것이다. 모른다고 하면 서버가 또 뺀다.
             expect(mockedApi.amendCondition.mock.calls[0]![1]).toMatchObject({
                 quantity: 7,
-                remaining: 7,
+                filled: 3,
             });
         });
 
@@ -581,7 +581,7 @@ describe('StopTargetForm', () => {
             // 수량이 달랐어도 이번에 같이 건 둘은 짝이다. 하나가 나가면 나머지는 취소된다.
             expect(mockedApi.createCondition.mock.calls[0]![0].groupId).toBe('group-aaaa');
             expect(mockedApi.amendCondition.mock.calls).toEqual([
-                [7, { triggerPrice: 95, quantity: 3, remaining: 2, validDays: 30 }],
+                [7, { triggerPrice: 95, quantity: 3, filled: 0, validDays: 30 }],
             ]);
         });
 
@@ -622,13 +622,13 @@ describe('StopTargetForm', () => {
             });
             await confirm(await setBoth());
             expect(mockedApi.amendCondition.mock.calls).toEqual([
-                [7, { triggerPrice: 95, quantity: 3, remaining: 2, validDays: 30 }],
+                [7, { triggerPrice: 95, quantity: 3, filled: 0, validDays: 30 }],
                 [
                     8,
                     {
                         triggerPrice: 120,
                         quantity: 3,
-                        remaining: 3,
+                        filled: 0,
                         validDays: 30,
                         groupId: 'group-aaaa',
                     },
@@ -650,7 +650,7 @@ describe('StopTargetForm', () => {
             await user.type(quantity, '6');
             await confirm(user);
             expect(mockedApi.amendCondition.mock.calls).toEqual([
-                [7, { triggerPrice: 95, quantity: 6, remaining: 6, validDays: 30 }],
+                [7, { triggerPrice: 95, quantity: 6, filled: 0, validDays: 30 }],
             ]);
             expect(mockedApi.createCondition.mock.calls[0]![0].groupId).not.toBe('group-aaaa');
         });
@@ -712,7 +712,7 @@ describe('StopTargetForm', () => {
                 await user.click(submitButton());
                 await waitFor(() => expect(onDone).toHaveBeenCalled());
                 expect(mockedApi.amendCondition.mock.calls).toEqual([
-                    [8, { triggerPrice: 125, quantity: 3, remaining: 3, validDays: 30 }],
+                    [8, { triggerPrice: 125, quantity: 3, filled: 0, validDays: 30 }],
                 ]);
                 expect(mockedApi.createCondition).not.toHaveBeenCalled();
             });
@@ -757,7 +757,7 @@ describe('StopTargetForm', () => {
                 await user.click(submitButton());
                 await waitFor(() => expect(onDone).toHaveBeenCalled());
                 expect(mockedApi.amendCondition.mock.calls).toEqual([
-                    [7, { triggerPrice: 96, quantity: 2, remaining: 3, validDays: 30 }],
+                    [7, { triggerPrice: 96, quantity: 2, filled: 0, validDays: 30 }],
                 ]);
             });
 

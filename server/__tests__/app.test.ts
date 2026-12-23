@@ -52,7 +52,13 @@ describe('startCron', () => {
         expect(() => startCron()).toThrow(/CRON_SECRET/);
     });
 
-    it('execute, reconcile은 계좌마다 따로 틱을 건다. 느린 계좌가 다른 계좌의 틱을 버리지 않는다', () => {
+    it('계좌를 건드리는 크론은 계좌마다 따로 틱을 건다. 느린 계좌가 다른 계좌의 틱을 버리지 않는다', () => {
+        expect(CRON_JOBS.filter((j) => j.perAccount).map((j) => j.name)).toEqual([
+            'execute',
+            'reconcile',
+            'conditions',
+            'resting',
+        ]);
         process.env.CRON_SECRET = 'test-secret';
         const originalBroker = process.env.BROKER;
         try {
@@ -62,7 +68,7 @@ describe('startCron', () => {
             const dual = startCron();
             for (const task of [...single, ...dual]) void task.stop();
             expect(single).toHaveLength(CRON_JOBS.length);
-            expect(dual).toHaveLength(CRON_JOBS.length + 2);
+            expect(dual).toHaveLength(CRON_JOBS.length + 4);
         } finally {
             if (originalBroker === undefined) delete process.env.BROKER;
             else process.env.BROKER = originalBroker;

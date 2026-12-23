@@ -871,8 +871,19 @@ describe('meritz orders', () => {
             filledQuantity: 3,
             avgFilledPrice: 349.29,
             canceledAt: null,
+            wasCanceled: false,
         });
         expect(callsTo(HISTORY)).toHaveLength(0);
+    });
+
+    it('getOrder: 취소 주문으로 거둔 것과 증권사가 스스로 거둔 것(자동취소)을 가른다', async () => {
+        const { getOrder } = await orders();
+        const wasCanceled = async (over: object) => {
+            const o = seedOrder({ qty: 3, ...over });
+            return (await getOrder(`${o.date}-${o.no}`)).wasCanceled;
+        };
+        expect(await wasCanceled({ cancelQty: 3, cancelNo: 991 })).toBe(true);
+        expect(await wasCanceled({ cancelQty: 3, stat: '3' })).toBe(false);
     });
 
     it('getOrder: 지난 날짜 주문은 그 날짜의 기간 내역에서 (문자열 수량)', async () => {

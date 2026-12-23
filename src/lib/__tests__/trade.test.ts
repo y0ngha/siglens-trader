@@ -636,6 +636,8 @@ describe('예약이 어디에 있는가', () => {
             '전일 종가보다 2.5% 낮은 가격에 지정가',
         ],
         [{ condition: 'at_close', triggerPrice: null }, '장 마감 직전에 시장가'],
+        // 증권사가 오늘 지정가를 받지 않아 지켜보다 시장가로 낸 익절이 기다리고 있다.
+        [{ atMarket: true }, '$53.50 이상이 되면 시장가'],
     ] as const)('무엇이 나가는가: %o → %s', (over, text) => {
         expect(describeReservation(r(over as Partial<ConditionalOrder>))).toBe(text);
     });

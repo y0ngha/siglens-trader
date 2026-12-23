@@ -127,14 +127,18 @@ export const restsAtBroker = ({ side, condition }: Reserved) =>
     condition === (side === 'sell' ? 'price_gte' : 'price_lte');
 
 /**
- * 지정가로 나가는가. 걸 수 있는 예약이어도 증권사가 오늘 받지 않았으면(`watching`) 서버가 지켜보다 시장가로 낸다.
+ * 지정가로 나가는가. 걸 수 있는 예약이어도 증권사가 오늘 받지 않았으면(`watching`) 서버가 지켜보다 시장가로 낸다(`atMarket`).
  */
-const goesAsLimit = (o: Reserved & Pick<ConditionalOrder, 'state'>) =>
-    restsAtBroker(o) && o.state !== 'watching';
+const goesAsLimit = (o: Reserved & Pick<ConditionalOrder, 'state' | 'atMarket'>) =>
+    restsAtBroker(o) && o.state !== 'watching' && !o.atMarket;
 
 /** 그때 무엇이 나가는지까지: "$53.50 지정가", "$50.00 이하가 되면 시장가". */
 export function describeReservation(
-    o: Reserved & Pick<ConditionalOrder, 'triggerPrice' | 'triggerBasis' | 'triggerPct' | 'state'>,
+    o: Reserved &
+        Pick<
+            ConditionalOrder,
+            'triggerPrice' | 'triggerBasis' | 'triggerPct' | 'state' | 'atMarket'
+        >,
 ): string {
     if (!goesAsLimit(o)) return `${describeCondition(o)} 시장가`;
     const pct = Number(o.triggerPct);

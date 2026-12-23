@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -101,8 +101,9 @@ function Harness({
         />
     );
 }
+let client: QueryClient;
 function renderList(over: { account?: Account; accounts?: Account[]; tab?: ListTab } = {}) {
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(
         <QueryClientProvider client={client}>
             <Harness
@@ -478,7 +479,21 @@ describe('MyOrders', () => {
             field('바꿀 수량', '1');
             await user.click(screen.getByRole('button', { name: '수정하기' }));
             // 고치는 사이 체결된 만큼을 서버가 빼려면 무엇을 보고 고쳤는지 알아야 한다.
-            expect(mocked.amendCondition).toHaveBeenCalledWith(1, { quantity: 1, remaining: 3 });
+            expect(mocked.amendCondition).toHaveBeenCalledWith(1, { quantity: 1, filled: 0 });
+        });
+
+        it('worst: 고치는 사이 더 체결돼도 고치기 시작할 때 본 체결 수량을 보낸다. 그 뒤로 체결된 만큼은 서버가 뺀다', async () => {
+            const target = reservation({ condition: 'price_gte', quantity: 5, filledQuantity: 2 });
+            mocked.getConditions.mockResolvedValue([target]);
+            const user = renderList();
+            await user.click(await screen.findByRole('button', { name: 'AAPL 익절 5주 수정' }));
+            field('바꿀 수량', '4');
+            // 열어 둔 사이 3주가 더 체결됐다.
+            mocked.getConditions.mockResolvedValue([{ ...target, quantity: 2, filledQuantity: 5 }]);
+            await act(async () => client.invalidateQueries());
+            expect(await screen.findByText(/5주 체결됨/)).toBeInTheDocument();
+            await user.click(screen.getByRole('button', { name: '수정하기' }));
+            expect(mocked.amendCondition).toHaveBeenCalledWith(1, { quantity: 4, filled: 2 });
         });
 
         it('주문의 수량만 고치면 지금 가격 그대로 보낸다', async () => {
@@ -517,7 +532,7 @@ describe('MyOrders', () => {
             field('바꿀 수량', '1');
             await user.click(screen.getByRole('button', { name: '수정하기' }));
             // 고치는 사이 체결된 만큼을 서버가 빼려면 무엇을 보고 고쳤는지 알아야 한다.
-            expect(mocked.amendCondition).toHaveBeenCalledWith(1, { quantity: 1, remaining: 3 });
+            expect(mocked.amendCondition).toHaveBeenCalledWith(1, { quantity: 1, filled: 0 });
         });
     });
 

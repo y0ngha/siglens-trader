@@ -28,7 +28,11 @@ import {
     type TriggerBasis,
 } from '../lib/db/conditional-orders.js';
 import type { Db } from '../lib/db/index.js';
-import { getReservationOrders, isLiveManualOrder } from '../lib/db/manual-orders.js';
+import {
+    getReservationFills,
+    getReservationOrders,
+    isLiveManualOrder,
+} from '../lib/db/manual-orders.js';
 import { configuredBrokers, runWithBroker } from '../lib/broker-context.js';
 import { fetchLivePriceDetail } from '../lib/data/live-price.js';
 import { regularSession } from '../lib/market-session.js';
@@ -84,10 +88,12 @@ type ReservationView = ConditionalOrder & {
     /** `scheduled`가 증권사로 나가는 때(다음 개장 1분 뒤), `watching`이 지켜보기 시작하는 때(다음 개장). 이미 지났으면 null. */
     startsAt: string | null;
     /**
-     * 증권사에 걸려 있는 주문에서 이미 체결된 수량. 걸려 있으면 `quantity`는 그 주문에 남은 수량이다: 건 뒤에 일부를 팔았으면 예약한
+     * 이 예약이 지금까지 체결한 수량. `quantity`는 남은 수량이고, 걸려 있으면 그 주문에 남은 수량이다: 건 뒤에 일부를 팔았으면 예약한
      * 것보다 적게 걸려 있고, 화면은 증권사 앱과 같은 수를 보여야 한다.
      */
     filledQuantity: number;
+    /** 지금 나가 있는 주문이 시장가인가(값에 닿은 손절, 증권사가 지정가를 받지 않아 지켜보다 낸 익절). */
+    atMarket: boolean;
 };
 
 /** 시각 예약의 만료는 그 장의 개장이나 마감에서 센 것이다(`create`). */
@@ -113,17 +119,21 @@ function startsAt(o: ConditionalOrder, state: Whereabouts | null, now: Date): st
 async function viewsOf(db: Db, rows: ConditionalOrder[], now: Date): Promise<ReservationView[]> {
     const since = isEtRegularSessionOpen(now) ? new Date(regularSession(now).start) : now;
     const sent = await getReservationOrders(db, since);
+    const filled = await getReservationFills(
+        db,
+        rows.map((o) => o.id),
+    );
     return rows.map((o) => {
         const orders = sent.get(o.id) ?? [];
         const state = o.status === 'active' ? whereIs(o, orders, now) : null;
         const live = state === 'placed' ? orders.find(isLiveManualOrder) : undefined;
-        const filledQuantity = live?.filledQuantity ?? 0;
         return {
             ...o,
-            quantity: live ? live.quantity - filledQuantity : o.quantity,
+            quantity: live ? live.quantity - live.filledQuantity : o.quantity,
             state,
             startsAt: startsAt(o, state, now),
-            filledQuantity,
+            filledQuantity: filled.get(o.id) ?? 0,
+            atMarket: orders.some((x) => x.resolvedAt == null && x.limitPrice == null),
         };
     });
 }
@@ -243,15 +253,15 @@ const tooLate = () => json({ error: '이미 주문이 나갔거나 끝난 예약
 
 async function amend(id: number, body: Record<string, unknown>): Promise<Response> {
     const db = getDb();
-    const { quantity, triggerPrice, triggerPct, validDays, groupId, remaining } = body;
+    const { quantity, triggerPrice, triggerPct, validDays, groupId, filled } = body;
     if (quantity === undefined && triggerPrice === undefined && triggerPct === undefined) {
         return json({ error: '바꿀 내용이 없습니다.' }, 400);
     }
-    if (
-        (quantity !== undefined && !validQuantity(quantity)) ||
-        (remaining !== undefined && !validQuantity(remaining))
-    ) {
+    if (quantity !== undefined && !validQuantity(quantity)) {
         return json({ error: '수량은 1 이상의 정수여야 합니다.' }, 400);
+    }
+    if (filled !== undefined && filled !== 0 && !validQuantity(filled)) {
+        return json({ error: '체결 수량을 확인하세요.' }, 400);
     }
     const row = await getConditionalOrder(db, id);
     if (!row) return json({ error: '없는 예약입니다.' }, 404);
@@ -314,7 +324,7 @@ async function amend(id: number, body: Record<string, unknown>): Promise<Respons
             );
         }
     }
-    const amended = await amendReservation(db, row, changes, remaining, quote, now);
+    const amended = await amendReservation(db, row, changes, filled, quote, now);
     if (amended === 'gone') return tooLate();
     if (amended === 'busy') {
         const error =

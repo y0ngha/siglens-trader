@@ -37,7 +37,8 @@ vi.mock('../../lib/db/manual-orders', () => ({
             id,
             Object.fromEntries(Object.entries(u).filter(([, value]) => value !== undefined)),
         ),
-    noteCancelReason: (...a: unknown[]) => m.note(...a),
+    noteCancel: async (...a: unknown[]) =>
+        (await m.note(...a)) ?? { rejectReason: null, cancelRequestedAt: null },
 }));
 import { runWithBroker } from '../../lib/broker-context';
 import { botSellable, buyForBot, sellForBot } from '../_lib/bot-sell';
@@ -55,11 +56,15 @@ const buy = {
     brokerOrderId: 'b-7',
     quantity: 5,
     filledQuantity: 0,
+    limitPrice: '100',
     conditionId: null as number | null,
 };
 /** 브로커가 말하는 걸린 매수의 상태. */
 const now = (status: string, filledQuantity = 0) =>
     m.getOrder.mockResolvedValue({ status, filledQuantity });
+
+/** 앱이 취소하는 까닭과, 그것을 낸 시각. */
+const because = (rejectReason: string) => ({ rejectReason, cancelRequestedAt: expect.any(Date) });
 
 beforeEach(() => {
     vi.resetAllMocks();
@@ -95,7 +100,7 @@ describe('sellForBot', () => {
                 expect.objectContaining({ status: 'canceled' }),
             );
             // 까닭은 취소를 내기 전에 적는다. 다른 조회가 취소를 먼저 보고 사람이 거둔 것으로 읽으면 안 된다.
-            expect(m.note).toHaveBeenCalledWith(db, 7, 'canceled-for-bot');
+            expect(m.note).toHaveBeenCalledWith(db, 7, because('canceled-for-bot'));
             expect(m.note.mock.invocationCallOrder[0]).toBeLessThan(
                 m.cancel.mock.invocationCallOrder[0],
             );
@@ -217,7 +222,7 @@ describe('buyForBot', () => {
         m.buy.mockResolvedValueOnce(rejected(OPPOSITE)).mockResolvedValueOnce(filled);
         expect(await buyNow()).toBe(filled);
         expect(m.cancel.mock.calls).toEqual([['s-8']]);
-        expect(m.note).toHaveBeenCalledWith(db, 8, 'canceled-for-bot');
+        expect(m.note).toHaveBeenCalledWith(db, 8, because('canceled-for-bot'));
         expect(m.buy).toHaveBeenCalledTimes(2);
     });
 
@@ -301,7 +306,7 @@ describe('botSellable: 봇이 지금 팔 수 있는 수량', () => {
         it('예약이 건 것부터 거두고 센다. 그것으로 되면 직접 건 것은 두고 본다', async () => {
             expect(await read()).toEqual({ quantity: 5, kept: 0 });
             expect(m.cancel.mock.calls).toEqual([['b-2']]);
-            expect(m.note).toHaveBeenCalledWith(db, 2, 'canceled-for-bot');
+            expect(m.note).toHaveBeenCalledWith(db, 2, because('canceled-for-bot'));
         });
 
         it('그래도 모자라면 직접 건 것도 거둔다. 봇의 청산이 막히면 안 된다', async () => {

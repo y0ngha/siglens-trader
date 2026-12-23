@@ -1,19 +1,21 @@
 import { isEtRegularSessionOpen } from '@y0ngha/siglens-core';
 import {
     amendConditionalOrder,
+    endConditionalOrder,
     getActiveConditionalOrders,
     getConditionalOrder,
     noteCondition,
-    resolveConditionalOrder,
     type ConditionalOrder,
 } from '../../lib/db/conditional-orders.js';
 import type { Db } from '../../lib/db/index.js';
 import {
     getLiveManualOrders,
-    getManualOrder,
     getOpenReservationOrder,
+    getReservationFills,
     getReservationOrders,
     isLiveManualOrder,
+    isPartnerSelling,
+    isRateLimited,
     NOT_ACCEPTED,
     type ManualOrder,
 } from '../../lib/db/manual-orders.js';
@@ -26,7 +28,6 @@ import {
     botShares,
     cancelManualOrder,
     inOrderQueue,
-    isRateLimited,
     openOrderOf,
     settleResting,
     sharesHeld,
@@ -48,8 +49,8 @@ export const REST_AFTER_MS = MINUTE_MS;
 export const restsAtBroker = ({ side, condition }: Pick<ConditionalOrder, 'side' | 'condition'>) =>
     condition === (side === 'sell' ? 'price_gte' : 'price_lte');
 
-/** 한 장에 이만큼 걸었는데도 걸려 있지 않으면 무언가 잘못된 것이다. 더 내지 않고 지켜본다. */
-const MAX_PER_SESSION = 20;
+/** 한 장에 이만큼 냈는데도 끝나지 않으면 무언가 잘못된 것이다. 더 내지 않는다. */
+export const MAX_PER_SESSION = 20;
 
 /** 증권사가 받지 않았다. 접수된 적이 없거나 초당 호출 한도(메리츠 `EGW00200`)에 걸린 것이면 다시 걸어 본다. */
 const isRefused = ({ status, rejectReason }: ManualOrder) =>
@@ -116,7 +117,9 @@ async function restQueued(
         fresh.triggerPrice !== o.triggerPrice ||
         fresh.triggerPct !== o.triggerPct ||
         (await getOpenReservationOrder(db, o.id)) ||
-        (await isSellDue(db, o, quote, now))
+        (await isSellDue(db, o, quote, now)) ||
+        // 짝인 손절이 낸 시장가의 결말을 아직 모른다. 지금 걸면 둘 다 나갈 수 있다.
+        (await isPartnerSelling(db, fresh))
     ) {
         return;
     }
@@ -157,26 +160,26 @@ export const quoteToRest = (
         : null;
 
 /**
- * 예약을 고친다. 증권사에 걸려 있으면 그 주문을 취소하고, 고친 뒤 다시 건다. 이미 나갔거나 끝났으면 `gone`, 취소가 확정되지 않아 고치지
- * 않았으면 `busy`다: 앞의 주문이 살아 있는 채로 다시 걸면 둘 다 체결될 수 있다.
+ * 예약을 고친다. 증권사에 걸어 둔 주문이 있으면 취소가 확정된 뒤에 고치고 다시 건다. 확정되지 않았는데 고치면 둘 다 체결될 수 있다
+ * (`busy`: 고치지 않았다). 이미 나갔거나 끝났으면 `gone`이다.
  *
- * `remaining`은 화면이 보여준 남은 수량이다. 증권사에 거는 예약이면 그 뒤에 체결된 만큼은 바꾸려던 수량에서 뺀다. 손절처럼 지켜보는
- * 예약은 체결이 없어 적은 수량 그대로다: 짝(익절)이 체결돼 줄어든 것을 또 빼면 남은 주식을 다 지키지 못한다.
+ * `filled`는 화면이 그 수량을 보여줄 때 이 예약이 체결한 수량이다. 그 뒤로 이 예약이 더 판 만큼은 바꾸려던 수량에서 뺀다. 짝(익절)이
+ * 판 만큼은 빼지 않는다: 짝의 체결을 먼저 적고 고치므로, 적은 수량이 곧 남길 수량이다.
  */
 export function amendReservation(
     db: Db,
     o: ConditionalOrder,
     changes: Parameters<typeof amendConditionalOrder>[2],
-    remaining: number | undefined,
+    filled: number | undefined,
     quote: LivePriceDetail | null,
     now: Date,
 ): Promise<ConditionalOrder | 'gone' | 'busy'> {
     return inOrderQueue(o.broker, o.symbol, async () => {
+        const filledNow = async () => (await getReservationFills(db, [o.id])).get(o.id) ?? 0;
+        const seen = filled ?? (await filledNow());
         // 짝(익절)의 체결을 먼저 적는다. 고친 뒤에 알게 되면 고친 수량에서 빠진다.
         if (!restsAtBroker(o)) await settleResting(db, o.symbol);
-        const known = await getOpenReservationOrder(db, o.id);
-        const shown = remaining ?? (known ? known.quantity - known.filledQuantity : o.quantity);
-        const live = known && (await openOrderOf(db, o.id));
+        const live = await openOrderOf(db, o.id);
         if (live) {
             if (!live.brokerOrderId) return 'busy';
             const latest = await cancelManualOrder(db, live, 'canceled-for-change')
@@ -188,17 +191,10 @@ export function amendReservation(
         // 체결된 만큼은 예약에서 이미 빠졌다(`settleReservation`).
         const left = await getConditionalOrder(db, o.id);
         if (left?.status !== 'active') return 'gone';
-        // 걸려 있는 주문은 예약한 수량보다 적을 수 있다. 그러니 준 수량이 아니라 체결된 수량을 센다: 화면이 보여준 때의 체결은 그
-        // 주문에서 이미 빠진 만큼이다(아직 걸리기 전의 화면이었으면 0).
-        const ended = known && (await getManualOrder(db, known.id));
-        const filledSince = !restsAtBroker(o)
-            ? 0
-            : ended
-              ? ended.filledQuantity - Math.max(0, ended.quantity - shown)
-              : shown - left.quantity;
-        const quantity = changes.quantity && changes.quantity - Math.max(0, filledSince);
+        const filledSince = Math.max(0, (await filledNow()) - seen);
+        const quantity = changes.quantity && changes.quantity - filledSince;
         if (quantity != null && quantity <= 0) {
-            return (await resolveConditionalOrder(db, o.id, 'canceled')) ?? 'gone';
+            return (await endConditionalOrder(db, o.id, 'canceled')) ?? 'gone';
         }
         const amended = await amendConditionalOrder(db, o.id, { ...changes, quantity });
         if (!amended) return 'gone';
@@ -216,13 +212,14 @@ export function amendReservation(
  * - 넘치게 걸려 있다: 증권사 앱에서 내 주식을 팔아, 걸어 둔 매도가 봇의 주식까지 묶고 있다. 두면 봇의 청산이 막히고 봇의 주식이 팔린다.
  *
  * 취소한 분에는 다시 걸지 않는다. 풀린 주식이 매도 가능 수량에 늦게 돌아오면 모자라게 걸고 또 취소하는 일이 되풀이된다.
+ *
+ * 그 계좌의 컨텍스트 안에서 부른다. 한 증권사가 답하지 않는다고 다른 계좌가 기다리면 안 된다.
  */
 export async function cancelStray(db: Db, now: Date): Promise<Set<number>> {
     const canceled = new Set<number>();
     const open = [...(await getReservationOrders(db, now)).values()].flat();
-    const places = new Map(open.map((x) => [`${x.broker}:${x.symbol}`, x]));
-    for (const { broker, symbol } of places.values()) {
-        await inOrderQueue(broker, symbol, async () => {
+    const check = ({ broker, symbol }: Pick<ManualOrder, 'broker' | 'symbol'>) =>
+        inOrderQueue(broker, symbol, async () => {
             const live = await getLiveManualOrders(db, symbol);
             const remaining = (x: ManualOrder) => x.quantity - x.filledQuantity;
             const sells = live.filter((x) => x.side === 'sell');
@@ -241,8 +238,10 @@ export async function cancelStray(db: Db, now: Date): Promise<Set<number>> {
                 regularSession(now).end - now.getTime() > 2 * MINUTE_MS &&
                 Math.floor(stock.sellable + 1e-9) > (await botShares(db, symbol));
             for (const order of live) {
-                if (order.conditionId == null || order.limitPrice == null) continue;
+                if (order.conditionId == null) continue;
                 const o = await getConditionalOrder(db, order.conditionId);
+                // 값에 닿아 낸 시장가는 예약이 살아 있으면 그대로 둔다. 끝났으면(취소했는데 그 주문은 거두지 못했다) 거둔다.
+                if (order.limitPrice == null && o?.status === 'active') continue;
                 const fits =
                     o?.status === 'active' &&
                     remaining(order) <= o.quantity &&
@@ -266,6 +265,7 @@ export async function cancelStray(db: Db, now: Date): Promise<Set<number>> {
                 error: String(err),
             }),
         );
-    }
+    const places = new Map(open.map((x) => [`${x.broker}:${x.symbol}`, x]));
+    for (const place of places.values()) await check(place);
     return canceled;
 }

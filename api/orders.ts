@@ -96,7 +96,7 @@ interface NewOrder {
     limitPrice?: number;
     /**
      * 매도 수량이 팔 수 있는 것보다 많으면 거절하지 않고 팔 수 있는 만큼만 판다(예약 매도). 걸어 둔 뒤 일부를 먼저 팔았을 수
-     * 있는데, 거절하면 손절이 아무것도 팔지 않고 끝난다. 시장가면 답의 `left`에 묶여 있어 팔지 못한 수량이 있다.
+     * 있는데, 거절하면 손절이 아무것도 팔지 않고 끝난다.
      */
     upTo?: boolean;
     /**
@@ -104,8 +104,11 @@ interface NewOrder {
      * 치우고 나간다(`all`). 나머지는 예약이 건 것만 치운다(`reserved`). 그것은 앱이 다시 건다.
      */
     clears?: 'all' | 'reserved' | 'none';
-    /** 이 주문을 내는 예약. */
+    /** 방금 다른 주문을 취소해 풀린 수량. 매도 가능 수량에 조금 늦게 돌아온다. */
+    freed?: number;
+    /** 이 주문을 내는 예약과, 값에 닿은 것을 볼 때의 가격(시각 예약이면 없다). */
     conditionId?: number;
+    firedPrice?: number | null;
     /**
      * 화면이 만든 요청 번호. 같은 번호가 다시 오면(앞의 응답이 화면에 닿지 못해 다시 눌렀다) 또 내지 않고 앞의 주문을
      * 돌려준다.
@@ -194,7 +197,9 @@ export async function sendQueued(
         limitPrice,
         upTo = false,
         clears = upTo && side === 'sell' ? 'all' : 'reserved',
+        freed = 0,
         conditionId,
+        firedPrice = null,
         requestId,
     }: NewOrder,
 ): Promise<Response> {
@@ -202,6 +207,7 @@ export async function sendQueued(
     const reservedOnly = clears !== 'all';
     /** 값에 닿아 나가는 예약 매도(손절). 주식이 묶여 있으면 풀린 것부터 팔고 나머지는 계속 지킨다. */
     const isExit = upTo && side === 'sell' && limitPrice === undefined;
+    /** 계좌에는 있는데 다른 주문에 묶여 있어 이 주문에 담지 못한 수량. */
     let left = 0;
     if (requestId) {
         const already = await getManualOrderByRequest(db, requestId);
@@ -237,17 +243,21 @@ export async function sendQueued(
         let stuck = false;
         try {
             sellable = await manualSellable(db, symbol);
-            if (clears !== 'none' && sellable.quantity < wanted) {
-                // 걸어 둔 지정가 매도가 주식을 묶고 있으면 이 매도가 나갈 수 없다. 그 주문을 취소하고 다시 센다.
-                const canceled = await cancelResting(db, symbol, 'sell', why, reservedOnly);
-                const { freed } = canceled;
-                stuck = canceled.stuck;
-                const expected = Math.min(wanted, sellable.quantity + freed);
-                // 취소가 확정돼도 풀린 주식은 매도 가능 수량에 조금 늦게 돌아올 수 있다.
-                for (let i = 0; i < SETTLE_ATTEMPTS && sellable.quantity < expected; i++) {
+            /** 취소가 확정돼도 풀린 주식은 매도 가능 수량에 조금 늦게 돌아올 수 있다. 손절이면 1분 뒤로 미루느니 조금 더 기다린다. */
+            const waitFor = async (expected: number) => {
+                const attempts = isExit ? 2 * SETTLE_ATTEMPTS : SETTLE_ATTEMPTS;
+                for (let i = 0; i < attempts && sellable.quantity < expected; i++) {
                     if (i > 0) await sleep(SETTLE_INTERVAL_MS);
                     sellable = await manualSellable(db, symbol);
                 }
+            };
+            if (freed > 0) await waitFor(Math.min(wanted, sellable.quantity + freed));
+            if (clears !== 'none' && sellable.quantity < wanted) {
+                // 걸어 둔 지정가 매도가 주식을 묶고 있으면 이 매도가 나갈 수 없다. 그 주문을 취소하고 다시 센다.
+                const canceled = await cancelResting(db, symbol, 'sell', why, reservedOnly);
+                stuck = canceled.stuck;
+                const expected = Math.min(wanted, sellable.quantity + canceled.freed);
+                await waitFor(expected);
                 if (!isExit && sellable.quantity < (stuck ? wanted : expected)) {
                     // 주문이 없는 502라 예약은 다음 틱이 다시 본다.
                     throw new Error(
@@ -255,13 +265,15 @@ export async function sendQueued(
                     );
                 }
             }
-            if (sellable.quantity < wanted && (await isBotSelling(db, symbol))) {
+            // 손절이면 봇의 매도가 어떻게 됐든 확실히 내 것인 만큼은 판다.
+            const canSome = isExit && sellable.quantity > 0;
+            if (sellable.quantity < wanted && !canSome && (await isBotSelling(db, symbol))) {
                 // 주문이 없는 502라 예약은 다음 틱이 다시 본다. 409로 답하면 손절이 여기서 끝난다.
                 throw new Error('봇의 매도가 끝나지 않았습니다. 잠시 뒤 다시 시도하세요');
             }
             if (isExit && sellable.quantity < wanted) {
                 // 계좌에는 있는데 팔 수 없다: 취소가 늦는 주문이나, 증권사 앱에서 건 주문이 묶고 있다. 409로 답하면 손절이 끝난다.
-                // 몇 주가 있는지 셀 수 없으면 아직 있는 것으로 본다. 그래도 지금 팔 수 있는 것은 판다.
+                // 몇 주가 있는지 셀 수 없으면(봇의 매도가 나가 있다) 아직 있는 것으로 본다. 그래도 지금 팔 수 있는 것은 판다.
                 const held = stuck
                     ? wanted
                     : await sharesHeld(db, symbol).then(
@@ -290,6 +302,8 @@ export async function sendQueued(
             clientOrderId,
             limitPrice,
             conditionId,
+            ...(conditionId != null &&
+                limitPrice === undefined && { fires: { price: firedPrice, wanted, left } }),
         });
     } catch (err) {
         // 던지지 않는다. 주문이 없는 502라야 예약 감시가 "나가지 않았다"로 알고 되돌린다 — 던지면 30일짜리 손절이 끝난다.
@@ -322,7 +336,6 @@ export async function sendQueued(
             {
                 error: `주문 결과를 확인하지 못했습니다: ${message(err)}. ${CHECK_APP}`,
                 order: order ?? row,
-                left,
             },
             502,
         );
@@ -356,12 +369,11 @@ export async function sendQueued(
                 {
                     error: `주문은 접수됐을 수 있지만 주문 번호를 받지 못했습니다. ${CHECK_APP}`,
                     order: order ?? row,
-                    left,
                 },
                 502,
             );
         }
-        return json({ order: order ?? row, left });
+        return json({ order: order ?? row });
     } catch (err) {
         // 주문은 이미 나갔다 — 기록 실패를 평범한 오류로 돌려주면 운영자가 다시 눌러 두 번째 주문이 나간다.
         console.error('[orders] 주문 결과 기록 실패', {
@@ -373,7 +385,6 @@ export async function sendQueued(
             {
                 error: `주문은 나갔지만 결과를 기록하지 못했습니다. ${CHECK_APP}`,
                 order: row,
-                left,
             },
             502,
         );

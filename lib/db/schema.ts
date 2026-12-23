@@ -458,6 +458,8 @@ export const manualOrders = pgTable(
         clientOrderId: text('client_order_id').notNull().unique(),
         /** 거절된 까닭. 앱이 취소했으면 무엇을 위해서인지(`canceled-for-…`)고, 취소를 내기 전에 적는다. */
         rejectReason: text('reject_reason'),
+        /** 앱이 스스로 취소를 낸 시각. 한참 뒤에 취소됐으면 앱의 것은 되지 않았고 사람이 거둔 것이다. */
+        cancelRequestedAt: timestamp('cancel_requested_at', { withTimezone: true }),
         /** 이 주문을 낸 예약(`conditional_orders.id`). 직접 낸 주문이면 null. */
         conditionId: integer('condition_id'),
         createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),

@@ -188,6 +188,7 @@ afterEach(async () => {
 
 type View = ConditionalOrder & {
     state: string | null;
+    atMarket: boolean;
     startsAt: string | null;
     filledQuantity: number;
 };
@@ -881,6 +882,17 @@ describe('증권사가 받지 않으면 그날은 앱이 지켜본다', () => {
         expect(atMeritz()).toEqual([['매도', 53.5, 600]]);
     });
 
+    it('worst: 모자라게 걸린 것이 다 체결돼도 나머지의 익절은 남는다. 풀리면 마저 건다', async () => {
+        const other = atBroker({ qty: 300, limit: 60 });
+        const { body } = await target();
+        await minute(22, '11:01', 53.6);
+        expect(await held()).toBe(300);
+        expect(await reservation(body.order.id)).toMatchObject({ status: 'active', quantity: 300 });
+        takeAway(other);
+        await minute(22, '11:02', 53);
+        expect(atMeritz()).toEqual([['매도', 53.5, 300]]);
+    });
+
     it('worst: 걸자마자 사라지는 일이 되풀이되면 스무 번에서 멈추고 지켜본다', async () => {
         const { body } = await target();
         for (let i = 0; i < 30; i++) {
@@ -1157,7 +1169,7 @@ describe('걸어 둔 익절이 다른 주문을 막지 않는다', () => {
             await Promise.all([watch(), rest()]);
             expect(await reservation(sl.order.id)).toMatchObject({
                 status: 'active',
-                note: expect.stringContaining('다른 주문이 주식을 묶고 있습니다'),
+                note: '걸어 둔 익절을 취소하는 중입니다. 1분 뒤 팝니다.',
             });
             expect(await held()).toBe(HELD);
 
@@ -1344,7 +1356,7 @@ describe('짝의 수량: 한쪽이 체결된 만큼 다른 쪽이 준다', () =>
         fillTarget(300);
         await rest();
         expect(await reservation(sl)).toMatchObject({ quantity: 500 });
-        await amend(sl, { triggerPrice: 51, quantity: 500, remaining: 500 });
+        await amend(sl, { triggerPrice: 51, quantity: 500, filled: 0 });
         await endOfDay();
         expect(await reservation(sl)).toMatchObject({ status: 'active', quantity: 500 });
         await clock(23, '09:31');
@@ -1356,7 +1368,7 @@ describe('짝의 수량: 한쪽이 체결된 만큼 다른 쪽이 준다', () =>
     it('worst: 체결을 아직 모르는 채로 손절을 남은 수량에 맞춰 옮겨도 그 수량을 지킨다', async () => {
         const { sl } = await pair();
         fillTarget(300);
-        const { body } = await amend(sl, { triggerPrice: 51, quantity: 500, remaining: HELD });
+        const { body } = await amend(sl, { triggerPrice: 51, quantity: 500, filled: 0 });
         expect(body.order).toMatchObject({ status: 'active', quantity: 500 });
         await endOfDay();
         expect(await reservation(sl)).toMatchObject({ status: 'active', quantity: 500 });
@@ -1467,11 +1479,16 @@ describe('손절은 팔 수 있는 것이 있으면 팔고, 묶인 나머지는 
         expect(atMeritz()).toEqual([['매도', 53.5, left]]);
     });
 
-    it('worst: 손절이 접수된 적이 없으면 되살려 다시 판다. 나간 것으로 적어 두면 주식이 지켜지지 않는다', async () => {
+    it('worst: 손절이 접수된 적이 없으면 다시 판다. 나간 것으로 적어 두면 주식이 지켜지지 않는다', async () => {
         const { body } = await stop();
         loseReply(false);
         await minute(22, '11:01', 49.8);
-        expect((await reservation(body.order.id)).status).toBe('triggered');
+        expect(await reservation(body.order.id)).toMatchObject({
+            status: 'active',
+            state: 'checking',
+        });
+        await minute(22, '11:02', 49.8);
+        expect(await rows()).toHaveLength(1);
         await minute(22, '11:07', 49.5);
         await minute(22, '11:08', 49.4);
         expect(await held()).toBe(0);
@@ -1490,7 +1507,7 @@ describe('손절은 팔 수 있는 것이 있으면 팔고, 묶인 나머지는 
         const { body } = await stop();
         loseReply(false);
         await minute(22, '11:01', 49.8);
-        expect(await reservation(body.order.id)).toMatchObject({ status: 'active', quantity: 300 });
+        expect((await rows())[0]).toMatchObject({ quantity: 500, status: 'error' });
         await minute(22, '11:07', 51);
         expect(await reservation(body.order.id)).toMatchObject({
             status: 'active',
@@ -1501,13 +1518,16 @@ describe('손절은 팔 수 있는 것이 있으면 팔고, 묶인 나머지는 
         expect(await held()).toBe(0);
     });
 
-    it('접수된 적이 없는 매수는 되살리지 않는다. 목록에서 못 찾았을 뿐이면 두 번 산다', async () => {
+    it('접수된 적이 없는 매수는 다시 내지 않는다. 목록에서 못 찾았을 뿐이면 두 번 산다', async () => {
         const { body } = await target({ side: 'buy', quantity: 10, triggerPrice: 53 });
         loseReply(false, 'buy');
         await minute(22, '11:01', 53.1);
         await minute(22, '11:07', 53.2);
         await minute(22, '11:08', 53.3);
-        expect((await reservation(body.order.id)).status).toBe('triggered');
+        expect(await reservation(body.order.id)).toMatchObject({
+            status: 'failed',
+            note: '주문이 체결되지 않았습니다. 증권사 앱에서 확인하세요.',
+        });
         expect(meritz.orders).toEqual([]);
     });
 
@@ -1550,6 +1570,794 @@ describe('손절은 팔 수 있는 것이 있으면 팔고, 묶인 나머지는 
         expect(meritz.holdings).toBe(real);
         const alive = (await reservations()).filter((r) => r.status === 'active');
         expect(alive).toHaveLength(3);
+    });
+});
+
+/** 손절과 익절을 한 짝으로 건다. */
+const pair = async (quantity = HELD, over: Record<string, unknown> = {}) => {
+    const groupId = crypto.randomUUID();
+    const { body: tp } = await target({ groupId, quantity, ...over });
+    const { body: sl } = await stop({ groupId, quantity, ...over });
+    return { tp: tp.order.id, sl: sl.order.id };
+};
+/** 시장가가 바로 체결되지 않고 이렇게 끝난다. 지정가는 그대로다. */
+const marketEndsWith = (end: (o: FakeOrder) => void) => {
+    const real = meritz.onOrder!;
+    meritz.onOrder = (o) => (o.limit == null ? end(o) : real(o));
+    return () => {
+        meritz.onOrder = real;
+    };
+};
+const CANCEL = `${BASE}/trading/v1/overseas/orders/cancel`;
+/** 취소를 접수만 하고 거두지는 않는다. */
+const acceptCancel = () =>
+    HttpResponse.json({
+        data: { oder_no: 991, warn_cls_code: '0', warn_msg: '' },
+        rsp_cd: '0001',
+    });
+const refuseCancel = () =>
+    HttpResponse.json({ rsp_cd: '3175', rsp_msg: '취소 가능 수량 없음' }, { status: 500 });
+/** 증권사가 살아 있는 주문을 거뒀다. */
+const takeAway = (o: FakeOrder) =>
+    Object.assign(o, {
+        cancelQty: o.qty - o.fills.reduce((n, f) => n + f.qty, 0),
+        cancelNo: 991,
+        cancelTime: meritz.time,
+    });
+
+describe('손절의 시장가가 다 팔지 못하고 끝났다', () => {
+    it('worst: 접수된 뒤에 거절되면 실패로 적는다. 나간 것으로 적어 두면 손절이 없는 줄 모른다', async () => {
+        const { sl } = await pair();
+        const restore = marketEndsWith(() => {});
+        await minute(22, '11:01', 49.8);
+        expect(await reservation(sl)).toMatchObject({ status: 'active', state: 'placed' });
+        Object.assign(meritz.orders.at(-1)!, { stat: '2', reason: '거래소 거부' });
+        restore();
+        await minute(22, '11:02', 49.5);
+        expect(await reservation(sl)).toMatchObject({
+            status: 'failed',
+            note: '주문 거절: 거래소 거부',
+        });
+        expect(await held()).toBe(HELD);
+    });
+
+    it.each([
+        ['다 낸 것이면', 0],
+        ['300주가 묶여 있어 500주만 냈어도', 300],
+    ])('그 자리에서 거절되면, %s 실패로 적는다. 짝인 익절은 다시 걸린다', async (_name, tied) => {
+        const { tp, sl } = await pair();
+        if (tied > 0) atBroker({ qty: tied, limit: 60 });
+        const restore = marketEndsWith(
+            (o) => void Object.assign(o, { stat: '2', reason: '거부', cancelQty: o.qty }),
+        );
+        await minute(22, '11:01', 49.8);
+        restore();
+        expect(await reservation(sl)).toMatchObject({
+            status: 'failed',
+            quantity: HELD,
+            note: '주문 거절: 거부',
+        });
+        await minute(22, '11:02', 51);
+        expect(await reservation(tp)).toMatchObject({
+            state: 'placed',
+            quantity: HELD - tied,
+        });
+        // 거절된 것을 매 분 두드리지 않는다.
+        await minute(22, '11:03', 49.5);
+        expect(meritz.orders.filter((o) => o.limit == null)).toHaveLength(1);
+    });
+
+    it.each([
+        ['손절', 'sell', stop],
+        ['돌파 매수', 'buy', () => dip({ condition: 'price_gte', triggerPrice: 53 })],
+    ] as const)(
+        'worst: 초당 호출 한도에 걸린 %s은 나간 적이 없다. 다음 분에 다시 낸다',
+        async (_name, side, reserve) => {
+            const { body } = await reserve();
+            msw.use(
+                http.post(`${BASE}/trading/v1/overseas/orders/${side}`, () =>
+                    HttpResponse.json(
+                        { rsp_cd: 'EGW00200', rsp_msg: '초당 거래건수를 초과하였습니다' },
+                        { status: 500 },
+                    ),
+                ),
+            );
+            const now = side === 'sell' ? 49.8 : 53.2;
+            await minute(22, '11:01', now);
+            expect(await reservation(body.order.id)).toMatchObject({
+                status: 'active',
+                note: '증권사가 바빠 받지 않았습니다. 1분 뒤 다시 냅니다.',
+            });
+            msw.resetHandlers();
+            await minute(22, '11:02', now);
+            expect((await reservation(body.order.id)).status).toBe('triggered');
+            expect(meritz.orders).toHaveLength(1);
+        },
+    );
+
+    it('worst: 답을 잃은 주문이 목록에 거절로 있어도 실패로 적는다', async () => {
+        const { body } = await stop();
+        msw.use(
+            http.post(
+                `${BASE}/trading/v1/overseas/orders/sell`,
+                () => {
+                    atBroker({ stat: '1', reason: '거부' });
+                    return new HttpResponse('Bad Gateway', { status: 502 });
+                },
+                { once: true },
+            ),
+        );
+        await minute(22, '11:01', 49.5);
+        await minute(22, '11:02', 49.5);
+        expect((await reservation(body.order.id)).status).toBe('failed');
+    });
+
+    it.each([
+        ['접수된 뒤에', false],
+        ['그 자리에서', true],
+    ])(
+        'worst: %s 일부만 팔리고 나머지가 자동취소되면 남은 주식을 다시 판다',
+        async (_name, atOnce) => {
+            const { tp, sl } = await pair();
+            const cut = (o: FakeOrder) => {
+                o.fills.push({ qty: 500, price: 49.8 });
+                Object.assign(o, { stat: '3', cancelQty: 300 });
+            };
+            const restore = marketEndsWith(atOnce ? cut : () => {});
+            await minute(22, '11:01', 49.8);
+            if (!atOnce) cut(meritz.orders.at(-1)!);
+            restore();
+            await rest();
+            expect(await held()).toBe(300);
+            expect(await reservation(sl)).toMatchObject({
+                status: 'active',
+                quantity: 300,
+                note: '500주만 팔리고 주문이 끝나 나머지를 다시 지켜봅니다.',
+            });
+            await minute(22, '11:02', 49.5);
+            expect(await held()).toBe(0);
+            expect((await reservation(sl)).status).toBe('triggered');
+            expect((await reservation(tp)).status).toBe('canceled');
+        },
+    );
+
+    it('사람이 증권사 앱에서 그 주문을 거뒀으면 예약도 끝난다. 거둔 것을 1분 뒤에 또 팔지 않는다', async () => {
+        const { body } = await stop();
+        const restore = marketEndsWith(() => {});
+        await minute(22, '11:01', 49.8);
+        takeAway(meritz.orders.at(-1)!);
+        restore();
+        for (const at of ['11:02', '11:03']) await minute(22, at, 49.5);
+        expect(await held()).toBe(HELD);
+        expect(await reservation(body.order.id)).toMatchObject({
+            status: 'canceled',
+            note: expect.stringContaining('증권사에서 주문이 취소돼'),
+        });
+    });
+
+    it('worst: 거래정지로 걸려 있는 손절을 앱에서 취소하면 증권사의 시장가도 취소되고, 다시 나가지 않는다', async () => {
+        const { body } = await stop();
+        const restore = marketEndsWith(() => {});
+        await minute(22, '11:01', 49.8);
+        expect(atMeritz()).toHaveLength(1);
+        expect((await cancel(body.order.id)).status).toBe(200);
+        expect(atMeritz()).toEqual([]);
+        restore();
+        for (const at of ['09:32', '09:33']) await minute(23, at, 49.5);
+        expect(await held()).toBe(HELD);
+        expect((await reservation(body.order.id)).status).toBe('canceled');
+    });
+
+    it.each([
+        ['취소가 접수만 되고 이루어지지 않았다', false],
+        ['보낸 주문의 답을 잃어, 걸렸는지 모르는 채로 취소했다', true],
+    ])(
+        'worst: %s. 거래가 재개되기 전에 다시 취소한다. 취소한 손절이 팔면 안 된다',
+        async (_name, lost) => {
+            const { body } = await stop();
+            const restore = marketEndsWith(() => {});
+            if (lost) {
+                msw.use(
+                    http.post(
+                        `${BASE}/trading/v1/overseas/orders/sell`,
+                        () => {
+                            atBroker();
+                            return new HttpResponse('Bad Gateway', { status: 502 });
+                        },
+                        { once: true },
+                    ),
+                    ...['today', 'history'].map((list) =>
+                        http.get(`${BASE}/trading/v1/overseas/orders/${list}`, () =>
+                            HttpResponse.error(),
+                        ),
+                    ),
+                );
+            }
+            await minute(22, '11:01', 49.8);
+            if (!lost) msw.use(http.post(CANCEL, acceptCancel));
+            await cancel(body.order.id);
+            msw.resetHandlers();
+            expect(meritz.orders.filter(live)).toHaveLength(1);
+            for (const at of ['11:02', '11:03']) await minute(22, at, 49.7);
+            restore();
+            expect(meritz.orders.filter(live)).toEqual([]);
+            expect((await reservation(body.order.id)).status).toBe('canceled');
+            expect(await held()).toBe(HELD);
+        },
+    );
+
+    it('거래정지로 기다리는 돌파 매수의 값을 고치면, 그 시장가를 거두고 새 값으로 지켜본다', async () => {
+        const { body } = await dip({ condition: 'price_gte', triggerPrice: 53 });
+        const restore = marketEndsWith(() => {});
+        await minute(22, '11:01', 53.1);
+        price(52.6);
+        const { status, body: fixed } = await amend(body.order.id, { triggerPrice: 54 });
+        restore();
+        expect(status).toBe(200);
+        expect(fixed.order).toMatchObject({ status: 'active', state: 'watching', note: null });
+        expect(meritz.orders.filter(live)).toEqual([]);
+    });
+
+    it('다른 매수가 현금이 모자라도, 이미 값에 닿아 나간 시장가 매수는 거두지 않는다', async () => {
+        const { body } = await dip({ condition: 'price_gte', triggerPrice: 53 });
+        const restore = marketEndsWith(() => {});
+        await minute(22, '11:01', 53.1);
+        restore();
+        price(130, {}, 'NVDA');
+        msw.use(
+            http.post(`${BASE}/trading/v1/overseas/orders/buy`, () =>
+                HttpResponse.json(
+                    { rsp_cd: '1234', rsp_msg: '주문가능금액이 부족합니다' },
+                    { status: 500 },
+                ),
+            ),
+        );
+        await manual({ symbol: 'NVDA', side: 'buy', quantity: 5 });
+        expect(meritz.orders.filter(live)).toHaveLength(1);
+        expect(await reservation(body.order.id)).toMatchObject({
+            status: 'active',
+            state: 'placed',
+        });
+    });
+
+    it('worst: 거래정지로 체결되지 않은 것을 증권사가 마감에 거뒀으면 사람이 거둔 것이 아니다. 다음 날에도 지킨다', async () => {
+        const { body } = await stop();
+        const restore = marketEndsWith(() => {});
+        await minute(22, '15:50', 49.8);
+        await clock(22, '16:00');
+        takeAway(meritz.orders[0]!);
+        await minute(22, '16:01', 49.8);
+        restore();
+        expect(await reservation(body.order.id)).toMatchObject({
+            status: 'active',
+            quantity: HELD,
+            note: '주문이 체결되지 않고 끝나 다시 지켜봅니다.',
+        });
+        await minute(23, '09:32', 45);
+        expect(await held()).toBe(0);
+    });
+
+    it('worst: 거래정지 중에 손절 둘이 서로의 시장가를 거두지 않는다. 먼저 나간 것이 풀리면 팔고, 나머지는 끝난다', async () => {
+        await stop();
+        const { body: second } = await stop({ triggerPrice: 49.9 });
+        const restore = marketEndsWith(() => {});
+        for (const at of ['11:01', '11:02', '11:03', '11:04']) await minute(22, at, 49);
+        expect(sentToMeritz()).toEqual([['매도', '시장가', HELD]]);
+        restore();
+        meritz.orders[0]!.fills.push({ qty: HELD, price: 40 });
+        for (const at of ['11:05', '11:06']) await minute(22, at, 40);
+        expect(await held()).toBe(0);
+        expect((await reservation(second.order.id)).status).not.toBe('active');
+    });
+
+    it('worst: 묶인 나머지가 있는 손절의 주문이 바로 잘려도, 잘린 것과 묶인 것을 모두 지킨다', async () => {
+        const { body } = await stop();
+        const other = atBroker({ qty: 300, limit: 60 });
+        const restore = marketEndsWith((o) => {
+            o.fills.push({ qty: 200, price: 49.8 });
+            Object.assign(o, { stat: '3', cancelQty: 300 });
+        });
+        await minute(22, '11:01', 49.8);
+        restore();
+        await rest();
+        expect(await reservation(body.order.id)).toMatchObject({ status: 'active', quantity: 600 });
+        takeAway(other);
+        await minute(22, '11:02', 49.5);
+        expect(await held()).toBe(0);
+    });
+
+    it('worst: 낼 때마다 체결되지 않으면 스무 번에서 그만두고 실패로 적는다', async () => {
+        const { body } = await stop();
+        marketEndsWith((o) => void Object.assign(o, { stat: '3', cancelQty: o.qty }));
+        for (let i = 1; i <= 23; i++) await minute(22, `11:${String(i).padStart(2, '0')}`, 49.8);
+        expect(meritz.orders).toHaveLength(20);
+        expect(await reservation(body.order.id)).toMatchObject({
+            status: 'failed',
+            note: expect.stringContaining('20번'),
+        });
+    });
+
+    it('호출 한도에 걸린 것은 횟수로 세지 않는다. 증권사가 30분을 바빠도 손절은 끝나지 않는다', async () => {
+        await stop();
+        msw.use(
+            http.post(`${BASE}/trading/v1/overseas/orders/sell`, () =>
+                HttpResponse.json({ rsp_cd: 'EGW00200', rsp_msg: '초과' }, { status: 500 }),
+            ),
+        );
+        for (let i = 1; i <= 30; i++) {
+            await clock(22, `11:${String(i).padStart(2, '0')}`);
+            price(49.8);
+            await watch();
+        }
+        msw.resetHandlers();
+        await minute(22, '11:31', 49.8);
+        expect(await held()).toBe(0);
+    });
+
+    describe('손절을 보내는 중에 서버가 멈췄다', () => {
+        it.each([
+            ['다 냈고 다 체결됐다', HELD, 0, HELD, 'triggered', 0],
+            ['300주가 묶여 500주만 냈고 다 체결됐다', 500, 300, 500, 'active', 300],
+            ['300주가 묶여 500주만 냈고 200주만 체결됐다', 500, 300, 200, 'active', 600],
+            ['다 냈는데 증권사에 닿지 않았다', HELD, 0, null, 'active', HELD],
+        ])(
+            'worst: %s. 두 번 팔지 않고, 남은 주식은 계속 지킨다',
+            async (_name, quantity, left, filled, status, remaining) => {
+                const { body } = await stop();
+                await clock(22, '11:01');
+                // 주문은 내기 전에 적는다. 적고 보낸 뒤, 답을 적기 전에 멈췄다.
+                await runWithBroker('meritz', () =>
+                    insertManualOrder(db, {
+                        symbol: 'INTC',
+                        side: 'sell',
+                        quantity,
+                        clientOrderId: crypto.randomUUID(),
+                        conditionId: body.order.id,
+                        fires: { price: 49.8, wanted: HELD, left },
+                    }),
+                );
+                if (filled != null) {
+                    atBroker({
+                        qty: quantity,
+                        fills: [{ qty: filled, price: 49.8 }],
+                        ...(filled < quantity && { stat: '3', cancelQty: quantity - filled }),
+                    });
+                }
+                for (const at of ['11:02', '11:03', '11:07']) await minute(22, at, 51);
+                expect(await reservation(body.order.id)).toMatchObject({ status });
+                expect(await held()).toBe(remaining);
+                if (status === 'active') {
+                    expect((await reservation(body.order.id)).quantity).toBe(remaining);
+                }
+                await minute(22, '11:08', 49.5);
+                expect(await held()).toBe(0);
+            },
+        );
+
+        it('worst: 증권사가 느려 보내는 데 3분이 넘게 걸리는 것은 멈춘 것이 아니다. 또 내지 않는다', async () => {
+            meritz.holdings[0]!.qty = '1600';
+            await stop();
+            await clock(22, '11:01');
+            price(49.8);
+            let asked = () => {};
+            const isAsked = new Promise<void>((resolve) => (asked = resolve));
+            let release = () => {};
+            const gate = new Promise<void>((resolve) => (release = resolve));
+            msw.use(
+                http.get(
+                    `${BASE}/accounts/v1/me/overseas/holdings`,
+                    async () => {
+                        asked();
+                        await gate;
+                    },
+                    { once: true },
+                ),
+            );
+            const first = watch();
+            await isAsked;
+            await clock(22, '11:05');
+            price(49.7);
+            const second = watch();
+            await new Promise((resolve) => setTimeout(resolve, 200));
+            release();
+            await Promise.all([first, second]);
+            expect(await held()).toBe(HELD);
+        });
+    });
+});
+
+describe('증권사의 수량이 늦거나 잠깐 틀리다', () => {
+    const HOLDINGS = `${BASE}/accounts/v1/me/overseas/holdings`;
+
+    it('worst: 익절을 거둔 뒤 풀린 주식이 조금 늦게 돌아와도 그 자리에서 판다. 1분 뒤로 미루지 않는다', async () => {
+        const { sl } = await pair();
+        let asked = 0;
+        msw.use(
+            http.get(HOLDINGS, () => {
+                const isFreed = meritz.orders.some((o) => o.cancelNo);
+                if (!isFreed || ++asked > 4) return undefined;
+                // 취소는 확정됐는데 매도 가능 수량은 아직 0이다.
+                return HttpResponse.json({
+                    data: [
+                        {
+                            rmnd_clcd: '1',
+                            ovrs_stck_mrkt_tr_cls_code: '01',
+                            crcd: 'USD',
+                            iscd: 'INTC.OQ',
+                            rmnd_dqty: String(HELD),
+                            seln_able_dqty: '0',
+                            avrg_unpr: '51.2',
+                            vltn_prls_camt: '0',
+                            psnt_prc: '49.8',
+                            ovrs_stck_symb_iscd: 'INTC',
+                            ovrs_exch_vndr_idno: '0537',
+                        },
+                    ],
+                    rsp_cd: '5766',
+                    rsp_msg: '',
+                    tr_cont: '0',
+                });
+            }),
+        );
+        await clock(22, '11:01');
+        price(49.8);
+        await watch();
+        expect(asked).toBeGreaterThan(4);
+        expect(await held()).toBe(0);
+        expect((await reservation(sl)).status).toBe('triggered');
+    });
+
+    it('worst: 며칠 앞의 "주식 없음"을 이어서 본 것으로 세지 않는다. 한 번 비어 왔다고 손절을 끝내면 안 된다', async () => {
+        const { body } = await stop();
+        const { holdings } = meritz;
+        const emptyAt = async (day: number, at: string) => {
+            meritz.holdings = [];
+            await minute(day, at, 49.8);
+            meritz.holdings = holdings;
+        };
+        await emptyAt(22, '11:01');
+        expect((await reservation(body.order.id)).note).toContain('팔 주식이 없습니다');
+        await minute(22, '11:02', 52);
+        expect((await reservation(body.order.id)).note).toBeNull();
+        // 1분 전이어도 그사이 가격이 돌아왔으면 이어서 본 것이 아니다.
+        await emptyAt(22, '11:03');
+        expect((await reservation(body.order.id)).status).toBe('active');
+        await emptyAt(23, '11:00');
+        expect((await reservation(body.order.id)).status).toBe('active');
+        await minute(23, '11:01', 49.7);
+        expect(await held()).toBe(0);
+    });
+});
+
+describe('짝은 하나만 나간다. 주식이 넉넉해도 짝으로 건 만큼만 판다', () => {
+    beforeEach(() => {
+        meritz.holdings[0]!.qty = '1600';
+    });
+
+    it.each([
+        ['접수만 하고', acceptCancel],
+        ['받지 않고', refuseCancel],
+    ])(
+        'worst: 증권사가 익절의 취소를 %s 그대로 두면 손절은 한 번 기다린다. 그사이 익절이 체결되면 거기서 끝이다',
+        async (_name, answer) => {
+            const { sl } = await pair();
+            msw.use(http.post(CANCEL, answer));
+            await minute(22, '11:01', 49.8);
+            expect(await held()).toBe(1600);
+            expect(await reservation(sl)).toMatchObject({
+                status: 'active',
+                note: '걸어 둔 익절을 취소하는 중입니다. 1분 뒤 팝니다.',
+            });
+            await minute(22, '11:02', 53.6);
+            expect(await held()).toBe(HELD);
+            expect((await reservation(sl)).status).toBe('canceled');
+        },
+    );
+
+    it('worst: 다음 분에도 거두지 못했으면 판다. 취소 하나가 손절을 계속 막으면 안 된다', async () => {
+        await pair();
+        msw.use(http.post(CANCEL, refuseCancel));
+        await minute(22, '11:01', 49.8);
+        await minute(22, '11:02', 49.6);
+        expect(await held()).toBe(HELD);
+    });
+
+    it('worst: 앞의 익절을 거두고 다시 건 것이면 처음부터 다시 센다. 조금 전에 한 번 기다렸다고 바로 팔지 않는다', async () => {
+        const { sl } = await pair();
+        msw.use(http.post(CANCEL, acceptCancel));
+        await minute(22, '11:01', 49.8);
+        takeAway(meritz.orders[0]!);
+        msw.resetHandlers();
+        for (const at of ['11:02', '11:03']) await minute(22, at, 51);
+        expect(atMeritz()).toEqual([['매도', 53.5, HELD]]);
+        msw.use(http.post(CANCEL, acceptCancel));
+        await minute(22, '11:04', 49.8);
+        expect(await held()).toBe(1600);
+        // 그사이 익절이 체결됐으면 손절은 나갈 일이 없다.
+        await minute(22, '11:05', 53.6);
+        expect(await held()).toBe(HELD);
+        expect((await reservation(sl)).status).toBe('canceled');
+    });
+
+    it('worst: 증권사가 느려 한 틱이 몇 분씩 걸려도, 두 번째로 보면 판다. 앞에 본 것이 몇 분 전인지로 세지 않는다', async () => {
+        for (let i = 0; i < 3; i++) await pair(200);
+        const slowly = () => {
+            vi.setSystemTime(Date.now() + 25_000);
+            return HttpResponse.error();
+        };
+        msw.use(
+            ...['today', 'history'].map((list) =>
+                http.get(`${BASE}/trading/v1/overseas/orders/${list}`, slowly),
+            ),
+        );
+        const sent = () => meritz.orders.filter((o) => o.limit == null).length;
+        for (const expected of [0, 3]) {
+            ctx.quotes.INTC = { price: 49.8, at: Date.now(), previousClose: 49.8 };
+            const before = Date.now();
+            await watch();
+            expect(Date.now() - before).toBeGreaterThan(3 * 60_000);
+            expect(sent()).toBe(expected);
+        }
+    });
+
+    it('worst: 익절이 시장가로 나갔는데 됐는지 모르면, 손절에 닿아도 한 번은 기다린다', async () => {
+        msw.use(
+            http.post(
+                `${BASE}/trading/v1/overseas/orders/sell`,
+                () =>
+                    HttpResponse.json({ rsp_cd: '4444', rsp_msg: '지정가 불가' }, { status: 500 }),
+                { once: true },
+            ),
+        );
+        const { tp } = await pair();
+        // 오늘은 지정가를 받지 않아 지켜보다 시장가로 낸 익절이다.
+        loseReply(true);
+        await clock(22, '11:01');
+        price(53.6);
+        msw.use(
+            ...['today', 'history'].map((list) =>
+                http.get(`${BASE}/trading/v1/overseas/orders/${list}`, () => HttpResponse.error()),
+            ),
+        );
+        await watch();
+        expect(await reservation(tp)).toMatchObject({ state: 'checking', atMarket: true });
+        await minute(22, '11:03', 49.8);
+        msw.resetHandlers();
+        for (const at of ['11:04', '11:05']) await minute(22, at, 50.5);
+        expect(await held()).toBe(HELD);
+    });
+
+    it('기다리는 사이 가격이 돌아왔으면 적어 둔 까닭을 지운다', async () => {
+        const { sl } = await pair();
+        msw.use(http.post(CANCEL, refuseCancel));
+        await minute(22, '11:01', 49.8);
+        await minute(22, '11:02', 51);
+        expect(await reservation(sl)).toMatchObject({ status: 'active', note: null });
+    });
+
+    it('worst: 손절이 나갔는지 모르는 동안에는 익절을 다시 걸지 않는다. 접수되지 않은 것을 알면 둘 다 되돌린다', async () => {
+        const { tp, sl } = await pair();
+        loseReply(false);
+        await minute(22, '11:01', 49.8);
+        for (const at of ['11:02', '11:04']) await minute(22, at, 53.6);
+        expect(await held()).toBe(1600);
+        expect(atMeritz()).toEqual([]);
+        await minute(22, '11:07', 52);
+        await minute(22, '11:08', 52);
+        expect(await reservation(tp)).toMatchObject({ state: 'placed', quantity: HELD });
+        expect(await reservation(sl)).toMatchObject({ status: 'active', quantity: HELD });
+        await minute(22, '11:09', 49.5);
+        expect(await held()).toBe(HELD);
+    });
+
+    it.each([
+        [300, { status: 'active', quantity: 500 }],
+        [HELD, { status: 'canceled', note: '다른 한쪽이 먼저 체결돼 취소했습니다.' }],
+    ])(
+        'worst: 되살아난 손절은 그사이 익절이 판 %i주를 뺀다. 다 팔았으면 거기서 끝이다',
+        async (sold, expected) => {
+            const { sl } = await pair();
+            msw.use(http.post(CANCEL, refuseCancel));
+            await minute(22, '11:01', 49.8);
+            loseReply(false);
+            await minute(22, '11:02', 49.8);
+            // 거두지 못한 익절이 그 뒤에 체결됐다.
+            meritz.orders[0]!.fills.push({ qty: sold, price: 53.5 });
+            await minute(22, '11:03', 52);
+            await minute(22, '11:08', 52);
+            expect(await reservation(sl)).toMatchObject(expected);
+            // 남은 것까지 익절이 팔면 손절도 끝난다.
+            meritz.orders[0]!.fills.push({ qty: HELD - sold, price: 53.5 });
+            await minute(22, '11:09', 52);
+            expect((await reservation(sl)).status).toBe('canceled');
+        },
+    );
+});
+
+describe('앱이 낸 취소가 늦게 이루어진다', () => {
+    /** 첫 취소만 접수하고, 그 뒤로는 "이미 취소 중"이라 거절한다. */
+    const acceptOnce = () => {
+        let n = 0;
+        msw.use(http.post(CANCEL, () => (n++ === 0 ? acceptCancel() : refuseCancel())));
+    };
+    const confirm = () => {
+        meritz.orders.filter(live).forEach(takeAway);
+        msw.resetHandlers();
+    };
+
+    it('worst: 고치기를 두 번 눌러 두 번째 취소가 거절돼도, 뒤늦게 취소된 것을 사람이 거둔 것으로 읽지 않는다', async () => {
+        const { body } = await target();
+        acceptOnce();
+        for (let i = 0; i < 2; i++) {
+            expect((await amend(body.order.id, { triggerPrice: 54 })).status).toBe(409);
+        }
+        confirm();
+        await minute(22, '11:01', 52.5);
+        expect(await reservation(body.order.id)).toMatchObject({ state: 'placed' });
+    });
+
+    it('worst: 손절에 두 번 닿았다가 돌아와도 짝인 익절이 사라지지 않는다', async () => {
+        const { tp } = await pair();
+        acceptOnce();
+        await minute(22, '11:01', 49.8);
+        await minute(22, '11:02', 49.8);
+        confirm();
+        for (const at of ['11:03', '11:04']) await minute(22, at, 51);
+        expect(await reservation(tp)).toMatchObject({ status: 'active', state: 'placed' });
+    });
+
+    it('worst: 앱의 취소가 끝내 되지 않았고 몇 시간 뒤 사람이 거뒀으면, 사람이 거둔 것이다. 다시 걸지 않는다', async () => {
+        const { tp } = await pair();
+        msw.use(http.post(CANCEL, acceptCancel));
+        await minute(22, '11:01', 49.8);
+        msw.resetHandlers();
+        await minute(22, '11:02', 51);
+        await clock(22, '14:00');
+        takeAway(meritz.orders[0]!);
+        for (const at of ['14:01', '14:02']) await minute(22, at, 52);
+        expect((await reservation(tp)).status).toBe('canceled');
+        expect(atMeritz()).toEqual([]);
+    });
+});
+
+/** 시드마다 늘 같은 수열(mulberry32). */
+const random = (seed: number) => () => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 2 ** 32;
+};
+
+/**
+ * 짝의 결함은 늘 순서에서 나왔다: 취소가 늦는 사이 일부 체결되고, 답을 잃고, 시장가가 잘린다. 그것들을 뒤섞어 15분을 돌린 뒤 조용히
+ * 손절 아래에 둔다. 언제든 지켜야 하는 것은 둘이다. 짝으로 건 것보다 많이 팔지 않는다. 결국 다 판다.
+ *
+ * 증권사가 익절의 취소를 두 분 이어서 받지 않는 경우만 뺀다. 그때는 손절을 더 미루지 않으므로 둘 다 나갈 수 있다(알고 고른 것이다).
+ */
+describe('무엇이 어떤 순서로 일어나도 짝은 건 만큼만, 결국 다 판다', () => {
+    it.each(Array.from({ length: 40 }, (_, i) => i + 1))('시드 %i', async (seed) => {
+        const next = random(seed);
+        const chance = (p: number) => next() < p;
+        const total = chance(0.5) ? HELD : 2 * HELD;
+        meritz.holdings[0]!.qty = String(total);
+        const quantity = chance(0.3) ? 300 : HELD;
+        // 증권사 앱에서 건 주문이 일부를 묶고 있기도 하다.
+        const outside = total === HELD && chance(0.5) ? atBroker({ qty: 300, limit: 60 }) : null;
+        await pair(quantity);
+        const left = (o: FakeOrder) => o.qty - o.fills.reduce((n, f) => n + f.qty, 0);
+        const log = [`보유 ${total}, 짝 ${quantity}${outside ? ', 300주 묶임' : ''}`];
+        const sold = async () => {
+            const n = total - (await held());
+            expect(n, log.join('\n')).toBeLessThanOrEqual(quantity);
+            return n;
+        };
+        const normal = meritz.onOrder!;
+        /** 취소를 접수만 한 주문 번호. 다음 분에 이루어지거나, 끝내 되지 않는다. */
+        const late = new Set<number>();
+        let isCancelDown = false;
+        const acceptLate = async ({ request }: { request: Request }) => {
+            late.add(Number(((await request.json()) as { orgl_oder_no: number }).orgl_oder_no));
+            return acceptCancel();
+        };
+        for (let i = 1; i <= 15; i++) {
+            const at = `11:${String(i).padStart(2, '0')}`;
+            await clock(22, at);
+            // 손절(50) 아래, 사이, 익절(53.5) 위.
+            const now = chance(0.35) ? 49.6 : chance(0.5) ? 52 : 53.7;
+            ctx.quotes.INTC = { price: now, at: Date.now(), previousClose: 52 };
+            log.push(`${at} ${now}`);
+            msw.resetHandlers();
+            meritz.onOrder = normal;
+            for (const o of meritz.orders.filter((x) => live(x) && x !== outside)) {
+                const what = o.limit ?? '시장가';
+                if (o.limit == null ? chance(0.4) : now >= o.limit) {
+                    const qty = chance(0.7) ? Math.ceil(left(o) / 3) : left(o);
+                    o.fills.push({ qty, price: o.limit ?? now });
+                    log.push(`  걸린 ${what} ${qty}주 체결`);
+                }
+                if (left(o) > 0 && (o.limit == null ? chance(0.6) : late.has(o.no))) {
+                    // 거래소가 시장가의 나머지를 거뒀다. 늦던 취소는 이루어지거나 되지 않는다.
+                    if (o.limit == null) Object.assign(o, { cancelQty: left(o), stat: '3' });
+                    else if (chance(0.6)) takeAway(o);
+                    log.push(`  걸린 ${what} 나머지 ${live(o) ? '그대로' : '취소됨'}`);
+                }
+            }
+            late.clear();
+            if (chance(0.25)) {
+                const accepted = chance(0.5);
+                loseReply(accepted);
+                log.push(`  주문의 답을 잃는다(접수 ${accepted})`);
+            }
+            isCancelDown = !isCancelDown && chance(0.35);
+            if (isCancelDown) {
+                msw.use(http.post(CANCEL, chance(0.7) ? acceptLate : refuseCancel));
+                log.push('  취소가 바로 되지 않는다');
+            }
+            if (chance(0.5)) {
+                meritz.onOrder = (o) => {
+                    if (o.limit != null) return normal(o);
+                    if (chance(0.5)) o.fills.push({ qty: Math.ceil(o.qty / 2), price: now });
+                    return undefined;
+                };
+                log.push('  시장가가 바로 다 체결되지 않는다');
+            }
+            await Promise.all([watch(), rest()]);
+            log.push(`  팔린 것 ${await sold()}`);
+        }
+        msw.resetHandlers();
+        meritz.onOrder = normal;
+        if (outside) takeAway(outside);
+        for (const at of ['11:30', '11:31', '11:40', '11:41', '11:42']) {
+            await clock(22, at);
+            for (const o of meritz.orders.filter((x) => live(x) && x.limit == null)) {
+                o.fills.push({ qty: left(o), price: 49 });
+            }
+            ctx.quotes.INTC = { price: 49, at: Date.now(), previousClose: 52 };
+            await Promise.all([watch(), rest()]);
+        }
+        expect(await sold(), log.join('\n')).toBe(quantity);
+    });
+});
+
+describe('한 증권사가 답하지 않는다', () => {
+    const hang = (path: string, method: 'get' | 'post') => {
+        let release = () => {};
+        const gate = new Promise<void>((resolve) => (release = resolve));
+        msw.use(
+            http[method](`${BASE}${path}`, async () => {
+                await gate;
+                return HttpResponse.error();
+            }),
+        );
+        return release;
+    };
+
+    it('worst: 다른 계좌의 손절은 그동안 나간다', async () => {
+        await pair();
+        await stop({ broker: 'paper' });
+        await clock(22, '11:01');
+        price(49.8);
+        const release = hang('/trading/v1/overseas/orders/cancel', 'post');
+        const tick = watch();
+        await vi.waitFor(async () => expect(await held('paper')).toBe(0), { timeout: 5000 });
+        release();
+        await tick;
+    });
+
+    it('다른 계좌의 익절도 그동안 걸린다', async () => {
+        await target();
+        await clock(22, '18:00');
+        const { body } = await target({ broker: 'paper', triggerPrice: 55 });
+        await clock(23, '09:32');
+        price(52.9);
+        const release = hang('/trading/v1/overseas/orders/today', 'get');
+        const tick = rest();
+        await vi.waitFor(
+            async () => expect((await reservation(body.order.id)).state).toBe('placed'),
+            { timeout: 5000 },
+        );
+        release();
+        await tick;
     });
 });
 
@@ -1622,6 +2430,69 @@ describe('봇의 주식을 묶지 않는다', () => {
     });
     afterEach(() => setMode('dry_run'));
 
+    it('worst: 봇의 매도가 어떻게 됐는지 모르는 동안에도, 확실히 내 것인 만큼은 손절이 나간다', async () => {
+        const { body } = await stop({ quantity: 500 });
+        // 봇의 300주는 팔렸는데 답을 잃어, 장부에는 아직 봇의 것이다.
+        await db.insert(schema.orderTracking).values({
+            idempotencyKey: 'bot-sell',
+            broker: 'meritz',
+            symbol: 'INTC',
+            side: 'sell',
+            quantity: 300,
+            status: 'submitted',
+            submittedAt: new Date(),
+        });
+        atBroker({ qty: 300, fills: [{ qty: 300, price: 50.1 }] });
+        await minute(22, '11:01', 49.8);
+        expect(await held()).toBe(300);
+        expect(await reservation(body.order.id)).toMatchObject({ status: 'active', quantity: 300 });
+        await minute(22, '11:02', 49.8);
+        expect(await held()).toBe(300);
+        // 봇의 매도가 장부에 오르면 나머지도 내 것인 줄 안다.
+        await db.delete(schema.positions);
+        await db.delete(schema.orderTracking);
+        await minute(22, '11:03', 49.8);
+        expect(await held()).toBe(0);
+    });
+
+    describe('봇의 매도가 체결됐는데 장부에 오르지 못하고 확인 필요로 남았다', () => {
+        /** 계좌에는 내 것만 남았는데, 장부에는 봇의 300주가 그대로다. */
+        const botSold = async (mine: number) => {
+            meritz.holdings = [{ symbol: 'INTC', exch: 'OQ', qty: String(mine), avg: '51' }];
+            await db.insert(schema.orderTracking).values({
+                idempotencyKey: 'bot-review',
+                broker: 'meritz',
+                symbol: 'INTC',
+                side: 'sell',
+                quantity: 300,
+                status: 'needs_review',
+                submittedAt: new Date(),
+            });
+        };
+
+        it('worst: 손절은 확실한 만큼 팔고, 셀 수 없는 나머지를 계속 지킨다. 다 판 줄 알고 끝내지 않는다', async () => {
+            const { body } = await stop();
+            await botSold(HELD);
+            for (const at of ['11:01', '11:02', '11:03']) await minute(22, at, 49.8);
+            expect(await held()).toBe(300);
+            expect(await reservation(body.order.id)).toMatchObject({
+                status: 'active',
+                quantity: 300,
+            });
+        });
+
+        it('worst: 더 살 때 내 주식을 다 판 줄 알고 손절을 지우지 않는다', async () => {
+            const { body } = await stop({ quantity: 300 });
+            await clock(22, '11:20');
+            price(52);
+            await botSold(300);
+            await clock(22, '12:00');
+            price(52);
+            await manual({ side: 'buy', quantity: 1 });
+            expect((await reservation(body.order.id)).status).toBe('active');
+        });
+    });
+
     it('worst: 증권사 앱에서 내 주식을 팔아 봇의 것까지 묶이면, 익절을 내 몫으로 줄여 다시 건다', async () => {
         await target({ quantity: 500 });
         expect(atMeritz()).toEqual([['매도', 53.5, 500]]);
@@ -1692,6 +2563,15 @@ describe('취소와 수정', () => {
         expect((await reservation(body.order.id)).status).toBe('triggered');
     });
 
+    it('모자라게 걸려 있던 500주가 다 체결됐어도 같다. 판 것이 있는데 취소했다고 하지 않는다', async () => {
+        atBroker({ qty: 300, limit: 60 });
+        const { body } = await target();
+        price(53.6);
+        expect((await cancel(body.order.id)).status).toBe(409);
+        expect((await reservation(body.order.id)).status).toBe('triggered');
+        expect(await held()).toBe(300);
+    });
+
     it('worst: 증권사가 취소를 받지 않으면 예약도 그대로다. 취소됐다고 적으면 살아 있는 주문이 화면에서 사라진다', async () => {
         const { body } = await target();
         msw.use(
@@ -1747,7 +2627,7 @@ describe('취소와 수정', () => {
     it('고치는 사이 체결된 만큼은 뺀다: 800주를 400주로 바꾸는 동안 300주가 팔렸으면 100주', async () => {
         const { body } = await target();
         meritz.orders[0]!.fills.push({ qty: 300, price: 53.5 });
-        const { body: fixed } = await amend(body.order.id, { quantity: 400, remaining: HELD });
+        const { body: fixed } = await amend(body.order.id, { quantity: 400, filled: 0 });
         expect(fixed.order).toMatchObject({ quantity: 100, state: 'placed' });
         expect(atMeritz()).toEqual([['매도', 53.5, 100]]);
     });
@@ -1756,7 +2636,7 @@ describe('취소와 수정', () => {
         const { body } = await target();
         meritz.orders[0]!.fills.push({ qty: 300, price: 53.5 });
         await rest();
-        const { body: fixed } = await amend(body.order.id, { quantity: 400, remaining: 500 });
+        const { body: fixed } = await amend(body.order.id, { quantity: 400, filled: 300 });
         expect(fixed.order.quantity).toBe(400);
         expect(atMeritz()).toEqual([['매도', 53.5, 400]]);
     });
@@ -1768,19 +2648,50 @@ describe('취소와 수정', () => {
         // 예약은 800주지만 걸려 있는 것은 700주다. 메리츠 앱과 같은 수를 보인다.
         expect(await reservation(body.order.id)).toMatchObject({ state: 'placed', quantity: 700 });
         meritz.orders.at(-1)!.fills.push({ qty: 200, price: 53.5 });
-        const { body: fixed } = await amend(body.order.id, { quantity: 500, remaining: 700 });
+        const { body: fixed } = await amend(body.order.id, { quantity: 500, filled: 0 });
         expect(fixed.order).toMatchObject({ quantity: 300, state: 'placed' });
         expect(atMeritz()).toEqual([['매도', 53.5, 300]]);
+    });
+
+    it('worst: 어제의 화면(남은 800주)에서 고쳐도 그사이 체결된 것을 뺀다. 오늘 다시 걸린 주문에는 어제의 체결이 없다', async () => {
+        const { body } = await target();
+        meritz.orders[0]!.fills.push({ qty: 300, price: 53.5 });
+        await minute(22, '15:59', 52);
+        await clock(22, '20:05');
+        await orderList();
+        for (const at of ['09:32', '09:33']) await minute(23, at, 52);
+        expect(atMeritz()).toEqual([['매도', 53.5, 500]]);
+        await amend(body.order.id, { triggerPrice: 53.2, quantity: 400, filled: 0 });
+        await minute(23, '09:40', 53.3);
+        // 모두 400주를 팔려던 것이다: 어제 300주, 오늘 100주.
+        expect(HELD - (await held())).toBe(400);
+    });
+
+    it('worst: 모자라게 걸린 500주가 다 체결되고 나머지가 걸린 뒤, 500주를 보던 화면에서 400주로 고치면 더 팔지 않는다', async () => {
+        const other = atBroker({ qty: 300, limit: 60 });
+        const { body } = await target();
+        expect(body.order).toMatchObject({ quantity: 500, filledQuantity: 0 });
+        await minute(22, '11:01', 53.6);
+        takeAway(other);
+        await minute(22, '11:02', 53);
+        // 이 예약이 지금까지 체결한 것과, 지금 메리츠에 걸려 있는 것.
+        expect(await reservation(body.order.id)).toMatchObject({
+            quantity: 300,
+            filledQuantity: 500,
+        });
+        const { body: fixed } = await amend(body.order.id, { quantity: 400, filled: 0 });
+        expect(fixed.order.status).toBe('canceled');
+        expect(await held()).toBe(300);
+        expect(atMeritz()).toEqual([]);
     });
 
     it('화면이 아직 걸리기 전을 보여주는 사이 적게 걸렸어도, 체결된 것이 없으면 고친 수량 그대로다', async () => {
         const { body } = await target();
         await manual({ quantity: 100 });
-        const shown = (await reservation(body.order.id)).quantity;
-        expect(shown).toBe(HELD);
+        expect((await reservation(body.order.id)).quantity).toBe(HELD);
         await rest();
         expect(atMeritz()).toEqual([['매도', 53.5, 700]]);
-        const { body: fixed } = await amend(body.order.id, { quantity: 500, remaining: shown });
+        const { body: fixed } = await amend(body.order.id, { quantity: 500, filled: 0 });
         expect(fixed.order).toMatchObject({ quantity: 500, state: 'placed' });
         expect(atMeritz()).toEqual([['매도', 53.5, 500]]);
     });
@@ -1788,7 +2699,7 @@ describe('취소와 수정', () => {
     it('바꾸려던 수량이 그사이 다 팔렸으면 나머지를 거두고 끝낸다', async () => {
         const { body } = await target();
         meritz.orders[0]!.fills.push({ qty: 500, price: 53.5 });
-        const { body: fixed } = await amend(body.order.id, { quantity: 400, remaining: HELD });
+        const { body: fixed } = await amend(body.order.id, { quantity: 400, filled: 0 });
         expect(fixed.order.status).toBe('canceled');
         expect(atMeritz()).toEqual([]);
     });
@@ -1856,7 +2767,7 @@ describe('취소와 수정', () => {
 
     it('수정한 수량의 모양이 이상하면 400', async () => {
         const { body } = await target();
-        expect((await amend(body.order.id, { quantity: 5, remaining: 0 })).status).toBe(400);
+        expect((await amend(body.order.id, { quantity: 5, filled: -1 })).status).toBe(400);
         expect(atMeritz()).toHaveLength(1);
     });
 });
@@ -1966,7 +2877,7 @@ describe('주식 분할', () => {
         const req = new Request('http://localhost/x', {
             headers: { authorization: 'Bearer test-secret' },
         });
-        await expect(restingCron(req)).rejects.toThrow('db down');
+        expect((await restingCron(req)).status).toBe(500);
         expect(meritz.orders).toEqual([]);
         await watch();
         expect(sentToMeritz()).toEqual([['매도', '시장가', HELD]]);
@@ -1979,11 +2890,12 @@ describe('크론', () => {
     });
 
     it('걸 것이 없으면 시세를 묻지 않는다. 장이 닫혀 있으면 걸지 않고 결과만 확인한다', async () => {
-        expect(await rest()).toEqual({ due: 0 });
+        expect(await rest()).toEqual({ brokers: { meritz: { due: 0 }, paper: { due: 0 } } });
         const { body } = await target();
         await clock(22, '17:00');
         price(53.6);
-        expect(await rest()).toEqual({ skipped: true, reason: 'market_closed' });
+        const closed = { skipped: true, reason: 'market_closed' };
+        expect(await rest()).toEqual({ brokers: { meritz: closed, paper: closed } });
         expect((await reservation(body.order.id)).status).toBe('triggered');
     });
 

@@ -135,6 +135,8 @@ interface OrderRow {
     orderedAt: Date;
     filledAt: Date | null;
     canceledAt: Date | null;
+    /** 취소 주문으로 취소됐다. 자동취소("3")면 거래소나 증권사가 거둔 것이다. */
+    wasCanceled: boolean;
     rejectReason?: string;
     /** 정정으로 생긴 주문이면 그 앞의 주문 번호. */
     amendOf: string | null;
@@ -235,6 +237,7 @@ function toOrderRows(raws: OrderRowRaw[]): OrderRow[] {
             orderedAt: kstTime(r.oder_exec_ymdh) ?? new Date(NaN),
             filledAt: kstTime(r.cntg_ymdh),
             canceledAt: (canceled && cancels.get(id)?.at) || null,
+            wasCanceled: canceled && stat !== '3',
             rejectReason: r.ovrs_stck_rfus_reas || undefined,
             amendOf: kind === '1' ? targetOf(r) : null,
             limit: r.aspr_type_code === ASPR_LIMIT,
@@ -298,6 +301,8 @@ export async function getOrder(id: string): Promise<OrderDetail> {
         filledQuantity: row.filled,
         avgFilledPrice: row.avgPrice,
         canceledAt: row.canceledAt?.toISOString() ?? null,
+        wasCanceled: row.wasCanceled,
+        rejectReason: row.rejectReason,
         ...(row.status === 'REPLACED' &&
             row.next?.limitPrice != null && {
                 replacedBy: {

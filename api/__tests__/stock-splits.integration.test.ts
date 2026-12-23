@@ -1121,7 +1121,9 @@ describe('예약 감시 크론', () => {
         expect(await stop()).toMatchObject({ status: 'active', quantity: 100, triggerPrice: '90' });
         clock('18', '09:32');
         ctx.quotes.AAPL = quote(89, 100);
-        expect(await (await cron(conditionsCron)).json()).toMatchObject({ fired: 1 });
+        expect(await (await cron(conditionsCron)).json()).toMatchObject({
+            brokers: { paper: { fired: 1 } },
+        });
         expect(await stop()).toMatchObject({ status: 'triggered' });
         expect(await runWithBroker('paper', () => getHoldings())).toEqual([]);
     });
@@ -1131,7 +1133,9 @@ describe('예약 감시 크론', () => {
         ctx.splits = [TEN_FOR_ONE];
         clock('18', '09:31');
         ctx.quotes.AAPL = quote(85, 100);
-        expect(await (await cron(conditionsCron)).json()).toMatchObject({ fired: 1 });
+        expect(await (await cron(conditionsCron)).json()).toMatchObject({
+            brokers: { paper: { fired: 1 } },
+        });
         expect(await stop()).toMatchObject({ status: 'triggered', quantity: 100 });
         expect(await runWithBroker('paper', () => getHoldings())).toEqual([]);
     });
