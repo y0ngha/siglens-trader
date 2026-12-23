@@ -297,15 +297,17 @@ const order = async (side: 'buy' | 'sell', quantity: number, limitPrice?: number
     return { status: res.status, body: (await res.json()) as Record<string, unknown> };
 };
 const at = (iso: string) => vi.setSystemTime(new Date(iso));
-/** 딱 한 번의 장애: 보유 조회 하나에 "조회할 자료 없음"이 온다. 그다음 조회부터는 정상이다. */
-const oneEmptyHoldings = () =>
+/** 보유 조회에 "조회할 자료 없음"이 `times`번 온다. 그다음부터는 정상이다. */
+const emptyHoldings = (times = 1) => {
+    let left = times;
     msw.use(
-        http.get(
-            `${BASE}/accounts/v1/me/overseas/holdings`,
-            () => HttpResponse.json({ data: [], rsp_cd: '5820', rsp_msg: '없음' }),
-            { once: true },
+        http.get(`${BASE}/accounts/v1/me/overseas/holdings`, () =>
+            left-- > 0
+                ? HttpResponse.json({ data: [], rsp_cd: '5820', rsp_msg: '없음' })
+                : undefined,
         ),
     );
+};
 
 describe('봇의 주식을 증권사 앱에서 팔았을 때', () => {
     it('일부를 팔았으면 포지션을 그만큼 줄인다. 평단과 손절가는 그대로다. 한 번만 하고, 메일도 한 통이다', async () => {
@@ -478,6 +480,37 @@ describe('봇의 주식을 증권사 앱에서 팔았을 때', () => {
         holds(8);
         for (const minutes of [10, 20, 30, 24 * 60, 24 * 60 + 10]) await later(minutes);
         expect({ bot: (await positions())[0]![0], me: await mine() }).toEqual({ bot: 8, me: 0 });
+    });
+
+    it('worst: 봇의 매수를 확인하지 못한 사이도 그렇다. 체결됐는데 아직 장부에 오르지 않았을 수 있다', async () => {
+        await bought(5);
+        await before(5);
+        // 봇이 산 6주가 15:27에 체결됐는데, 15:30 대조가 그 주문의 상태를 읽지 못했다.
+        const id = outside(6, { side: '2', time: '2026-12-23 00:27:00' });
+        await db.insert(schema.orderTracking).values({
+            idempotencyKey: 'exec-1-AAPL-buy',
+            clientOrderId: 'c-1',
+            symbol: 'AAPL',
+            side: 'buy',
+            quantity: 6,
+            status: 'submitted',
+            tossOrderId: id,
+            submittedAt: new Date('2026-12-22T15:27:00Z'),
+            broker: 'meritz',
+        });
+        holds(11);
+        msw.use(
+            http.get(`${BASE}/trading/v1/overseas/orders/today`, () =>
+                HttpResponse.json({ rsp_cd: 'X', rsp_msg: '점검 중' }, { status: 400 }),
+            ),
+        );
+        await reconcile();
+        expect(await positions()).toEqual([]);
+        msw.resetHandlers();
+        outside(8, { time: '2026-12-23 00:33:00' });
+        holds(3);
+        for (const minutes of [10, 20]) await later(minutes);
+        expect([(await positions())[0]![0], await mine()]).toEqual([3, 0]);
     });
 
     it('worst: 봇이 판 것이 보유에 한 번 늦게 나타나도, 그 앞에 앱 밖에서 판 것을 맞춘다', async () => {
@@ -746,6 +779,61 @@ describe('앱에서 산 주식을 증권사 앱에서 팔았을 때', () => {
         expect(row!.status).toBe('triggered');
     });
 
+    it('판 뒤에 앱에서도 팔아 내 몫이 줄었으면, 남은 만큼까지만 내 것이다', async () => {
+        await position(10);
+        await bought(5);
+        await before(15);
+        outside(3, { time: '2026-12-23 00:22:00' });
+        await bought(4, {
+            side: 'sell',
+            brokerOrderId: '20261223-1',
+            createdAt: new Date('2026-12-22T15:25:00Z'),
+        });
+        holds(8);
+        await reconcile();
+        expect([(await positions())[0]![0], await mine()]).toEqual([8, 0]);
+    });
+
+    it('체결 시각을 모르면 산 것보다 먼저 판 것인지 가리지 못한다. 내 몫부터 판 것으로 본다', async () => {
+        await position(10);
+        await before(10);
+        msw.use(
+            http.get(`${BASE}/trading/v1/overseas/orders/history`, () =>
+                HttpResponse.json({ rsp_cd: '0000', rsp_msg: '', data: [] }),
+            ),
+        );
+        outside(4, { time: '2026-12-23 00:21:00' });
+        await bought(4, { createdAt: new Date('2026-12-22T15:24:00Z') });
+        await reconcile();
+        expect([(await positions())[0]![0], await mine()]).toEqual([10, 0]);
+    });
+
+    it('앱에서 팔고 증권사 앱에서 더 샀으면 한 번만 기다린다. 그 뒤에 판 것을 놓치지 않는다', async () => {
+        await bought(5);
+        await before(10);
+        await bought(5, { side: 'sell', brokerOrderId: '20261223-1', createdAt: NOW });
+        outside(8, { side: '2' });
+        holds(13);
+        await reconcile();
+        await later(10);
+        const id = outside(3, { time: '2026-12-23 00:45:00' });
+        holds(10);
+        await later(20);
+        expect((await outsideRows()).map((r) => r.slice(0, 3))).toEqual([[id, 3, 0]]);
+    });
+
+    it('worst: 증권사의 시계가 몇 초 앞서 산 것보다 먼저 판 것으로 보여도, 봇의 주식이 없으면 내 것이다', async () => {
+        await before({ IBM: 1 });
+        await bought(4, { createdAt: new Date('2026-12-22T15:25:03Z') });
+        await reserve({ createdAt: new Date('2026-12-22T15:24:00Z') });
+        outside(4);
+        await reconcile();
+        expect([await mine(), await reservations()]).toEqual([0, ['canceled']]);
+        await later(10);
+        expect((await summaries()).at(-1)!.held).toMatchObject({ IBM: { quantity: 1 } });
+        expect((await summaries()).at(-1)!.held).not.toHaveProperty('AAPL');
+    });
+
     it('소수 주를 팔아 1주가 깨졌으면 그 1주를 뺀다', async () => {
         await bought(5);
         await before(5.4);
@@ -880,11 +968,28 @@ describe('확실하지 않으면 고치지 않고 지금까지처럼 알린다',
         await before(10);
         outside(10, { time: '2026-12-23 00:21:00' });
         outside(10, { side: '2', time: '2026-12-23 00:24:00' });
-        oneEmptyHoldings();
+        emptyHoldings();
         await reconcile();
         await later(10);
         expect(await reservations()).toEqual(['active']);
     });
+
+    it.each([
+        ['매도 가능 수량은 제대로 왔다', 2, '10'],
+        ['걸어 둔 매도에 묶여 매도 가능 수량이 0이다', 1, '0'],
+    ])(
+        'worst: 고치기 직전에 보유와 매도 가능 수량을 함께 묻고, 많은 쪽을 믿는다: %s',
+        async (_name, empty, sellable) => {
+            await reserve({ quantity: 10 });
+            await before(10);
+            meritz.holdings[0]!.sellable = sellable;
+            outside(10, { time: '2026-12-23 00:21:00' });
+            outside(10, { side: '2', time: '2026-12-23 00:24:00' });
+            emptyHoldings(empty);
+            await reconcile();
+            expect(await reservations()).toEqual(['active']);
+        },
+    );
 
     it('worst: 두 번 사고판 대조에서 보유가 한 번 비어 와도, 봇의 포지션을 닫지 않는다', async () => {
         await position(3);
@@ -894,7 +999,7 @@ describe('확실하지 않으면 고치지 않고 지금까지처럼 알린다',
             outside(10, { time: `2026-12-23 ${time}` });
             outside(10, { side: '2', time: `2026-12-23 ${time}` });
         }
-        oneEmptyHoldings();
+        emptyHoldings();
         await reconcile();
         await later(10);
         expect([await positions(), await reservations()]).toEqual([
@@ -914,7 +1019,7 @@ describe('확실하지 않으면 고치지 않고 지금까지처럼 알린다',
         vi.setSystemTime(NOW);
         await reconcile();
         expect([await mine(), await reservations()]).toEqual([20, ['active']]);
-        oneEmptyHoldings();
+        emptyHoldings();
         await later(10);
         await later(20);
         expect([await mine(), await reservations()]).toEqual([20, ['active']]);
@@ -926,7 +1031,7 @@ describe('확실하지 않으면 고치지 않고 지금까지처럼 알린다',
         await position(5, { openedAt: new Date('2026-12-22T15:27:00Z') });
         holds(5);
         await reconcile();
-        oneEmptyHoldings();
+        emptyHoldings();
         await later(10);
         await later(20);
         expect(await positions()).toEqual([[5, 95.5, 60, 'open']]);
@@ -947,7 +1052,7 @@ describe('확실하지 않으면 고치지 않고 지금까지처럼 알린다',
         }
         for (const minutes of [0, 10, 60, 110]) await later(minutes);
         expect((await positions())[0]![3]).toBe('open');
-        oneEmptyHoldings();
+        emptyHoldings();
         await later(120);
         await later(130);
         expect(await positions()).toEqual([[3, 95.5, 60, 'open']]);

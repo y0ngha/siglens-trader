@@ -181,8 +181,9 @@ export async function settleOutsideSales(
         const lastSale = new Date(Math.max(since.getTime(), ...times));
         const owned = (await getManualShares(db, lastSale)).get(symbol)?.net ?? 0;
         const sold = Math.min(short, Math.ceil(gone - EPSILON));
-        const fromMine = Math.min(mine, owned, sold);
-        const fromBot = sold - fromMine;
+        // 봇이 가진 것보다 많으면 나머지는 내 몫이다(증권사의 시계가 몇 초 앞설 수 있다).
+        const fromBot = Math.min(bot, sold - Math.min(mine, owned, sold));
+        const fromMine = sold - fromBot;
         /** 내 주식은 남지 않았는데 손절이나 익절이 걸려 있다. */
         const orphaned =
             seen.quantity - (bot - fromBot) < 1 && (await hasPriceExits(db, broker, symbol));
