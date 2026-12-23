@@ -1,6 +1,7 @@
 import { analysisTimeframe } from '../_lib/timeframes.js';
 import type { Db } from '../../lib/db/index.js';
 import { getNewsCards, getRecentAnalysisResults, upsertNewsCards } from '../../lib/db/queries.js';
+import { lastSplitAt } from '../../lib/db/stock-splits.js';
 import type { NewsCardStore, PriorAnalysisStore } from '../../lib/analysis/types.js';
 
 /**
@@ -66,13 +67,16 @@ export function newsCardStore(db: Db): NewsCardStore {
 /** 기술 분석의 과거 분석 맥락 저장소(prior-analysis). 시간외까지 본 분석(`extended`)은 저희끼리만 참고한다. */
 export function priorAnalysisStore(db: Db, extended = false): PriorAnalysisStore {
     return {
-        getRecent: (p) =>
-            getRecentAnalysisResults(db, {
+        getRecent: async (p) => {
+            // 주식 분할 앞의 분석은 옛 기준의 가격으로 말한다. 지난 맥락으로 주면 지금 가격과 뒤섞인다.
+            const splitAt = await lastSplitAt(db, p.symbol);
+            return getRecentAnalysisResults(db, {
                 symbol: p.symbol,
                 type: 'technical',
                 timeframe: analysisTimeframe(p.timeframe, extended),
                 limit: p.limit,
-                since: p.since,
-            }),
+                since: splitAt != null && splitAt > p.since ? splitAt : p.since,
+            });
+        },
     };
 }

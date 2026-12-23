@@ -36,6 +36,8 @@ export interface FakeHolding {
     exch: Exchange;
     qty: string;
     sellable?: string;
+    /** 평단. */
+    avg?: string;
     kind?: '1' | '2' | '3';
     market?: string;
 }
@@ -421,7 +423,7 @@ export const handlers = [
                 iscd: `${h.symbol}.${h.exch}`,
                 rmnd_dqty: h.qty,
                 ...(h.sellable === undefined ? {} : { seln_able_dqty: h.sellable }),
-                avrg_unpr: '247.108400',
+                avrg_unpr: h.avg ?? '247.108400',
                 vltn_prls_camt: '674.6500',
                 psnt_prc: '309.600000',
                 ovrs_stck_symb_iscd: h.symbol,

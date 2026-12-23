@@ -22,6 +22,7 @@ import {
 } from '../../lib/db/holdings-sync.js';
 import { getManualNetBySymbol } from '../../lib/db/manual-orders.js';
 import { refreshManualOrders } from '../_lib/manual-orders.js';
+import { settleSplitsByHoldings } from '../_lib/stock-splits.js';
 import { getHoldings } from '../../lib/trading/account.js';
 import { acquireLockDetailed, releaseLock } from '../../lib/lock.js';
 import { brokerKey } from '../_lib/brokers.js';
@@ -71,8 +72,10 @@ async function readState(db: Db): Promise<SyncState> {
 async function computeItems(db: Db): Promise<HoldingsSyncItem[]> {
     // 체결됐는데 `pending`으로 남은 수동 주문은 수동 몫에서 빠져 봇 포지션으로 흡수된다 — reconcile처럼 먼저 다시 묻는다.
     const unknown = await refreshManualOrders(db, { budgetMs: REFRESH_BUDGET_MS });
-    const [holdings, openPositions, managedSymbols, manualNet] = await Promise.all([
-        getHoldings(),
+    const holdings = await getHoldings();
+    // 분할로 바뀐 수량은 브로커 값으로 덮지 않고 분할로 반영한다. 덮으면 손절가와 예약이 옛 기준으로 남는다.
+    const lagging = await settleSplitsByHoldings(db, holdings, new Date());
+    const [openPositions, managedSymbols, manualNet] = await Promise.all([
         getOpenPositions(db),
         getBotManagedSymbols(db),
         getManualNetBySymbol(db),
@@ -83,7 +86,7 @@ async function computeItems(db: Db): Promise<HoldingsSyncItem[]> {
             openPositions,
             excludeManualHoldings(holdings, openPositions, manualNet),
             managedSymbols,
-        ),
+        ).filter((i) => !lagging.has(i.symbol)),
     );
     // 수동 주문이 체결됐는지 모르는 종목의 차이는 그 주식일 수 있다. 봇의 것으로 고치지 않는다.
     const unsure = items.map((i) => i.symbol).filter((symbol) => unknown.has(symbol));

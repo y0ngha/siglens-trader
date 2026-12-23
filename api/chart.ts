@@ -29,6 +29,7 @@ import { extendedBarsProvider } from './_lib/extended-bars.js';
 import { readMrParams } from './_lib/mr-config.js';
 import { analysisTimeframe, CHART_TIMEFRAMES } from './_lib/timeframes.js';
 import { getEnabledWatchlist, getLatestAnalysisResults } from '../lib/db/queries.js';
+import { lastSplitAt } from '../lib/db/stock-splits.js';
 import { getMarketDataProvider } from '../lib/data/fmp-market-data-provider.js';
 import { readSymbol } from '../lib/strategy/mean-reversion.js';
 
@@ -152,7 +153,7 @@ async function handler(req: Request): Promise<Response> {
               close: b.close,
           }));
     const reading = daily ? readSymbol(dailyBars) : null;
-    const [params, storedAnalyses, watched, exitRuleOf] = await Promise.all([
+    const [params, storedAnalyses, watched, exitRuleOf, splitAt] = await Promise.all([
         reading ? readMrParams(db).catch(() => null) : null,
         getLatestAnalysisResults(db, symbol).catch(() => []),
         reading
@@ -162,13 +163,19 @@ async function handler(req: Request): Promise<Response> {
               )
             : null,
         reading ? readExitRules(db).catch(() => null) : null,
+        lastSplitAt(db, symbol).catch(() => null),
     ]);
     // 오래된 분석은 없는 것으로 본다. 몇 달 전의 지지, 손절선이 지금 차트에 그려지면 안 된다. 기술적 분석은 core가 다음
     // 분석의 참고로 삼는 기간까지, 그리고 화면의 첫 봉보다 앞서지 않은 것만 쓴다.
     const now = Date.now();
     const maxAge: Record<string, number> = {
         ...ANALYSIS_MAX_AGE_MS,
-        technical: Math.min(analysisHistoryQuery(timeframe).sinceMs, now - bars[start].time * 1000),
+        technical: Math.min(
+            analysisHistoryQuery(timeframe).sinceMs,
+            now - bars[start].time * 1000,
+            // 주식 분할 앞의 지지, 손절, 목표가는 옛 기준의 가격이다.
+            splitAt == null ? Infinity : now - splitAt.getTime(),
+        ),
     };
     const analysisRows = storedAnalyses.filter(
         (r) => now - new Date(r.analyzedAt ?? now).getTime() < (maxAge[r.analysisType] ?? 0),

@@ -190,6 +190,8 @@ holdings comparison and manual close all work, which `dry_run` (that never calls
   of the book settles open orders against the live price first (`settle`). After 24 h the order is `CANCELED`.
 - The book (cash, holdings, the last 500 orders) is one Redis key, `paper:account`; without Redis it lives in
   process memory and resets on restart. Starting cash: `PAPER_CASH_USD` (default 10,000).
+- `splitPaperHolding` applies a stock split the way a broker does: shares and average price are rescaled, the fraction is paid in cash, resting
+  orders at the old price are canceled. Called once per split by `api/_lib/stock-splits.ts`.
 - A repeated `clientOrderId` returns the first fill (the approve path's `approve-{id}`).
 - `cancelOrder` / `modifyOrder` throw unless the order is still resting; `getOrderbook` is `null`; `isUsMarketOpen` is always true — unscheduled closures are unknown to it.
 - Orders and reads are serialized **in-process** (`serialized`) — the cron, an approval and a manual order can hit the one

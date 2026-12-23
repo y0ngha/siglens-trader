@@ -13,6 +13,11 @@ const fakeDb = { fake: 'db', transaction: async <T>(fn: (t: unknown) => Promise<
 vi.mock('../../_lib/db', () => ({ getDb: () => fakeDb }));
 
 const mockCash = vi.fn();
+// 분할은 실제 DB로 따로 본다(`api/__tests__/stock-splits.integration.test.ts`).
+vi.mock('../../_lib/stock-splits', () => {
+    const NO_SPLITS = { hold: new Set(), priorClose: new Map() };
+    return { NO_SPLITS, settleSplits: async () => NO_SPLITS, withPriorClose: (q: unknown) => q };
+});
 vi.mock('../../_lib/cash', () => ({ getAvailableCashUsd: (...a: unknown[]) => mockCash(...a) }));
 
 const q = vi.hoisted(() => ({

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isWithin, sessionAt, type SessionWindow } from '../market-session';
+import { isWithin, sessionAt, tradingDayEnd, type SessionWindow } from '../market-session';
 
 const iso = (ms: number) => new Date(ms).toISOString();
 const at = (utc: string) => {
@@ -71,6 +71,20 @@ describe('sessionAt', () => {
             '2026-11-02T01:00:00.000Z',
             '2026-11-02T09:00:00.000Z',
         ]);
+    });
+});
+
+describe('tradingDayEnd: 당일 주문이 끝나는 시각(20:00 ET)', () => {
+    it.each([
+        ['장중', '2026-12-22T16:00:00Z', '2026-12-23T01:00:00.000Z'],
+        ['애프터장 끝 직전', '2026-12-23T00:59:59Z', '2026-12-23T01:00:00.000Z'],
+        ['20:00부터는 다음 거래일의 것', '2026-12-23T01:00:00Z', '2026-12-24T01:00:00.000Z'],
+        ['자정을 넘긴 데이장', '2026-12-23T06:00:00Z', '2026-12-24T01:00:00.000Z'],
+        ['금요일 밤은 월요일의 것', '2026-12-19T02:00:00Z', '2026-12-22T01:00:00.000Z'],
+        ['휴장일(12-25)과 주말을 건넌다', '2026-12-25T02:00:00Z', '2026-12-29T01:00:00.000Z'],
+        ['서머타임이 시작하는 주말', '2026-03-07T02:00:00Z', '2026-03-10T00:00:00.000Z'],
+    ])('%s', (_name, utc, end) => {
+        expect(iso(tradingDayEnd(new Date(utc)))).toBe(end);
     });
 });
 

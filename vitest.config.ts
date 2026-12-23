@@ -32,6 +32,10 @@ export default defineConfig({
                 'lib/strategy/allocation.ts',
                 // 총자산 연동 사이징(docs/specs/2026-10-05-equity-scaled-sizing-design.md §9).
                 'lib/strategy/sizing.ts',
+                // 분할로 읽으면 손절이 멈추고, 못 읽으면 헛손절이 나간다.
+                'lib/strategy/stock-split.ts',
+                'lib/db/stock-splits.ts',
+                'api/_lib/stock-splits.ts',
             ],
             exclude: [
                 'lib/trading/**/*.test.ts',

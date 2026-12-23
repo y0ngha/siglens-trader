@@ -19,6 +19,8 @@ vi.mock('../queries', () => ({
     getOpenPositionBySymbol: vi.fn().mockResolvedValue(null),
     updateOrderTracking: vi.fn().mockResolvedValue(undefined),
 }));
+// 분할은 실제 DB로 따로 본다(`api/__tests__/stock-splits.integration.test.ts`).
+vi.mock('../stock-splits', () => ({ splitsAppliedSince: async () => [] }));
 
 // Flatten a drizzle SQL template (captured from a mock .where() call) to its
 // literal text — including bound column references like client_order_id /

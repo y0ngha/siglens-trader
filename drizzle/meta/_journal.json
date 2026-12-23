@@ -183,6 +183,13 @@
       "when": 1797961595584,
       "tag": "0025_manual_order_fills",
       "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1798010220495,
+      "tag": "0026_stock_splits",
+      "breakpoints": true
     }
   ]
 }

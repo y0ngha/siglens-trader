@@ -331,6 +331,29 @@ export const paperBroker: Broker = {
     },
 };
 
+/** 실제 증권사처럼 주식 분할을 보유에 반영한다. 1주가 되지 않는 몫은 현금으로 주고, 옛 가격에 걸어 둔 주문은 취소한다. */
+export const splitPaperHolding = (
+    symbol: string,
+    priceFactor: number,
+    shareFactor: number,
+): Promise<void> =>
+    serialized(async () => {
+        const account = await load();
+        for (const o of account.orders) {
+            if (isOpen(o) && o.symbol === symbol) o.status = 'CANCELED';
+        }
+        const held = account.holdings[symbol];
+        if (held) {
+            const shares = held.quantity * shareFactor;
+            const quantity = Math.floor(shares + 1e-9);
+            const avgPrice = held.avgPrice * priceFactor;
+            account.cash += (shares - quantity) * avgPrice;
+            if (quantity > 0) account.holdings[symbol] = { quantity, avgPrice };
+            else delete account.holdings[symbol];
+        }
+        await save(account);
+    });
+
 /** 테스트용 — 프로세스 메모리 장부를 비운다. */
 export function resetPaperAccount(): void {
     memo = null;

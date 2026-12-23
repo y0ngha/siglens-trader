@@ -24,6 +24,7 @@ import {
     syncManualOrder,
 } from './_lib/manual-orders.js';
 import { sellPastRestingBuys } from './_lib/bot-sell.js';
+import { AWAITING_SPLIT, isAwaitingSplit } from './_lib/stock-splits.js';
 import { activeBroker, configuredBrokers } from '../lib/broker-context.js';
 import { executeBuyOrder, executeSellOrder, modifyOrder } from '../lib/trading/orders.js';
 import { getSellableQuantity } from '../lib/trading/account.js';
@@ -127,6 +128,10 @@ async function manualSellable(
     db: Db,
     symbol: string,
 ): Promise<{ quantity: number; botQuantity: number }> {
+    // 봇 몫은 장부에서, 팔 수 있는 수량은 증권사에서 온다. 분할로 한쪽만 바뀌어 있으면 빼는 셈이 틀린다.
+    if (await isAwaitingSplit(db, symbol, (await botShares(db, symbol)) > 0)) {
+        throw new Error(AWAITING_SPLIT);
+    }
     const sellable = await getSellableQuantity(symbol);
     if (sellable == null) throw new Error('증권사가 수량을 주지 않았습니다');
     const botQuantity = await botShares(db, symbol);

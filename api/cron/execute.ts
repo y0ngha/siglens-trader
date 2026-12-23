@@ -79,6 +79,7 @@ import { makeEmailGate } from '../../lib/notification/gate.js';
 import { createEmailDispatcher } from '../../lib/notification/dispatch.js';
 import { readDigestHour } from '../_lib/digest-hour.js';
 import { tradingDaysSince } from '../_lib/session.js';
+import { NO_SPLITS, settleSplits, withPriorClose } from '../_lib/stock-splits.js';
 import { acquireLockDetailed, claimOnce, releaseLock } from '../../lib/lock.js';
 import { safeNumber } from '../../lib/validation.js';
 import { executeEntry, executeExit, type OrderOutcome, type TradingMode } from './_orders.js';
@@ -295,7 +296,7 @@ async function handler(req: Request): Promise<Response> {
             // 복구가 끼어들면(주문을 지우고 포지션을 만듦) 순서가 반대였을 때 그 심볼이 이번
             // 런의 두 스냅샷 어디에도 없어 물타기 가드가 통째로 비어 버린다.
             const pendingSubmittedOrders = await getPendingSubmittedOrders(db);
-            const openPositions = await getOpenPositions(db);
+            let openPositions = await getOpenPositions(db);
             const watchlistItems = decisionTick ? await getEnabledWatchlist(db) : [];
             // 지수 트랙이 주문을 내는 묶음. 그 묶음의 심볼은 지수 규칙의 것이다 — RSI(2)의 진입·청산·손절이 보지 않는다.
             const idxTrackOn = (await getConfigValue<unknown>(db, 'idx_track_enabled')) !== false;
@@ -318,7 +319,7 @@ async function handler(req: Request): Promise<Response> {
             // --- 시세 프리페치. 판단 틱이면 관심종목과 국면 지수까지 ---
             const quotes = new Map<
                 string,
-                { price: number | null; previousClose: number | null }
+                { price: number | null; previousClose: number | null; at?: number }
             >();
             const priceFailures = new Map<string, LivePriceDetail>();
             const symbols = new Set<string>();
@@ -350,6 +351,7 @@ async function handler(req: Request): Promise<Response> {
                 quotes.set(sym, {
                     price: detail.price && detail.price > 0 ? detail.price : null,
                     previousClose: detail.previousClose ?? null,
+                    at: detail.at,
                 });
                 if (!(detail.price && detail.price > 0)) priceFailures.set(sym, detail);
             }
@@ -374,6 +376,7 @@ async function handler(req: Request): Promise<Response> {
                         quotes.set(sym, {
                             price: detail.price,
                             previousClose: detail.previousClose ?? null,
+                            at: detail.at,
                         });
                         priceFailures.delete(sym);
                     } else {
@@ -417,6 +420,21 @@ async function handler(req: Request): Promise<Response> {
                     });
                 }
             }
+            // 주식 분할 — 이 시세로 포지션을 판단하기 전에 장부를 새 기준으로 맞춘다. 10:1 분할로 가격이 1/10이 됐다고 재난
+            // 손절이 나가면 안 된다. 살피지 못했다고 청산을 멈추지는 않는다(원칙 7).
+            const splits = await settleSplits(db, quotes, new Date()).catch((err) => {
+                console.error('[execute] 분할 확인 실패', err);
+                return NO_SPLITS;
+            });
+            for (const [sym, prior] of splits.priorClose) {
+                quotes.set(sym, withPriorClose(quotes.get(sym)!, prior));
+            }
+            // 가리지 못한 종목의 가격은 이번 틱에 쓰지 않는다. 다음 틱이 다시 본다.
+            for (const sym of splits.hold) quotes.set(sym, { price: null, previousClose: null });
+            // 다른 계좌의 런이나 예약 감시가 먼저 반영했을 수도 있으니 늘 다시 읽는다. 앞에서 읽은 것만 본다: 그사이 새로 생긴
+            // 포지션은 시세가 없다. 병합으로 1주가 되지 않은 포지션은 닫혔으니 빠진다.
+            const current = new Map((await getOpenPositions(db)).map((p) => [p.id, p]));
+            openPositions = openPositions.flatMap((p) => current.get(p.id) ?? []);
             const priceOf = (sym: string) => quotes.get(sym)?.price ?? 0;
 
             // --- 사이징 — 칸 수와 금액 한도를 총자산에서 도출한다(docs/specs/2026-10-05-equity-scaled-sizing-design.md).
@@ -694,6 +712,22 @@ async function handler(req: Request): Promise<Response> {
                             action: 'pending_sell_in_progress',
                             score: 0,
                         });
+                        continue;
+                    }
+
+                    // 손절가를 채우기 전에 본다. 평단은 옛 기준인데 일봉은 이미 새 기준일 수 있다.
+                    if (splits.hold.has(position.symbol)) {
+                        // 시세가 없는 것이 아니다. 한도를 넘긴 날의 강제 청산이 이것을 시세 공백으로 세면 안 된다.
+                        decisions.push({
+                            symbol: position.symbol,
+                            action: 'skipped_split',
+                            score: 0,
+                        });
+                        await notifyOncePerDay(
+                            `split-${position.symbol}`,
+                            `분할 확인 중: ${position.symbol}`,
+                            `${position.symbol} 가격이 하룻밤에 크게 바뀌었는데 주식 분할인지 아직 확인하지 못했습니다. 확인되거나 개장 뒤 30분이 지날 때까지 손절을 판단하지 않습니다. 오늘 거래가 없는 종목이면 첫 거래까지 기다립니다.`,
+                        );
                         continue;
                     }
 

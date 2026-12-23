@@ -1,8 +1,9 @@
 import { and, desc, eq, gt, inArray, isNull, like, ne, or, sql } from 'drizzle-orm';
 import type { Db, DbOrTx } from './index.js';
-import { manualOrders } from './schema.js';
+import { manualOrders, stockSplits } from './schema.js';
 import { brokerScope } from './broker-scope.js';
 import { activeBroker } from '../broker-context.js';
+import { tradingDayEnd } from '../market-session.js';
 
 /** 결말이 아직 정해지지 않은 상태 — 조회 때 브로커에 다시 묻는다. */
 export const MANUAL_OPEN_STATUSES = ['submitted', 'pending', 'partial', 'error'] as const;
@@ -239,11 +240,21 @@ export async function getUnresolvedManualOrders(db: Db): Promise<ManualOrder[]> 
  * shortcut: `fills`의 시각은 체결된 때가 아니라 알게 된 때다. 두 조회 사이에 같은 종목의 매수와 매도가 모두 체결되면
  * 순서가 뒤바뀔 수 있다(걸어 둔 매수와 매도가 함께 있을 때뿐이다). 메리츠가 당일 목록에 체결 시각을 주면 그것으로 바꾼다.
  *
+ * 분할이 있었으면 그 앞의 몫에 배수를 곱한다. 1주를 10주로 나눈 뒤에도 "앱에서 산 5주"라고 하면 나머지 45주가 봇의 것이 된다.
+ * 남는 소수는 증권사가 현금으로 준다.
+ *
  * 앱 밖에서 산 주식을 앱에서 팔면 그 매도는 이 장부에 없던 주식의 것이다. 단순 합(매수 − 매도)으로 두면 그 음수가
  * 남아 나중에 앱에서 산 주식을 지워 버리고(−10 뒤 +10 = 0), 그 주식이 봇 보유 대조에 "장부에 없는 보유"로 잡혀
  * 동기화가 봇 포지션으로 흡수한다.
  */
 export async function getManualNetBySymbol(db: Db): Promise<Map<string, number>> {
+    const splits = await db
+        .select({
+            symbol: stockSplits.symbol,
+            at: stockSplits.effectiveAt,
+            factor: stockSplits.shareFactor,
+        })
+        .from(stockSplits);
     const rows = await db
         .select({
             symbol: manualOrders.symbol,
@@ -259,15 +270,30 @@ export async function getManualNetBySymbol(db: Db): Promise<Map<string, number>>
         const recorded = row.fills.reduce((sum, fill) => sum + fill.quantity, 0);
         // 체결 이력이 생기기 전(0025 이전)에 체결된 몫. 그때는 시장가뿐이라 낸 시각이 체결된 시각이다.
         const before = { at: row.createdAt.getTime(), quantity: row.filledQuantity - recorded };
+        const over = tradingDayEnd(row.createdAt);
         return [before, ...row.fills].map((fill) => ({
             ...fill,
+            // 당일 주문이라 그날의 장이 끝난 뒤에 체결됐을 수는 없다. 늦게 알았을 뿐이다.
+            at: Math.min(fill.at, over),
             symbol: row.symbol,
             buy: row.side === 'buy',
         }));
     });
     const net = new Map<string, number>();
-    for (const { symbol, quantity, buy } of fills.sort((a, b) => a.at - b.at)) {
-        net.set(symbol, Math.max(0, (net.get(symbol) ?? 0) + (buy ? quantity : -quantity)));
+    const events = [
+        ...fills.map(({ at, symbol, quantity, buy }) => ({
+            at,
+            symbol,
+            next: (n: number) => n + (buy ? quantity : -quantity),
+        })),
+        ...splits.map(({ at, symbol, factor }) => ({
+            at: at.getTime(),
+            symbol,
+            next: (n: number) => Math.floor(n * Number(factor) + 1e-9),
+        })),
+    ];
+    for (const { symbol, next } of events.sort((a, b) => a.at - b.at)) {
+        net.set(symbol, Math.max(0, next(net.get(symbol) ?? 0)));
     }
     for (const [symbol, quantity] of net) if (quantity <= 0) net.delete(symbol);
     return net;

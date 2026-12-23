@@ -4,6 +4,7 @@ import { isAuthenticated } from './_lib/auth.js';
 import { isConditionMet } from './_lib/condition-trigger.js';
 import { tradedPrice } from './_lib/extended-price.js';
 import { nextSession } from './_lib/session.js';
+import { markPrice, splitRefusal } from './_lib/stock-splits.js';
 import {
     amendConditionalOrder,
     CONDITIONS,
@@ -123,6 +124,8 @@ async function create(body: Record<string, unknown>): Promise<Response> {
         return json({ error: `예약은 ${MAX_ACTIVE_CONDITIONS}개까지 걸 수 있습니다.` }, 409);
     }
 
+    const refusal = await runWithBroker(broker, () => splitRefusal(db, symbol, side, now));
+    if (refusal) return json({ error: refusal }, 409);
     const order = await runWithBroker(broker, () =>
         insertConditionalOrder(db, {
             symbol,
@@ -139,6 +142,10 @@ async function create(body: Record<string, unknown>): Promise<Response> {
             expiresAt,
         }),
     );
+    // 밤에 건 예약이 다음 날 분할을 만나도 견줄 가격이 있어야 한다. 못 적어도 예약은 걸렸다.
+    await fetchLivePriceDetail(symbol, { log: false })
+        .then((quote) => markPrice(db, symbol, quote))
+        .catch((err) => console.warn('[conditions] 가격을 적지 못함', symbol, String(err)));
     return json({ order });
 }
 
@@ -173,11 +180,17 @@ async function amend(id: number, body: Record<string, unknown>): Promise<Respons
     ) {
         return json({ error: '손절과 익절만 함께 묶을 수 있습니다.' }, 400);
     }
+    const now = new Date();
+    const refusal = await runWithBroker(row.broker, () =>
+        splitRefusal(db, row.symbol, row.side, now),
+    );
+    if (refusal) return json({ error: refusal }, 409);
     const changes = {
         quantity,
         triggerPrice,
         groupId,
-        expiresAt: validDays === undefined ? undefined : priceExpiry(validDays, new Date()),
+        expiresAt: validDays === undefined ? undefined : priceExpiry(validDays, now),
+        setAt: now,
         ...(triggerPct === undefined
             ? {}
             : { triggerPct: round2(triggerPct), condition: directionOf(triggerPct) }),
@@ -196,7 +209,6 @@ async function amend(id: number, body: Record<string, unknown>): Promise<Respons
             triggerPct:
                 changes.triggerPct === undefined ? row.triggerPct : String(changes.triggerPct),
         };
-        const now = new Date();
         const price = await tradedPrice(row.symbol, row.broker, quote.price, now);
         // 시가와 전일 종가는 날마다 다시 정해진다. 장이 끝났으면 지금 아는 것은 지난 장의 기준이다.
         const knowable = row.triggerBasis == null || isEtRegularSessionOpen(now);

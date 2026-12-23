@@ -1,9 +1,13 @@
-import { describe, it, expect, vi, afterEach } from 'vitest';
+import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 
 const q = vi.hoisted(() => ({
     getNewsCards: vi.fn(),
     upsertNewsCards: vi.fn(),
     getRecentAnalysisResults: vi.fn(),
+    lastSplitAt: vi.fn(),
+}));
+vi.mock('../../../lib/db/stock-splits', () => ({
+    lastSplitAt: (...a: unknown[]) => q.lastSplitAt(...a),
 }));
 vi.mock('../../../lib/db/queries', () => ({
     getNewsCards: (...a: unknown[]) => q.getNewsCards(...a),
@@ -47,6 +51,8 @@ describe('withDeadline', () => {
 });
 
 describe('stores', () => {
+    beforeEach(() => q.lastSplitAt.mockResolvedValue(null));
+
     it('newsCardStore delegates to the news card queries', async () => {
         const store = newsCardStore(db);
         await store.getCards(['a']);
@@ -65,6 +71,23 @@ describe('stores', () => {
         expect(q.getRecentAnalysisResults).toHaveBeenLastCalledWith(
             db,
             expect.objectContaining({ timeframe: '1Hour+ext' }),
+        );
+    });
+
+    it.each([
+        ['분할 앞의 분석은 옛 기준의 가격으로 말한다', '2026-02-01', '2026-02-01'],
+        ['찾는 기간보다 먼저 있던 분할', '2025-12-01', '2026-01-01'],
+    ])('priorAnalysisStore: %s', async (_name, splitAt, since) => {
+        q.lastSplitAt.mockResolvedValueOnce(new Date(splitAt));
+        await priorAnalysisStore(db).getRecent({
+            symbol: 'NVDA',
+            timeframe: '1Day',
+            limit: 5,
+            since: new Date('2026-01-01'),
+        });
+        expect(q.getRecentAnalysisResults).toHaveBeenLastCalledWith(
+            db,
+            expect.objectContaining({ since: new Date(since) }),
         );
     });
 

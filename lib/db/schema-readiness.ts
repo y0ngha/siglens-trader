@@ -1,4 +1,4 @@
-import { manualOrders } from './schema.js';
+import { stockSplits } from './schema.js';
 import type { Db } from './index.js';
 
 /** Health-probe query must not itself wedge the health endpoint if the database hangs. */
@@ -65,7 +65,7 @@ function extractSqlState(err: unknown): string | undefined {
 }
 
 /**
- * Confirms `manual_orders.fills` (migration 0025) actually exists in the connected
+ * Confirms `stock_splits` (migration 0026) actually exists in the connected
  * database before `/api/health?ready=true` reports healthy.
  *
  * **The probe always targets the most recently added table/column.** It used to read
@@ -93,7 +93,7 @@ export async function checkSchemaReadiness(
 ): Promise<SchemaReadinessResult> {
     try {
         await withTimeout(
-            db.select({ fills: manualOrders.fills }).from(manualOrders).limit(1),
+            db.select({ symbol: stockSplits.symbol }).from(stockSplits).limit(1),
             timeoutMs,
         );
         return { ready: true };

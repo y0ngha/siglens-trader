@@ -14,6 +14,7 @@ import { fetchLivePriceDetail, type LivePriceDetail } from '../../lib/data/live-
 import { etDayStart, etMinutesOfDay } from '../../lib/analysis/daily-bars.js';
 import { isConditionMet } from '../_lib/condition-trigger.js';
 import { OPEN_MINUTE } from '../_lib/session.js';
+import { isSplitPending, NO_SPLITS, settleSplits, withPriorClose } from '../_lib/stock-splits.js';
 import { AT_CLOSE_MINUTES } from '../conditions.js';
 import { submitManualOrder } from '../orders.js';
 
@@ -25,6 +26,8 @@ import { submitManualOrder } from '../orders.js';
  * - 가격 조건은 **두 번 읽어 둘 다 맞을 때만** 낸다. 깨진 시세 한 틱이 손절 조건을 건드려 실제 주문이 나가면 안 된다
  *   (execute의 재난 손절 재확인과 같은 이유). 시세를 못 읽거나 오늘 장의 시세가 아니면 그 틱은 넘긴다 — 0이나 직전 값으로
  *   판단하지 않는다. 시간외 가격은 보지 않는다.
+ * - 판단하기 전에 주식 분할을 반영한다(`_lib/stock-splits.ts`). 10:1 분할로 가격이 1/10이 됐다고 손절이 나가면 안 되고,
+ *   장 시작 예약도 새 수량으로 나가야 한다.
  * - 발동은 `active → triggered`의 원자적 전이를 먼저 잡고 주문을 낸다. 못 잡았으면(다른 틱·취소가 이겼다) 내지 않는다.
  * - 매도는 팔 수 있는 만큼만 낸다(`upTo`). 100주에 건 손절이 그사이 50주를 판 뒤에 발동하면 남은 50주를 판다.
  * - 주문이 거부되면(팔 주식이 없다, 잔고 부족) `failed`로 남기고 **다시 시도하지 않는다** — 같은 조건이 매 분
@@ -34,6 +37,8 @@ import { submitManualOrder } from '../orders.js';
  * - 알림은 보내지 않는다.
  */
 const MINUTE_MS = 60_000;
+/** 장 시작 예약이 오늘 첫 시세(와 분할인지)를 기다리는 시간. */
+const QUOTE_WAIT_MS = 5 * MINUTE_MS;
 
 const isTimed = (order: ConditionalOrder) =>
     order.condition === 'at_close' || order.condition === 'at_open';
@@ -46,37 +51,63 @@ async function handler(req: Request): Promise<Response> {
     if (!isEtRegularSessionOpen(now)) {
         return Response.json({ skipped: true, reason: 'market_closed', expired });
     }
-    const active = await getActiveConditionalOrders(db);
-    if (active.length === 0) return Response.json({ active: 0, expired, fired: 0 });
+    const waiting = await getActiveConditionalOrders(db);
+    if (waiting.length === 0) return Response.json({ active: 0, expired, fired: 0 });
 
     const minutesLeft = minutesUntilUsMarketClose(now, etMinutesOfDay(now));
     const openedAt = new Date(etDayStart(now).getTime() + OPEN_MINUTE * MINUTE_MS);
+    const quoteOf = (symbol: string): Promise<LivePriceDetail | null> =>
+        fetchLivePriceDetail(symbol, { log: false }).catch(() => null);
     // 열린 직후에는 어제 종가가 그대로 올 수 있다. 밤사이 오른 종목에 어제 종가보다 높게 건 손절이 그 값에 걸리면 안 된다.
-    const quoteOf = async (symbol: string): Promise<LivePriceDetail | null> => {
-        const quote = await fetchLivePriceDetail(symbol, { log: false }).catch(() => null);
-        return quote?.at != null && quote.at < openedAt.getTime() ? null : quote;
-    };
-    const symbols = [...new Set(active.filter((o) => !isTimed(o)).map((o) => o.symbol))];
+    const todays = (quote: LivePriceDetail | null | undefined) =>
+        quote?.price == null || (quote.at != null && quote.at < openedAt.getTime()) ? null : quote;
+    // 시각 예약은 가격을 보지 않지만, 나갈 때의 수량은 분할을 반영한 것이어야 한다.
+    const due = (o: ConditionalOrder) =>
+        !isTimed(o) || o.condition === 'at_open' || minutesLeft <= AT_CLOSE_MINUTES;
+    const symbols = [...new Set(waiting.filter(due).map((o) => o.symbol))];
     const quotes = new Map(
         await Promise.all(symbols.map(async (s) => [s, await quoteOf(s)] as const)),
     );
+    // 분할을 살피지 못했다고 손절까지 멈추지 않는다.
+    const { hold, priorClose } = await settleSplits(db, quotes, now).catch((err) => {
+        console.error('[conditions] 분할 확인 실패', err);
+        return NO_SPLITS;
+    });
+    const active = await getActiveConditionalOrders(db);
 
     let fired = 0;
     // 한 건씩 — 같은 계좌·종목의 조건 둘이 같은 주식을 두고 다투면 먼저 건 쪽이 먼저 나간다.
     for (const order of active) {
         try {
             let firedPrice: number | null = null;
-            if (order.condition === 'at_close') {
-                if (minutesLeft > AT_CLOSE_MINUTES) continue;
-            } else if (order.condition === 'at_open') {
-                // 장중에 건 "장 시작" 예약은 다음 장의 것이다. 열리는 순간에는 증권사가 아직 닫힌 것으로 보고 거절할 수
-                // 있고, 거절된 예약은 다시 나가지 않는다 — 1분 뒤에 낸다.
-                if (order.createdAt >= openedAt || now.getTime() - openedAt.getTime() < MINUTE_MS)
-                    continue;
+            const unclear = hold.has(order.symbol);
+            if (isTimed(order)) {
+                if (order.condition === 'at_close') {
+                    if (minutesLeft > AT_CLOSE_MINUTES) continue;
+                } else {
+                    // 장중에 건 "장 시작" 예약은 다음 장의 것이다. 열리는 순간에는 증권사가 아직 닫힌 것으로 보고 거절할 수
+                    // 있고, 거절된 예약은 다시 나가지 않는다 — 1분 뒤에 낸다.
+                    const sinceOpen = now.getTime() - openedAt.getTime();
+                    if (order.createdAt >= openedAt || sinceOpen < MINUTE_MS) continue;
+                    // 밤사이 분할이 있었으면 수량이 다르다. 오늘 체결을 보고 낸다.
+                    const known = !unclear && todays(quotes.get(order.symbol));
+                    if (!known && sinceOpen < QUOTE_WAIT_MS) continue;
+                    // 오늘 체결을 못 봤으면 가격으로는 모른다. 오늘로 적힌 분할이 있으면 사지 않는다.
+                    if (!known && order.side === 'buy') {
+                        const { symbol } = order;
+                        if (await isSplitPending(db, symbol, now).catch(() => false)) continue;
+                    }
+                }
+                // 끝내 모르면 파는 것은 내고 사는 것은 내지 않는다. 1:10 병합이면 열 배를 산다.
+                if (unclear && order.side === 'buy') continue;
             } else {
-                if (!isConditionMet(order, quotes.get(order.symbol) ?? null, now)) continue;
-                const again = await quoteOf(order.symbol);
-                if (!isConditionMet(order, again, now)) continue;
+                if (unclear) continue;
+                const met = (quote: LivePriceDetail | null) =>
+                    quote != null &&
+                    isConditionMet(order, withPriorClose(quote, priorClose.get(order.symbol)), now);
+                if (!met(todays(quotes.get(order.symbol)))) continue;
+                const again = todays(await quoteOf(order.symbol));
+                if (!met(again)) continue;
                 firedPrice = again!.price;
             }
             // 조건을 보는 사이 운영자가 고쳤으면 잡히지 않는다. 다음 틱이 고친 조건으로 다시 본다.

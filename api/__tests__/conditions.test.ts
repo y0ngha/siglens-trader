@@ -4,6 +4,7 @@ import { currentBroker } from '../../lib/broker-context';
 const m = vi.hoisted(() => ({
     /** 정규장 밖에서 거래되는 가격. 없으면 정규장 가격이다. */
     traded: undefined as number | undefined,
+    refusal: null as string | null,
     auth: vi.fn(),
     cronAuth: vi.fn(),
     sessionOpen: vi.fn(),
@@ -20,6 +21,7 @@ const m = vi.hoisted(() => ({
     submit: vi.fn(),
     getOne: vi.fn(),
     amend: vi.fn(),
+    mark: vi.fn(),
 }));
 
 vi.mock('../_lib/db', () => ({ getDb: () => ({ fake: 'db' }) }));
@@ -48,6 +50,18 @@ vi.mock('../../lib/db/conditional-orders', () => ({
     expireConditionalOrders: (...a: unknown[]) => m.expire(...a),
 }));
 vi.mock('../orders', () => ({ submitManualOrder: (...a: unknown[]) => m.submit(...a) }));
+// 분할은 실제 DB로 따로 본다(`api/__tests__/stock-splits.integration.test.ts`).
+vi.mock('../_lib/stock-splits', () => {
+    const NO_SPLITS = { hold: new Set(), priorClose: new Map() };
+    return {
+        NO_SPLITS,
+        settleSplits: async () => NO_SPLITS,
+        withPriorClose: (quote: unknown) => quote,
+        markPrice: (...a: unknown[]) => m.mark(...a),
+        splitRefusal: async () => m.refusal,
+        isSplitPending: async () => false,
+    };
+});
 vi.mock('../_lib/extended-price', () => ({
     tradedPrice: (_symbol: string, _broker: string, regular: number) =>
         Promise.resolve(m.traded ?? regular),
@@ -95,6 +109,7 @@ afterEach(() => {
 beforeEach(() => {
     vi.resetAllMocks();
     m.traded = undefined;
+    m.refusal = null;
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(NOW);
     process.env.BROKER = 'toss,meritz';
@@ -105,9 +120,11 @@ beforeEach(() => {
     m.active.mockResolvedValue([]);
     m.recent.mockResolvedValue([]);
     m.expire.mockResolvedValue(0);
+    m.quote.mockResolvedValue(null);
     m.insert.mockImplementation(async (_db, p) => ({ id: 9, status: 'active', ...p }));
     m.resolve.mockImplementation(async (_db, id, status) => ({ id, status }));
     m.outcome.mockResolvedValue(undefined);
+    m.mark.mockResolvedValue(undefined);
     m.reactivate.mockResolvedValue(undefined);
     m.settleGroup.mockResolvedValue(undefined);
     m.submit.mockResolvedValue(Response.json({ order: { id: 77, status: 'filled' } }));
@@ -250,6 +267,31 @@ describe('/api/conditions', () => {
         expect(inserted()).toMatchObject({ triggerBasis: 'prev_close', triggerPct: 5 });
     });
 
+    it('마지막으로 본 가격을 적어 둔다. 밤에 건 예약이 다음 날 분할을 만나도 견줄 수 있게. 못 적어도 예약은 걸린다', async () => {
+        vi.spyOn(console, 'warn').mockImplementation(() => {});
+        m.mark.mockRejectedValue(new Error('db down'));
+        const quote = { price: 100, at: 1, previousClose: 99 };
+        m.quote.mockResolvedValue(quote);
+        const { status } = await post({ ...valid, condition: 'price_lte', triggerPrice: 90 });
+        expect(status).toBe(200);
+        expect(m.mark).toHaveBeenCalledWith({ fake: 'db' }, 'AAPL', quote);
+        m.quote.mockRejectedValue(new Error('fmp down'));
+        expect((await post(valid)).status).toBe(200);
+        expect(m.mark).toHaveBeenCalledTimes(1);
+    });
+
+    it('분할 전후에는 까닭을 말하고 걸거나 고치지 않는다', async () => {
+        m.refusal = '주식 분할 전후입니다.';
+        m.getOne.mockResolvedValue(row());
+        for (const body of [valid, { action: 'amend', id: 1, quantity: 3 }]) {
+            const res = await post(body);
+            expect(res.status).toBe(409);
+            expect(await res.json()).toEqual({ error: '주식 분할 전후입니다.' });
+        }
+        expect(m.insert).not.toHaveBeenCalled();
+        expect(m.amend).not.toHaveBeenCalled();
+    });
+
     it('걸어 둘 수 있는 수를 넘으면 409', async () => {
         m.active.mockResolvedValue(Array.from({ length: MAX_ACTIVE_CONDITIONS }, () => row()));
         expect((await post(valid)).status).toBe(409);
@@ -280,6 +322,7 @@ describe('/api/conditions', () => {
             expect(m.amend).toHaveBeenCalledWith({ fake: 'db' }, 1, {
                 quantity: 3,
                 triggerPrice: 148.5,
+                setAt: NOW,
             });
         });
 
@@ -588,8 +631,9 @@ describe('조건 주문 감시 크론', () => {
         });
     });
 
-    it('장시작 주문: 개장 전에 건 것만, 개장 1분 뒤에, 시세를 읽지 않고 낸다. 장중에 건 것은 다음 장의 것이다', async () => {
+    it('장시작 주문: 개장 전에 건 것만, 개장 1분 뒤에 낸다. 장중에 건 것은 다음 장의 것이다', async () => {
         const opened = Date.parse('2026-12-22T14:30:00Z');
+        m.quote.mockResolvedValue({ price: 100, at: opened });
         vi.setSystemTime(new Date(opened + 59_000));
         m.active.mockResolvedValue([
             row({ id: 1, condition: 'at_open', createdAt: new Date(opened - 1) }),
@@ -608,7 +652,16 @@ describe('조건 주문 감시 크론', () => {
             // 본 조건과 수량 그대로일 때만 잡는다(그사이 고쳤으면 다음 틱이 다시 본다).
             expect.objectContaining({ id: 1 }),
         );
-        expect(m.quote).not.toHaveBeenCalled();
+    });
+
+    it('장시작 주문은 오늘 첫 시세를 5분까지만 기다린다. 끝내 못 읽어도 낸다', async () => {
+        m.quote.mockRejectedValue(new Error('fmp down'));
+        const opened = Date.parse('2026-12-22T14:30:00Z');
+        m.active.mockResolvedValue([row({ condition: 'at_open' })]);
+        vi.setSystemTime(new Date(opened + 5 * 60_000 - 1));
+        expect(await (await tick()).json()).toMatchObject({ active: 1, fired: 0 });
+        vi.setSystemTime(new Date(opened + 5 * 60_000));
+        expect(await (await tick()).json()).toMatchObject({ active: 1, fired: 1 });
     });
 
     it('조건 가격이 깨진 행은 내지 않는다', async () => {
@@ -632,13 +685,13 @@ describe('조건 주문 감시 크론', () => {
         expect(m.submit).not.toHaveBeenCalled();
     });
 
-    it('장마감 주문은 마감 5분 전 창에서만: 시세를 읽지 않고 낸다', async () => {
+    it('장마감 주문은 마감 5분 전 창에서만: 시세를 못 읽어도 낸다', async () => {
+        m.quote.mockRejectedValue(new Error('fmp down'));
         m.active.mockResolvedValue([row({ condition: 'at_close', triggerPrice: null })]);
         m.minutesLeft.mockReturnValue(6);
         expect(await (await tick()).json()).toMatchObject({ fired: 0 });
         m.minutesLeft.mockReturnValue(5);
         expect(await (await tick()).json()).toMatchObject({ fired: 1 });
-        expect(m.quote).not.toHaveBeenCalled();
         expect(m.resolve).toHaveBeenCalledWith(
             { fake: 'db' },
             1,

@@ -195,14 +195,23 @@ export async function executeExit(
             // 매도 가능 수량 가드 — 브로커가 실제로 그만큼 들고 있는지. 클램프가 먼저, 거부가 나중이다:
             // 0<x<1 소수 잔량은 내림하면 0이 되고, 0주 주문을 내면 안 된다.
             let sellQty = exitQty;
-            const { quantity: sellable, kept } = await botSellable(db, position.symbol);
+            const {
+                quantity: sellable,
+                kept,
+                awaitingSplit,
+            } = await botSellable(db, position.symbol);
             if (sellable != null) {
                 const clamped = Math.min(sellQty, Math.floor(sellable));
                 if (clamped <= 0) {
                     return {
                         executed: false,
                         action: 'skipped_not_sellable',
-                        order: { intendedQty: exitQty, sellable, ...(kept > 0 ? { kept } : {}) },
+                        order: {
+                            intendedQty: exitQty,
+                            sellable,
+                            ...(kept > 0 ? { kept } : {}),
+                            ...(awaitingSplit ? { awaitingSplit } : {}),
+                        },
                         ...noop(),
                     };
                 }

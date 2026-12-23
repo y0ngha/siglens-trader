@@ -495,8 +495,45 @@ export const conditionalOrders = pgTable(
          */
         groupId: text('group_id'),
         createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+        /** 마지막으로 고친 시각. null이면 건 때(`created_at`) 그대로다. 주식 분할 앞의 것만 새 기준으로 바꾼다. */
+        setAt: timestamp('set_at', { withTimezone: true }),
         resolvedAt: timestamp('resolved_at', { withTimezone: true }),
         userId: ownerUserId(),
     },
     (table) => [index('idx_conditional_orders_status').on(table.status, table.expiresAt)],
 );
+
+/**
+ * 종목마다 정규장에서 본 마지막 가격. 다음 장의 첫 가격과 견주어 주식 분할을 알아본다(`api/_lib/stock-splits.ts`).
+ * 시세 공급자는 분할 당일에 지난 일봉과 전일 종가까지 새 기준으로 바꿔 주므로, 분할 전 가격은 우리가 적어 둔 것만 믿을 수 있다.
+ */
+export const priceMarks = pgTable('price_marks', {
+    symbol: text('symbol').primaryKey(),
+    price: numeric('price').notNull(),
+    /** 그 가격이 체결된 시각. */
+    at: timestamp('at', { withTimezone: true }).notNull(),
+    /** 앞 장의 끝에 본 가격(분할을 반영한 지금 기준). 모르면 null. */
+    priorClose: numeric('prior_close'),
+});
+
+/**
+ * 장부에 반영한 주식 분할. 한 분할은 한 번만 반영한다. 수동 몫의 계산(`getManualNetBySymbol`)은 `effective_at` 앞의 체결에
+ * `share_factor`를 곱한다.
+ */
+export const stockSplits = pgTable('stock_splits', {
+    id: serial('id').primaryKey(),
+    symbol: text('symbol').notNull(),
+    /** 분할 목록에 적힌 날짜(ET `YYYY-MM-DD`). 실제와 하루이틀 다를 수 있다. */
+    splitDate: text('split_date').notNull(),
+    numerator: numeric('numerator').notNull(),
+    denominator: numeric('denominator').notNull(),
+    /** 주식 수에 곱하는 값. 분사는 가격만 내리고 주식 수는 그대로라 1이다. */
+    shareFactor: numeric('share_factor').notNull(),
+    /** 새 기준이 시작된 시각. 그 앞의 체결과 예약은 옛 기준이다. */
+    effectiveAt: timestamp('effective_at', { withTimezone: true }).notNull(),
+    /** 무엇을 어떻게 바꿨는가. 잘못 반영했을 때 되돌릴 근거다. */
+    detail: jsonb('detail').notNull(),
+    appliedAt: timestamp('applied_at', { withTimezone: true }).defaultNow().notNull(),
+    /** 새 수량을 반영한 것을 본 증권사. 그 뒤의 수량 차이는 분할 때문이 아니다. */
+    settledBrokers: jsonb('settled_brokers').$type<string[]>().default([]).notNull(),
+});
