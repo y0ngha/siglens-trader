@@ -195,15 +195,13 @@ export function StopTargetForm({
     useEffect(() => disarm(), [disarm, draft, qtyText, broker, symbol, placed, problem]);
 
     /** 그 가격에 팔리면 남는 손익과, 지금 가격에서 얼마나 떨어져 있는지. %로 적었으면 가격도 같이 적는다. */
-    const SoldAt = ({ price: at }: { price: number }) => {
+    const SoldAt = ({ price: at, shares }: { price: number; shares: number }) => {
         const pct = signed((at / avgPrice - 1) * 100, 1);
         return (
             <span className="min-w-0 text-neutral-200 tabular-nums">
                 {mode === 'pct' && <span>{usd(at)} </span>}
                 <span className={tone(at - avgPrice)}>
-                    {quantity >= 1
-                        ? `${signedUsd((at - avgPrice) * quantity)} (${pct}%)`
-                        : `${pct}%`}
+                    {shares >= 1 ? `${signedUsd((at - avgPrice) * shares)} (${pct}%)` : `${pct}%`}
                 </span>
                 {price != null && (
                     <span className="block text-neutral-400">
@@ -235,7 +233,17 @@ export function StopTargetForm({
                     className="border-line-strong bg-page min-h-11 w-24 rounded border px-3 font-mono text-neutral-100"
                 />
                 <span>{mode === 'pct' ? '%' : '$'}</span>
-                {at != null && at > 0 && <SoldAt price={at} />}
+                {at != null && at > 0 && (
+                    <SoldAt
+                        price={at}
+                        // 손대지 않은 쪽은 걸어 둔 수량 그대로 팔린다.
+                        shares={
+                            draft[side] == null
+                                ? (sameSide(side, exits ?? [])[0]?.quantity ?? quantity)
+                                : quantity
+                        }
+                    />
+                )}
             </label>
             <div className="scrollbar-hide mt-1.5 flex gap-1.5 overflow-x-auto">
                 {presets.map((p) => {

@@ -524,10 +524,13 @@ describe('StopTargetForm', () => {
                 const user = humanUser();
                 renderForm({ exits: [pair[0]!], first: inPrice });
                 await user.click(screen.getByRole('button', { name: '절반' }));
+                // 손절의 예상 손익은 걸어 둔 3주의 것이다: (97 - 100) × 3.
+                expect(screen.getByText('-$9.00 (-3.0%)')).toBeVisible();
                 expect(submitButton()).toHaveTextContent('걸어 둔 수량은 위에서 수정하세요');
                 expect(submitButton()).toBeDisabled();
                 await user.type(box('익절'), '125');
                 expect(screen.getByText('걸어 둔 손절 $97.00 3주는 그대로입니다.')).toBeVisible();
+                expect(screen.getByText('+$25.00 (+25.0%)')).toBeVisible();
                 expect(submitButton()).toHaveTextContent(/^1주 익절 \$125\.00 걸기$/);
                 await user.click(submitButton());
                 await user.click(submitButton());
