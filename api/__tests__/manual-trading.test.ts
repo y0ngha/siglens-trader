@@ -1019,8 +1019,11 @@ describe('POST /api/orders', () => {
                 filled(5);
                 await order(sell);
                 expect(canceled()).toHaveLength(1);
-                // 증권사가 답하지 않거나 번호를 모른다: 짐작으로 지우지 않는다.
+                // 증권사가 답하지 않거나, 체결됐다는데 수량이 깨졌거나, 번호를 모른다: 짐작으로 지우지 않는다.
                 m.getOrder.mockRejectedValue(new Error('timeout'));
+                await order(sell);
+                left(0);
+                m.getOrder.mockResolvedValue({ status: 'FILLED', filledQuantity: 0 });
                 await order(sell);
                 m.claimedIds.mockResolvedValue([null]);
                 await order(sell);

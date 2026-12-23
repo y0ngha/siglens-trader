@@ -962,7 +962,9 @@ async function handler(req: Request): Promise<Response> {
                         if (idxOwner) {
                             // 지수 트랙의 포지션 — 5거래일째에 판다. MA5 회복·보유 기간 규칙은 적용하지 않는다.
                             // 일봉이 없으면 달력으로 센다 — 손절이 없는 규칙이라 이 청산이 데이터 공백에 막히면 안 된다(원칙 7).
-                            const idxBars = barsBySymbol.get(position.symbol) ?? null;
+                            // 시세가 없어도 그렇다: 오늘 봉이 빠진 일봉으로 세면 하루가 모자라 매도가 다음 날로 밀린다.
+                            const idxBars =
+                                price > 0 ? (barsBySymbol.get(position.symbol) ?? null) : null;
                             const idxHeld = idxBars
                                 ? holdDays(idxBars, etDateOf(position.openedAt))
                                 : tradingDaysSince(position.openedAt, startedAt);

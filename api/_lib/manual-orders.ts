@@ -59,7 +59,11 @@ async function botSharesInAccount(db: Db, symbol: string): Promise<number> {
     const filled = await Promise.all(
         ids.map(async (id) => {
             if (!id) throw new Error('주문 번호를 모르는 봇 매수가 있습니다');
-            return (await getOrder(id)).filledQuantity;
+            const { status, filledQuantity } = await getOrder(id);
+            if (status === 'FILLED' && !(filledQuantity > 0)) {
+                throw new Error('봇 매수의 체결 수량을 읽지 못했습니다');
+            }
+            return filledQuantity;
         }),
     );
     return filled.reduce((sum, n) => sum + n, await botPosition(db, symbol));

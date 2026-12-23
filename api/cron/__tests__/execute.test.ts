@@ -2117,6 +2117,23 @@ describe('지수 실주문과 자금 배분', () => {
         const sold = decisionsOf().find((d) => d.action === 'idx_exit')!;
         expect(sold.detail).toMatchObject({ idx: { price: null, holdDays: 5 } });
 
+        // 시세만 비고 일봉은 어제까지 온 날도 같다. 일봉으로 세면 4거래일이라 매도가 하루 밀린다.
+        mockExecuteExit.mockClear();
+        const sessions = ['2025-12-26', '2025-12-29', '2025-12-30', '2025-12-31', '2026-01-02'];
+        const throughFriday = sessions.map((date) => ({
+            date,
+            open: 150,
+            high: 151,
+            low: 149,
+            close: 150,
+        }));
+        market({ SPY: throughFriday, QQQ: throughFriday }, ['SPY', 'QQQ']);
+        await run(DECISION_NOW);
+        expect(decided()).toEqual(['SPY:idx_exit', 'QQQ:idx_keep']);
+        expect(decisionsOf().find((d) => d.action === 'idx_exit')!.detail).toMatchObject({
+            idx: { holdDays: 5, holdDaysSource: 'calendar' },
+        });
+
         // 반자동은 가격이 있어야 승인을 올린다. 판단을 끝내지 않아 창의 다음 틱이 다시 본다.
         mockExecuteExit.mockClear();
         config.trading_mode = 'semi_auto';
