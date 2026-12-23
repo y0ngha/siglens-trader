@@ -9,7 +9,7 @@ import {
     type BrokerHoldingLike,
     type HeldThen,
 } from '../../lib/db/holdings-sync.js';
-import { getManualNetBySymbol } from '../../lib/db/manual-orders.js';
+import { getManualShares } from '../../lib/db/manual-orders.js';
 import {
     enqueueNotification,
     getConfigValue,
@@ -348,7 +348,9 @@ export async function settleSplitsByHoldings(
         ((await getConfigValue<string>(db, 'trading_mode')) ?? 'dry_run') === 'dry_run';
     // `dry_run`의 포지션은 모의라 계좌에 없다.
     const open = simulated ? [] : await getOpenPositions(db);
-    const ledger = new Map(await getManualNetBySymbol(db));
+    const manual = await getManualShares(db);
+    const botOf = (symbol: string) => open.find((p) => p.symbol === symbol);
+    const ledger = new Map([...manual].flatMap(([s, { net }]) => (net > 0 ? [[s, net]] : [])));
     for (const p of open) ledger.set(p.symbol, (ledger.get(p.symbol) ?? 0) + p.quantity);
     const wanted = (symbol: string) => !only || symbol === only;
     const recent = (await recentSplits(db, now)).filter(changesShares);
@@ -363,7 +365,12 @@ export async function settleSplitsByHoldings(
         if (
             before &&
             before.quantity > 0 &&
-            isUnsplit(before, holding, ledger.get(symbol) ?? 0, Number(factor))
+            isUnsplit(
+                before,
+                holding,
+                (botOf(symbol)?.quantity ?? 0) + (manual.get(symbol)?.flow ?? 0),
+                Number(factor),
+            )
         ) {
             behind.add(symbol);
         } else {
@@ -375,7 +382,7 @@ export async function settleSplitsByHoldings(
         const holding = holdingOf(holdings, symbol);
         const held = holding?.quantity ?? 0;
         if (!holding || held <= 0 || !isJump(quantity, held)) continue;
-        const bot = open.find((p) => p.symbol === symbol);
+        const bot = botOf(symbol);
         const mark = (await getPriceMarks(db, [symbol])).get(symbol);
         /** 증권사의 평단도 이만큼 바뀌었는가. 증권사 앱에서 더 산 것이면 평단은 그대로다. 봇의 주식이 없으면 모른다. */
         const repriced = (factor: number) =>

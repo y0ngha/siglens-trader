@@ -11,26 +11,38 @@ export interface OutsideSale {
     /** 이번에 올리는 수량과, 그 가운데 앱에서 산 몫(나머지는 봇의 주식이거나 앱 밖에서 산 것). */
     quantity: number;
     mine: number;
+    /** 지금까지 이 주문이 체결된 수량. */
+    filled: number;
     price: number | null;
     soldAt: Date;
 }
 
 /**
- * 이 주문들 가운데 수동 주문 장부에 있는 것의 수량. 앱이 낸 주문이면 주문한 수량이고, 앱 밖 매도면 지금까지 올린 수량이다. 걸어 둔
- * 지정가는 나눠 체결되므로 주문 번호만으로는 다 올렸는지 알 수 없다.
+ * 이 주문들 가운데 수동 주문 장부에 있는 것. `quantity`는 앱이 낸 주문이면 주문한 수량이고, 앱 밖 매도면 지금까지 올린 수량이다.
+ * `seen`은 마지막으로 올릴 때 체결돼 있던 수량이다. 걸어 둔 지정가는 나눠 체결되고 보유는 체결을 늦게 따라올 수 있어, 주문
+ * 번호만으로는 다 올렸는지 알 수 없다.
  */
-export async function getBookedQuantities(
+export async function getBookedSales(
     db: Db,
     orderIds: string[],
-): Promise<Map<string, number>> {
+): Promise<Map<string, { quantity: number; seen: number }>> {
     if (orderIds.length === 0) return new Map();
     const rows = await db
-        .select({ brokerOrderId: manualOrders.brokerOrderId, quantity: manualOrders.quantity })
+        .select({
+            id: manualOrders.brokerOrderId,
+            quantity: manualOrders.quantity,
+            fills: manualOrders.fills,
+        })
         .from(manualOrders)
         .where(
             and(inArray(manualOrders.brokerOrderId, orderIds), brokerScope(manualOrders.broker)),
         );
-    return new Map(rows.map((r) => [r.brokerOrderId!, r.quantity]));
+    return new Map(
+        rows.map(({ id, quantity, fills }) => [
+            id!,
+            { quantity, seen: Math.max(quantity, ...fills.map((f) => f.seen ?? 0)) },
+        ]),
+    );
 }
 
 /**
@@ -62,7 +74,7 @@ export async function applyOutsideSales(
                 .returning({ id: positions.id });
             if (rows.length === 0) throw new Error('포지션이 그사이 바뀌었습니다');
         }
-        for (const { orderId, quantity, mine, price, soldAt } of sales) {
+        for (const { orderId, quantity, mine, filled, price, soldAt } of sales) {
             await tx
                 .insert(manualOrders)
                 .values({
@@ -72,7 +84,7 @@ export async function applyOutsideSales(
                     status: 'outside',
                     filledQuantity: mine,
                     // 판 때가 아니라 알게 된 때다. 산 체결도 알게 된 때로 적혀 있어, 판 때로 적으면 순서가 뒤바뀔 수 있다.
-                    fills: mine > 0 ? [{ at: Date.now(), quantity: mine }] : [],
+                    fills: [{ at: Date.now(), quantity: mine, seen: filled }],
                     filledPrice: price == null ? null : String(price),
                     brokerOrderId: orderId,
                     clientOrderId: `outside-${broker}-${orderId}`,

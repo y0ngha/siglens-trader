@@ -512,6 +512,27 @@ describe('orders', () => {
             expect(mockTossFetch.mock.calls[2]![2].query).toMatchObject({ cursor: 'c1' });
         });
 
+        it('worst: 두 목록을 읽는 사이에 끝난 주문은 한 번만 센다. 더 체결된 쪽이 나중 것이다', async () => {
+            const filled = (quantity: string) => ({ execution: { filledQuantity: quantity } });
+            mockTossFetch
+                .mockResolvedValueOnce({
+                    orders: [
+                        raw({ status: 'PARTIAL_FILLED', ...filled('6') }),
+                        raw({ orderId: 'b2', ...filled('3') }),
+                    ],
+                })
+                .mockResolvedValueOnce({
+                    orders: [raw(filled('10')), raw({ orderId: 'b2', ...filled('3') })],
+                    hasNext: false,
+                });
+            const { listBrokerOrders } = await import('../orders');
+            const out = await listBrokerOrders('ARM', '2026-10-17', '2026-10-17');
+            expect(out.map((o) => [o.orderId, o.status, o.filledQuantity])).toEqual([
+                ['b1', 'FILLED', 10],
+                ['b2', 'FILLED', 3],
+            ]);
+        });
+
         it('worst: a list that never ends is a failure, not "no order"', async () => {
             mockTossFetch.mockResolvedValue({ orders: [], hasNext: true, nextCursor: 'again' });
             const { listBrokerOrders } = await import('../orders');

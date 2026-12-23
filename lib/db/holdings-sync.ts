@@ -287,7 +287,7 @@ export async function applyHoldingsSync(
     return { applied: todo.length };
 }
 
-/** 한 종목의 그때 보유. `ledger`는 그때 장부에 있던 수량(봇 + 앱에서 산 몫)이다. */
+/** 한 종목의 그때 보유. `ledger`는 앱이 사고판 것의 합이다(봇 포지션 + 수동 주문의 `flow`). 앱 밖에서 산 것이 있으면 보유가 더 많다. */
 export interface HeldThen {
     quantity: number;
     avgPrice: number;
@@ -304,7 +304,11 @@ export async function heldBefore(
     at: Date,
 ): Promise<{ at: Date; held: HeldSnapshot } | undefined> {
     const rows = await db
-        .select({ at: cronRuns.startedAt, summary: cronRuns.summary })
+        .select({
+            started: cronRuns.startedAt,
+            finished: cronRuns.finishedAt,
+            summary: cronRuns.summary,
+        })
         .from(cronRuns)
         .where(
             and(
@@ -317,5 +321,8 @@ export async function heldBefore(
         .orderBy(desc(cronRuns.startedAt))
         .limit(1);
     const [run] = rows;
-    return run && { at: run.at, held: (run.summary as { held: HeldSnapshot }).held };
+    if (!run) return undefined;
+    // 그 런이 반영한 분할까지 이미 들어 있는 기록이다.
+    const { held } = run.summary as { held: HeldSnapshot };
+    return { at: run.finished ?? run.started, held };
 }

@@ -253,17 +253,20 @@ export async function listBrokerOrders(
     fromKst: string,
     toKst: string,
 ): Promise<BrokerOrderSummary[]> {
-    const out: BrokerOrderSummary[] = [];
+    const byId = new Map<string, BrokerOrderSummary>();
     const push = (res: OrderListRaw) => {
         for (const o of res.orders ?? []) {
             const orderedAt = new Date(o.orderedAt);
             if (Number.isNaN(orderedAt.getTime())) continue;
-            out.push({
+            const filledQuantity = parseDecimal(o.execution?.filledQuantity, 0);
+            // 두 목록을 읽는 사이에 끝난 주문은 양쪽에 다 있다. 더 체결된 쪽이 나중 것이다.
+            if ((byId.get(o.orderId)?.filledQuantity ?? -1) >= filledQuantity) continue;
+            byId.set(o.orderId, {
                 orderId: o.orderId,
                 symbol: o.symbol,
                 side: o.side,
                 quantity: parseDecimal(o.quantity, NaN),
-                filledQuantity: parseDecimal(o.execution?.filledQuantity, 0),
+                filledQuantity,
                 avgFilledPrice: positiveOrNull(o.execution?.averageFilledPrice),
                 status: o.status,
                 orderedAt,
@@ -296,5 +299,5 @@ export async function listBrokerOrders(
         if (!res.hasNext || !res.nextCursor) break;
         cursor = res.nextCursor;
     }
-    return out;
+    return [...byId.values()];
 }

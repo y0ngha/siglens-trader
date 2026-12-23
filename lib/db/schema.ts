@@ -419,6 +419,8 @@ export const notificationQueue = pgTable(
 export interface ManualFill {
     at: number;
     quantity: number;
+    /** `outside`에만 있다: 그때 그 주문이 체결돼 있던 수량. 그보다 늘었으면 새로 체결된 것이다. */
+    seen?: number;
 }
 
 /**
