@@ -2,7 +2,7 @@ import { MemoryRouter } from 'react-router';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { vi, describe, it, expect, beforeEach } from 'vitest';
+import { vi, describe, it, expect, afterEach, beforeEach } from 'vitest';
 import { StatusPage } from '../Status';
 import { api } from '@/lib/api';
 
@@ -130,7 +130,10 @@ const mockTrades = [
 ];
 
 describe('StatusPage', () => {
+    afterEach(() => vi.useRealTimers());
     beforeEach(() => {
+        // "10분 전의 판단"이 뉴욕 자정 바로 뒤에는 어제 것이 된다. 시계만 한낮에 세워 둔다.
+        vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-22T17:00:00Z') });
         vi.clearAllMocks();
         mockedApi.getPositions.mockResolvedValue([]);
         mockedApi.getTrades.mockResolvedValue([]);
@@ -687,10 +690,8 @@ describe('StatusPage', () => {
     // market_closed skips replace it). Counts come straight from that run's
     // summary.decisionsByAction — the separate cron-decisions call is gone.
     //
-    // Timestamps are relative to Date.now() (minutes-ago for "today", a fixed >24h offset
-    // for "yesterday" — that gap always crosses an NY calendar-day boundary regardless of
-    // wall-clock time) rather than a hardcoded date, so the test doesn't depend on faking
-    // `Date` (unnecessary here and risky to mix with React Query's polling/waitFor).
+    // Timestamps are relative to the fixed clock above: minutes ago is "today", more than 24h
+    // ago is "yesterday". Only `Date` is faked, so React Query's polling and waitFor still run.
 
     function decisionRun(overrides: Partial<Record<string, unknown>> = {}) {
         const startedAt = new Date(Date.now() - 10 * 60_000).toISOString();
