@@ -168,6 +168,8 @@ export interface Quote {
     dayLow: number | null;
     /** 그날 정규장의 누적 거래량. */
     volume?: number | null;
+    /** 장이 열렸는데 오늘의 체결을 아직 받지 못했다. `price`는 어제 종가다. */
+    waiting?: boolean;
     /** 미국 정규장이 열려 있는가. 시장가는 이때만 낼 수 있다. */
     marketOpen: boolean;
     /** 지금 열려 있는 장. */
@@ -179,6 +181,8 @@ export interface Quote {
         changePct: number | null;
         /** 그 장의 누적 거래량. 모르면 null. */
         volume: number | null;
+        /** 체결 시각(ms). 주는 곳이 말하지 않으면 null. */
+        at?: number | null;
         /** 가격을 준 곳: 증권사 이름이나 `fmp`. */
         source: string;
     } | null;

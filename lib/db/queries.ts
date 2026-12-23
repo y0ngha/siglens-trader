@@ -892,6 +892,17 @@ export async function getNeedsReviewSymbols(db: Db, since: Date): Promise<string
     return rows.map((r) => r.symbol);
 }
 
+/** 아직 포지션이 되지 않은 봇 매수: 미체결 주문과, `since` 뒤의 확인 필요(`needs_review`) 주문. */
+const claimedBuy = (since: Date) =>
+    and(
+        eq(orderTracking.side, 'buy'),
+        or(
+            inArray(orderTracking.status, [...INFLIGHT_ORDER_STATUSES]),
+            and(eq(orderTracking.status, 'needs_review'), gte(orderTracking.submittedAt, since)),
+        ),
+        brokerScope(orderTracking.broker),
+    );
+
 /**
  * 아직 포지션이 되지 않았지만 **봇의 것일 수 있는** 매수 수량(종목별) — 결말이 안 난 매수 주문과 `since` 이후의
  * `needs_review` 매수 주문의 주문 수량 합.
@@ -910,21 +921,22 @@ export async function getBotClaimedBuyQuantities(
             quantity: sql<string>`sum(${orderTracking.quantity})`,
         })
         .from(orderTracking)
-        .where(
-            and(
-                eq(orderTracking.side, 'buy'),
-                or(
-                    inArray(orderTracking.status, [...INFLIGHT_ORDER_STATUSES]),
-                    and(
-                        eq(orderTracking.status, 'needs_review'),
-                        gte(orderTracking.submittedAt, since),
-                    ),
-                ),
-                brokerScope(orderTracking.broker),
-            ),
-        )
+        .where(claimedBuy(since))
         .groupBy(orderTracking.symbol);
     return new Map(rows.map((r) => [r.symbol, Number(r.quantity)]));
+}
+
+/** 그 주문들의 증권사 주문 번호(모르면 null). 얼마나 체결됐는지는 증권사만 안다. */
+export async function getBotClaimedBuyOrderIds(
+    db: Db,
+    symbol: string,
+    since: Date,
+): Promise<Array<string | null>> {
+    const rows = await db
+        .select({ id: orderTracking.tossOrderId })
+        .from(orderTracking)
+        .where(and(claimedBuy(since), eq(orderTracking.symbol, symbol)));
+    return rows.map((r) => r.id);
 }
 
 /**

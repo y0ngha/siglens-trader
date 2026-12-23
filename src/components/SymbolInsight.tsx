@@ -474,8 +474,9 @@ export function SymbolAnalysis({
                             <p className="text-sm text-neutral-400">
                                 차트 패턴과 진입가, 손절가, 목표가를 찾아 줍니다.
                             </p>
-                            {/* 스위치를 바꾸면 받아 둔 분석이 사라진 것처럼 보인다. 어디에 있는지 말한다. */}
-                            {data.otherAnalysis && (
+                            {/* 스위치를 바꾸면 받아 둔 분석이 사라진 것처럼 보인다. 어디에 있는지 말한다. 시간외를 읽지 못해
+                                서버가 정규장만으로 답했으면 스위치가 가리키는 반대쪽과 다르다. */}
+                            {data.otherAnalysis && data.extended === !regularOnly && (
                                 <button
                                     type="button"
                                     onClick={() => onRegularOnly(!regularOnly)}
@@ -898,8 +899,8 @@ function RuleReading({ rule }: { rule: ChartData['rule'] }) {
                 </p>
             ) : rule.byIndex ? (
                 <p className="text-sm text-neutral-200">
-                    지수 ETF라 다른 규칙으로 매매합니다. 200일선 위에서 그날 저가 부근으로 마감하면
-                    사고, 5거래일째에 팝니다. 손절은 없습니다.
+                    지수 ETF라 다른 규칙으로 매매합니다. 200일선 위에서 RSI(2)가 30보다 낮고 그날
+                    저가 부근으로 마감하면 사고, 5거래일째에 팝니다. 손절은 없습니다.
                 </p>
             ) : (
                 <ul className="space-y-1.5 text-sm">
@@ -919,7 +920,7 @@ function RuleReading({ rule }: { rule: ChartData['rule'] }) {
                     ) : (
                         <li className={rule.entrySignal ? 'text-green-400' : 'text-neutral-200'}>
                             {rule.entrySignal
-                                ? '조건에 맞습니다.'
+                                ? '종목 조건에 맞습니다. 시장 추세, 휴장 전날, 예산에 따라 매수하지 않을 수 있습니다.'
                                 : '조건에 맞지 않아 봇은 새로 매수하지 않습니다.'}
                             {rule.exitPrice != null && (
                                 <span className="text-neutral-400">

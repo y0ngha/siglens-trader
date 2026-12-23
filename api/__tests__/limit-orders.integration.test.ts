@@ -32,6 +32,7 @@ import {
 } from '../../lib/db/manual-orders';
 import { runWithBroker } from '../../lib/broker-context';
 import { getBuyingPower } from '../../lib/trading/account';
+import { executeBuyOrder } from '../../lib/trading/orders';
 import { resetPaperAccount } from '../../lib/trading/paper';
 import {
     BASE,
@@ -803,10 +804,44 @@ describe('다 팔면 손절, 익절 예약을 취소한다 (실제 DB, 가상 �
             await db.update(schema.orderTracking).set({ quantity: 5 });
             expect((await market('sell', 5)).body.order.status).toBe('filled');
             expect(await statusOf(stop.id)).toBe('active');
+
+            // 그 매수가 체결됐지만 아직 장부에 오르지 않았다. 내 5주까지 팔면 남은 5주는 봇 것이다.
+            const bot = await runWithBroker('paper', () => executeBuyOrder('AAPL', 5));
+            await db
+                .update(schema.orderTracking)
+                .set({ status: 'needs_review', tossOrderId: bot.orderId });
+            expect((await market('sell', 5)).body.order.status).toBe('filled');
+            expect(await statusOf(stop.id)).toBe(SOLD_OUT);
         } finally {
             await db.delete(schema.orderTracking);
             await mode('dry_run');
         }
+    });
+
+    it('worst: 증권사 앱에서 다 판 뒤 다시 사면, 옛 손절을 먼저 치우고 산다. 방금 건 것은 두고 본다', async () => {
+        const old = await reserve('paper');
+        const fresh = await reserve('paper', { condition: 'price_gte', triggerPrice: 120 });
+        const other = await reserve('meritz');
+        const longAgo = new Date(Date.now() - 11 * 60_000);
+        for (const { id } of [old, other]) {
+            await db
+                .update(schema.conditionalOrders)
+                .set({ createdAt: longAgo })
+                .where(eq(schema.conditionalOrders.id, id));
+        }
+        // 가상 계좌에는 주식이 없다. 두면 예약 감시가 1분 안에 새 주식을 판다.
+        expect((await market('buy', 10)).body.order.status).toBe('filled');
+        expect(await statusOf(old.id)).toBe(SOLD_OUT);
+        expect(await statusOf(fresh.id)).toBe('active');
+        expect(await statusOf(other.id)).toBe('active');
+        // 들고 있는 동안에는 더 사도 손절이 그대로다.
+        const stop = await reserve('paper');
+        await db
+            .update(schema.conditionalOrders)
+            .set({ createdAt: longAgo })
+            .where(eq(schema.conditionalOrders.id, stop.id));
+        await market('buy', 1);
+        expect(await statusOf(stop.id)).toBe('active');
     });
 
     it('옮기면서 기간을 늘리고 짝을 맺는다. 짝이 나가면 나간 수량만큼 정리된다', async () => {

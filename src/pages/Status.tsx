@@ -1,6 +1,13 @@
 import { useQuery } from '@tanstack/react-query';
 import { api, brokerLabel } from '@/lib/api';
-import type { CronRun, IndexDipStats, Position, SizingSnapshot, Trade } from '@/lib/api';
+import type {
+    CronRun,
+    IndexDipStats,
+    Position,
+    SizingSnapshot,
+    StatusResponse,
+    Trade,
+} from '@/lib/api';
 import { useOptimisticMutation } from '@/lib/useOptimisticMutation';
 import { ErrorMessage } from '@/components/ErrorMessage';
 import { LoadingSkeleton } from '@/components/LoadingSkeleton';
@@ -86,6 +93,18 @@ function sizingLabel(sizing: SizingSnapshot | null | undefined): string {
     return parts.join(', ');
 }
 
+/** 계좌마다 따로 도는 값. 계좌가 하나면 이름을 붙이지 않는다. */
+function perAccount(data: StatusResponse) {
+    const accounts = data.accounts ?? [];
+    return accounts.length > 1
+        ? accounts.map((a) => ({
+              name: brokerLabel(a.broker),
+              trades: a.todayTrades,
+              sizing: a.sizing,
+          }))
+        : [{ name: '', trades: data.todayTrades, sizing: data.sizing }];
+}
+
 const signedPct = (v: number) => `${v > 0 ? '+' : ''}${(v * 100).toFixed(2)}%`;
 
 /** 지수 저가 마감 트랙의 가상 성과 한 줄. */
@@ -108,14 +127,16 @@ function computePositionView(p: Position) {
  * 설정으로 끈 것) 또는 승인·복구 경로로 열린 포지션이 아직 채워지지 않은 것(집행 다음
  * 틱에서 채워진다, §4.2). 후자를 "손절 없음"으로 보이면 재난 손절이 꺼진 줄 오인한다.
  */
-function stopLabel(stopPrice: string | null | undefined, mrStopAtr: number): string {
+function stopLabel({ stopPrice, exitRule }: Position, mrStopAtr: number): string {
+    // 지수 규칙에는 손절도 목표가도 없다. 묶음을 껐다 켠 포지션에는 앞 규칙의 손절가가 남아 있을 수 있다.
+    if (exitRule === 'index') return '손절 없음';
     if (stopPrice != null) return `손절 $${Number(stopPrice).toFixed(2)}`;
     return mrStopAtr > 0 ? '손절 계산 전' : '손절 없음';
 }
 
 /** MA5 회복 청산가(직전 4종가 평균) — 판단 틱에 현재가가 이 값을 넘으면 전량 청산. */
-function targetLabel(targetPrice: string | null | undefined): string {
-    return targetPrice != null ? `$${Number(targetPrice).toFixed(2)}` : '-';
+function targetLabel({ targetPrice, exitRule }: Position): string {
+    return targetPrice != null && exitRule !== 'index' ? `$${Number(targetPrice).toFixed(2)}` : '-';
 }
 
 function computePortfolio(positions: Position[]) {
@@ -299,14 +320,24 @@ export function StatusPage() {
                             </div>
                             <div className="flex items-center justify-between px-4 py-2.5">
                                 <span className="text-xs text-neutral-400">오늘 봇 거래</span>
-                                <span className="font-mono text-sm font-medium">
-                                    {data.todayTrades}
-                                    {data.maxTradesPerDay != null && (
-                                        <span className="text-neutral-500">
-                                            {' '}
-                                            / {data.maxTradesPerDay}
+                                {/* 한도는 계좌마다 따로다. 합계와 견주면 남은 횟수를 잘못 읽는다. */}
+                                <span className="text-right font-mono text-sm font-medium">
+                                    {perAccount(data).map(({ name, trades }) => (
+                                        <span key={name} className="block">
+                                            {name && (
+                                                <span className="font-sans text-xs text-neutral-400">
+                                                    {name}{' '}
+                                                </span>
+                                            )}
+                                            {trades}
+                                            {data.maxTradesPerDay != null && (
+                                                <span className="text-neutral-500">
+                                                    {' '}
+                                                    / {data.maxTradesPerDay}
+                                                </span>
+                                            )}
                                         </span>
-                                    )}
+                                    ))}
                                 </span>
                             </div>
                             <div className="px-4 py-2.5">
@@ -499,7 +530,12 @@ export function StatusPage() {
                                     className="text-right font-mono text-xs text-neutral-300"
                                     data-testid="auto-sizing"
                                 >
-                                    {sizingLabel(data.sizing)}
+                                    {perAccount(data).map(({ name, sizing }) => (
+                                        <span key={name} className="block">
+                                            {name && `${name} `}
+                                            {sizingLabel(sizing)}
+                                        </span>
+                                    ))}
                                 </span>
                             </div>
                         </div>
@@ -540,13 +576,19 @@ export function StatusPage() {
                                                     >
                                                         ${cur.toFixed(2)}
                                                     </span>
-                                                    <span className="text-neutral-500">목표가</span>
-                                                    <span className="text-right font-mono text-green-400">
-                                                        {targetLabel(p.targetPrice)}
-                                                    </span>
-                                                    <span className="col-span-2 font-mono text-red-400">
-                                                        {stopLabel(p.stopPrice, mrStopAtr)}
-                                                    </span>
+                                                    {p.exitRule !== 'index' && (
+                                                        <>
+                                                            <span className="text-neutral-500">
+                                                                목표가
+                                                            </span>
+                                                            <span className="text-right font-mono text-green-400">
+                                                                {targetLabel(p)}
+                                                            </span>
+                                                            <span className="col-span-2 font-mono text-red-400">
+                                                                {stopLabel(p, mrStopAtr)}
+                                                            </span>
+                                                        </>
+                                                    )}
                                                     <span className="text-neutral-500">
                                                         청산조건
                                                     </span>
@@ -610,10 +652,10 @@ export function StatusPage() {
                                                             ${cur.toFixed(2)}
                                                         </td>
                                                         <td className="px-3 py-2 text-right font-mono text-green-400">
-                                                            {targetLabel(p.targetPrice)}
+                                                            {targetLabel(p)}
                                                         </td>
                                                         <td className="px-3 py-2 text-right font-mono text-red-400">
-                                                            {stopLabel(p.stopPrice, mrStopAtr)}
+                                                            {stopLabel(p, mrStopAtr)}
                                                         </td>
                                                         <td className="px-3 py-2 text-right break-keep text-neutral-400">
                                                             {exitText(p)}

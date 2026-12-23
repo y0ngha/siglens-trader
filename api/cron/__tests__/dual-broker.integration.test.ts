@@ -498,12 +498,21 @@ describe('두 계좌 동시 운용 (paper + meritz, 실제 Postgres)', () => {
             botQuantity: 13,
             manualQuantity: 0,
         });
-        const refused = await placeManual({
-            broker: 'paper',
-            symbol: 'DIP',
-            side: 'sell',
-            quantity: 1,
-        });
+        const sellOne = () =>
+            placeManual({ broker: 'paper', symbol: 'DIP', side: 'sell', quantity: 1 });
+        // 봇의 매도가 나가 있는 동안에는 내 수량을 셀 수 없다. 거절(409)이 아니라 주문 없는 502라, 예약이면 다시 본다.
+        const unknown = await sellOne();
+        expect(unknown.status).toBe(502);
+        expect(await unknown.json()).not.toHaveProperty('order');
+        await db
+            .delete(schema.orderTracking)
+            .where(
+                and(
+                    eq(schema.orderTracking.side, 'sell'),
+                    sql`${schema.orderTracking.idempotencyKey} like 'claim-%'`,
+                ),
+            );
+        const refused = await sellOne();
         expect(refused.status).toBe(409);
         expect(await refused.json()).toMatchObject({ manualSellable: 0 });
 

@@ -24,15 +24,13 @@ import {
     LAYER_SIGNAL,
     type ChartLevel,
 } from './_lib/chart-drawings.js';
-import { readExitRules } from './_lib/exit-rules.js';
+import { nextExitPrice, readExitRules } from './_lib/exit-rules.js';
 import { extendedBarsProvider } from './_lib/extended-bars.js';
-import { nextSession } from './_lib/session.js';
 import { readMrParams } from './_lib/mr-config.js';
 import { analysisTimeframe, CHART_TIMEFRAMES } from './_lib/timeframes.js';
 import { getEnabledWatchlist, getLatestAnalysisResults } from '../lib/db/queries.js';
 import { getMarketDataProvider } from '../lib/data/fmp-market-data-provider.js';
-import { etDateOf } from '../lib/market-session.js';
-import { ma5ExitPrice, readSymbol } from '../lib/strategy/mean-reversion.js';
+import { readSymbol } from '../lib/strategy/mean-reversion.js';
 
 const SYMBOL = /^[A-Z][A-Z0-9.-]{0,9}$/;
 const VISIBLE_BARS = 130;
@@ -290,9 +288,7 @@ async function handler(req: Request): Promise<Response> {
                       // 이 종목을 봇이 사고파는 규칙. 지수 규칙의 종목에는 위의 RSI(2) 조건이 쓰이지 않는다.
                       byIndex: exitRuleOf?.(symbol).exitRule === 'index',
                       // 다음 마감이 이 가격 위면 5일선을 넘은 것이다. `sma5`는 지금 가격을 따라 움직여 문턱이 아니다.
-                      exitPrice: round(
-                          ma5ExitPrice(dailyBars, etDateOf(nextSession(new Date(), 'close'))),
-                      ),
+                      exitPrice: round(nextExitPrice(dailyBars, new Date())),
                   }
                 : null,
         basic: basic && {

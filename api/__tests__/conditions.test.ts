@@ -376,6 +376,28 @@ describe('/api/conditions', () => {
             expect((await amend({ triggerPrice: 145 })).status).toBe(409);
         });
 
+        it('장이 끝났으면 % 예약을 지난 장의 기준으로 막지 않는다. 시가와 전일 종가는 다음 장에 다시 정해진다', async () => {
+            m.getOne.mockResolvedValue(
+                row({
+                    condition: 'price_gte',
+                    triggerPrice: null,
+                    triggerBasis: 'prev_close',
+                    triggerPct: '10',
+                }),
+            );
+            // 오늘 +5%로 끝났다. "전일 종가 +3.5%"는 끝난 장에서는 이미 맞지만 내일 장의 조건이다.
+            const closed = new Date('2026-12-22T22:00:00Z');
+            m.quote.mockResolvedValue({
+                price: 105,
+                previousClose: 100,
+                at: closed.getTime() - 3_600_000,
+            });
+            expect((await amend({ triggerPct: 3.5 })).status).toBe(409);
+            vi.setSystemTime(closed);
+            m.sessionOpen.mockReturnValue(false);
+            expect((await amend({ triggerPct: 3.5 })).status).toBe(200);
+        });
+
         it('worst: 시세를 못 읽으면 가격은 고치지 않는다. 수량만 바꾸는 것은 된다', async () => {
             m.quote.mockRejectedValue(new Error('fmp down'));
             const res = await amend({ triggerPrice: 140 });

@@ -1,20 +1,19 @@
 import { getDb } from './_lib/db.js';
 import { isAuthenticated } from './_lib/auth.js';
-import { readExitRules } from './_lib/exit-rules.js';
+import { nextExitPrice, readExitRules } from './_lib/exit-rules.js';
 import { nextSession, tradingDaysSince } from './_lib/session.js';
 import { getOpenPositions } from '../lib/db/queries.js';
 import { fetchLivePrice } from '../lib/data/live-price.js';
-import { etDateOf, fetchDailyBars } from '../lib/analysis/daily-bars.js';
-import { ma5ExitPrice } from '../lib/strategy/mean-reversion.js';
+import { fetchDailyBars } from '../lib/analysis/daily-bars.js';
 
 /**
  * 현재가(FMP quote)와 MA5 회복 목표가를 붙인다. DB에는 현재가 칼럼이 없다 — 붙이지 않으면
  * 대시보드가 매수가로 대체해 평가액·수익률이 영원히 0%로 보인다. 조회 실패는 null(UI가 대체 표시).
  */
-async function withMarket<T extends { symbol: string }>(p: T, now: Date, decision: Date) {
+async function withMarket<T extends { symbol: string }>(p: T, now: Date) {
     const price = await fetchLivePrice(p.symbol);
     const bars = price == null ? null : await fetchDailyBars(p.symbol, null, now);
-    const target = bars ? ma5ExitPrice(bars, etDateOf(decision)) : null;
+    const target = bars ? nextExitPrice(bars, now) : null;
     return {
         ...p,
         currentPrice: price == null ? undefined : String(price),
@@ -38,7 +37,7 @@ async function handler(req: Request): Promise<Response> {
     return Response.json(
         await Promise.all(
             openPositions.map(async (p) => ({
-                ...(await withMarket(p, now, decision)),
+                ...(await withMarket(p, now)),
                 ...ruleOf?.(p.symbol),
                 // 산 날을 빼고 그 장이 며칠째 거래일인가. 봇이 보유 기간을 세는 것과 같다.
                 holdDays: p.openedAt ? tradingDaysSince(p.openedAt, decision) : null,

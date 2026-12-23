@@ -959,7 +959,7 @@ describe('SymbolAnalysis', () => {
         ).toBeVisible();
         expect(screen.getByText(/200일선\(90\.00\)보다 높음/)).toBeInTheDocument();
         expect(screen.getByText(/RSI\(2\) 8\.30/)).toBeInTheDocument();
-        expect(screen.getByText(/^조건에 맞습니다/)).toBeInTheDocument();
+        expect(screen.getByText(/^종목 조건에 맞습니다/)).toBeInTheDocument();
         expect(screen.getByText(/차트 패턴과 진입가, 손절가, 목표가를/)).toBeInTheDocument();
     });
 
@@ -1000,7 +1000,9 @@ describe('SymbolAnalysis', () => {
         expect(unknown).toContain('105.37(5일선) 위에서 마감하면 매도합니다.');
         const index = await show({ byIndex: true });
         expect(index).toContain('지수 ETF라 다른 규칙으로 매매합니다.');
-        expect(index).not.toContain('RSI(2)');
+        // 지수 규칙의 조건을 다 적고, RSI(2) 규칙의 판독 숫자는 보여주지 않는다.
+        expect(index).toContain('RSI(2)가 30보다 낮고');
+        expect(index).not.toContain('보다 낮아야 함');
     });
 
     it('edge: 규칙 판독이 없는 종목(최근 상장)', async () => {
@@ -1118,7 +1120,7 @@ describe('SymbolAnalysis', () => {
                 /^자금 흐름유입 중7일째MFI 62\.5이전 유출 3일$/,
             );
             expect(screen.getByText(/색 띠는 최근 60일입니다/)).toBeInTheDocument();
-            expect(tile('거래량')).toHaveTextContent(/^거래량많음평균의 1\.8배$/);
+            expect(tile('거래량')).toHaveTextContent(/^거래량많음끝난 봉, 평균의 1\.8배$/);
             // 방향은 색으로도 읽힌다.
             expect(screen.getByText('매집 중')).toHaveClass('text-green-400');
             expect(screen.getByText('과매도')).toHaveClass('text-yellow-400');
@@ -1261,6 +1263,19 @@ describe('SymbolAnalysis', () => {
                     screen.queryByRole('button', { name: /받은 분석 보기/ }),
                 ).not.toBeInTheDocument(),
             );
+        });
+
+        it('worst: 시간외를 읽지 못해 정규장만으로 답했으면 반대쪽을 가리키지 않는다. 가 봐도 없다', async () => {
+            // 서버가 말하는 "반대쪽"은 시간외까지 본 분석이고, 스위치는 이미 그쪽(OFF)이다.
+            mockedApi.getChart.mockResolvedValue(
+                chartData({ extended: false, analysis: [], otherAnalysis: true }),
+            );
+            renderIn(<SymbolAnalysis symbol="NVDA" regularOnly={false} />);
+            expect(await screen.findByText(/시간외 시세를 읽지 못해/)).toBeInTheDocument();
+            expect(screen.getByText(/찾아 줍니다/)).toBeInTheDocument();
+            expect(
+                screen.queryByRole('button', { name: /받은 분석 보기/ }),
+            ).not.toBeInTheDocument();
         });
 
         it('차트 탭에서도 시간축 바로 아래에 있고, 불러오는 동안에도 남는다', () => {

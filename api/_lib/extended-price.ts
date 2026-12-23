@@ -37,7 +37,8 @@ async function read(
     const asks: Array<readonly [string, () => Promise<ExtendedPrice | null | undefined>]> = [
         ...new Set([broker, ...configuredBrokers()]),
     ].map((name) => [name, () => runWithBroker(name, () => getExtendedPrice(symbol, session))]);
-    if (session.kind !== 'day') asks.push(['fmp', () => fetchAftermarketTrade(symbol, session)]);
+    const inFmp = session.kind === 'pre' || session.kind === 'after';
+    if (inFmp) asks.push(['fmp', () => fetchAftermarketTrade(symbol, session)]);
     const answers = await Promise.allSettled(asks.map(([, ask]) => within(ask())));
     const quotes = answers.flatMap((a, i) =>
         a.status === 'fulfilled' && a.value ? [{ ...a.value, source: asks[i][0] }] : [],
@@ -51,8 +52,7 @@ async function read(
     }
     const timed = quotes.filter((q) => q.at != null);
     // FMP는 이 장에 체결이 없다는데 시각을 모르는 가격뿐이면 어제 애프터장의 것일 수 있다.
-    const fmpAnswered = session.kind !== 'day' && answers.at(-1)?.status === 'fulfilled';
-    if (timed.length === 0 && fmpAnswered) return null;
+    if (timed.length === 0 && inFmp && answers.at(-1)?.status === 'fulfilled') return null;
     const best = timed.some((q) => q.source !== 'fmp')
         ? timed.reduce((a, b) => (b.at! > a.at! ? b : a))
         : quotes[0];

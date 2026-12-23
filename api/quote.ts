@@ -4,7 +4,7 @@ import { extendedPrice } from './_lib/extended-price.js';
 import { sessionOpen } from './_lib/session.js';
 import { configuredBrokers } from '../lib/broker-context.js';
 import { fetchLivePriceDetail } from '../lib/data/live-price.js';
-import { sessionAt } from '../lib/market-session.js';
+import { regularSession, sessionAt } from '../lib/market-session.js';
 
 const SYMBOL = /^[A-Z][A-Z0-9.-]{0,9}$/;
 
@@ -16,6 +16,9 @@ const SYMBOL = /^[A-Z][A-Z0-9.-]{0,9}$/;
  *
  * 가격을 못 읽으면 `price: null`(200)이다. 0이나 직전 값으로 채우지 않는다 — 화면이 그 값으로 주문 금액을 계산한다.
  * `open`은 오늘 장의 것이 확실할 때만 준다(예약 주문의 기준이 된다).
+ *
+ * 장이 열린 직후에는 FMP가 아직 어제 종가를 준다. 그때는 증권사에 오늘 장의 체결을 묻고, 그것도 없으면 `waiting: true`로
+ * 어제 종가라고 알린다.
  */
 async function handler(req: Request): Promise<Response> {
     if (!(await isAuthenticated(req))) return new Response('Forbidden', { status: 403 });
@@ -31,7 +34,7 @@ async function handler(req: Request): Promise<Response> {
 
     const now = new Date();
     const session = sessionAt(now);
-    const [quote, outside] = await Promise.all([
+    const [provided, outside] = await Promise.all([
         fetchLivePriceDetail(symbol, { log: false }),
         'start' in session
             ? extendedPrice(symbol, broker, session).then(
@@ -43,8 +46,21 @@ async function handler(req: Request): Promise<Response> {
               )
             : { found: null, failed: false },
     ]);
+    const today = session.kind === 'regular' ? regularSession(now) : null;
+    const yesterdays = today != null && provided.at != null && provided.at < today.start;
+    const live = yesterdays ? await extendedPrice(symbol, broker, today).catch(() => null) : null;
+    // 어제의 시가, 고가, 저가, 거래량을 오늘 것이라고 주지 않는다. 오늘이 견줄 종가는 그 시세의 가격이다.
+    const quote = yesterdays
+        ? {
+              price: live?.price ?? provided.price,
+              previousClose: provided.price,
+              name: provided.name,
+              source: provided.source,
+          }
+        : provided;
     const price = quote.price;
     const previousClose = quote.previousClose ?? null;
+    const waiting = yesterdays && live == null;
     const against = (now: number, basis: number | null) =>
         basis == null
             ? { change: null, changePct: null }
@@ -54,11 +70,13 @@ async function handler(req: Request): Promise<Response> {
         name: quote.name ?? null,
         price,
         previousClose,
-        ...(price == null ? { change: null, changePct: null } : against(price, previousClose)),
+        ...against(price ?? 0, price == null || waiting ? null : previousClose),
         open: sessionOpen(quote, now),
         dayHigh: quote.dayHigh ?? null,
         dayLow: quote.dayLow ?? null,
         volume: quote.volume ?? null,
+        /** 장이 열렸는데 오늘의 체결을 아직 받지 못했다. `price`는 어제 종가다. */
+        waiting,
         /** 정규장이 열려 있는가. 시장가는 이때만 낼 수 있다. */
         marketOpen: isEtRegularSessionOpen(now),
         /** 지금 열려 있는 장: `day`(데이장) · `pre` · `regular` · `after` · `closed`. */
@@ -68,6 +86,8 @@ async function handler(req: Request): Promise<Response> {
             price: outside.found.price,
             ...against(outside.found.price, price),
             volume: outside.found.volume,
+            /** 체결 시각(epoch ms). 주는 곳이 말하지 않으면 null. */
+            at: outside.found.at,
             source: outside.found.source,
         },
         /** 정규장 밖인데 시세를 아무 데서도 받지 못했다(체결이 없는 것과 다르다). */

@@ -25,11 +25,13 @@ import {
 } from '../../lib/db/queries.js';
 import { executeBuyOrder } from '../../lib/trading/orders.js';
 import { sellForBot } from '../_lib/bot-sell.js';
+import { readExitRules } from '../_lib/exit-rules.js';
 import { getSellableQuantity } from '../../lib/trading/account.js';
 import { makeEmailGate } from '../../lib/notification/gate.js';
 import { createEmailDispatcher } from '../../lib/notification/dispatch.js';
 import { readDigestHour } from '../_lib/digest-hour.js';
 import { runWithBroker } from '../../lib/broker-context.js';
+import { INDEX_DIP_LOSS_BREAKER_EXEMPT, indexGroupOf } from '../../lib/strategy/index-dip.js';
 import { realizedPnlForSell } from '../../lib/strategy/pnl.js';
 
 /**
@@ -108,12 +110,18 @@ async function approveOrder(
                 getTodayTradeCount(db),
                 getTodayInflightOrderCount(db),
             ]);
+        // 봇은 손실 차단기만 선 날에도 1배 지수 묶음의 매수를 올린다. 여기서 막으면 승인할 수 없는 요청이 된다.
+        const group = indexGroupOf(order.symbol);
+        const lossExempt =
+            group != null &&
+            INDEX_DIP_LOSS_BREAKER_EXEMPT.includes(group) &&
+            (await readExitRules(db))(order.symbol).exitRule === 'index';
         const lossLimit = latestSizing?.sizing.dailyLossLimit ?? null;
         const tradeLimit = maxTradesPerDay ?? 20;
         const blocked =
             lossLimit === null
                 ? '사이징 기록 없음: 일일 손실 한도를 알 수 없어 매수 승인을 거부합니다'
-                : todayPnl < -lossLimit
+                : todayPnl < -lossLimit && !lossExempt
                   ? `일일 손실 한도 초과 (실현 $${todayPnl.toFixed(2)} / 한도 $${lossLimit.toFixed(2)})`
                   : tradeCount + inflightCount >= tradeLimit
                     ? `일일 거래 한도 도달 (${tradeCount + inflightCount}/${tradeLimit})`

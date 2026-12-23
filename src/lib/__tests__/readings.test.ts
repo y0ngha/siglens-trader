@@ -139,7 +139,7 @@ describe('readIndicators: 지표를 말로', () => {
             볼린저: ['중심선 위', 'flat', '90.00 ~ 110.00'],
             '매집, 분산': ['매집 중', 'up', 'CMF 0.10'],
             '자금 흐름': ['유입 중', 'up', 'MFI 60.0'],
-            거래량: ['많음', 'flat', '평균의 1.2배'],
+            거래량: ['많음', 'flat', '끝난 봉, 평균의 1.2배'],
         });
     });
 
@@ -172,23 +172,30 @@ describe('readIndicators: 지표를 말로', () => {
     });
 
     it('방향이 없을 때: 조용하면 횡보, 크게 움직이는 중이면 혼조', () => {
-        const flows = { ...source().flows, trend: runs(['sideways', 3]) };
-        const trend = (regime: 'ranging' | 'trending') =>
-            table({
-                flows,
-                basic: basic({
-                    trend: 'sideways',
-                    structure: { swingStructure: 'mixed', regime, adx: 33 },
+        const flows = { ...source().flows, trend: runs(['uptrend', 9], ['sideways', 3]) };
+        const trend = (regime: 'ranging' | 'trending') => {
+            const [first] = readIndicators(
+                source({
+                    flows,
+                    basic: basic({
+                        trend: 'sideways',
+                        structure: { swingStructure: 'mixed', regime, adx: 33 },
+                    }),
                 }),
-            }).추세[0];
-        expect([trend('ranging'), trend('trending')]).toEqual(['횡보', '혼조']);
+            );
+            const { state, flow } = first![0]!;
+            return [state, flow!.lasted, flow!.before];
+        };
+        expect(trend('ranging')).toEqual(['횡보', '3일째', '상승 9일']);
+        // 며칠째인지는 횡보와 함께 센 것이라, 혼조에는 적지 않는다.
+        expect(trend('trending')).toEqual(['혼조', '', '상승 9일']);
     });
 
     it('거래량은 적은 숫자 그대로 말한다: 1.0배로 보이면 보통이다', () => {
         const volume = (ratio: number | null) =>
             table({ basic: basic({ volume: { ratio, mfi: 50, cmf: 0 } }) }).거래량;
-        expect(volume(1.04)).toEqual(['보통', 'flat', '평균의 1.0배']);
-        expect(volume(0.4)).toEqual(['적음', 'flat', '평균의 0.4배']);
+        expect(volume(1.04)).toEqual(['보통', 'flat', '끝난 봉, 평균의 1.0배']);
+        expect(volume(0.4)).toEqual(['적음', 'flat', '끝난 봉, 평균의 0.4배']);
         expect(volume(null)).toEqual(['-', 'flat', undefined]);
     });
 

@@ -171,13 +171,17 @@ export function readIndicators({ basic, indicators, flows, timeframe }: Source):
     if (!basic) return [oscillators];
     const { structure, volume } = basic;
     const trend = read(flows.trend, TREND, timeframe);
+    // 방향은 없는데 크게 움직이는 중이면(ADX가 높다) 횡보가 아니다. 며칠째인지는 횡보와 함께 센 것이라 적지 않는다.
+    const churning = basic.trend === 'sideways' && structure.regime !== 'ranging';
     return [
         [
             {
                 name: '추세',
                 ...trend,
-                // 방향은 없는데 크게 움직이는 중이면(ADX가 높다) 횡보가 아니다.
-                ...(basic.trend === 'sideways' && structure.regime !== 'ranging' ? MIXED : {}),
+                ...(churning && {
+                    ...MIXED,
+                    flow: trend.flow && { ...trend.flow, lasted: '' },
+                }),
                 value: structure.adx == null ? undefined : `ADX ${structure.adx.toFixed(0)}`,
             },
             { name: '이평 배열', ...read(flows.maStack, STACK, timeframe) },
@@ -198,7 +202,11 @@ export function readIndicators({ basic, indicators, flows, timeframe }: Source):
             {
                 name: '거래량',
                 ...readVolume(volume.ratio),
-                value: volume.ratio == null ? undefined : `평균의 ${volume.ratio.toFixed(1)}배`,
+                // 진행 중인 봉은 거래량이 다 차지 않아 견줄 수 없다. 장중의 일봉이면 어제 것이다.
+                value:
+                    volume.ratio == null
+                        ? undefined
+                        : `끝난 봉, 평균의 ${volume.ratio.toFixed(1)}배`,
             },
         ],
     ];

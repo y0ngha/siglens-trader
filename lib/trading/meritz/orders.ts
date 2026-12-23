@@ -389,11 +389,12 @@ async function marketData(path: string, symbol: string): Promise<MarketData | un
     return data;
 }
 
-/** 장마다 따로 있는 현재가 조회와 그 응답의 이름. 프리장 시세는 명세에 없다. */
+/** 장마다 따로 있는 현재가 조회와 그 응답의 이름. 프리장 시세는 명세에 없고, 정규장 시세에는 시각이 없다. */
 const EXTENDED_PRICE = {
     day: { path: 'prices/daytime', price: 'dytm_prpr', volume: 'dytm_acml_vol' },
     after: { path: 'prices/after', price: 'mkt_aft_prpr', volume: 'acml_vol' },
     pre: null,
+    regular: null,
 } as const;
 
 /**

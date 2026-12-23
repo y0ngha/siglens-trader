@@ -207,29 +207,44 @@ export async function settleConditionGroup(
         .where(partner(gt(conditionalOrders.quantity, sold)));
 }
 
-/**
- * 그 계좌, 그 종목에 걸려 있는 **가격** 매도 예약(손절, 익절)을 모두 취소한다. 시각 예약(장 시작, 장 마감)은 두고,
- * 이미 발동한 것은 건드리지 않는다. 취소한 행 수를 돌려준다.
- */
+/** 그 계좌, 그 종목에 걸려 있는 **가격** 매도 예약(손절, 익절). `placedBefore`를 주면 그 전에 건 것만. 시각 예약은 아니다. */
+const priceExits = (broker: string, symbol: string, placedBefore?: Date) =>
+    and(
+        // 컨텍스트가 아니라 받은 계좌로 거른다. 컨텍스트 밖에서 불려도 다른 계좌의 예약을 지우면 안 된다.
+        eq(conditionalOrders.broker, broker),
+        eq(conditionalOrders.symbol, symbol),
+        eq(conditionalOrders.side, 'sell'),
+        inArray(conditionalOrders.condition, ['price_gte', 'price_lte']),
+        eq(conditionalOrders.status, 'active'),
+        placedBefore && lte(conditionalOrders.createdAt, placedBefore),
+    );
+
+export async function hasPriceExits(
+    db: Db,
+    broker: string,
+    symbol: string,
+    placedBefore?: Date,
+): Promise<boolean> {
+    const rows = await db
+        .select({ id: conditionalOrders.id })
+        .from(conditionalOrders)
+        .where(priceExits(broker, symbol, placedBefore))
+        .limit(1);
+    return rows.length > 0;
+}
+
+/** 그것들을 취소한다. 이미 발동한 것은 건드리지 않는다. 취소한 행 수를 돌려준다. */
 export async function cancelPriceExits(
     db: Db,
     broker: string,
     symbol: string,
     note: string,
+    placedBefore?: Date,
 ): Promise<number> {
     const rows = await db
         .update(conditionalOrders)
         .set({ status: 'canceled', resolvedAt: new Date(), note })
-        .where(
-            and(
-                // 컨텍스트가 아니라 받은 계좌로 거른다. 컨텍스트 밖에서 불려도 다른 계좌의 예약을 지우면 안 된다.
-                eq(conditionalOrders.broker, broker),
-                eq(conditionalOrders.symbol, symbol),
-                eq(conditionalOrders.side, 'sell'),
-                inArray(conditionalOrders.condition, ['price_gte', 'price_lte']),
-                eq(conditionalOrders.status, 'active'),
-            ),
-        )
+        .where(priceExits(broker, symbol, placedBefore))
         .returning({ id: conditionalOrders.id });
     return rows.length;
 }

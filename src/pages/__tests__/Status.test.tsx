@@ -795,12 +795,50 @@ describe('StatusPage', () => {
     it('names the rule that sells each position; without it, the default rule', async () => {
         mockedApi.getStatus.mockResolvedValue(defaultStatus);
         mockedApi.getPositions.mockResolvedValue([
-            { ...mockPositions[0], symbol: 'SPY', exitRule: 'index', maxHoldDays: 5, holdDays: 2 },
+            {
+                ...mockPositions[0],
+                symbol: 'SPY',
+                exitRule: 'index',
+                maxHoldDays: 5,
+                holdDays: 2,
+                // the RSI(2) rule filled these while the group was off; the index rule uses neither
+                stopPrice: '610.00',
+                targetPrice: '684.20',
+            },
             mockPositions[1],
         ] as never);
         renderWithQuery(<StatusPage />);
         expect(await screen.findAllByText('5거래일째 매도(지금 2일째), 손절 없음')).toHaveLength(2);
         expect(screen.getAllByText('5일선 회복 또는 10거래일')).toHaveLength(2);
+        expect(screen.queryByText(/684\.20/)).not.toBeInTheDocument();
+        expect(screen.queryByText(/610\.00/)).not.toBeInTheDocument();
+    });
+
+    it('shows limits per account: the trade limit and the sizing are not shared between accounts', async () => {
+        const sizing = (slots: number, dailyLossLimit: number) => ({
+            slots,
+            slotsSource: 'prices',
+            equity: 10_000,
+            slotBudget: 1_000,
+            dailyLossLimit,
+        });
+        mockedApi.getStatus.mockResolvedValue({
+            ...defaultStatus,
+            todayTrades: 15,
+            maxTradesPerDay: 20,
+            sizing: sizing(5, 160),
+            accounts: [
+                { broker: 'toss', todayTrades: 12, sizing: sizing(5, 160) },
+                { broker: 'meritz', todayTrades: 3, sizing: sizing(4, 143) },
+            ],
+        } as never);
+        renderWithQuery(<StatusPage />);
+        const trades = (await screen.findByText('오늘 봇 거래')).parentElement!;
+        // the sum (15) next to a per-account limit (20) would read as "5 left"
+        expect(trades).toHaveTextContent('오늘 봇 거래토스 12 / 20메리츠 3 / 20');
+        const line = await screen.findByTestId('auto-sizing');
+        expect(line).toHaveTextContent('토스 5칸, 칸당 $1,000.00, 손실 한도 $160.00');
+        expect(line).toHaveTextContent('메리츠 4칸, 칸당 $1,000.00, 손실 한도 $143.00');
     });
 
     it('shows the 국면 필터로 진입 없음 tag when mr_regime_off occurred', async () => {

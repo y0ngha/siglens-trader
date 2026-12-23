@@ -1,3 +1,4 @@
+import { isEtRegularSessionOpen } from '@y0ngha/siglens-core';
 import { getDb } from './_lib/db.js';
 import { isAuthenticated } from './_lib/auth.js';
 import { isConditionMet } from './_lib/condition-trigger.js';
@@ -197,7 +198,9 @@ async function amend(id: number, body: Record<string, unknown>): Promise<Respons
         };
         const now = new Date();
         const price = await tradedPrice(row.symbol, row.broker, quote.price, now);
-        if (isConditionMet(next, { ...quote, price }, now)) {
+        // 시가와 전일 종가는 날마다 다시 정해진다. 장이 끝났으면 지금 아는 것은 지난 장의 기준이다.
+        const knowable = row.triggerBasis == null || isEtRegularSessionOpen(now);
+        if (knowable && isConditionMet(next, { ...quote, price }, now)) {
             return json(
                 { error: '현재가가 이미 그 조건에 맞습니다. 바로 주문하려면 시장가를 쓰세요.' },
                 409,

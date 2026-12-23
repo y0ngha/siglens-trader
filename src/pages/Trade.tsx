@@ -455,6 +455,14 @@ const STALE_MS = 15_000;
 const shares = new Intl.NumberFormat('ko-KR', { notation: 'compact', maximumFractionDigits: 1 });
 
 /** 종목 이름과 지금 거래되는 가격. 정규장 밖이면 그 장의 가격이 크게 보이고, 정규장 종가는 아래에 적는다. */
+const OLD_TRADE_MIN = 10;
+/** 방금 난 체결이면 적지 않는다. */
+function agoText(ms: number): string | null {
+    const minutes = Math.floor(ms / 60_000);
+    if (minutes < OLD_TRADE_MIN) return null;
+    return minutes < 60 ? `${minutes}분 전 체결` : `${Math.floor(minutes / 60)}시간 전 체결`;
+}
+
 function QuoteHeader({
     symbol,
     quote,
@@ -479,6 +487,8 @@ function QuoteHeader({
     const { change, changePct } = outside ?? quote ?? { change: null, changePct: null };
     const session = quote?.session ?? (quote?.marketOpen ? 'regular' : 'closed');
     const isOutside = session !== 'regular' && session !== 'closed';
+    // 한산한 종목의 시간외 가격은 몇 시간 전 체결일 수 있다.
+    const tradedAgo = outside?.at == null ? null : agoText(updatedAt - outside.at);
     const facts = [
         ['시가', quote?.open, usd],
         ['고가', quote?.dayHigh, usd],
@@ -504,6 +514,7 @@ function QuoteHeader({
                                     거래량 {shares.format(outside.volume)}
                                 </span>
                             )}
+                            {tradedAgo && <span className="text-neutral-400"> {tradedAgo}</span>}
                             {isOutside && !outside && (
                                 <span
                                     className={
@@ -541,6 +552,11 @@ function QuoteHeader({
                     )}
                 </div>
             </div>
+            {quote?.waiting && !stale && (
+                <p role="alert" className="mt-1 text-xs text-yellow-500">
+                    아직 오늘 체결을 받지 못했습니다. 어제 종가입니다.
+                </p>
+            )}
             {stale && (
                 <p role="alert" className="mt-1 text-xs text-yellow-500">
                     {new Date(updatedAt).toLocaleTimeString('ko-KR')} 시세입니다. 새 시세를 받지

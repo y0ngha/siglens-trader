@@ -19,11 +19,12 @@ import {
     cancelManualOrder,
     cancelResting,
     inOrderQueue,
+    isBotSelling,
     refreshManualOrders,
     syncManualOrder,
 } from './_lib/manual-orders.js';
 import { sellPastRestingBuys } from './_lib/bot-sell.js';
-import { configuredBrokers } from '../lib/broker-context.js';
+import { activeBroker, configuredBrokers } from '../lib/broker-context.js';
 import { executeBuyOrder, executeSellOrder, modifyOrder } from '../lib/trading/orders.js';
 import { getSellableQuantity } from '../lib/trading/account.js';
 import { UnknownOutcomeError } from '../lib/trading/types.js';
@@ -156,6 +157,8 @@ function waitUpTo(work: Promise<unknown>, ms: number): Promise<unknown> {
     ]).finally(() => clearTimeout(timer));
 }
 
+/** 이보다 나중에 건 손절, 익절은 옛것이 아니다. 산 주식이 보유에 보이기까지의 시간을 넉넉히 둔다. */
+const FRESH_EXIT_MS = 10 * 60 * 1000;
 /** 주문을 내기 전에 걸린 주문을 다시 묻는 데 쓰는 시간. 손절이 느린 조회를 기다리면 안 된다. */
 const SETTLE_WAIT_MS = 3000;
 /**
@@ -186,13 +189,30 @@ async function send(
     if (requestId) {
         const already = await getManualOrderByRequest(db, requestId);
         if (already) {
-            return already.symbol === symbol && already.side === side && already.quantity === wanted
-                ? json({ order: already })
-                : json({ error: '이미 쓴 요청 번호입니다.' }, 409);
+            if (already.symbol !== symbol || already.side !== side || already.quantity !== wanted) {
+                return json({ error: '이미 쓴 요청 번호입니다.' }, 409);
+            }
+            // 결말을 모르는 주문을 "냈다"고 답하지 않는다. 처음 답과 같아야 한다.
+            return already.status === 'error'
+                ? json(
+                      {
+                          error: `주문 결과를 확인하지 못했습니다. ${CHECK_APP}`,
+                          order: already,
+                      },
+                      502,
+                  )
+                : json({ order: already });
         }
     }
     let quantity = wanted;
     await waitUpTo(settleResting(db, symbol), SETTLE_WAIT_MS);
+    if (side === 'buy') {
+        // 증권사 앱에서 다 팔았으면 옛 손절, 익절이 남아 있다. 두면 지금 사는 주식을 1분 안에 판다.
+        await waitUpTo(
+            cancelExitsIfSoldOut(db, activeBroker(), symbol, new Date(Date.now() - FRESH_EXIT_MS)),
+            SETTLE_WAIT_MS,
+        );
+    }
     if (side === 'sell') {
         let sellable: Awaited<ReturnType<typeof manualSellable>>;
         try {
@@ -204,6 +224,10 @@ async function send(
                 (await cancelResting(db, symbol, 'sell', 'canceled-for-exit'))
             ) {
                 sellable = await manualSellable(db, symbol);
+            }
+            if (sellable.quantity < wanted && (await isBotSelling(db, symbol))) {
+                // 주문이 없는 502라 예약은 다음 틱이 다시 본다. 409로 답하면 손절이 여기서 끝난다.
+                throw new Error('봇의 매도가 끝나지 않았습니다. 잠시 뒤 다시 시도하세요');
             }
         } catch (err) {
             return json({ error: `매도 가능 수량을 확인하지 못했습니다: ${message(err)}` }, 502);

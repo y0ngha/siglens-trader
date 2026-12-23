@@ -700,12 +700,14 @@ async function handler(req: Request): Promise<Response> {
                     // 재난 손절가가 비어 있으면 채운다 — 승인·복구 경로로 열린 포지션이다(§4.2).
                     // `params.stopAtr > 0` 가드가 없으면 손절 없는 포지션(`mr_stop_atr = 0`)까지
                     // 매 틱 일봉을 받아 온다 — 어차피 `stopPriceFor`가 배수 0이면 null을 주므로 헛수고다.
+                    // 지수 트랙의 포지션은 손절이 없다(5거래일 보유가 규칙의 전부) — 채우지 않고, 묶음이 꺼져 있던 동안
+                    // RSI(2) 규칙이 채워 둔 값도 보지 않는다.
+                    const byIndex = idxGroup(position.symbol) !== null;
                     let stopPrice =
-                        position.stopPrice == null
+                        position.stopPrice == null || byIndex
                             ? null
                             : safeNumber(Number(position.stopPrice), 0) || null;
-                    // 지수 트랙의 포지션은 손절이 없다(5거래일 보유가 규칙의 전부) — 손절가를 채우지 않는다.
-                    if (stopPrice === null && params.stopAtr > 0 && !idxGroup(position.symbol)) {
+                    if (stopPrice === null && params.stopAtr > 0 && !byIndex) {
                         const bars = await fetchDailyBars(position.symbol, null, startedAt);
                         const openedDate = etDateOf(position.openedAt);
                         const atr = bars
@@ -942,7 +944,11 @@ async function handler(req: Request): Promise<Response> {
                     }
                     try {
                         const price = priceOf(position.symbol);
-                        if (price <= 0) {
+                        const idxOwner = idxGroup(position.symbol);
+                        // 지수 규칙의 청산은 날짜만 본다. auto의 시장가 매도에는 가격도 필요 없다 — 손절이 없는 규칙의 유일한
+                        // 청산이 시세 공백에 막히면 안 된다(원칙 7). 다른 모드는 가격이 있어야 기록하거나 승인을 올린다.
+                        const needsPrice = !idxOwner || tradingMode !== 'auto';
+                        if (price <= 0 && needsPrice) {
                             // 실시간 가격이 없으면 일봉의 마지막 봉이 어제다 — 어제 종가로 오늘을 판단하지 않는다.
                             // (auto + 한도 초과는 위험 단계에서 이미 시장가로 나갔다.)
                             decisions.push({
@@ -953,7 +959,6 @@ async function handler(req: Request): Promise<Response> {
                             });
                             continue;
                         }
-                        const idxOwner = idxGroup(position.symbol);
                         if (idxOwner) {
                             // 지수 트랙의 포지션 — 5거래일째에 판다. MA5 회복·보유 기간 규칙은 적용하지 않는다.
                             // 일봉이 없으면 달력으로 센다 — 손절이 없는 규칙이라 이 청산이 데이터 공백에 막히면 안 된다(원칙 7).
@@ -964,7 +969,7 @@ async function handler(req: Request): Promise<Response> {
                             const idxDetail = {
                                 idx: {
                                     date: etDateOf(startedAt),
-                                    price,
+                                    price: price > 0 ? price : null,
                                     group: idxOwner,
                                     holdDays: idxHeld,
                                     ...(idxBars ? {} : { holdDaysSource: 'calendar' }),

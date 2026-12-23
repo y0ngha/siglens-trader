@@ -219,6 +219,27 @@ describe('approve handler', () => {
             expect(mockInsertTrade).not.toHaveBeenCalled();
         });
 
+        it('the bot still queues 1x index entries on a loss-breaker day, so approving one must work', async () => {
+            mockGetTodayRealizedPnl.mockResolvedValue(-500);
+            mockGetConfigValue.mockResolvedValue(null);
+            const approve = async (symbol: string) => {
+                mockGetPendingOrderById.mockResolvedValue({ ...fakeBuyOrder, symbol });
+                return (await handler(makeApproveRequest(1, 'approve'))).status;
+            };
+            expect(await approve('SPY')).toBe(200);
+            // 3x has no exemption, and neither does a 1x symbol whose group places no orders (RSI(2) owns it then).
+            expect(await approve('TQQQ')).toBe(409);
+            mockGetConfigValue.mockImplementation(async (_: unknown, key: string) =>
+                key === 'idx_orders_1x' ? false : null,
+            );
+            expect(await approve('SPY')).toBe(409);
+            // the trade limit still applies to it
+            mockGetConfigValue.mockResolvedValue(null);
+            mockGetTodayTradeCount.mockResolvedValue(20);
+            mockGetTodayInflightOrderCount.mockResolvedValue(0);
+            expect(await approve('SPY')).toBe(409);
+        });
+
         it.each([
             ['no record', () => mockGetLatestSizing.mockResolvedValue(null)],
             ['lookup failure', () => mockGetLatestSizing.mockRejectedValue(new Error('db'))],

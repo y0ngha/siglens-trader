@@ -314,6 +314,40 @@ describe('TradePage: 계좌와 종목', () => {
             expect(screen.getByRole('region', { name: '내 보유' })).toHaveTextContent('+110.00%');
         });
 
+        it('한산한 종목은 언제 체결된 가격인지 적는다. 방금 난 체결이면 적지 않는다', async () => {
+            const at = Date.now();
+            await open({ session: 'pre', extended: { ...outside, at: at - 95 * 60_000 } });
+            expect(await screen.findByText('1시간 전 체결')).toBeInTheDocument();
+        });
+        it.each([
+            [12, '12분 전 체결'],
+            [2, null],
+        ])('%s분 전의 체결', async (minutes, text) => {
+            await open({
+                session: 'pre',
+                extended: { ...outside, at: Date.now() - minutes * 60_000 },
+            });
+            await waitFor(() =>
+                expect(screen.getByTestId('quote-price')).toHaveTextContent('$210.00'),
+            );
+            if (text) expect(screen.getByText(text)).toBeInTheDocument();
+            else expect(screen.queryByText(/전 체결/)).not.toBeInTheDocument();
+        });
+
+        it('worst: 장이 열렸는데 오늘 체결을 못 받았으면 어제 종가라고 적는다', async () => {
+            await open({
+                marketOpen: true,
+                session: 'regular',
+                waiting: true,
+                change: null,
+                changePct: null,
+            });
+            expect(
+                await screen.findByText('아직 오늘 체결을 받지 못했습니다. 어제 종가입니다.'),
+            ).toBeInTheDocument();
+            expect(screen.queryByTestId('quote-change')).not.toBeInTheDocument();
+        });
+
         it('아직 체결이 없는 것과 못 읽은 것을 가른다. 가격은 정규장 종가다', async () => {
             await open({ session: 'day', extended: null });
             expect(await screen.findByText('아직 체결 없음', { exact: false })).toBeInTheDocument();

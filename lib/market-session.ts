@@ -40,9 +40,9 @@ export function etDayStart(now: Date): Date {
         : new Date(Date.parse(`${date}T05:00:00Z`));
 }
 
-/** 정규장 밖에서 거래되는 장: 데이장(주간거래), 프리장, 애프터장. */
+/** 정규장 밖에서 거래되는 장: 데이장(주간거래), 프리장, 애프터장. `regular`는 오늘 정규장의 시세를 증권사에 물을 때만 쓴다. */
 export interface SessionWindow {
-    kind: 'day' | 'pre' | 'after';
+    kind: 'day' | 'pre' | 'after' | 'regular';
     /** 그 장의 시작과 끝(epoch ms, 끝은 미포함). 체결이 이 장의 것인지 본다. */
     start: number;
     end: number;
@@ -98,6 +98,16 @@ export function sessionAt(now: Date): MarketSession {
     if (minute < close) return { kind: 'regular' };
     const afterEnd = isUsMarketEarlyClose(now) ? EARLY_AFTER_END : AFTER_END;
     return minute < afterEnd ? window('after', close, afterEnd) : { kind: 'closed' };
+}
+
+/** 오늘의 정규장. 정규장이 열려 있을 때 부른다. */
+export function regularSession(now: Date): SessionWindow {
+    const midnight = etDayStart(now).getTime();
+    return {
+        kind: 'regular',
+        start: midnight + REGULAR_OPEN * MINUTE_MS,
+        end: midnight + usMarketCloseMinute(now) * MINUTE_MS,
+    };
 }
 
 /** 그 장에서 난 체결인가. 장이 열린 직후에는 앞 장의 마지막 체결이 그대로 온다. */

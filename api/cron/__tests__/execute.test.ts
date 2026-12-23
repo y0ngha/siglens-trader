@@ -2090,6 +2090,55 @@ describe('지수 실주문과 자금 배분', () => {
         expect(q.setPositionStopPrice).not.toHaveBeenCalled();
     });
 
+    it('worst: 시세까지 비어도 auto는 5거래일째에 시장가로 판다. 손절이 없는 규칙의 유일한 청산이 데이터 공백에 막히면 안 된다', async () => {
+        market({ SPY: null, QQQ: null });
+        // SPY와 QQQ만 시세가 없다.
+        setQuotes(Object.fromEntries(['IWM', 'SMH', ...THREE_X].map((sym) => [sym, 150])));
+        const held = [
+            position({
+                id: 1,
+                symbol: 'SPY',
+                stopPrice: null,
+                openedAt: new Date('2025-12-26T20:47:00Z'),
+            }),
+            position({
+                id: 2,
+                symbol: 'QQQ',
+                stopPrice: null,
+                openedAt: new Date('2025-12-29T20:47:00Z'),
+            }),
+        ];
+        q.getOpenPositions.mockResolvedValue(held);
+        const decided = () => actions().filter((a) => !a.endsWith('skipped_no_price'));
+        config.trading_mode = 'auto';
+        await run(DECISION_NOW);
+        expect(decided()).toEqual(['SPY:idx_exit', 'QQQ:idx_keep']);
+        expect(mockExecuteExit).toHaveBeenCalledTimes(1);
+        const sold = decisionsOf().find((d) => d.action === 'idx_exit')!;
+        expect(sold.detail).toMatchObject({ idx: { price: null, holdDays: 5 } });
+
+        // 반자동은 가격이 있어야 승인을 올린다. 판단을 끝내지 않아 창의 다음 틱이 다시 본다.
+        mockExecuteExit.mockClear();
+        config.trading_mode = 'semi_auto';
+        await run(DECISION_NOW);
+        expect(decided()).toEqual(['SPY:mr_data_error', 'QQQ:mr_data_error']);
+        expect(mockExecuteExit).not.toHaveBeenCalled();
+    });
+
+    it('worst: 묶음이 꺼져 있던 동안 채워진 손절가로 지수 포지션을 팔지 않는다. 꺼져 있으면 RSI(2) 규칙의 손절이다', async () => {
+        market();
+        setQuotes(Object.fromEntries([...ONE_X, ...THREE_X].map((sym) => [sym, 100])));
+        q.getOpenPositions.mockResolvedValue([
+            position({ id: 1, symbol: 'SPY', stopPrice: '110' }),
+        ]);
+        await run(DECISION_NOW);
+        expect(actions()).toEqual(['SPY:idx_keep']);
+        expect(mockExecuteExit).not.toHaveBeenCalled();
+        config.idx_orders_1x = false;
+        await run(DECISION_NOW);
+        expect(actions()).toContain('SPY:mr_stop_atr');
+    });
+
     it('지수 포지션의 일봉이 없어도 달력으로 세어 5거래일째에 판다', async () => {
         market({ SPY: null, QQQ: null });
         const quotes = Object.fromEntries([...ONE_X, ...THREE_X].map((sym) => [sym, 150]));
