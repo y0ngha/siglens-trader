@@ -34,7 +34,7 @@ vi.mock('../../../lib/lock', () => ({
 const mockGetPendingSubmittedOrders = vi.fn();
 const mockUpdateOrderTracking = vi.fn();
 const mockGetOpenPositions = vi.fn();
-const mockGetBotManagedSymbols = vi.fn();
+const mockGetUnbookedBotQuantities = vi.fn();
 const mockGetConfigValue = vi.fn();
 const mockGetNotificationConfig = vi.fn();
 const mockEnqueueNotification = vi.fn();
@@ -46,7 +46,7 @@ vi.mock('../../../lib/db/queries', () => ({
     getPendingSubmittedOrders: (...args: unknown[]) => mockGetPendingSubmittedOrders(...args),
     updateOrderTracking: (...args: unknown[]) => mockUpdateOrderTracking(...args),
     getOpenPositions: (...args: unknown[]) => mockGetOpenPositions(...args),
-    getBotManagedSymbols: (...args: unknown[]) => mockGetBotManagedSymbols(...args),
+    getUnbookedBotQuantities: (...args: unknown[]) => mockGetUnbookedBotQuantities(...args),
     getConfigValue: (...args: unknown[]) => mockGetConfigValue(...args),
     getNotificationConfig: (...args: unknown[]) => mockGetNotificationConfig(...args),
     enqueueNotification: (...args: unknown[]) => mockEnqueueNotification(...args),
@@ -69,6 +69,7 @@ vi.mock('../../../lib/db/manual-orders', () => ({
 vi.mock('../../_lib/manual-orders', () => ({
     refreshManualOrders: (...args: unknown[]) =>
         mockRefreshManualOrders(...args) ?? Promise.resolve(),
+    claimsSince: () => new Date(Date.now() - 7 * 86_400_000),
 }));
 // 분할은 실제 DB로 따로 본다(`api/__tests__/stock-splits.integration.test.ts`).
 vi.mock('../../_lib/stock-splits', () => ({ settleSplitsByHoldings: async () => new Set() }));
@@ -152,7 +153,7 @@ function setupDefaults() {
         alerts: [],
     });
     mockGetOpenPositions.mockResolvedValue([]);
-    mockGetBotManagedSymbols.mockResolvedValue(new Set(['AAPL', 'NVDA', 'TSLA']));
+    mockGetUnbookedBotQuantities.mockResolvedValue(new Map());
     mockClaimOnce.mockResolvedValue(true);
     mockGetOrder.mockResolvedValue(null);
     mockCancelOrder.mockResolvedValue(undefined);
@@ -1088,15 +1089,32 @@ describe('reconcile cron handler', () => {
             expect(mockSendErrorEmail).not.toHaveBeenCalled();
         });
 
-        it('수동 몫을 넘는 차이는 그대로 불일치다. 수동 주문 재조회가 실패해도 대조한다', async () => {
+        it('worst: 증권사 앱에서 산 주식도 불일치가 아니다. 봇이 가진 종목이든 아니든 같다', async () => {
+            mockGetOpenPositions.mockResolvedValue([{ symbol: 'AAPL', quantity: '10' }]);
+            mockGetHoldings.mockResolvedValue([usHolding('AAPL', 15), usHolding('NVDA', 200)]);
+            mockManualNet.mockResolvedValueOnce(new Map([['AAPL', 3]]));
+
+            const body = await (await handler(makeRequest(true))).json();
+
+            expect(body.holdings).toEqual({ mismatchCount: 0 });
+            expect(mockSendErrorEmail).not.toHaveBeenCalled();
+        });
+
+        it('봇이 낸 주문의 결과를 모르면 그만큼은 알린다. 수동 주문 재조회가 실패해도 대조한다', async () => {
             mockGetOpenPositions.mockResolvedValue([{ symbol: 'AAPL', quantity: '10' }]);
             mockGetHoldings.mockResolvedValue([usHolding('AAPL', 15)]);
             mockManualNet.mockResolvedValueOnce(new Map([['AAPL', 3]]));
+            mockGetUnbookedBotQuantities.mockResolvedValueOnce(new Map([['AAPL', 1]]));
             mockRefreshManualOrders.mockRejectedValueOnce(new Error('db down'));
 
             const body = await (await handler(makeRequest(true))).json();
 
             expect(body.holdings).toEqual({ mismatchCount: 1 });
+            expect(mockSendErrorEmail).toHaveBeenCalledWith(
+                expect.anything(),
+                expect.stringContaining('DB 10주 vs 브로커 11주'),
+                expect.anything(),
+            );
         });
 
         it('worst: 수동 몫이 가리는 차이도 알린다. 브로커 11주 < 봇 10주 + 수동 5주(봇 매도 미기장일 수 있다)', async () => {
@@ -1139,8 +1157,9 @@ describe('reconcile cron handler', () => {
             expect(body.holdings).toEqual({ mismatchCount: 1 });
         });
 
-        it('alerts when broker holds a symbol with no open DB position', async () => {
+        it('alerts when a bot order is unresolved and the broker holds shares the ledger lacks', async () => {
             mockGetOpenPositions.mockResolvedValue([]);
+            mockGetUnbookedBotQuantities.mockResolvedValue(new Map([['TSLA', 5]]));
             mockGetHoldings.mockResolvedValue([
                 {
                     symbol: 'TSLA',
@@ -1190,6 +1209,7 @@ describe('reconcile cron handler', () => {
         });
 
         it('sends the same mismatch mail once per day (claim lost → no mail, count still reported)', async () => {
+            mockGetUnbookedBotQuantities.mockResolvedValue(new Map([['TSLA', 5]]));
             mockGetOpenPositions.mockResolvedValue([]);
             mockGetHoldings.mockResolvedValue([
                 {
@@ -1222,6 +1242,7 @@ describe('reconcile cron handler', () => {
         });
 
         it('the dispatcher decides quiet hours with the configured digest hour', async () => {
+            mockGetUnbookedBotQuantities.mockResolvedValue(new Map([['TSLA', 5]]));
             mockGetConfigValue.mockImplementation((_db: unknown, key: string) =>
                 Promise.resolve(key === 'digest_hour_kst' ? 7 : 'auto'),
             );
@@ -1244,6 +1265,12 @@ describe('reconcile cron handler', () => {
         });
 
         it('mismatch mail key is content-addressed: order-independent, quantity-sensitive', async () => {
+            mockGetUnbookedBotQuantities.mockResolvedValue(
+                new Map([
+                    ['TSLA', 9],
+                    ['NVDA', 9],
+                ]),
+            );
             const holding = (symbol: string, quantity: number) => ({
                 symbol,
                 quantity,
@@ -1272,6 +1299,7 @@ describe('reconcile cron handler', () => {
         });
 
         it('worst: a failed mismatch mail releases the claim so the next run retries', async () => {
+            mockGetUnbookedBotQuantities.mockResolvedValue(new Map([['TSLA', 5]]));
             mockGetOpenPositions.mockResolvedValue([]);
             mockGetHoldings.mockResolvedValue([
                 {
@@ -1349,6 +1377,12 @@ describe('reconcile cron handler', () => {
         });
 
         it('US holding with no DB position → still triggers mismatch alert', async () => {
+            mockGetUnbookedBotQuantities.mockResolvedValue(
+                new Map([
+                    ['NVDA', 9],
+                    ['005930', 50],
+                ]),
+            );
             // A US holding with no DB position is a genuine discrepancy and must alert.
             mockGetOpenPositions.mockResolvedValue([]);
             mockGetHoldings.mockResolvedValue([

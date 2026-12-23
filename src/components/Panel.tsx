@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 
-export const CARD = 'rounded-lg border border-[#262626] bg-[#141414] p-3';
+export const CARD = 'rounded-lg border border-line bg-card p-3';
 
 /**
  * 한 덩어리의 정보: 작은 회색 제목과 상자. 제목을 상자 밖에 두고 상자 사이로 바탕을 보여, 어디서 다른 이야기가 시작되는지
@@ -35,7 +35,7 @@ export function Facts({ items }: { items: readonly Fact[] }) {
         <dl className="flex flex-wrap justify-between gap-x-3 gap-y-1.5 text-xs">
             {items.map(([name, value], i) => (
                 <div key={i}>
-                    <dt className="text-[11px] text-neutral-500">{name}</dt>
+                    <dt className="text-2xs text-neutral-500">{name}</dt>
                     <dd className="text-neutral-200 tabular-nums">{value}</dd>
                 </div>
             ))}

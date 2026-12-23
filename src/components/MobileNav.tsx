@@ -1,5 +1,5 @@
 import { NavLink, useLocation } from 'react-router';
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useCallback, useRef, type ReactNode } from 'react';
 
 export interface NavItem {
     to: string;
@@ -9,7 +9,14 @@ export interface NavItem {
     primary: boolean;
 }
 
-export function MobileNav({ navItems }: { navItems: NavItem[] }) {
+export function MobileNav({
+    navItems,
+    children,
+}: {
+    navItems: NavItem[];
+    /** 더보기 메뉴의 맨 아래에 놓을 것. */
+    children?: ReactNode;
+}) {
     const [sheetOpen, setSheetOpen] = useState(false);
     const location = useLocation();
 
@@ -82,7 +89,7 @@ export function MobileNav({ navItems }: { navItems: NavItem[] }) {
                     data-testid="overflow-sheet"
                     className="fixed inset-x-0 bottom-[calc(3.5rem+env(safe-area-inset-bottom))] z-30 sm:hidden"
                 >
-                    <div className="rounded-t-2xl border-t border-[#262626] bg-[#141414]">
+                    <div className="border-line bg-card rounded-t-2xl border-t">
                         {overflowItems.map((item, idx) => (
                             <NavLink
                                 key={item.to}
@@ -92,7 +99,7 @@ export function MobileNav({ navItems }: { navItems: NavItem[] }) {
                                 ref={idx === 0 ? firstSheetItemRef : undefined}
                                 data-testid={`overflow-link-${item.label}`}
                                 className={({ isActive }) =>
-                                    `flex min-h-[44px] items-center gap-3 border-b border-[#262626] px-6 py-3 text-sm transition-colors last:border-b-0 ${isActive ? 'text-white' : 'text-neutral-400 active:text-neutral-200'}`
+                                    `border-line flex min-h-[44px] items-center gap-3 border-b px-6 py-3 text-sm transition-colors ${isActive ? 'text-ink' : 'text-neutral-400 active:text-neutral-200'}`
                                 }
                             >
                                 <span className="text-base" aria-hidden="true">
@@ -101,13 +108,14 @@ export function MobileNav({ navItems }: { navItems: NavItem[] }) {
                                 <span>{item.label}</span>
                             </NavLink>
                         ))}
+                        {children && <div className="px-6 py-3">{children}</div>}
                     </div>
                 </div>
             )}
 
             {/* Bottom nav bar */}
             <nav
-                className="fixed inset-x-0 bottom-0 z-20 flex min-h-[52px] items-center justify-around border-t border-[#262626] bg-[#0a0a0a]/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-sm sm:hidden"
+                className="border-line bg-page fixed inset-x-0 bottom-0 z-20 flex min-h-[52px] items-center justify-around border-t pb-[env(safe-area-inset-bottom)] sm:hidden"
                 aria-label="Mobile navigation"
                 data-testid="mobile-nav"
             >
@@ -130,7 +138,7 @@ export function MobileNav({ navItems }: { navItems: NavItem[] }) {
                     ref={moreButtonRef}
                     onClick={() => setSheetOpen((prev) => !prev)}
                     data-overflow-active={isOverflowActive || sheetOpen}
-                    className={`relative flex min-h-[52px] flex-1 flex-col items-center justify-center gap-0.5 text-[10px] transition-colors ${isOverflowActive || sheetOpen ? 'text-white' : 'text-neutral-500'}`}
+                    className={`text-2xs relative flex min-h-[52px] flex-1 flex-col items-center justify-center gap-0.5 transition-colors ${isOverflowActive || sheetOpen ? 'text-ink' : 'text-neutral-500'}`}
                 >
                     <span className="text-base" aria-hidden="true">
                         ⋯
@@ -159,7 +167,7 @@ function MobileNavLink({
             end={to === '/'}
             data-testid={`primary-link-${label}`}
             className={({ isActive }) =>
-                `relative flex min-h-[52px] flex-1 flex-col items-center justify-center gap-0.5 text-[10px] transition-colors ${isActive ? 'text-white' : 'text-neutral-500'}`
+                `text-2xs relative flex min-h-[52px] flex-1 flex-col items-center justify-center gap-0.5 transition-colors ${isActive ? 'text-ink' : 'text-neutral-500'}`
             }
         >
             <span className="text-base" aria-hidden="true">

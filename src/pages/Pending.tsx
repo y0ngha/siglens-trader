@@ -111,10 +111,7 @@ export function PendingPage() {
                     const isMutating = approveMutation.isPending || rejectMutation.isPending;
 
                     return (
-                        <li
-                            key={order.id}
-                            className="rounded-lg border border-[#262626] bg-[#141414] p-4"
-                        >
+                        <li key={order.id} className="border-line bg-card rounded-lg border p-4">
                             <div className="flex items-center justify-between">
                                 <div className="flex items-center gap-2">
                                     <span className="text-sm font-semibold">{order.symbol}</span>
@@ -136,12 +133,12 @@ export function PendingPage() {
                             <div className="mt-2 grid grid-cols-2 gap-2 text-xs text-neutral-400 sm:grid-cols-3">
                                 <div>
                                     <span className="block">수량</span>
-                                    <span className="text-sm text-[#fafafa]">{order.quantity}</span>
+                                    <span className="text-ink text-sm">{order.quantity}</span>
                                 </div>
                                 {order.signalScore && (
                                     <div>
                                         <span className="block">신호 점수</span>
-                                        <span className="text-sm text-[#fafafa]">
+                                        <span className="text-ink text-sm">
                                             {order.signalScore}
                                         </span>
                                     </div>
@@ -150,13 +147,13 @@ export function PendingPage() {
                                     <>
                                         <div>
                                             <span className="block">신호 때 가격</span>
-                                            <span className="text-sm text-[#fafafa]">
+                                            <span className="text-ink text-sm">
                                                 ${order.priceLimit}
                                             </span>
                                         </div>
                                         <div>
                                             <span className="block">예상 금액(시장가)</span>
-                                            <span className="text-sm text-[#fafafa]">
+                                            <span className="text-ink text-sm">
                                                 {usd(Number(order.priceLimit) * order.quantity)}
                                             </span>
                                         </div>
@@ -186,7 +183,7 @@ export function PendingPage() {
                                     type="button"
                                     onClick={() => rejectMutation.mutate(order.id)}
                                     disabled={isExpired || isMutating}
-                                    className="min-h-[44px] flex-1 rounded-lg bg-[#262626] px-4 py-2 text-sm font-medium text-neutral-200 transition-colors hover:bg-[#333] disabled:opacity-50"
+                                    className="bg-fill-strong hover:bg-fill-press min-h-[44px] flex-1 rounded-lg px-4 py-2 text-sm font-medium text-neutral-200 transition-colors disabled:opacity-50"
                                     aria-label={`${order.symbol} 거부`}
                                 >
                                     {rejectMutation.isPending ? '처리 중…' : '거부'}
@@ -222,7 +219,7 @@ function ApproveButton({
             disabled={disabled}
             className={`min-h-[44px] flex-1 rounded-lg px-4 py-2 text-sm font-medium text-white transition-colors disabled:opacity-50 ${
                 side === 'buy' ? 'bg-green-600 hover:bg-green-500' : 'bg-red-600 hover:bg-red-500'
-            } ${armed ? 'ring-2 ring-white' : ''}`}
+            } ${armed ? 'ring-ink ring-2' : ''}`}
             aria-label={`${symbol} 승인`}
         >
             {armed ? `한 번 더 누르면 ${sideLabel(side)}` : text}

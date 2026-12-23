@@ -499,8 +499,7 @@ export type HoldingsSyncItem =
           positionId: number;
           db: { quantity: number; avgPrice: number };
           brokerQuantity: number;
-      }
-    | { action: 'open'; symbol: string; broker: { quantity: number; avgPrice: number } };
+      };
 
 export interface HoldingsSyncPreview {
     mode: string;

@@ -3,7 +3,6 @@ import { isAuthenticated } from '../_lib/auth.js';
 import { getDb } from '../_lib/db.js';
 import {
     finishCronRun,
-    getBotManagedSymbols,
     getConfigValue,
     getOpenPositions,
     startCronRun,
@@ -13,7 +12,7 @@ import {
     actionableItems,
     applyHoldingsSync,
     diffHoldings,
-    excludeManualHoldings,
+    botHoldings,
     hashSyncItems,
     HoldingsSyncConflictError,
     type HoldingsSyncItem,
@@ -67,18 +66,15 @@ async function computeItems(db: Db): Promise<HoldingsSyncItem[]> {
     const holdings = await getHoldings();
     // 분할로 바뀐 수량은 브로커 값으로 덮지 않고 분할로 반영한다. 덮으면 손절가와 예약이 옛 기준으로 남는다.
     const lagging = await settleSplitsByHoldings(db, holdings, new Date());
-    const [openPositions, managedSymbols, manualNet] = await Promise.all([
+    const [openPositions, manualNet] = await Promise.all([
         getOpenPositions(db),
-        getBotManagedSymbols(db),
         getManualNetBySymbol(db),
     ]);
-    // 앱에서 수동으로 산 주식은 봇 포지션에 흡수하지 않는다 — reconcile과 같은 기준.
+    // 직접 산 주식은 봇의 것이 아니다. 봇 포지션을 새로 만들지도 늘리지도 않는다.
     const items = actionableItems(
-        diffHoldings(
-            openPositions,
-            excludeManualHoldings(holdings, openPositions, manualNet),
-            managedSymbols,
-        ).filter((i) => !lagging.has(i.symbol)),
+        diffHoldings(openPositions, botHoldings(holdings, openPositions, manualNet)).filter(
+            (i) => !lagging.has(i.symbol),
+        ),
     );
     // 수동 주문이 체결됐는지 모르는 종목의 차이는 그 주식일 수 있다. 봇의 것으로 고치지 않는다.
     const unsure = items.map((i) => i.symbol).filter((symbol) => unknown.has(symbol));

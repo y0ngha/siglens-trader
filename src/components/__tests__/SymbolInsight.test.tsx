@@ -439,7 +439,7 @@ describe('SymbolChart', () => {
             [bar(0), bar(1), bar(2)].map((b) => ({
                 time: b.time,
                 value: 1000,
-                color: '#22c55e80',
+                color: '#138a4580',
             })),
         );
         // 가격축은 천 단위 구분자를 쓴다.
@@ -591,12 +591,12 @@ describe('SymbolChart', () => {
             // 팔레트는 6색 — group 7은 두 번째 색, 점선.
             const inPricePane = lw.chart.addSeries.mock.calls.filter(([, , pane]) => !pane);
             expect(inPricePane[7]![1]).toMatchObject({
-                color: '#f59e0b',
+                color: '#c27803',
                 lineStyle: 2,
             });
             expect(candles.createPriceLine.mock.calls.map(([o]) => o)).toEqual([
-                expect.objectContaining({ price: 95, title: '지지', color: '#22c55e' }),
-                expect.objectContaining({ price: 93, title: '손절', color: '#f97316' }),
+                expect.objectContaining({ price: 95, title: '지지', color: '#0f7a3d' }),
+                expect.objectContaining({ price: 93, title: '손절', color: '#b84a0a' }),
             ]);
             expect(lw.createSeriesMarkers).toHaveBeenLastCalledWith(candles, [
                 expect.objectContaining({ position: 'belowBar', shape: 'arrowUp', text: '망치형' }),
@@ -836,7 +836,7 @@ describe('SymbolChart', () => {
             expect(lw.createChart).toHaveBeenCalledTimes(1);
         });
 
-        it('대기 주문과 예약의 가격도 평단처럼 흰 선이다. 지지의 초록, 저항의 빨강과 섞이지 않는다', async () => {
+        it('대기 주문과 예약의 가격도 평단처럼 글자색 선이다. 지지의 초록, 저항의 빨강과 섞이지 않는다', async () => {
             renderIn(
                 <SymbolChart
                     symbol="NVDA"
@@ -852,8 +852,8 @@ describe('SymbolChart', () => {
             const lines = lw.state.added[0]!.api.createPriceLine.mock.calls.map(([l]) => l);
             expect(lines).toEqual([
                 expect.objectContaining({ price: 98.5, title: '평단' }),
-                expect.objectContaining({ price: 95, title: '매수', color: '#fafafa' }),
-                expect.objectContaining({ price: 120, title: '매도 예약', color: '#fafafa' }),
+                expect.objectContaining({ price: 95, title: '매수', color: '#191b1f' }),
+                expect.objectContaining({ price: 120, title: '매도 예약', color: '#191b1f' }),
             ]);
         });
 

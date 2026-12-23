@@ -1,7 +1,7 @@
 import { decimalInput, integerInput } from '@/lib/trade';
 
 const BUTTON =
-    'min-h-11 min-w-11 shrink-0 rounded bg-[#1f1f1f] text-lg text-neutral-200 active:bg-[#2a2a2a]';
+    'min-h-11 min-w-11 shrink-0 rounded bg-fill text-lg text-neutral-200 active:bg-fill-strong';
 
 /** 줄이기, 입력칸, 늘리기 한 줄. 입력칸을 누르면 글자가 모두 선택돼 바로 새 값을 칠 수 있다. */
 export function Stepper({
@@ -36,7 +36,7 @@ export function Stepper({
                 placeholder={placeholder}
                 onFocus={(e) => e.target.select()}
                 onChange={(e) => onChange((decimal ? decimalInput : integerInput)(e.target.value))}
-                className="min-h-11 w-full min-w-0 rounded border border-[#262626] bg-[#0a0a0a] px-1 text-center font-mono"
+                className="border-line bg-page min-h-11 w-full min-w-0 rounded border px-1 text-center font-mono"
             />
             <button
                 type="button"
@@ -75,8 +75,8 @@ export function Choices<T extends string | number>({
                     onClick={() => onChange(option)}
                     className={`min-h-11 flex-1 rounded px-1 text-xs ${
                         value === option
-                            ? 'bg-[#2a2a2a] text-neutral-100'
-                            : 'bg-[#1a1a1a] text-neutral-500'
+                            ? 'bg-fill-strong text-neutral-100'
+                            : 'bg-fill text-neutral-500'
                     }`}
                 >
                     {text}

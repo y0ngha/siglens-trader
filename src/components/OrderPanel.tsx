@@ -27,7 +27,10 @@ import {
     reasonText,
     SESSION_NAMES,
     sideLabel,
+    signed,
+    signedUsd,
     splitPlan,
+    tone,
     usd,
     type OrderStart,
     type Side,
@@ -69,6 +72,7 @@ export function OrderPanel({
     firstSide = 'buy',
     onPlaced,
     onShowOpen,
+    onSetExits,
     levels = [],
     start = null,
 }: {
@@ -86,6 +90,8 @@ export function OrderPanel({
     onPlaced: (open: boolean, result: Notice) => void;
     /** 대기 목록으로 간다. */
     onShowOpen?: () => void;
+    /** 방금 산 주식의 손절, 익절을 거는 창을 연다. */
+    onSetExits?: () => void;
     /** 분석이 낸 가격. 누르면 주문 가격이 된다. */
     levels?: ChartData['levels'];
     /** 차트나 분석에서 가격을 골라 들어왔으면 그 가격으로 시작한다. */
@@ -193,7 +199,9 @@ export function OrderPanel({
                     ? '수량을 입력하세요'
                     : overMax
                       ? side === 'buy'
-                          ? `${max}주까지 살 수 있습니다`
+                          ? max > 0
+                              ? `${max}주까지 살 수 있습니다`
+                              : `현금 ${usd(account.cash!)}로는 1주를 살 수 없습니다`
                           : max! > 0
                             ? `${max}주까지 팔 수 있습니다`
                             : pendingSell > 0
@@ -209,6 +217,19 @@ export function OrderPanel({
         : amountPrice
           ? amountPrice * quantity
           : null;
+    const cost = side === 'sell' && avgPrice != null ? avgPrice * quantity : 0;
+    /** 이 가격에 사면 어디서 팔지: 분석이 낸 가격을 가까운 것부터 둘씩. */
+    const buyAt = side === 'buy' ? amountPrice || price : null;
+    const exits = (
+        [
+            ['target', '익절'],
+            ['stop', '손절'],
+        ] as const
+    ).flatMap(([action, name]) =>
+        levelsFor(action, levels, buyAt)
+            .slice(0, 2)
+            .map((l) => ({ ...l, name: l.name === name ? name : `${name} (${l.name})` })),
+    );
     const overCash = amount != null && account.cash != null && amount > account.cash;
     /** 언제까지 유효한 주문인가. 시장가와 시각 예약은 그 자리에서 끝난다. */
     const lasts =
@@ -427,7 +448,7 @@ export function OrderPanel({
                                     onClick={() => setSide(s)}
                                     className={`min-h-11 flex-1 rounded text-sm font-semibold ${
                                         side !== s
-                                            ? 'bg-[#1a1a1a] text-neutral-500'
+                                            ? 'bg-fill text-neutral-500'
                                             : s === 'buy'
                                               ? 'bg-green-500/20 text-green-400'
                                               : 'bg-red-500/20 text-red-400'
@@ -462,7 +483,7 @@ export function OrderPanel({
                                         aria-label="예약 조건"
                                         value={when}
                                         onChange={(e) => setWhen(e.target.value as When)}
-                                        className="min-h-11 w-full rounded border border-[#262626] bg-[#0a0a0a] px-2 text-sm"
+                                        className="border-line bg-page min-h-11 w-full rounded border px-2 text-sm"
                                     >
                                         {WHENS.filter(
                                             ([value]) => value !== 'avg' || avgPrice != null,
@@ -494,7 +515,7 @@ export function OrderPanel({
                                             onChange={(e) =>
                                                 setPctText(decimalInput(e.target.value))
                                             }
-                                            className="min-h-11 w-full min-w-0 rounded border border-[#262626] bg-[#0a0a0a] px-1 text-center font-mono"
+                                            className="border-line bg-page min-h-11 w-full min-w-0 rounded border px-1 text-center font-mono"
                                         />
                                         <span className="text-xs text-neutral-400">%</span>
                                         <Choices
@@ -510,7 +531,7 @@ export function OrderPanel({
                                     </div>
                                 )}
                                 {basisHint && (
-                                    <p className="text-[11px] text-neutral-400">{basisHint}</p>
+                                    <p className="text-2xs text-neutral-400">{basisHint}</p>
                                 )}
                                 {when !== 'at_open' && when !== 'at_close' && (
                                     <Choices
@@ -529,7 +550,7 @@ export function OrderPanel({
                                             aria-label="나눠 걸기"
                                             value={splits}
                                             onChange={(e) => setSplits(Number(e.target.value))}
-                                            className="min-h-11 min-w-0 flex-1 rounded border border-[#262626] bg-[#0a0a0a] px-2 text-xs"
+                                            className="border-line bg-page min-h-11 min-w-0 flex-1 rounded border px-2 text-xs"
                                         >
                                             {Array.from({ length: MAX_SPLITS }, (_, i) => (
                                                 <option key={i} value={i + 1}>
@@ -547,7 +568,7 @@ export function OrderPanel({
                                                 onChange={(e) =>
                                                     setSplitEndText(decimalInput(e.target.value))
                                                 }
-                                                className="min-h-11 min-w-0 flex-1 rounded border border-[#262626] bg-[#0a0a0a] px-1 text-center font-mono"
+                                                className="border-line bg-page min-h-11 min-w-0 flex-1 rounded border px-1 text-center font-mono"
                                             />
                                         )}
                                     </div>
@@ -570,13 +591,13 @@ export function OrderPanel({
                                     type="button"
                                     disabled={!max}
                                     onClick={() => setQuantity(((max ?? 0) * portion) / 100)}
-                                    className="min-h-11 flex-1 rounded bg-[#1f1f1f] text-xs text-neutral-300 disabled:opacity-40"
+                                    className="bg-fill min-h-11 flex-1 rounded text-xs text-neutral-300 disabled:opacity-40"
                                 >
                                     {portion === 100 ? '최대' : `${portion}%`}
                                 </button>
                             ))}
                         </div>
-                        <dl className="space-y-0.5 text-[11px] text-neutral-400">
+                        <dl className="text-2xs space-y-0.5 text-neutral-400">
                             <Line
                                 name={side === 'buy' ? '매수 가능' : '매도 가능'}
                                 value={max == null ? '-' : `${max}주`}
@@ -591,12 +612,31 @@ export function OrderPanel({
                                     value={account.cash == null ? '-' : usd(account.cash)}
                                 />
                             )}
+                            {cost > 0 && amount != null && (
+                                <Line
+                                    name="예상 손익"
+                                    value={`${signedUsd(amount - cost)} (${signed((amount / cost - 1) * 100, 1)}%)`}
+                                    className={tone(amount - cost)}
+                                />
+                            )}
                         </dl>
+                        {buyAt != null && exits.length > 0 && (
+                            <dl className="border-line text-2xs space-y-0.5 border-t pt-2 text-neutral-400">
+                                <p className="text-neutral-500">{usd(buyAt)}에 사면</p>
+                                {exits.map((l) => (
+                                    <Line
+                                        key={`${l.name}:${l.price}`}
+                                        name={l.name}
+                                        value={`${usd(l.price)} ${signed((l.price / buyAt - 1) * 100, 1)}%`}
+                                    />
+                                ))}
+                            </dl>
+                        )}
                     </div>
                 </div>
 
                 {side === 'sell' && (holding?.botQuantity ?? 0) + pendingSell > 0 && (
-                    <p className="mt-2 text-[11px] text-neutral-500">
+                    <p className="text-2xs mt-2 text-neutral-500">
                         {[
                             holding?.botQuantity && `봇 ${holding.botQuantity}주`,
                             pendingSell > 0 && `대기 중인 매도 ${pendingSell}주`,
@@ -607,17 +647,17 @@ export function OrderPanel({
                     </p>
                 )}
                 {side === 'sell' && reservedSell > 0 && (
-                    <p className="mt-2 text-[11px] break-keep text-neutral-500">
+                    <p className="text-2xs mt-2 break-keep text-neutral-500">
                         매도 예약 {reservedSell}주가 걸려 있습니다.
                     </p>
                 )}
                 {holdingsUnknown && (
-                    <p className="mt-2 text-[11px] text-yellow-500">
+                    <p className="text-2xs mt-2 text-yellow-500">
                         보유 수량을 확인하지 못했습니다.
                     </p>
                 )}
                 {kind === 'reserve' && side === 'buy' && overCash && (
-                    <p className="mt-2 text-[11px] text-yellow-500">
+                    <p className="text-2xs mt-2 text-yellow-500">
                         지금 현금({usd(account.cash!)})보다 많습니다.
                     </p>
                 )}
@@ -626,13 +666,13 @@ export function OrderPanel({
                     when !== 'at_open' &&
                     when !== 'at_close' &&
                     quote?.extended && (
-                        <p className="mt-2 text-[11px] text-neutral-500">
+                        <p className="text-2xs mt-2 text-neutral-500">
                             예약은 정규장 가격으로 봅니다.
                         </p>
                     )}
             </div>
             {/* 주문 버튼과 그 결과는 늘 보여야 한다. 다른 탭의 매도 / 매수 버튼과 같은 자리에 붙는다. */}
-            <div className="sticky bottom-(--dock) z-10 -mx-3 mt-3 -mb-3 rounded-b-lg border-t border-[#262626] bg-[#141414] px-3 pt-2 pb-3">
+            <div className="border-line bg-card sticky bottom-(--dock) z-10 -mx-3 mt-3 -mb-3 rounded-b-lg border-t px-3 pt-2 pb-3">
                 {/* 안내는 버튼 위에 놓는다. 생기고 사라져도 버튼은 제자리다. */}
                 {notice && (
                     <div className="mb-2 flex items-center justify-between gap-2 text-xs break-keep">
@@ -646,9 +686,18 @@ export function OrderPanel({
                             <button
                                 type="button"
                                 onClick={onShowOpen}
-                                className="min-h-11 shrink-0 rounded bg-[#262626] px-3 text-neutral-100"
+                                className="bg-fill-strong min-h-11 shrink-0 rounded px-3 text-neutral-100"
                             >
                                 대기 목록
+                            </button>
+                        )}
+                        {notice.bought && onSetExits && (
+                            <button
+                                type="button"
+                                onClick={onSetExits}
+                                className="bg-fill-strong min-h-11 shrink-0 rounded px-3 text-neutral-100"
+                            >
+                                손절, 익절 걸기
                             </button>
                         )}
                     </div>
@@ -665,7 +714,7 @@ export function OrderPanel({
                                 setKind('reserve');
                                 setWhen('at_open');
                             }}
-                            className="ml-auto min-h-9 shrink-0 rounded bg-[#262626] px-3 text-neutral-100"
+                            className="bg-fill-strong ml-auto min-h-9 shrink-0 rounded px-3 text-neutral-100"
                         >
                             장 시작에 예약
                         </button>
@@ -694,8 +743,8 @@ export function OrderPanel({
                     disabled={problem != null || submit.isPending}
                     onClick={press}
                     className={`mt-2 min-h-12 w-full rounded-lg text-sm font-semibold disabled:opacity-40 ${
-                        side === 'buy' ? 'bg-green-500 text-black' : 'bg-red-500 text-white'
-                    } ${armed ? 'ring-2 ring-white' : ''}`}
+                        side === 'buy' ? 'text-on-buy bg-green-500' : 'bg-red-500 text-white'
+                    } ${armed ? 'ring-ink ring-2' : ''}`}
                 >
                     {submit.isPending
                         ? `${kind === 'reserve' ? '예약' : '주문'} 중…`
@@ -711,17 +760,25 @@ export function OrderPanel({
 function Field({ name, children }: { name: string; children: React.ReactNode }) {
     return (
         <div>
-            <p className="mb-0.5 text-[11px] text-neutral-500">{name}</p>
+            <p className="text-2xs mb-0.5 text-neutral-500">{name}</p>
             {children}
         </div>
     );
 }
 
-function Line({ name, value }: { name: string; value: string }) {
+function Line({
+    name,
+    value,
+    className = 'text-neutral-200',
+}: {
+    name: string;
+    value: string;
+    className?: string;
+}) {
     return (
         <div className="flex justify-between gap-2">
             <dt>{name}</dt>
-            <dd className="font-mono text-neutral-200">{value}</dd>
+            <dd className={`text-right font-mono ${className}`}>{value}</dd>
         </div>
     );
 }
@@ -731,6 +788,8 @@ interface Notice {
     text: string;
     /** 대기 목록에 남아 있다. */
     open?: boolean;
+    /** 방금 샀다. 손절, 익절을 이어서 걸 수 있다. */
+    bought?: boolean;
 }
 
 function describeResult(order: ManualOrder): Notice {
@@ -738,6 +797,7 @@ function describeResult(order: ManualOrder): Notice {
         const at = order.filledPrice ? `${usd(Number(order.filledPrice))}에 ` : '';
         return {
             ok: true,
+            bought: order.side === 'buy',
             text: `${order.symbol} ${order.filledQuantity}주를 ${at}${sideLabel(order.side)}했습니다.`,
         };
     }

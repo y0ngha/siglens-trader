@@ -686,16 +686,14 @@ function AnalysisSummaryDetails({ summary }: { summary: unknown }) {
     if (results.length === 0) return null;
 
     return (
-        <div className="border-b border-[#262626] px-4 py-2.5">
+        <div className="border-line border-b px-4 py-2.5">
             <ul className="space-y-1.5">
                 {results.map((result) => (
-                    <li key={`${result.symbol}-${result.status}`} className="text-[11px]">
+                    <li key={`${result.symbol}-${result.status}`} className="text-2xs">
                         <div className="flex flex-wrap items-center gap-2">
-                            <span className="font-mono text-xs text-[#fafafa]">
-                                {result.symbol}
-                            </span>
+                            <span className="text-ink font-mono text-xs">{result.symbol}</span>
                             <span
-                                className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${actionChipClass(result.status)}`}
+                                className={`text-2xs rounded px-1.5 py-0.5 font-medium ${actionChipClass(result.status)}`}
                             >
                                 {result.status}
                             </span>
@@ -733,7 +731,7 @@ function DecisionsList({ runId }: { runId: string }) {
     if (error) {
         return (
             <div className="px-4 py-2">
-                <p className="text-[11px] text-red-400">의사결정 로드 실패</p>
+                <p className="text-2xs text-red-400">의사결정 로드 실패</p>
             </div>
         );
     }
@@ -743,7 +741,7 @@ function DecisionsList({ runId }: { runId: string }) {
     if (decisions.length === 0) {
         return (
             <div className="px-4 py-2.5">
-                <p className="text-[11px] text-neutral-600">
+                <p className="text-2xs text-neutral-600">
                     의사결정 기록 없음 (분석 결과는 분석 탭 참조)
                 </p>
             </div>
@@ -751,40 +749,40 @@ function DecisionsList({ runId }: { runId: string }) {
     }
 
     return (
-        <ul className="divide-y divide-[#262626]">
+        <ul className="divide-line divide-y">
             {decisions.map((decision: CronDecision) => (
                 <li key={decision.id} className="flex flex-col gap-1 px-4 py-2.5">
                     <div className="flex flex-wrap items-center gap-2">
                         {/* symbol */}
-                        <span className="font-mono text-xs font-medium text-[#fafafa]">
+                        <span className="text-ink font-mono text-xs font-medium">
                             {decision.symbol ?? '-'}
                         </span>
                         {/* action chip */}
                         <span
-                            className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${actionChipClass(decision.action)}`}
+                            className={`text-2xs rounded px-1.5 py-0.5 font-medium ${actionChipClass(decision.action)}`}
                         >
                             {decisionActionLabel(decision.action)}
                         </span>
                         {/* EXEC badge */}
                         {decision.executed ? (
-                            <span className="rounded bg-green-500/10 px-1.5 py-0.5 text-[10px] font-medium text-green-400">
+                            <span className="text-2xs rounded bg-green-500/10 px-1.5 py-0.5 font-medium text-green-400">
                                 EXEC
                             </span>
                         ) : (
-                            <span className="text-[10px] text-neutral-600">-</span>
+                            <span className="text-2xs text-neutral-600">-</span>
                         )}
                         {/* score — suppressed for mr rows: the score column holds RSI(2)
                             as an unbounded numeric string, and the mr detail line below
                             already shows it formatted (C7). */}
                         {decision.score != null && !hasMrDetail(decision.detail) && (
-                            <span className="font-mono text-[10px] text-neutral-400">
+                            <span className="text-2xs font-mono text-neutral-400">
                                 {decision.score}
                             </span>
                         )}
                     </div>
                     {/* reason */}
                     {decision.reason && (
-                        <p className="line-clamp-2 text-[11px] leading-relaxed text-neutral-500">
+                        <p className="text-2xs line-clamp-2 leading-relaxed text-neutral-500">
                             {decision.reason}
                         </p>
                     )}
@@ -797,7 +795,7 @@ function DecisionsList({ runId }: { runId: string }) {
                         if (mr) {
                             const text = formatMrDetail(mr);
                             return text ? (
-                                <span className="font-mono text-[10px] leading-relaxed text-neutral-500">
+                                <span className="text-2xs font-mono leading-relaxed text-neutral-500">
                                     {text}
                                 </span>
                             ) : null;
@@ -805,7 +803,7 @@ function DecisionsList({ runId }: { runId: string }) {
                         const indexDip = formatIndexDipDetail(decision.detail);
                         if (indexDip) {
                             return (
-                                <span className="font-mono text-[10px] leading-relaxed text-neutral-500">
+                                <span className="text-2xs font-mono leading-relaxed text-neutral-500">
                                     {indexDip}
                                 </span>
                             );
@@ -816,7 +814,7 @@ function DecisionsList({ runId }: { runId: string }) {
                         if (review) {
                             const text = formatReviewDetail(review);
                             return text ? (
-                                <span className="font-mono text-[10px] leading-relaxed text-neutral-500">
+                                <span className="text-2xs font-mono leading-relaxed text-neutral-500">
                                     {text}
                                 </span>
                             ) : null;
@@ -824,7 +822,7 @@ function DecisionsList({ runId }: { runId: string }) {
                         const reasonOnly = readReasonOnlyDetail(decision.detail);
                         if (reasonOnly) {
                             return (
-                                <span className="font-mono text-[10px] leading-relaxed text-neutral-500">
+                                <span className="text-2xs font-mono leading-relaxed text-neutral-500">
                                     사유 {reasonOnly}
                                 </span>
                             );
@@ -835,7 +833,7 @@ function DecisionsList({ runId }: { runId: string }) {
                             return (
                                 <>
                                     {components && (
-                                        <span className="font-mono text-[10px] leading-relaxed text-neutral-500">
+                                        <span className="text-2xs font-mono leading-relaxed text-neutral-500">
                                             {/* 가중치 순 — 컨플루언스(12)가 가장 큰 축이다. */}
                                             {components.confluence !== null &&
                                                 `컨플루언스 ${components.confluence}, `}
@@ -848,13 +846,13 @@ function DecisionsList({ runId }: { runId: string }) {
                                     )}
                                     {gate && (
                                         <div className="space-y-0.5">
-                                            <span className="font-mono text-[10px] leading-relaxed text-neutral-500">
+                                            <span className="text-2xs font-mono leading-relaxed text-neutral-500">
                                                 게이트 {gate.source}, fraction{' '}
                                                 {gate.fraction.toFixed(2)}
                                                 {gate.limitedBy && `, 한도 ${gate.limitedBy}`}
                                             </span>
                                             {gate.reason && (
-                                                <p className="line-clamp-2 text-[10px] leading-relaxed text-neutral-500">
+                                                <p className="text-2xs line-clamp-2 leading-relaxed text-neutral-500">
                                                     {gate.reason}
                                                 </p>
                                             )}
@@ -865,7 +863,7 @@ function DecisionsList({ runId }: { runId: string }) {
                         }
                         if (decision.detail != null) {
                             return (
-                                <pre className="max-h-28 overflow-auto rounded border border-[#262626] bg-[#0a0a0a] p-2 text-[10px] leading-relaxed text-neutral-500">
+                                <pre className="border-line bg-page text-2xs max-h-28 overflow-auto rounded border p-2 leading-relaxed text-neutral-500">
                                     {JSON.stringify(decision.detail, null, 2)}
                                 </pre>
                             );
@@ -888,14 +886,14 @@ function RunRow({ run }: { run: CronRun }) {
 
     return (
         <li
-            className={`rounded-lg border border-l-2 border-[#262626] ${statusBorderClass(visualState)} bg-[#141414]`}
+            className={`border-line rounded-lg border border-l-2 ${statusBorderClass(visualState)} bg-card`}
         >
             {/* Main row — toggle button */}
             <button
                 type="button"
                 onClick={() => setExpanded((v) => !v)}
                 aria-expanded={expanded}
-                className="flex min-h-[44px] w-full flex-col gap-1.5 px-4 py-3 text-left transition-colors hover:bg-white/[0.02]"
+                className="hover:bg-fill flex min-h-[44px] w-full flex-col gap-1.5 px-4 py-3 text-left transition-colors"
             >
                 <div className="flex flex-wrap items-center gap-2">
                     {/* status dot */}
@@ -905,22 +903,20 @@ function RunRow({ run }: { run: CronRun }) {
                     />
                     {/* time */}
                     <div className="flex flex-col">
-                        <span className="font-mono text-xs text-[#fafafa]">
-                            {timeAgo(run.startedAt)}
-                        </span>
-                        <span className="font-mono text-[10px] text-neutral-500">
+                        <span className="text-ink font-mono text-xs">{timeAgo(run.startedAt)}</span>
+                        <span className="text-2xs font-mono text-neutral-500">
                             {formatAbsTime(run.startedAt)}
                         </span>
                     </div>
                     {/* type chip */}
                     <span
-                        className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${cronTypeChipClass(run.cronType)}`}
+                        className={`text-2xs rounded px-1.5 py-0.5 font-medium ${cronTypeChipClass(run.cronType)}`}
                     >
                         {cronTypeLabel(run.cronType)}
                     </span>
                     {/* outcome */}
                     <span
-                        className={`font-mono text-[10px] tracking-wide uppercase ${outcomeTextClass(visualState)}`}
+                        className={`text-2xs font-mono tracking-wide uppercase ${outcomeTextClass(visualState)}`}
                     >
                         {run.outcome ?? run.status}
                     </span>
@@ -941,7 +937,7 @@ function RunRow({ run }: { run: CronRun }) {
 
             {/* Drill-down */}
             {expanded && (
-                <div className="border-t border-[#262626]">
+                <div className="border-line border-t">
                     {isAnalysisCronType(run.cronType) && (
                         <AnalysisSummaryDetails summary={run.summary} />
                     )}
@@ -1006,8 +1002,8 @@ export function CronRunsPage() {
                             onClick={() => setTypeFilter(value)}
                             className={`min-h-[44px] rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
                                 typeFilter === value
-                                    ? 'bg-[#262626] text-white active:bg-[#363636]'
-                                    : 'text-neutral-400 hover:text-neutral-200 active:bg-[#262626]'
+                                    ? 'bg-fill-strong text-ink active:bg-fill-press'
+                                    : 'active:bg-fill-strong text-neutral-400 hover:text-neutral-200'
                             }`}
                             aria-pressed={typeFilter === value}
                         >
@@ -1034,8 +1030,8 @@ export function CronRunsPage() {
                                 onClick={() => setStatusFilter(value)}
                                 className={`min-h-[44px] rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
                                     statusFilter === value
-                                        ? 'bg-[#262626] text-white active:bg-[#363636]'
-                                        : 'text-neutral-400 hover:text-neutral-200 active:bg-[#262626]'
+                                        ? 'bg-fill-strong text-ink active:bg-fill-press'
+                                        : 'active:bg-fill-strong text-neutral-400 hover:text-neutral-200'
                                 }`}
                                 aria-pressed={statusFilter === value}
                             >
@@ -1045,7 +1041,7 @@ export function CronRunsPage() {
                     </div>
 
                     {/* divider */}
-                    <span className="h-4 w-px bg-[#262626]" aria-hidden="true" />
+                    <span className="bg-fill-strong h-4 w-px" aria-hidden="true" />
 
                     {/* Date preset */}
                     <div className="flex gap-1.5" role="group" aria-label="기간 필터">
@@ -1062,8 +1058,8 @@ export function CronRunsPage() {
                                 onClick={() => setDatePreset(value)}
                                 className={`min-h-[44px] rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
                                     datePreset === value
-                                        ? 'bg-[#262626] text-white active:bg-[#363636]'
-                                        : 'text-neutral-400 hover:text-neutral-200 active:bg-[#262626]'
+                                        ? 'bg-fill-strong text-ink active:bg-fill-press'
+                                        : 'active:bg-fill-strong text-neutral-400 hover:text-neutral-200'
                                 }`}
                                 aria-pressed={datePreset === value}
                             >

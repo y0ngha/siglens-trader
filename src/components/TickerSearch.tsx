@@ -7,12 +7,15 @@ interface TickerSearchProps {
     placeholder?: string;
     /** 검색어가 비어 있을 때 보여줄 최근 본 종목. */
     recent?: string[];
+    /** 결과 목록이 설 자리를 정하는 틀. 기본은 입력칸의 폭이다. */
+    className?: string;
 }
 
 export function TickerSearch({
     onSelect,
     placeholder = '종목 검색 (심볼 또는 회사명)',
     recent = [],
+    className = 'relative',
 }: TickerSearchProps) {
     const [query, setQuery] = useState('');
     const [isOpen, setIsOpen] = useState(false);
@@ -49,7 +52,7 @@ export function TickerSearch({
     }
 
     return (
-        <div ref={containerRef} className="relative">
+        <div ref={containerRef} className={className}>
             <input
                 ref={inputRef}
                 type="search"
@@ -66,15 +69,15 @@ export function TickerSearch({
                 }}
                 onFocus={() => setIsOpen(true)}
                 placeholder={placeholder}
-                className="w-full rounded-lg border border-[#262626] bg-[#0a0a0a] px-3 py-2 text-sm outline-none focus:border-neutral-500"
+                className="border-line bg-card min-h-12 w-full rounded-lg border px-3 text-sm outline-none focus:border-neutral-500"
                 aria-label="종목 검색"
                 aria-expanded={showRecent || (isOpen && results.length > 0)}
                 role="combobox"
                 aria-autocomplete="list"
             />
             {showRecent && (
-                <div className="absolute z-20 mt-1 w-full rounded-lg border border-[#262626] bg-[#141414] p-2 shadow-lg">
-                    <p className="px-1 text-[11px] text-neutral-500">최근 본 종목</p>
+                <div className="border-line bg-card absolute left-0 z-30 mt-1 w-full rounded-lg border p-2 shadow-lg">
+                    <p className="text-2xs px-1 text-neutral-500">최근 본 종목</p>
                     <ul
                         role="listbox"
                         aria-label="최근 본 종목"
@@ -87,7 +90,7 @@ export function TickerSearch({
                                     role="option"
                                     aria-selected={false}
                                     onClick={() => handleSelect({ symbol, name: symbol })}
-                                    className="min-h-11 rounded bg-[#1f1f1f] px-3 text-sm"
+                                    className="bg-fill min-h-11 rounded px-3 text-sm"
                                 >
                                     {symbol}
                                 </button>
@@ -99,14 +102,14 @@ export function TickerSearch({
             {isOpen && results.length > 0 && (
                 <ul
                     role="listbox"
-                    className="absolute z-20 mt-1 max-h-60 w-full overflow-y-auto rounded-lg border border-[#262626] bg-[#141414] shadow-lg"
+                    className="border-line bg-card absolute left-0 z-30 mt-1 max-h-60 w-full overflow-y-auto rounded-lg border shadow-lg"
                 >
                     {results.map((result) => (
                         <li key={result.symbol}>
                             <button
                                 type="button"
                                 onClick={() => handleSelect(result)}
-                                className="flex w-full items-center justify-between px-3 py-2.5 text-left transition-colors hover:bg-[#262626] active:bg-[#262626]"
+                                className="hover:bg-fill-strong active:bg-fill-strong flex w-full items-center justify-between px-3 py-2.5 text-left transition-colors"
                                 role="option"
                             >
                                 <div>
@@ -115,16 +118,14 @@ export function TickerSearch({
                                         {result.name}
                                     </span>
                                 </div>
-                                <span className="text-[10px] text-neutral-500">
-                                    {result.exchange}
-                                </span>
+                                <span className="text-2xs text-neutral-500">{result.exchange}</span>
                             </button>
                         </li>
                     ))}
                 </ul>
             )}
             {isOpen && query.length >= 1 && results.length === 0 && (
-                <div className="absolute z-20 mt-1 w-full rounded-lg border border-[#262626] bg-[#141414] px-3 py-2.5 text-xs text-neutral-500">
+                <div className="border-line bg-card absolute left-0 z-30 mt-1 w-full rounded-lg border px-3 py-2.5 text-xs text-neutral-500">
                     {isFetching
                         ? '찾는 중…'
                         : isError

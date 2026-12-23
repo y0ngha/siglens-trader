@@ -462,7 +462,7 @@ export function SettingsPage() {
                     type="button"
                     role="status"
                     onClick={() => setSaveMessage(null)}
-                    className={`fixed inset-x-4 bottom-[calc(4rem+env(safe-area-inset-bottom))] z-30 mx-auto max-w-md rounded-lg border bg-[#141414] p-3 text-left text-sm shadow-lg ${
+                    className={`bg-card fixed inset-x-4 bottom-[calc(4rem+env(safe-area-inset-bottom))] z-30 mx-auto max-w-md rounded-lg border p-3 text-left text-sm shadow-lg ${
                         saveMessage.startsWith('오류')
                             ? 'border-red-500/40 text-red-400'
                             : 'border-green-500/40 text-green-400'
@@ -473,7 +473,7 @@ export function SettingsPage() {
             )}
 
             {/* System Control — Kill Switch */}
-            <section className="rounded-lg border border-[#262626] bg-[#141414] p-4">
+            <section className="border-line bg-card rounded-lg border p-4">
                 <h2 className="text-sm font-semibold">시스템 제어</h2>
                 <div className="mt-3 flex items-center justify-between gap-3">
                     <div>
@@ -501,13 +501,13 @@ export function SettingsPage() {
                 </div>
             </section>
 
-            <section className="rounded-lg border border-[#262626] bg-[#141414] p-4">
+            <section className="border-line bg-card rounded-lg border p-4">
                 <h2 className="text-sm font-semibold">전략 트랙</h2>
                 {tracks.map(({ key, label, helper, on }) => (
                     <div key={key} className="mt-3 flex items-center justify-between gap-3">
                         <div>
                             <span className="text-xs text-neutral-400">{label}</span>
-                            {helper && <p className="text-[10px] text-neutral-600">{helper}</p>}
+                            {helper && <p className="text-2xs text-neutral-600">{helper}</p>}
                         </div>
                         <button
                             type="button"
@@ -515,7 +515,7 @@ export function SettingsPage() {
                             className={`min-h-[44px] min-w-[44px] rounded border px-2 py-1 text-xs ${
                                 on
                                     ? 'border-green-500/30 bg-green-500/10 text-green-400'
-                                    : 'border-[#262626] bg-[#0a0a0a] text-neutral-500'
+                                    : 'border-line bg-page text-neutral-500'
                             }`}
                             aria-label={`${label} ${on ? '비활성화' : '활성화'}`}
                         >
@@ -526,12 +526,12 @@ export function SettingsPage() {
             </section>
 
             {/* General */}
-            <section className="rounded-lg border border-[#262626] bg-[#141414] p-4">
+            <section className="border-line bg-card rounded-lg border p-4">
                 <h2 className="text-sm font-semibold">일반</h2>
                 <div className="mt-3">
                     <label className="text-xs text-neutral-400">트레이딩 모드</label>
                     <select
-                        className="mt-1 w-full rounded-lg border border-[#262626] bg-[#0a0a0a] px-3 py-2 text-sm outline-none focus:border-neutral-500"
+                        className="border-line bg-page mt-1 w-full rounded-lg border px-3 py-2 text-sm outline-none focus:border-neutral-500"
                         value={currentMode}
                         onChange={(e) => setPendingMode(e.target.value)}
                     >
@@ -540,7 +540,7 @@ export function SettingsPage() {
                         <option value="auto">자동</option>
                     </select>
                     {currentMode === 'semi_auto' && (
-                        <p className="mt-1.5 text-[11px] leading-relaxed text-neutral-500">
+                        <p className="text-2xs mt-1.5 leading-relaxed text-neutral-500">
                             손절도 15분 안에 승인하지 않으면 나가지 않습니다. 밤 12시부터{' '}
                             {digestHour}시까지는 메일도 오지 않습니다.
                         </p>
@@ -568,7 +568,7 @@ export function SettingsPage() {
                             <button
                                 type="button"
                                 onClick={() => setPendingMode(null)}
-                                className="rounded-lg border border-[#262626] px-4 py-2 text-sm text-neutral-400 hover:text-neutral-200"
+                                className="border-line rounded-lg border px-4 py-2 text-sm text-neutral-400 hover:text-neutral-200"
                             >
                                 취소
                             </button>
@@ -599,7 +599,7 @@ export function SettingsPage() {
                                         setConfirmAutoMode(false);
                                         setPendingMode(null);
                                     }}
-                                    className="rounded border border-[#262626] px-3 py-1.5 text-sm text-neutral-400"
+                                    className="border-line rounded border px-3 py-1.5 text-sm text-neutral-400"
                                 >
                                     취소
                                 </button>
@@ -611,7 +611,7 @@ export function SettingsPage() {
 
             {/* 전략 설정 — 일봉 RSI(2) 눌림매수 파라미터
                 (docs/specs/2026-09-24-daily-mean-reversion-design.md §3, §6) */}
-            <section className="rounded-lg border border-[#262626] bg-[#141414] p-4">
+            <section className="border-line bg-card rounded-lg border p-4">
                 <h2 className="text-sm font-semibold">전략 설정</h2>
                 <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
                     {(
@@ -646,7 +646,7 @@ export function SettingsPage() {
                                 <label htmlFor={fieldId} className="text-xs text-neutral-400">
                                     {label}
                                 </label>
-                                {helper && <p className="text-[10px] text-neutral-600">{helper}</p>}
+                                {helper && <p className="text-2xs text-neutral-600">{helper}</p>}
                                 <input
                                     id={fieldId}
                                     type="number"
@@ -655,8 +655,8 @@ export function SettingsPage() {
                                     max={max}
                                     step={step}
                                     aria-invalid={invalid}
-                                    className={`mt-1 w-full rounded-lg border bg-[#0a0a0a] px-3 py-2 text-sm outline-none focus:border-neutral-500 ${
-                                        invalid ? 'border-red-500/50' : 'border-[#262626]'
+                                    className={`bg-page mt-1 w-full rounded-lg border px-3 py-2 text-sm outline-none focus:border-neutral-500 ${
+                                        invalid ? 'border-red-500/50' : 'border-line'
                                     }`}
                                     value={getRiskValue(key)}
                                     onChange={(e) =>
@@ -667,15 +667,13 @@ export function SettingsPage() {
                                     }
                                 />
                                 {invalid && (
-                                    <p className="mt-1 text-[10px] text-red-400">
-                                        숫자를 입력하세요
-                                    </p>
+                                    <p className="text-2xs mt-1 text-red-400">숫자를 입력하세요</p>
                                 )}
                             </div>
                         );
                     })}
                 </div>
-                <div className="mt-3 flex items-center justify-between rounded border border-[#262626] bg-[#0a0a0a] p-3">
+                <div className="border-line bg-page mt-3 flex items-center justify-between rounded border p-3">
                     <div>
                         <span className="text-xs text-neutral-400">
                             SPY 200일선 아래면 신규 매수 금지
@@ -693,7 +691,7 @@ export function SettingsPage() {
                         className={`min-h-[44px] min-w-[44px] rounded border px-2 py-1 text-xs ${
                             mrRegimeFilter
                                 ? 'border-green-500/30 bg-green-500/10 text-green-400'
-                                : 'border-[#262626] bg-[#0a0a0a] text-neutral-500'
+                                : 'border-line bg-page text-neutral-500'
                         }`}
                         aria-label={`SPY 200일선 신규 매수 금지 ${mrRegimeFilter ? '비활성화' : '활성화'}`}
                     >
@@ -703,7 +701,7 @@ export function SettingsPage() {
                 {/* 소프트 국면 캡 — SPY 종가가 50일선 이하면 동시 보유를 N개로 묶는다. 신규 진입만 줄이고
                     보유 중인 포지션·청산은 건드리지 않는다(원칙 7). 백테스트 근거가 중간 수준이라
                     옵션·기본 OFF(원칙 13). 상한은 아래 입력 + 위 '저장' 버튼으로 저장한다. */}
-                <div className="mt-3 rounded border border-[#262626] bg-[#0a0a0a] p-3">
+                <div className="border-line bg-page mt-3 rounded border p-3">
                     <div className="flex items-center justify-between">
                         <div>
                             <span className="text-xs text-neutral-400">
@@ -722,7 +720,7 @@ export function SettingsPage() {
                             className={`min-h-[44px] min-w-[44px] rounded border px-2 py-1 text-xs ${
                                 mrSoftRegime
                                     ? 'border-green-500/30 bg-green-500/10 text-green-400'
-                                    : 'border-[#262626] bg-[#0a0a0a] text-neutral-500'
+                                    : 'border-line bg-page text-neutral-500'
                             }`}
                             aria-label={`SPY 50일선 동시 보유 제한 ${mrSoftRegime ? '비활성화' : '활성화'}`}
                         >
@@ -739,7 +737,7 @@ export function SettingsPage() {
                                 <label htmlFor={`risk-${key}`} className="text-xs text-neutral-400">
                                     최대 보유 수
                                 </label>
-                                <p className="text-[10px] text-neutral-600">기본 4, 1~8</p>
+                                <p className="text-2xs text-neutral-600">기본 4, 1~8</p>
                                 <input
                                     id={`risk-${key}`}
                                     type="number"
@@ -748,8 +746,8 @@ export function SettingsPage() {
                                     max={8}
                                     step={1}
                                     aria-invalid={invalid}
-                                    className={`mt-1 w-full rounded-lg border bg-[#141414] px-3 py-2 text-sm outline-none focus:border-neutral-500 ${
-                                        invalid ? 'border-red-500/50' : 'border-[#262626]'
+                                    className={`bg-card mt-1 w-full rounded-lg border px-3 py-2 text-sm outline-none focus:border-neutral-500 ${
+                                        invalid ? 'border-red-500/50' : 'border-line'
                                     }`}
                                     value={getRiskValue(key)}
                                     onChange={(e) =>
@@ -760,9 +758,7 @@ export function SettingsPage() {
                                     }
                                 />
                                 {invalid && (
-                                    <p className="mt-1 text-[10px] text-red-400">
-                                        숫자를 입력하세요
-                                    </p>
+                                    <p className="text-2xs mt-1 text-red-400">숫자를 입력하세요</p>
                                 )}
                             </div>
                         );
@@ -774,11 +770,11 @@ export function SettingsPage() {
                 전 창의 첫 틱에서만 한다. 선택지는 lib/strategy/execute-interval.ts의
                 EXECUTE_INTERVALS와 같아야 한다(src/는 lib/를 import하지 않는 것이 이 저장소
                 규칙이라 값을 복제한다) — 창 안에 재시도 틱이 최소 하나 있어야 해서 5·10분뿐이다. */}
-            <section className="rounded-lg border border-[#262626] bg-[#141414] p-4">
+            <section className="border-line bg-card rounded-lg border p-4">
                 <h2 className="text-sm font-semibold">손절 확인 주기</h2>
                 <select
                     aria-label="손절 확인 주기"
-                    className="mt-3 w-full rounded-lg border border-[#262626] bg-[#0a0a0a] px-3 py-2 text-sm outline-none focus:border-neutral-500"
+                    className="border-line bg-page mt-3 w-full rounded-lg border px-3 py-2 text-sm outline-none focus:border-neutral-500"
                     value={String(executeIntervalMin)}
                     onChange={(e) =>
                         mutate({
@@ -797,7 +793,7 @@ export function SettingsPage() {
             </section>
 
             {/* Watchlist */}
-            <section className="rounded-lg border border-[#262626] bg-[#141414] p-4">
+            <section className="border-line bg-card rounded-lg border p-4">
                 <h2 className="text-sm font-semibold">감시 종목</h2>
                 <ul className="mt-3 space-y-2">
                     {configData.watchlist.map((item) => (
@@ -809,7 +805,7 @@ export function SettingsPage() {
                                     className={`min-h-[44px] min-w-[44px] rounded border px-2 py-1 text-xs ${
                                         item.enabled
                                             ? 'border-green-500/30 bg-green-500/10 text-green-400'
-                                            : 'border-[#262626] bg-[#0a0a0a] text-neutral-500'
+                                            : 'border-line bg-page text-neutral-500'
                                     }`}
                                     aria-label={`${item.symbol} ${item.enabled ? '비활성화' : '활성화'}`}
                                 >
@@ -858,9 +854,9 @@ export function SettingsPage() {
             </section>
 
             {/* Analysis Config */}
-            <section className="rounded-lg border border-[#262626] bg-[#141414] p-4">
+            <section className="border-line bg-card rounded-lg border p-4">
                 <h2 className="text-sm font-semibold">분석 설정</h2>
-                <p className="mt-0.5 text-[10px] text-neutral-600">
+                <p className="text-2xs mt-0.5 text-neutral-600">
                     매수 신호가 난 종목만, 장 마감 직후
                 </p>
                 <ul className="mt-3 space-y-3">
@@ -877,7 +873,7 @@ export function SettingsPage() {
                     ).map((ac) => (
                         <li
                             key={ac.analysisType}
-                            className="rounded border border-[#262626] bg-[#0a0a0a] p-3"
+                            className="border-line bg-page rounded border p-3"
                         >
                             <div className="flex items-center justify-between">
                                 <span className="text-sm">{typeLabel(ac.analysisType)}</span>
@@ -891,7 +887,7 @@ export function SettingsPage() {
                                     className={`min-h-[44px] min-w-[44px] rounded border px-2 py-1 text-xs ${
                                         ac.enabled
                                             ? 'border-green-500/30 bg-green-500/10 text-green-400'
-                                            : 'border-[#262626] text-neutral-500'
+                                            : 'border-line text-neutral-500'
                                     }`}
                                     aria-label={`${typeLabel(ac.analysisType)} ${ac.enabled ? '비활성화' : '활성화'}`}
                                 >
@@ -899,13 +895,13 @@ export function SettingsPage() {
                                 </button>
                             </div>
                             {ac.analysisType === 'entry_review' && (
-                                <p className="mt-0.5 text-[10px] text-neutral-600">
+                                <p className="text-2xs mt-0.5 text-neutral-600">
                                     기록만 하고 주문에는 쓰지 않습니다
                                 </p>
                             )}
                             <div className="mt-2 flex items-center gap-2">
                                 <select
-                                    className="flex-1 rounded-lg border border-[#262626] bg-[#141414] px-3 py-2 text-sm outline-none focus:border-neutral-500"
+                                    className="border-line bg-card flex-1 rounded-lg border px-3 py-2 text-sm outline-none focus:border-neutral-500"
                                     value={ac.modelId}
                                     onChange={(e) =>
                                         handleAnalysisChange(ac.analysisType, {
@@ -929,7 +925,7 @@ export function SettingsPage() {
                                     className={`min-h-[44px] rounded border px-2 py-1 text-xs ${
                                         ac.useByok
                                             ? 'border-blue-500/30 bg-blue-500/10 text-blue-400'
-                                            : 'border-[#262626] text-neutral-500'
+                                            : 'border-line text-neutral-500'
                                     }`}
                                 >
                                     BYOK
@@ -941,7 +937,7 @@ export function SettingsPage() {
             </section>
 
             {/* Investment Limits */}
-            <section className="rounded-lg border border-[#262626] bg-[#141414] p-4">
+            <section className="border-line bg-card rounded-lg border p-4">
                 <h2 className="text-sm font-semibold">투자 관리</h2>
                 <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
                     {(
@@ -964,14 +960,14 @@ export function SettingsPage() {
                                 <label htmlFor={fieldId} className="text-xs text-neutral-400">
                                     {label}
                                 </label>
-                                {helper && <p className="text-[10px] text-neutral-600">{helper}</p>}
+                                {helper && <p className="text-2xs text-neutral-600">{helper}</p>}
                                 <input
                                     id={fieldId}
                                     type="number"
                                     inputMode={key === 'max_trades_per_day' ? 'numeric' : 'decimal'}
                                     aria-invalid={invalid}
-                                    className={`mt-1 w-full rounded-lg border bg-[#0a0a0a] px-3 py-2 text-sm outline-none focus:border-neutral-500 ${
-                                        invalid ? 'border-red-500/50' : 'border-[#262626]'
+                                    className={`bg-page mt-1 w-full rounded-lg border px-3 py-2 text-sm outline-none focus:border-neutral-500 ${
+                                        invalid ? 'border-red-500/50' : 'border-line'
                                     }`}
                                     value={getRiskValue(key)}
                                     onChange={(e) =>
@@ -982,9 +978,7 @@ export function SettingsPage() {
                                     }
                                 />
                                 {invalid && (
-                                    <p className="mt-1 text-[10px] text-red-400">
-                                        숫자를 입력하세요
-                                    </p>
+                                    <p className="text-2xs mt-1 text-red-400">숫자를 입력하세요</p>
                                 )}
                             </div>
                         );
@@ -1005,7 +999,7 @@ export function SettingsPage() {
                     <button
                         type="button"
                         onClick={() => setRiskOverrides({})}
-                        className="rounded-lg border border-[#262626] px-4 py-2 text-sm text-neutral-400 hover:text-neutral-200"
+                        className="border-line rounded-lg border px-4 py-2 text-sm text-neutral-400 hover:text-neutral-200"
                     >
                         취소
                     </button>
@@ -1013,7 +1007,7 @@ export function SettingsPage() {
             )}
 
             {/* Notifications */}
-            <section className="rounded-lg border border-[#262626] bg-[#141414] p-4">
+            <section className="border-line bg-card rounded-lg border p-4">
                 <h2 className="text-sm font-semibold">알림</h2>
                 <div className="mt-3">
                     <div className="flex items-center justify-between">
@@ -1026,7 +1020,7 @@ export function SettingsPage() {
                             className={`min-h-[44px] min-w-[44px] rounded border px-2 py-1 text-xs ${
                                 emailEnabled
                                     ? 'border-green-500/30 bg-green-500/10 text-green-400'
-                                    : 'border-[#262626] text-neutral-500'
+                                    : 'border-line text-neutral-500'
                             }`}
                         >
                             {emailEnabled ? 'ON' : 'OFF'}
@@ -1037,7 +1031,7 @@ export function SettingsPage() {
                             <label key={event.key} className="flex min-h-[44px] items-center gap-3">
                                 <input
                                     type="checkbox"
-                                    className="h-4 w-4 rounded border-[#262626] bg-[#0a0a0a]"
+                                    className="border-line bg-page h-4 w-4 rounded"
                                     checked={emailEvents.includes(event.key)}
                                     onChange={(e) => {
                                         const events = e.target.checked
@@ -1054,12 +1048,12 @@ export function SettingsPage() {
                     {/* Quiet hours has no on/off toggle — it is always on; only the digest hour
                         moves. Surfacing it here because the behaviour is otherwise invisible: mail
                         simply doesn't arrive overnight and there is nothing in the UI saying why. */}
-                    <div className="mt-4 border-t border-[#262626] pt-3">
+                    <div className="border-line mt-4 border-t pt-3">
                         <label className="flex items-center justify-between gap-3">
                             <span className="text-sm">아침 요약 발송 시각</span>
                             <select
                                 aria-label="아침 요약 발송 시각"
-                                className="rounded-lg border border-[#262626] bg-[#0a0a0a] px-3 py-2 text-sm outline-none focus:border-neutral-500"
+                                className="border-line bg-page rounded-lg border px-3 py-2 text-sm outline-none focus:border-neutral-500"
                                 value={String(digestHour)}
                                 onChange={(e) =>
                                     mutate({

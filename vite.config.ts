@@ -85,8 +85,8 @@ export default defineConfig(({ mode }) => {
                     name: 'Siglens Auto Trader',
                     short_name: 'Trader',
                     description: 'Auto-trading dashboard',
-                    theme_color: '#0a0a0a',
-                    background_color: '#0a0a0a',
+                    theme_color: '#121316',
+                    background_color: '#f2f4f6',
                     display: 'standalone',
                     icons: [
                         { src: '/icon-192.png', sizes: '192x192', type: 'image/png' },

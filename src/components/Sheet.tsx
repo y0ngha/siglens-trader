@@ -50,9 +50,9 @@ export function Sheet({
             }}
             // 안쪽은 아래 세 칸이 모두 덮는다. 창 자신이 눌렸다면 바깥(backdrop)이다.
             onClick={(e) => e.target === e.currentTarget && onClose()}
-            className="fixed inset-x-0 top-auto bottom-0 mx-auto my-0 flex w-full max-w-xl animate-[sheet-in_180ms_ease-out] flex-col rounded-t-2xl border-t border-[#333] bg-[#141414] text-[#fafafa] outline-none backdrop:bg-black/60 motion-reduce:animate-none"
+            className="border-line-strong bg-card text-ink fixed inset-x-0 top-auto bottom-0 mx-auto my-0 flex w-full max-w-xl animate-[sheet-in_180ms_ease-out] flex-col rounded-t-2xl border-t outline-none backdrop:bg-black/60 motion-reduce:animate-none"
         >
-            <div className="flex items-center justify-between gap-2 border-b border-[#262626] pl-4">
+            <div className="border-line flex items-center justify-between gap-2 border-b pl-4">
                 <div className="min-w-0">{head}</div>
                 <button
                     type="button"
@@ -63,7 +63,8 @@ export function Sheet({
                     ✕
                 </button>
             </div>
-            <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-3">{children}</div>
+            {/* 높이는 내용이 정하고, 넘치면 줄여서 스크롤한다. flex-1(기준 높이 0%)은 아이폰에서 내용의 높이를 0으로 만든다. */}
+            <div className="min-h-0 overflow-y-auto overscroll-contain p-3">{children}</div>
             <div className="h-[env(safe-area-inset-bottom)] shrink-0" />
         </dialog>
     );

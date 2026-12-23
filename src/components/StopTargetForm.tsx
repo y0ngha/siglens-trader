@@ -220,7 +220,7 @@ export function StopTargetForm({
                         !exits ? '확인 중' : sameSide(side, exits).length > 0 ? '그대로' : '없음'
                     }
                     aria-label={`${label} ${mode === 'pct' ? '퍼센트' : '가격'}`}
-                    className="min-h-11 w-24 rounded border border-[#333] bg-[#0a0a0a] px-3 font-mono text-neutral-100"
+                    className="border-line-strong bg-page min-h-11 w-24 rounded border px-3 font-mono text-neutral-100"
                 />
                 <span>{mode === 'pct' ? '%' : '$'}</span>
                 {at != null && at > 0 && <SoldAt price={at} />}
@@ -243,7 +243,7 @@ export function StopTargetForm({
                                     [side]: mode === 'pct' ? String(p) : priceText(to),
                                 })
                             }
-                            className="min-h-11 min-w-14 shrink-0 rounded bg-[#262626] px-2 text-xs text-neutral-200 disabled:opacity-30"
+                            className="bg-fill-strong min-h-11 min-w-14 shrink-0 rounded px-2 text-xs text-neutral-200 disabled:opacity-30"
                         >
                             {mode === 'price' && '현재가 '}
                             {sign < 0 ? '-' : '+'}
@@ -281,7 +281,7 @@ export function StopTargetForm({
                     onFocus={(e) => e.target.select()}
                     onChange={(e) => setQtyText(integerInput(e.target.value))}
                     aria-label="손절, 익절 수량"
-                    className="min-h-11 w-24 rounded border border-[#333] bg-[#0a0a0a] px-3 font-mono text-neutral-100"
+                    className="border-line-strong bg-page min-h-11 w-24 rounded border px-3 font-mono text-neutral-100"
                 />
                 <span>주 (최대 {maxQuantity}주)</span>
             </label>
@@ -312,7 +312,7 @@ export function StopTargetForm({
                 disabled={!ready || submit.isPending}
                 onClick={press}
                 className={`mt-1 min-h-12 w-full rounded text-sm font-medium disabled:opacity-40 ${
-                    armed ? 'bg-red-600 text-white' : 'bg-[#333] text-neutral-100'
+                    armed ? 'bg-red-600 text-white' : 'bg-ink text-page'
                 }`}
             >
                 {submit.isPending

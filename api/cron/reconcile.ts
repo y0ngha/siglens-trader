@@ -8,7 +8,7 @@ import {
     getPendingSubmittedOrders,
     updateOrderTracking,
     getOpenPositions,
-    getBotManagedSymbols,
+    getUnbookedBotQuantities,
     getConfigValue,
     getNotificationConfig,
     enqueueNotification,
@@ -24,13 +24,13 @@ import { createEmailDispatcher } from '../../lib/notification/dispatch.js';
 import { readDigestHour } from '../_lib/digest-hour.js';
 import { checkConsistency, autoRecoverFilledOrders } from '../../lib/db/recovery.js';
 import {
+    botHoldings,
     diffHoldings,
-    excludeManualHoldings,
     manualShortfallMessages,
     quantityMismatchMessages,
 } from '../../lib/db/holdings-sync.js';
 import { getManualBrokerOrderIds, getManualNetBySymbol } from '../../lib/db/manual-orders.js';
-import { refreshManualOrders } from '../_lib/manual-orders.js';
+import { claimsSince, refreshManualOrders } from '../_lib/manual-orders.js';
 import { settleSplitsByHoldings } from '../_lib/stock-splits.js';
 import { hasManualStake, kstDate, settleOutsideSales } from '../_lib/outside-sales.js';
 import { getOrder, listBrokerOrders } from '../../lib/trading/orders.js';
@@ -608,22 +608,21 @@ async function handler(req: Request): Promise<Response> {
                         outside.lines.join('\n'),
                     );
                 }
-                const [openPositions, managedSymbols, manualNet] = await Promise.all([
+                const [openPositions, manualNet, unbooked] = await Promise.all([
                     getOpenPositions(db),
-                    getBotManagedSymbols(db),
                     getManualNetBySymbol(db),
+                    getUnbookedBotQuantities(db, claimsSince()),
                 ]);
                 // 비교는 대시보드 "Toss 보유 동기화"와 같은 함수다. 경보는 수량 불일치만 —
                 // 평단 차이는 동기화로 고치되 10분마다 메일을 보낼 일은 아니다.
-                // 앱에서 수동으로 산 주식은 봇의 것이 아니다 — 덜어내고 대조한다. 모의 포지션은 견줄 것이 없다.
+                // 직접 산 주식은 봇의 것이 아니다 — 덜어내고 대조한다. 모의 포지션은 견줄 것이 없다.
                 const mismatches = simulated
                     ? []
                     : [
                           ...quantityMismatchMessages(
                               diffHoldings(
                                   openPositions,
-                                  excludeManualHoldings(holdings, openPositions, manualNet),
-                                  managedSymbols,
+                                  botHoldings(holdings, openPositions, manualNet, unbooked),
                               ).filter((i) => !lagging.has(i.symbol)),
                           ),
                           // 수동 몫이 가릴 수 있는 봇 장부 오류 — 덜어낸 비교에는 안 잡히므로 따로 알린다.

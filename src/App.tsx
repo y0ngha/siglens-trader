@@ -2,7 +2,9 @@ import { BrowserRouter, Routes, Route, NavLink } from 'react-router';
 import { lazy, Suspense } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, type SessionUser } from '@/lib/api';
+import { setTheme, useTheme } from '@/lib/theme';
 import { MobileNav } from '@/components/MobileNav';
+import { Choices } from '@/components/Stepper';
 import { VersionBadge } from '@/components/VersionBadge';
 import type { NavItem } from '@/components/MobileNav';
 import { LoginPage } from '@/pages/Login';
@@ -44,7 +46,7 @@ export function App() {
 
     if (isPending) {
         return (
-            <div className="flex min-h-dvh items-center justify-center bg-[#0a0a0a]">
+            <div className="bg-page flex min-h-dvh items-center justify-center">
                 <LoadingSpinner />
             </div>
         );
@@ -76,13 +78,7 @@ function Dashboard({ user }: { user: SessionUser }) {
 
     return (
         <BrowserRouter>
-            <div className="flex min-h-dvh w-full max-w-full flex-col overflow-x-clip bg-[#0a0a0a] text-[#fafafa]">
-                {/* Mobile account strip — the bottom tab bar has no room for a logout control */}
-                <div className="flex items-center justify-between gap-2 border-b border-[#262626] px-3 py-2 sm:hidden">
-                    <span className="truncate text-[11px] text-neutral-500">{user.email}</span>
-                    <LogoutButton />
-                </div>
-
+            <div className="bg-page text-ink flex min-h-dvh w-full max-w-full flex-col overflow-x-clip">
                 {/* Desktop top nav — hidden on mobile */}
                 <DesktopNav navItems={navItems} user={user} />
 
@@ -102,7 +98,7 @@ function Dashboard({ user }: { user: SessionUser }) {
                     </Suspense>
                 </main>
 
-                <footer className="max-w-full min-w-0 border-t border-[#262626] px-4 pt-4 pb-[calc(6rem+env(safe-area-inset-bottom))] text-center text-[11px] leading-5 text-neutral-500 sm:pb-4 sm:text-xs">
+                <footer className="border-line text-2xs max-w-full min-w-0 border-t px-4 pt-4 pb-[calc(6rem+env(safe-area-inset-bottom))] text-center leading-5 text-neutral-500 sm:pb-4 sm:text-xs">
                     <p className="mx-auto max-w-5xl [overflow-wrap:anywhere] break-words">
                         {INVESTMENT_DISCLAIMER}
                     </p>
@@ -110,9 +106,29 @@ function Dashboard({ user }: { user: SessionUser }) {
                 </footer>
 
                 {/* Mobile bottom tab bar — hidden on desktop */}
-                <MobileNav navItems={navItems} />
+                <MobileNav navItems={navItems}>
+                    <ThemeChoice />
+                    <div className="mt-3 flex items-center justify-between gap-2">
+                        <span className="truncate text-xs text-neutral-500">{user.email}</span>
+                        <LogoutButton />
+                    </div>
+                </MobileNav>
             </div>
         </BrowserRouter>
+    );
+}
+
+function ThemeChoice() {
+    return (
+        <Choices
+            label="화면 모드"
+            options={[
+                ['light', '라이트'],
+                ['dark', '다크'],
+            ]}
+            value={useTheme()}
+            onChange={setTheme}
+        />
     );
 }
 
@@ -129,7 +145,7 @@ function LogoutButton() {
             type="button"
             onClick={() => logout.mutate()}
             disabled={logout.isPending}
-            className="shrink-0 rounded-md px-2 py-1 text-xs whitespace-nowrap text-neutral-400 transition-colors hover:text-neutral-200 disabled:opacity-50"
+            className="min-h-11 shrink-0 rounded-md px-2 text-xs whitespace-nowrap text-neutral-400 transition-colors hover:text-neutral-200 disabled:opacity-50"
         >
             로그아웃
         </button>
@@ -139,7 +155,7 @@ function LogoutButton() {
 function DesktopNav({ navItems, user }: { navItems: NavItem[]; user: SessionUser }) {
     return (
         <nav
-            className="scrollbar-hide sticky top-[env(safe-area-inset-top)] z-10 hidden gap-1 overflow-x-auto border-b border-[#262626] bg-[#0a0a0a]/80 px-3 py-2 backdrop-blur-sm sm:flex sm:gap-3 sm:px-4 sm:py-3"
+            className="scrollbar-hide border-line bg-page sticky top-[env(safe-area-inset-top)] z-10 hidden gap-1 overflow-x-auto border-b px-3 py-2 sm:flex sm:gap-3 sm:px-4 sm:py-3"
             aria-label="Main navigation"
         >
             {navItems.map((item) => (
@@ -148,12 +164,12 @@ function DesktopNav({ navItems, user }: { navItems: NavItem[]; user: SessionUser
                     to={item.to}
                     end={item.to === '/'}
                     className={({ isActive }) =>
-                        `flex items-center rounded-md px-3 py-2 text-sm whitespace-nowrap transition-colors ${isActive ? 'bg-[#262626] text-white' : 'text-neutral-400 hover:text-neutral-200'}`
+                        `flex items-center rounded-md px-3 py-2 text-sm whitespace-nowrap transition-colors ${isActive ? 'bg-fill-strong text-ink' : 'text-neutral-400 hover:text-neutral-200'}`
                     }
                 >
                     {item.label}
                     {item.badge != null && item.badge > 0 && (
-                        <span className="ml-1.5 inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-red-500 px-1 text-[10px] leading-none font-bold text-white">
+                        <span className="text-2xs ml-1.5 inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-red-500 px-1 leading-none font-bold text-white">
                             {item.badge > 9 ? '9+' : item.badge}
                         </span>
                     )}
@@ -161,6 +177,9 @@ function DesktopNav({ navItems, user }: { navItems: NavItem[]; user: SessionUser
             ))}
 
             <div className="ml-auto flex items-center gap-2 pl-3">
+                <div className="w-28 shrink-0">
+                    <ThemeChoice />
+                </div>
                 <span className="max-w-[200px] truncate text-xs text-neutral-500">
                     {user.email}
                 </span>

@@ -26,7 +26,7 @@ export function MyAccounts() {
             <h2 className="text-xs font-medium text-neutral-500">
                 내 계좌 <span className="font-normal">(증권사 평가 기준)</span>
             </h2>
-            <div className="divide-y divide-[#262626] rounded-lg border border-[#262626] bg-[#141414]">
+            <div className="divide-line border-line bg-card divide-y rounded-lg border">
                 {accounts.error && (
                     <p role="alert" className="px-4 py-2.5 text-xs text-yellow-500">
                         계좌를 불러오지 못했습니다.

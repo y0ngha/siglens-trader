@@ -104,8 +104,8 @@ export function TradesPage() {
                         }}
                         className={`min-h-[44px] rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
                             modeFilter === value
-                                ? 'bg-[#262626] text-white active:bg-[#363636]'
-                                : 'text-neutral-500 hover:text-neutral-300 active:bg-[#262626]'
+                                ? 'bg-fill-strong text-ink active:bg-fill-press'
+                                : 'active:bg-fill-strong text-neutral-500 hover:text-neutral-300'
                         }`}
                         aria-pressed={modeFilter === value}
                     >
@@ -131,7 +131,7 @@ export function TradesPage() {
                             return (
                                 <li
                                     key={trade.id}
-                                    className={`rounded-lg border border-l-2 border-[#262626] ${borderColor} bg-[#141414] px-4 py-3`}
+                                    className={`border-line rounded-lg border border-l-2 ${borderColor} bg-card px-4 py-3`}
                                 >
                                     <div className="flex items-center justify-between">
                                         <div className="flex items-center gap-2">
@@ -145,7 +145,7 @@ export function TradesPage() {
                                                 />
                                             )}
                                             <span
-                                                className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                                                className={`text-2xs rounded px-1.5 py-0.5 font-medium ${
                                                     trade.side === 'buy'
                                                         ? 'bg-green-500/10 text-green-400'
                                                         : 'bg-red-500/10 text-red-400'
@@ -154,7 +154,7 @@ export function TradesPage() {
                                                 {trade.side === 'buy' ? '매수' : '매도'}
                                             </span>
                                             <span
-                                                className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                                                className={`text-2xs rounded px-1.5 py-0.5 font-medium ${
                                                     trade.mode === 'skipped'
                                                         ? 'bg-yellow-500/10 text-yellow-400'
                                                         : 'bg-neutral-700 text-neutral-300'
@@ -170,19 +170,19 @@ export function TradesPage() {
                                     <div className="mt-2 flex items-center gap-4 text-xs text-neutral-400">
                                         <span>
                                             수량{' '}
-                                            <span className="font-mono text-[#fafafa]">
+                                            <span className="text-ink font-mono">
                                                 {trade.quantity}
                                             </span>
                                         </span>
                                         <span>
                                             가격{' '}
-                                            <span className="font-mono text-[#fafafa]">
+                                            <span className="text-ink font-mono">
                                                 ${Number(trade.price).toFixed(2)}
                                             </span>
                                         </span>
                                         <span>
                                             유형{' '}
-                                            <span className="text-[#fafafa]">
+                                            <span className="text-ink">
                                                 {trade.orderType === 'market'
                                                     ? '시장가'
                                                     : trade.orderType === 'limit'
@@ -201,7 +201,7 @@ export function TradesPage() {
                                         </p>
                                     )}
                                     {trade.reason && (
-                                        <p className="mt-1.5 text-[11px] leading-relaxed text-neutral-500">
+                                        <p className="text-2xs mt-1.5 leading-relaxed text-neutral-500">
                                             {trade.reason}
                                         </p>
                                     )}
@@ -214,7 +214,7 @@ export function TradesPage() {
                         <button
                             type="button"
                             onClick={() => setVisibleCount((prev) => prev + PAGE_SIZE)}
-                            className="w-full rounded-lg border border-[#262626] bg-[#141414] py-3 text-sm text-neutral-400 transition-colors hover:text-neutral-200"
+                            className="border-line bg-card w-full rounded-lg border py-3 text-sm text-neutral-400 transition-colors hover:text-neutral-200"
                         >
                             더 보기 ({filteredTrades.length - visibleCount}건 남음)
                         </button>

@@ -118,13 +118,13 @@ the next session's will again, so the skip delays nothing that could have change
 records `summary.holdingsCheckSkipped: 'market_closed'` so a quiet day is distinguishable from a
 broken check.
 
-The comparison only covers symbols the bot can own (`getBotManagedSymbols`: the whole watchlist,
-including disabled rows, plus every symbol in `order_tracking`). The same Toss account may hold
-shares the operator bought by hand; those are not a ledger mismatch, and before this scope every
-reconcile run (every 10 minutes) mailed them. Bot buys only go through watchlist symbols and
-always leave an `order_tracking` row, so an orphaned bot fill is still caught. The filter is by
-symbol, not by origin: a hand-held position in a symbol that is also on the watchlist (or ever
-traded by the bot) is still reported — **expected**, not a bug; keep hand trades off bot symbols.
+The comparison only covers shares that can be the bot's (`botHoldings`): its open position plus bot
+orders whose outcome never reached the ledger (`getUnbookedBotQuantities`: in flight, or
+`needs_review` / `timeout` within 7 days, buys and sells). Bot buys always leave an `order_tracking`
+row, so anything beyond that is the operator's own purchase — in this app or the broker's, in a
+watchlist symbol or not — and is neither reported nor adopted. An orphaned bot fill is still caught:
+its order row is one of the above. One exception keeps the raw quantity: same cost with a different
+share count is an undetected split, not a purchase, and is reported.
 The mismatch mail is deduped per ET day by a hash of its sorted content (`claimOnce`) — a changed
 mismatch mails at once, an unchanged one at most daily; a failed send releases the key so the next
 run retries. `summary.holdingsMismatches` still counts every run.
@@ -504,10 +504,9 @@ execute는 `skipped_not_sellable`(`order.kept`)이다. 앞선 매도가 있는�
 `GET /api/positions/sync`가 미리보기, `POST { hash }`가 적용이다. 한 계좌의 일이다 — `?broker=<name>`으로 고르고(없으면 첫 번째 계좌,
 설정에 없는 이름은 400), 그 계좌의 크론 락 둘을 잡는다. 그 뒤는 계좌 하나일 때와 같다(설정 페이지의 계좌별 "보유 동기화" 카드 — 토스·메리츠·가상 계좌 모두 같은 경로다,
 [`docs/specs/2026-11-06-holdings-sync-design.md`](../docs/specs/2026-11-06-holdings-sync-design.md)).
-비교는 reconcile과 **같은 함수**(`lib/db/holdings-sync.ts`의 `diffHoldings`)이고, 범위도 같다(US 보유 중
-봇 관리 심볼 + DB 열린 포지션, 앱에서 수동으로 산 주식은 `excludeManualHoldings`로 덜어낸 뒤). 수량·평단을 브로커 값으로 고치고(`update`), 브로커에 없는 포지션은 닫고
-(`close`, `close_price` NULL), 브로커에만 있는 보유는 연다(`open`, `stop_price` NULL → execute가 채움).
-소수 주는 내린다(정수 컬럼).
+비교는 reconcile과 **같은 함수**(`lib/db/holdings-sync.ts`의 `botHoldings` → `diffHoldings`)다. 봇 포지션의 수량을 줄이고 평단을 브로커 값으로 고치고(`update`),
+브로커에 없는 포지션은 닫는다(`close`, `close_price` NULL). **새로 만들거나 늘리지 않는다** — 봇 장부보다 많은 주식은 운영자가 직접 산 것이다. 결과를 모르는 봇 주문의
+주식일 수 있는 것(`orphan`)은 reconcile이 메일로 알리기만 한다. 소수 주는 내린다(정수 컬럼).
 
 - **trades에는 쓰지 않는다** — 장부 교정은 체결이 아니다. 가짜 거래는 실현 손익·일일 한도를 오염시킨다.
   감사는 `cron_runs`(`cron_type = 'holdings_sync'`, `summary.items`에 전후 값).

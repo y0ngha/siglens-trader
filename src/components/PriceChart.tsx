@@ -15,17 +15,8 @@ import {
     type UTCTimestamp,
 } from 'lightweight-charts';
 import type { ChartBar, ChartData, ChartDrawings } from '@/lib/api';
+import { usePalette, useTheme, type Palette } from '@/lib/theme';
 import { PANE_NAMES, priceText, type PaneName } from '@/lib/trade';
-
-/** 이동평균선 색 — 범례(`MA_LEGEND`)와 같은 값. */
-const MA_COLORS: Record<string, string> = {
-    '5': '#facc15',
-    '20': '#60a5fa',
-    '60': '#34d399',
-    '120': '#fb923c',
-    '200': '#c084fc',
-};
-export const MA_LEGEND = Object.entries(MA_COLORS).map(([period, color]) => ({ period, color }));
 
 interface PriceChartProps {
     bars: ChartBar[];
@@ -48,37 +39,20 @@ interface PriceChartProps {
 export interface MyLine {
     price: number;
     title: string;
-    color: string;
+    /** 방금 차트에서 고른 가격. 내 선과 다른 색으로 긋는다. */
+    picked?: boolean;
 }
 
 const PANE_TITLES: Record<PaneName, string> = { RSI: 'RSI(14)', MACD: 'MACD(12, 26, 9)' };
 
-/** 내 선(평단, 걸어 둔 주문)의 색. 지지의 초록, 저항의 빨강과 섞이지 않게 흰색 하나다. 무엇인지는 이름표가 말한다. */
-export const MY_LINE_COLOR = '#fafafa';
-
-/** 작도 선의 색 — 작도(패턴) 하나에 한 색. siglens의 패턴 팔레트와 같은 값. */
-const DRAWING_PALETTE = ['#22d3ee', '#f59e0b', '#f472b6', '#a3e635', '#a78bfa', '#fde047'];
-/** 가격선 색 — 범례(`LEVEL_LEGEND`)와 같은 값. */
-const LEVEL_COLORS: Record<ChartDrawings['levels'][number]['kind'], string> = {
-    support: '#22c55e',
-    resistance: '#ef4444',
-    entry: '#60a5fa',
-    stop: '#f97316',
-    target: '#2dd4bf',
-    pattern: '#a3a3a3',
-};
 export const LEVEL_LEGEND = [
     { kind: 'support', label: '지지' },
     { kind: 'resistance', label: '저항' },
     { kind: 'entry', label: '진입' },
     { kind: 'stop', label: '손절' },
     { kind: 'target', label: '목표' },
-].map((l) => ({ ...l, color: LEVEL_COLORS[l.kind as keyof typeof LEVEL_COLORS] }));
-const TONE = {
-    bullish: { shape: 'arrowUp', color: '#22c55e' },
-    bearish: { shape: 'arrowDown', color: '#ef4444' },
-    neutral: { shape: 'circle', color: '#94a3b8' },
-} as const;
+] as const;
+const SHAPES = { bullish: 'arrowUp', bearish: 'arrowDown', neutral: 'circle' } as const;
 
 /** ET 거래일 `YYYY-MM-DD` — 일봉 시각(그 날짜의 UTC 자정)과 견준다. */
 const ET_DATE = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' });
@@ -98,8 +72,6 @@ const FIRST_BARS = 60;
 /** 버튼으로 가장 크게 확대했을 때 남는 봉 수. */
 const MIN_BARS = 10;
 const ZOOM_STEP = 1.5;
-const UP = '#22c55e';
-const DOWN = '#ef4444';
 const usd = new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
 /** 폰에서는 지지와 저항의 이름표를 가까운 것 하나씩만 붙인다(선은 다 긋는다). 다 붙이면 최근 봉을 가린다. */
@@ -150,7 +122,14 @@ function readableMarkers(
  * 구성은 siglens의 차트(`widgets/chart`)를 따른다 — 같은 라이브러리, 거래량은 반투명 막대, 축은 한국어 날짜,
  * 가격은 천 단위 구분자, 작도는 캔들 패턴 표식 + 패턴·추세선의 선분 + 가격선, 아래 창은 RSI와 MACD.
  */
-export function PriceChart({
+export function PriceChart(props: PriceChartProps) {
+    // 색은 차트를 만들 때 정해진다. 모드를 바꾸면 새로 만든다.
+    const theme = useTheme();
+    return <Chart key={theme} colors={usePalette()} {...props} />;
+}
+
+function Chart({
+    colors,
     bars,
     ma,
     oscillators,
@@ -160,7 +139,7 @@ export function PriceChart({
     drawings,
     myLines,
     onPick,
-}: PriceChartProps) {
+}: PriceChartProps & { colors: Palette }) {
     // 차트는 한 번만 만들어 두므로, 누른 가격은 그때그때의 콜백으로 넘긴다.
     const onPickRef = useRef(onPick);
     useEffect(() => {
@@ -185,17 +164,20 @@ export function PriceChart({
             autoSize: true,
             layout: {
                 background: { type: ColorType.Solid, color: 'transparent' },
-                textColor: '#a3a3a3',
+                textColor: colors.text,
                 fontSize: 11,
                 // 창 사이의 줄은 끌리지 않는다. 폰에서 페이지를 내리려다 창 크기가 바뀐다.
-                panes: { separatorColor: '#262626', enableResize: false },
+                panes: { separatorColor: colors.line, enableResize: false },
             },
-            grid: { vertLines: { color: '#1f1f1f' }, horzLines: { color: '#1f1f1f' } },
+            grid: { vertLines: { color: colors.grid }, horzLines: { color: colors.grid } },
             // 십자선은 손가락이 있는 가격을 가리킨다. 기본값은 그 봉의 종가에 달라붙어, 고른 가격과 다른 값을 적는다.
             crosshair: { mode: CrosshairMode.Normal },
-            rightPriceScale: { borderColor: '#262626', scaleMargins: { top: 0.08, bottom: 0.24 } },
+            rightPriceScale: {
+                borderColor: colors.line,
+                scaleMargins: { top: 0.08, bottom: 0.24 },
+            },
             timeScale: {
-                borderColor: '#262626',
+                borderColor: colors.line,
                 // 분봉은 날짜만으로는 봉을 구분할 수 없다. 축과 십자선의 시각은 한국 시간으로 적는다.
                 ...(intraday && {
                     timeVisible: true,
@@ -216,11 +198,11 @@ export function PriceChart({
             },
         });
         const candles = chart.addSeries(CandlestickSeries, {
-            upColor: UP,
-            downColor: DOWN,
+            upColor: colors.up,
+            downColor: colors.down,
             borderVisible: false,
-            wickUpColor: UP,
-            wickDownColor: DOWN,
+            wickUpColor: colors.up,
+            wickDownColor: colors.down,
             // 기본 형식은 천 단위 구분자를 넣지 않는다(1234.50 → 1,234.50).
             priceFormat: { type: 'custom', minMove: 0.01, formatter: (p: number) => usd.format(p) },
         });
@@ -232,7 +214,7 @@ export function PriceChart({
             lastValueVisible: false,
         });
         volume.priceScale().applyOptions({ scaleMargins: { top: 0.8, bottom: 0 } });
-        maRef.current = MA_LEGEND.map(({ period, color }) => ({
+        maRef.current = Object.entries(colors.ma).map(([period, color]) => ({
             period,
             series: chart.addSeries(LineSeries, {
                 color,
@@ -255,14 +237,14 @@ export function PriceChart({
                 },
                 pane,
             );
-        const rsi = oscillator(1, '#c084fc', {
+        const rsi = oscillator(1, colors.ma[200], {
             priceFormat: { type: 'price', precision: 1, minMove: 0.1 },
             autoscaleInfoProvider: () => ({ priceRange: { minValue: 0, maxValue: 100 } }),
         });
         for (const price of [70, 30]) {
             rsi.createPriceLine({
                 price,
-                color: '#525252',
+                color: colors.guide,
                 lineWidth: 1,
                 lineStyle: LineStyle.Dashed,
                 axisLabelVisible: false,
@@ -284,8 +266,8 @@ export function PriceChart({
         oscillatorRef.current = {
             rsi,
             histogram,
-            macd: oscillator(2, '#60a5fa', { priceFormat }),
-            signal: oscillator(2, '#fb923c', { priceFormat, lastValueVisible: false }),
+            macd: oscillator(2, colors.ma[20], { priceFormat }),
+            signal: oscillator(2, colors.ma[120], { priceFormat, lastValueVisible: false }),
         };
         for (const series of [rsi, histogram]) {
             series.priceScale().applyOptions({ scaleMargins: { top: 0.1, bottom: 0.1 } });
@@ -296,7 +278,7 @@ export function PriceChart({
             createTextWatermark(pane, {
                 horzAlign: 'left',
                 vertAlign: 'top',
-                lines: [{ text: PANE_TITLES[PANE_NAMES[i - 1]], color: '#a3a3a3', fontSize: 10 }],
+                lines: [{ text: PANE_TITLES[PANE_NAMES[i - 1]], color: colors.text, fontSize: 10 }],
             });
         });
         const pickAt = (y: number) => {
@@ -357,7 +339,7 @@ export function PriceChart({
             bars.map((b) => ({
                 time: b.time as UTCTimestamp,
                 value: b.volume,
-                color: `${b.close >= b.open ? UP : DOWN}80`,
+                color: `${b.close >= b.open ? colors.up : colors.down}80`,
             })),
         );
         const points = (values: (number | null)[]) =>
@@ -371,7 +353,7 @@ export function PriceChart({
         oscillatorRef.current?.histogram.setData(
             points(oscillators.histogram).map((p) => ({
                 ...p,
-                color: `${p.value >= 0 ? UP : DOWN}80`,
+                color: `${p.value >= 0 ? colors.up : colors.down}80`,
             })),
         );
         if (!rangeSetRef.current) {
@@ -422,7 +404,7 @@ export function PriceChart({
         if (!chart || !candles || !drawings) return;
         const lines = drawings.lines.map((line) => {
             const series = chart.addSeries(LineSeries, {
-                color: DRAWING_PALETTE[line.group % DRAWING_PALETTE.length],
+                color: colors.drawings[line.group % colors.drawings.length],
                 lineWidth: 2,
                 lineStyle: line.dashed ? LineStyle.Dashed : LineStyle.Solid,
                 priceLineVisible: false,
@@ -439,7 +421,7 @@ export function PriceChart({
             const named = !narrow || isNamedOnPhone(level, drawings.levels);
             return candles.createPriceLine({
                 price: level.price,
-                color: LEVEL_COLORS[level.kind],
+                color: colors.level[level.kind],
                 lineWidth: 1,
                 lineStyle: LineStyle.Dashed,
                 axisLabelVisible: named,
@@ -451,8 +433,10 @@ export function PriceChart({
             readableMarkers(drawings.markers, bars).map((m) => ({
                 time: m.time as UTCTimestamp,
                 position: m.position === 'below' ? ('belowBar' as const) : ('aboveBar' as const),
-                shape: TONE[m.tone].shape,
-                color: TONE[m.tone].color,
+                shape: SHAPES[m.tone],
+                color: { bullish: colors.up, bearish: colors.down, neutral: colors.neutral }[
+                    m.tone
+                ],
                 text: m.label,
             })),
         );
@@ -463,16 +447,18 @@ export function PriceChart({
             for (const level of levels) candles.removePriceLine(level);
             for (const series of lines) chart.removeSeries(series);
         };
-    }, [drawings, bars]);
+    }, [drawings, bars, colors]);
 
     // 내 평단과 대기 주문은 작도와 따로 둔다 — 작도를 꺼도 남는다.
     useEffect(() => {
         const chart = chartRef.current;
         const candles = candlesRef.current;
         if (!chart || !candles) return;
-        const lines = myLines.map((line) =>
+        const lines = myLines.map(({ price, title, picked }) =>
             candles.createPriceLine({
-                ...line,
+                price,
+                title,
+                color: picked ? colors.picked : colors.mine,
                 lineWidth: 1,
                 lineStyle: LineStyle.Dashed,
                 axisLabelVisible: true,
@@ -482,7 +468,7 @@ export function PriceChart({
             if (chartRef.current !== chart) return;
             for (const line of lines) candles.removePriceLine(line);
         };
-    }, [myLines]);
+    }, [myLines, colors]);
 
     useEffect(() => {
         const last = bars[bars.length - 1];
@@ -528,7 +514,7 @@ export function PriceChart({
                         type="button"
                         aria-label={name}
                         onClick={onClick}
-                        className="min-h-11 min-w-11 rounded bg-[#1f1f1f]/70 text-xs text-neutral-300 active:bg-[#2a2a2a]"
+                        className="bg-fill/70 active:bg-fill-strong min-h-11 min-w-11 rounded text-xs text-neutral-300"
                     >
                         {text}
                     </button>

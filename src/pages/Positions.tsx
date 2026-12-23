@@ -1,13 +1,15 @@
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
+import { useNavigate } from 'react-router';
 import { api, brokerLabel } from '@/lib/api';
 import { Badge } from '@/components/Badge';
-import { Facts } from '@/components/Panel';
+import { Holdings } from '@/components/MyOrders';
+import { CARD, Facts } from '@/components/Panel';
 import { useOptimisticMutation } from '@/lib/useOptimisticMutation';
-import { EmptyState } from '@/components/EmptyState';
+import { useConditions } from '@/lib/useMyOrders';
 import { ErrorMessage } from '@/components/ErrorMessage';
 import { LoadingSkeleton } from '@/components/LoadingSkeleton';
-import type { Position } from '@/lib/api';
+import type { Account, Position } from '@/lib/api';
 import { botExitFacts, failureText, usd } from '@/lib/trade';
 
 /**
@@ -67,12 +69,21 @@ export function PositionsPage() {
         onError: (err) => setResult({ ok: false, text: failureText(err, '청산하지 못했습니다') }),
     });
 
+    const accounts = useQuery({
+        queryKey: ['accounts'],
+        queryFn: ({ signal }) => api.getAccounts(signal),
+        refetchInterval: 30_000,
+    });
+    const conditions = useConditions();
+    const navigate = useNavigate();
+    const open = (symbol: string, broker?: string) =>
+        navigate(`/trade?${new URLSearchParams({ symbol, ...(broker && { account: broker }) })}`);
+
     if (isLoading) return <LoadingSkeleton />;
-    if (error) return <ErrorMessage error={error as Error} />;
 
     return (
-        <div className="space-y-4">
-            <h1 className="text-lg font-semibold">봇 포지션</h1>
+        <div className="mx-auto max-w-xl space-y-5">
+            <h1 className="text-lg font-semibold">포지션</h1>
             {result && (
                 <div
                     role="status"
@@ -85,115 +96,176 @@ export function PositionsPage() {
                     {result.text}
                 </div>
             )}
-            {!data?.length && <EmptyState message="활성 포지션이 없습니다" />}
-            <ul className="space-y-2">
-                {data?.map((position) => {
-                    const borderColor =
-                        position.side === 'long' ? 'border-l-green-500' : 'border-l-red-500';
-                    const pnl = computePnlPercent(position);
-                    const rule = botExitFacts(position);
-
-                    return (
-                        <li
+            <section>
+                <SectionTitle name="봇이 산 주식" count={data?.length} />
+                {error ? (
+                    <ErrorMessage error={error as Error} />
+                ) : (
+                    data?.length === 0 && (
+                        <p className={`${CARD} text-xs text-neutral-500`}>없습니다.</p>
+                    )
+                )}
+                <ul className="space-y-2">
+                    {data?.map((position) => (
+                        <BotPosition
                             key={position.id}
-                            className={`rounded-lg border border-l-2 border-[#262626] ${borderColor} bg-[#141414] px-4 py-3`}
-                        >
-                            <div className="flex items-center justify-between">
-                                <div className="flex items-center gap-2">
-                                    <span className="text-sm font-semibold">{position.symbol}</span>
-                                    {position.broker && (
-                                        <Badge
-                                            label={brokerLabel(position.broker)}
-                                            variant="neutral"
-                                        />
-                                    )}
-                                    <span
-                                        className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
-                                            position.side === 'long'
-                                                ? 'bg-green-500/10 text-green-400'
-                                                : 'bg-red-500/10 text-red-400'
-                                        }`}
-                                    >
-                                        {position.side === 'long' ? '매수' : '매도'}
-                                    </span>
-                                </div>
-                                <div className="text-right">
-                                    <span className="text-xs text-neutral-400">평가손익</span>
-                                    <p
-                                        className={`font-mono text-sm font-medium ${pnlColorClass(pnl)}`}
-                                    >
-                                        {formatPnl(pnl)}
+                            position={position}
+                            confirming={confirmingId === position.id}
+                            onAsk={(asking) => setConfirmingId(asking ? position.id : null)}
+                            onClose={() => {
+                                setConfirmingId(null);
+                                setResult(null);
+                                closeMutation.mutate(position);
+                            }}
+                            onOpen={() => open(position.symbol, position.broker)}
+                        />
+                    ))}
+                </ul>
+            </section>
+            <section>
+                <SectionTitle
+                    name="직접 산 주식"
+                    count={
+                        accounts.data?.some((a) => a.holdings == null)
+                            ? undefined
+                            : accounts.data?.flatMap((a) => mineOf(a)!).length
+                    }
+                />
+                {accounts.error && !accounts.data && (
+                    <p role="alert" className={`${CARD} text-xs text-yellow-500`}>
+                        계좌를 불러오지 못했습니다.
+                    </p>
+                )}
+                <div className="space-y-2">
+                    {accounts.data?.map((a) => {
+                        const holdings = mineOf(a);
+                        return (
+                            <div key={a.broker} className={CARD}>
+                                {holdings?.length === 0 ? (
+                                    <p className="text-xs text-neutral-500">
+                                        {brokerLabel(a.broker)}: 없습니다.
                                     </p>
-                                </div>
-                            </div>
-                            <div className="mt-2 border-t border-[#262626] pt-2">
-                                <Facts
-                                    items={[
-                                        ['수량', position.quantity],
-                                        ['평균가', usd(Number(position.avgPrice))],
-                                        [
-                                            '현재가',
-                                            position.currentPrice
-                                                ? usd(Number(position.currentPrice))
-                                                : '-',
-                                        ],
-                                        ['진입', timeAgo(position.openedAt)],
-                                    ]}
-                                />
-                            </div>
-                            {rule && (
-                                <div className="mt-2 border-t border-[#262626] pt-2">
-                                    <Facts items={rule} />
-                                </div>
-                            )}
-                            <div className="mt-3">
-                                {confirmingId === position.id ? (
-                                    <div className="rounded-lg border border-red-500/20 bg-red-500/5 px-3 py-2">
-                                        <p className="text-xs break-keep text-red-400">
-                                            {position.broker && `${brokerLabel(position.broker)} `}
-                                            {position.symbol} 봇 {position.quantity}주를 시장가로
-                                            매도합니다
-                                            {position.currentPrice &&
-                                                ` (약 ${usd(Number(position.currentPrice) * position.quantity)})`}
-                                        </p>
-                                        <div className="mt-2 flex gap-2">
-                                            <button
-                                                type="button"
-                                                onClick={() => {
-                                                    setConfirmingId(null);
-                                                    setResult(null);
-                                                    closeMutation.mutate(position);
-                                                }}
-                                                className="min-h-[44px] rounded-md bg-red-600 px-4 py-1.5 text-xs font-medium text-white hover:bg-red-500 active:bg-red-700"
-                                                aria-label={`${position.symbol} 포지션 청산`}
-                                            >
-                                                청산
-                                            </button>
-                                            <button
-                                                type="button"
-                                                onClick={() => setConfirmingId(null)}
-                                                className="min-h-[44px] rounded-md border border-[#262626] px-4 py-1.5 text-xs text-neutral-400 hover:text-neutral-200 active:bg-[#262626]"
-                                            >
-                                                취소
-                                            </button>
-                                        </div>
-                                    </div>
                                 ) : (
-                                    <button
-                                        type="button"
-                                        onClick={() => setConfirmingId(position.id)}
-                                        className="min-h-[44px] rounded-md border border-red-500/30 px-3 py-1.5 text-xs font-medium text-red-400 transition-colors hover:bg-red-500/10 active:bg-red-500/10"
-                                        aria-label={`${position.symbol} 포지션 청산`}
-                                    >
-                                        청산
-                                    </button>
+                                    <Holdings
+                                        account={{ ...a, holdings }}
+                                        reserved={(conditions.data ?? []).filter(
+                                            (c) => c.status === 'active' && c.broker === a.broker,
+                                        )}
+                                        onPick={(symbol) => open(symbol, a.broker)}
+                                    />
                                 )}
                             </div>
-                        </li>
-                    );
-                })}
-            </ul>
+                        );
+                    })}
+                </div>
+            </section>
         </div>
+    );
+}
+
+/** 이 계좌에서 직접 산 주식. 봇과 섞인 종목은 봇 몫을 뺀다. 보유를 못 읽었으면 null이다. */
+const mineOf = (account: Account) =>
+    account.holdings
+        ?.filter((h) => h.manualQuantity > 0)
+        .map((h) => ({ ...h, quantity: h.manualQuantity, botQuantity: 0 })) ?? null;
+
+function SectionTitle({ name, count }: { name: string; count: number | undefined }) {
+    return (
+        <h2 className="px-1 pb-1.5 text-sm font-medium text-neutral-400">
+            {name} {count != null && <span className="tabular-nums">{count}</span>}
+        </h2>
+    );
+}
+
+function BotPosition({
+    position,
+    confirming,
+    onAsk,
+    onClose,
+    onOpen,
+}: {
+    position: Position;
+    confirming: boolean;
+    onAsk: (asking: boolean) => void;
+    onClose: () => void;
+    onOpen: () => void;
+}) {
+    const pnl = computePnlPercent(position);
+    const rule = botExitFacts(position);
+    const button = 'min-h-11 rounded-md px-4 text-xs font-medium';
+    return (
+        <li className={CARD}>
+            <button
+                type="button"
+                onClick={onOpen}
+                aria-label={`${position.symbol} 열기`}
+                className="flex min-h-11 w-full items-center justify-between gap-2 text-left"
+            >
+                <span className="flex items-center gap-2">
+                    <span className="text-sm font-semibold">{position.symbol}</span>
+                    {position.broker && (
+                        <Badge label={brokerLabel(position.broker)} variant="neutral" />
+                    )}
+                </span>
+                <span className={`text-sm font-medium tabular-nums ${pnlColorClass(pnl)}`}>
+                    {formatPnl(pnl)}
+                </span>
+            </button>
+            <div className="border-line border-t pt-2">
+                <Facts
+                    items={[
+                        ['수량', `${position.quantity}주`],
+                        ['평균가', usd(Number(position.avgPrice))],
+                        [
+                            '현재가',
+                            position.currentPrice ? usd(Number(position.currentPrice)) : '-',
+                        ],
+                        ['진입', timeAgo(position.openedAt)],
+                    ]}
+                />
+            </div>
+            {rule && (
+                <div className="border-line mt-2 border-t pt-2">
+                    <Facts items={rule} />
+                </div>
+            )}
+            {confirming ? (
+                <div className="mt-3 rounded-lg border border-red-500/20 bg-red-500/5 px-3 py-2">
+                    <p className="text-xs break-keep text-red-400">
+                        {position.broker && `${brokerLabel(position.broker)} `}
+                        {position.symbol} 봇 {position.quantity}주를 시장가로 매도합니다
+                        {position.currentPrice &&
+                            ` (약 ${usd(Number(position.currentPrice) * position.quantity)})`}
+                    </p>
+                    <div className="mt-2 flex gap-2">
+                        <button
+                            type="button"
+                            onClick={onClose}
+                            className={`${button} bg-red-600 text-white hover:bg-red-500 active:bg-red-700`}
+                            aria-label={`${position.symbol} 포지션 청산`}
+                        >
+                            청산
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => onAsk(false)}
+                            className={`${button} border-line active:bg-fill-strong border text-neutral-400 hover:text-neutral-200`}
+                        >
+                            취소
+                        </button>
+                    </div>
+                </div>
+            ) : (
+                <button
+                    type="button"
+                    onClick={() => onAsk(true)}
+                    className={`${button} mt-3 w-full border border-red-500/30 text-red-400 transition-colors hover:bg-red-500/10 active:bg-red-500/10`}
+                    aria-label={`${position.symbol} 포지션 청산`}
+                >
+                    청산
+                </button>
+            )}
+        </li>
     );
 }
 

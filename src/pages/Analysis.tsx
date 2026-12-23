@@ -88,7 +88,7 @@ export function AnalysisPage() {
                     return (
                         <li
                             key={symbol}
-                            className={`rounded-lg border bg-[#141414] p-4 ${stale ? 'border-yellow-500/30' : 'border-[#262626]'}`}
+                            className={`bg-card rounded-lg border p-4 ${stale ? 'border-yellow-500/30' : 'border-line'}`}
                         >
                             <div className="flex items-center justify-between">
                                 <div className="flex items-center gap-2">
@@ -96,7 +96,7 @@ export function AnalysisPage() {
                                         {symbol === MARKET_SYMBOL ? '시장' : symbol}
                                     </h2>
                                     {stale && (
-                                        <span className="rounded bg-yellow-500/10 px-1.5 py-0.5 text-[10px] font-medium text-yellow-400">
+                                        <span className="text-2xs rounded bg-yellow-500/10 px-1.5 py-0.5 font-medium text-yellow-400">
                                             오래됨
                                         </span>
                                     )}

@@ -116,8 +116,10 @@ describe('MyPosition', () => {
         it('봇이 언제 파는지 같이 적는다. 손절을 따로 걸어야 하는지 헷갈리지 않게', async () => {
             mocked.getPositions.mockResolvedValue([position]);
             const box = renderPosition({ holding: mixed });
-            const facts = (await within(box).findByText('종가 목표')).closest('dl')!;
-            expect(facts).toHaveTextContent(/^봇40주종가 목표\$2\.75손절\$2\.10보유3 \/ 10거래일$/);
+            const facts = (await within(box).findByText('마감 때 매도')).closest('dl')!;
+            expect(facts).toHaveTextContent(
+                /^봇40주마감 때 매도\$2\.75 넘으면손절\$2\.10보유 기한3 \/ 10거래일$/,
+            );
         });
 
         it('자동매매가 꺼져 있으면 봇이 손절도 하지 않는다고 말한다', async () => {
@@ -125,7 +127,7 @@ describe('MyPosition', () => {
             mocked.getStatus.mockResolvedValue({ tradingEnabled: false } as never);
             const box = renderPosition({ holding: mixed });
             expect(await within(box).findByText(/자동매매가 꺼져 있어/)).toBeInTheDocument();
-            expect(box).not.toHaveTextContent('종가 목표');
+            expect(box).not.toHaveTextContent('마감 때 매도');
         });
     });
 

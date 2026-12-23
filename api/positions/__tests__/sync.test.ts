@@ -12,7 +12,6 @@ const q = {
     getPendingSubmittedOrders: vi.fn(),
     getNeedsReviewSymbols: vi.fn(),
     getOpenPositions: vi.fn(),
-    getBotManagedSymbols: vi.fn(),
     startCronRun: vi.fn(),
     finishCronRun: vi.fn(),
 };
@@ -21,7 +20,6 @@ vi.mock('../../../lib/db/queries', () => ({
     getPendingSubmittedOrders: (...a: unknown[]) => q.getPendingSubmittedOrders(...a),
     getNeedsReviewSymbols: (...a: unknown[]) => q.getNeedsReviewSymbols(...a),
     getOpenPositions: (...a: unknown[]) => q.getOpenPositions(...a),
-    getBotManagedSymbols: (...a: unknown[]) => q.getBotManagedSymbols(...a),
     startCronRun: (...a: unknown[]) => q.startCronRun(...a),
     finishCronRun: (...a: unknown[]) => q.finishCronRun(...a),
 }));
@@ -92,10 +90,9 @@ beforeEach(() => {
     q.getOpenPositions.mockResolvedValue([
         { id: 1, symbol: 'AAPL', quantity: 5, avgPrice: '189.50' },
     ]);
-    q.getBotManagedSymbols.mockResolvedValue(new Set(['AAPL', 'AMD']));
     q.startCronRun.mockResolvedValue(undefined);
     q.finishCronRun.mockResolvedValue(undefined);
-    mockGetHoldings.mockResolvedValue([holding('AAPL', 6, 188), holding('QQQM', 10, 200)]);
+    mockGetHoldings.mockResolvedValue([holding('AAPL', 4, 188), holding('QQQM', 10, 200)]);
     mockAcquire.mockResolvedValue({ token: 't' });
     mockRelease.mockResolvedValue(undefined);
     mockApply.mockResolvedValue({ applied: 1 });
@@ -111,7 +108,7 @@ describe('GET /api/positions/sync', () => {
         expect((await GET(req('DELETE'))).status).toBe(405);
     });
 
-    it('returns the diff and a hash, ignoring unmanaged holdings', async () => {
+    it('returns the diff and a hash, ignoring what the bot does not hold', async () => {
         const res = await GET(req('GET'));
         expect(res.status).toBe(200);
         const body = await res.json();
@@ -121,14 +118,13 @@ describe('GET /api/positions/sync', () => {
         expect(typeof body.hash).toBe('string');
     });
 
-    it('앱에서 수동으로 산 주식은 봇 포지션에 흡수하지 않는다', async () => {
-        // 기본 픽스처: 브로커 AAPL 수량이 봇 포지션보다 많다 → update. 그 차이가 수동 몫이면 바꿀 것이 없다.
-        const first = (await (await GET(req('GET'))).json()).items[0];
-        mockManualNet.mockResolvedValueOnce(
-            new Map([['AAPL', first.broker.quantity - first.db.quantity]]),
-        );
-        const body = await (await GET(req('GET'))).json();
-        expect(body.items.filter((i: { symbol: string }) => i.symbol === 'AAPL')).toEqual([]);
+    it('worst: 봇 장부보다 많은 주식은 내 것이다. 봇 포지션을 늘리지도 새로 만들지도 않는다', async () => {
+        // 앱에서 산 기록이 있든(3주) 없든, 봇이 가진 종목이든(AAPL 5주) 아니든 같다.
+        mockGetHoldings.mockResolvedValue([holding('AAPL', 15, 188), holding('NVDA', 200, 132)]);
+        for (const mine of [new Map(), new Map([['AAPL', 3]])]) {
+            mockManualNet.mockResolvedValueOnce(mine);
+            expect((await (await GET(req('GET'))).json()).items).toEqual([]);
+        }
     });
 
     it('worst: 수동 주문의 체결 여부를 모르는 종목은 고치지 않는다. 그 차이가 수동으로 산 주식일 수 있다', async () => {
@@ -215,7 +211,7 @@ describe('POST /api/positions/sync', () => {
 
     it('409 when the broker changed after the preview', async () => {
         const hash = await previewHash();
-        mockGetHoldings.mockResolvedValue([holding('AAPL', 7, 188)]);
+        mockGetHoldings.mockResolvedValue([holding('AAPL', 3, 188)]);
         const res = await POST(req('POST', { hash }));
         expect(res.status).toBe(409);
         expect(mockApply).not.toHaveBeenCalled();
@@ -314,7 +310,7 @@ describe('계좌 지정 (?broker=)', () => {
         const seen: Array<string | undefined> = [];
         mockGetHoldings.mockImplementation(async () => {
             seen.push(currentBroker());
-            return [holding('AAPL', 6, 188)];
+            return [holding('AAPL', 4, 188)];
         });
         const hash = ((await (await GET(at('GET', 'meritz'))).json()) as { hash: string }).hash;
         expect((await POST(at('POST', 'meritz', { hash }))).status).toBe(200);

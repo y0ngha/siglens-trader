@@ -76,6 +76,7 @@ vi.mock('../../lib/trading/_util', async (importOriginal) => ({
 import { GET as conditionsCron } from '../cron/conditions';
 import { GET as reconcileCron } from '../cron/reconcile';
 import { POST as ordersPOST } from '../orders';
+import { GET as syncGET, POST as syncPOST } from '../positions/sync';
 import { settleOutsideSales } from '../_lib/outside-sales';
 
 const msw = setupServer(...handlers);
@@ -1330,14 +1331,70 @@ describe('확실하지 않으면 고치지 않고 지금까지처럼 알린다',
         await later(10);
         expect((await positions())[0]![0]).toBe(7);
     });
+});
 
-    it('더 많이 있는 것(앱 밖에서 샀다)은 봇의 것으로 만들지 않는다', async () => {
+describe('직접 산 주식은 봇의 것이 되지 않는다', () => {
+    const sync = async (hash?: string) => {
+        const url = 'http://localhost/api/positions/sync?broker=meritz';
+        const res = await (hash
+            ? syncPOST(new Request(url, { method: 'POST', body: JSON.stringify({ hash }) }))
+            : syncGET(new Request(url)));
+        expect(res.status).toBe(200);
+        return (await res.json()) as { items: unknown[]; hash: string };
+    };
+    const botOrder = (over: Partial<typeof schema.orderTracking.$inferInsert> = {}) =>
+        db.insert(schema.orderTracking).values({
+            idempotencyKey: `exec-${Math.random()}`,
+            symbol: 'AAPL',
+            side: 'buy',
+            quantity: 4,
+            status: 'needs_review',
+            submittedAt: new Date('2026-12-21T19:40:00Z'),
+            broker: 'meritz',
+            ...over,
+        });
+
+    it('worst: 봇이 가진 종목을 증권사 앱에서 더 사고, 감시 종목도 직접 샀다. 알리지도, 동기화로 봇에게 넘기지도 않는다', async () => {
         await position(10);
         await before(10);
         outside(5, { side: '2' });
-        holds(15);
+        holds({ AAPL: 15, NVDA: 200 });
         await reconcile();
-        await untouched();
+        expect(mails()).toEqual([]);
+        const preview = await sync();
+        expect(preview.items).toEqual([]);
+        await sync(preview.hash);
+        expect(await positions()).toEqual([[10, 95.5, 60, 'open']]);
+    });
+
+    it.each([
+        ['확인 필요로 끝난 매수', {}],
+        ['시간이 넘은 매수', { status: 'timeout' }],
+        ['아직 결과를 모르는 매수', { status: 'error', submittedAt: NOW }],
+        ['남은 주식이 있을 수 있는 매도', { side: 'sell' }],
+    ])('봇이 낸 주문의 결과를 모르면 그만큼만 알린다: %s', async (_name, over) => {
+        await botOrder(over);
+        await before(10);
+        await reconcile();
+        expect(mails()).toEqual([
+            [
+                '보유 정합성 불일치 (1건)',
+                'AAPL: 봇 주문의 결과를 모르는데 증권사에 봇 장부에 없는 4주가 있습니다',
+            ],
+        ]);
+        expect(await positions()).toEqual([]);
+    });
+
+    it.each([
+        ['결과를 안다', { status: 'filled' }],
+        ['거절됐다', { status: 'rejected' }],
+        ['다른 계좌의 것이다', { broker: 'toss' }],
+        ['이레가 지났다', { submittedAt: new Date('2026-12-15T15:00:00Z') }],
+    ])('알리지 않는다: %s', async (_name, over) => {
+        await botOrder(over);
+        await before(10);
+        await reconcile();
+        expect(mails()).toEqual([]);
     });
 });
 

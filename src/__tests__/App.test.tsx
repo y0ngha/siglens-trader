@@ -37,7 +37,7 @@ function TestApp({ initialRoute = '/' }: { initialRoute?: string }) {
     return (
         <QueryClientProvider client={queryClient}>
             <MemoryRouter initialEntries={[initialRoute]}>
-                <div className="flex min-h-dvh flex-col bg-[#0a0a0a] text-[#fafafa]">
+                <div className="bg-page text-ink flex min-h-dvh flex-col">
                     <nav aria-label="Main navigation">
                         {NAV_ITEMS.map((item) => (
                             <NavLink
@@ -98,7 +98,7 @@ describe('App shell', () => {
         await user.click(link);
 
         // Page loaded (may show error due to missing API in test env, but navigation worked)
-        expect(await screen.findByRole('alert')).toBeInTheDocument();
+        expect((await screen.findAllByRole('alert')).length).toBeGreaterThan(0);
         expect(link).toHaveAttribute('aria-current', 'page');
     });
 
