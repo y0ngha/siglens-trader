@@ -15,7 +15,7 @@ import {
 import { realizedPnlForSell } from '../../../lib/strategy/pnl.js';
 import { isEtRegularSessionOpen } from '@y0ngha/siglens-core';
 import { botSellable, sellForBot } from '../../_lib/bot-sell.js';
-import { AWAITING_SPLIT, settleSplits } from '../../_lib/stock-splits.js';
+import { AWAITING_SPLIT, isAwaitingSplit, settleSplits } from '../../_lib/stock-splits.js';
 import { fetchLivePrice, fetchLivePriceDetail } from '../../../lib/data/live-price.js';
 import { isFinitePositive } from '../../../lib/validation.js';
 
@@ -30,10 +30,17 @@ class AlreadyClosedError extends Error {
  * 분할한 날 첫 크론이 돌기 전이면 장부는 아직 옛 기준이다. 그대로 청산하면 30주 가운데 3주만 팔고 포지션을 닫는다. 여기서 먼저
  * 반영하고, 분할인지 가릴 수 없으면 true다. 확인하다 실패했으면 청산을 막지 않는다.
  */
-async function isSplitUnclear(db: ReturnType<typeof getDb>, symbol: string): Promise<boolean> {
+async function isSplitUnclear(
+    db: ReturnType<typeof getDb>,
+    { symbol, broker }: { symbol: string; broker: string },
+): Promise<boolean> {
     try {
         const quote = await fetchLivePriceDetail(symbol, { log: false });
-        return (await settleSplits(db, new Map([[symbol, quote]]), new Date())).hold.has(symbol);
+        const { hold } = await settleSplits(db, new Map([[symbol, quote]]), new Date());
+        if (hold.has(symbol)) return true;
+        // 개장 직후에는 오늘 체결이 아직 없어 가격으로 모른다. 증권사가 먼저 바꿨으면 그 수량으로 안다.
+        await runWithBroker(broker, () => isAwaitingSplit(db, symbol, true));
+        return false;
     } catch (err) {
         console.warn('[close] 분할 확인 실패', symbol, String(err));
         return false;
@@ -59,7 +66,7 @@ async function handler(req: Request): Promise<Response> {
     const find = async () => (await getOpenPositions(db)).find((p) => p.id === id);
     let position = await find();
     if (position && isEtRegularSessionOpen(new Date())) {
-        if (await isSplitUnclear(db, position.symbol)) {
+        if (await isSplitUnclear(db, position)) {
             const error = '주식 분할인지 확인하고 있습니다. 잠시 뒤 다시 시도하세요.';
             return Response.json({ error }, { status: 409 });
         }

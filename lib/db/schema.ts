@@ -495,10 +495,8 @@ export const conditionalOrders = pgTable(
          */
         groupId: text('group_id'),
         createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
-        /** 조건을 마지막으로 고친 시각. null이면 건 때(`created_at`) 그대로다. 수량만 고친 것은 세지 않는다. */
+        /** 지금의 조건을 정한 시각. null이면 건 때(`created_at`)다. 주식 분할 앞의 것만 새 기준으로 바꾼다. */
         setAt: timestamp('set_at', { withTimezone: true }),
-        /** 조건을 정할 때 거래되던 가격. 주식 분할 앞뒤 어느 기준으로 건 것인지를 이것으로 가른다. */
-        refPrice: numeric('ref_price'),
         resolvedAt: timestamp('resolved_at', { withTimezone: true }),
         userId: ownerUserId(),
     },
@@ -522,26 +520,20 @@ export const priceMarks = pgTable('price_marks', {
  * 장부에 반영한 주식 분할. 한 분할은 한 번만 반영한다. 수동 몫의 계산(`getManualNetBySymbol`)은 `effective_at` 앞의 체결에
  * `share_factor`를 곱한다.
  */
-export const stockSplits = pgTable(
-    'stock_splits',
-    {
-        id: serial('id').primaryKey(),
-        symbol: text('symbol').notNull(),
-        /** 분할 목록에 적힌 날짜(ET `YYYY-MM-DD`). 실제와 하루이틀 다를 수 있다. */
-        splitDate: text('split_date').notNull(),
-        numerator: numeric('numerator').notNull(),
-        denominator: numeric('denominator').notNull(),
-        /** 주식 수에 곱하는 값. 분사는 가격만 내리고 주식 수는 그대로라 1이다. */
-        shareFactor: numeric('share_factor').notNull(),
-        /** 새 기준이 시작된 시각. 그 앞의 체결은 옛 기준이다. */
-        effectiveAt: timestamp('effective_at', { withTimezone: true }).notNull(),
-        /** 포지션을 어떻게 바꿨는가. */
-        detail: jsonb('detail').notNull(),
-        appliedAt: timestamp('applied_at', { withTimezone: true }).defaultNow().notNull(),
-        /** 걸려 있던 예약까지 바꾼 시각. 분할 뒤 첫 장에서 한다. */
-        ordersAt: timestamp('orders_at', { withTimezone: true }),
-        /** 새 수량을 반영한 것을 본 증권사. 그 뒤의 수량 차이는 분할 때문이 아니다. */
-        settledBrokers: jsonb('settled_brokers').$type<string[]>().default([]).notNull(),
-    },
-    (table) => [uniqueIndex('idx_stock_splits_symbol_date').on(table.symbol, table.splitDate)],
-);
+export const stockSplits = pgTable('stock_splits', {
+    id: serial('id').primaryKey(),
+    symbol: text('symbol').notNull(),
+    /** 분할 목록에 적힌 날짜(ET `YYYY-MM-DD`). 실제와 하루이틀 다를 수 있다. */
+    splitDate: text('split_date').notNull(),
+    numerator: numeric('numerator').notNull(),
+    denominator: numeric('denominator').notNull(),
+    /** 주식 수에 곱하는 값. 분사는 가격만 내리고 주식 수는 그대로라 1이다. */
+    shareFactor: numeric('share_factor').notNull(),
+    /** 새 기준이 시작된 시각. 그 앞의 체결과 예약은 옛 기준이다. */
+    effectiveAt: timestamp('effective_at', { withTimezone: true }).notNull(),
+    /** 무엇을 어떻게 바꿨는가. 잘못 반영했을 때 되돌릴 근거다. */
+    detail: jsonb('detail').notNull(),
+    appliedAt: timestamp('applied_at', { withTimezone: true }).defaultNow().notNull(),
+    /** 새 수량을 반영한 것을 본 증권사. 그 뒤의 수량 차이는 분할 때문이 아니다. */
+    settledBrokers: jsonb('settled_brokers').$type<string[]>().default([]).notNull(),
+});

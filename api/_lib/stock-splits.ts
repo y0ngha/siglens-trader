@@ -2,7 +2,6 @@ import { isEtRegularSessionOpen, minutesUntilUsMarketClose } from '@y0ngha/sigle
 import { activeBroker, configuredBrokers } from '../../lib/broker-context.js';
 import { fetchStockSplits } from '../../lib/data/fmp-splits.js';
 import type { LivePriceDetail } from '../../lib/data/live-price.js';
-import type { ConditionalOrder } from '../../lib/db/conditional-orders.js';
 import type { Db } from '../../lib/db/index.js';
 import { isUsHolding, type BrokerHoldingLike } from '../../lib/db/holdings-sync.js';
 import { getManualNetBySymbol } from '../../lib/db/manual-orders.js';
@@ -15,12 +14,12 @@ import {
 import {
     applyStockSplit,
     getPriceMarks,
+    heldBefore,
     markBrokerSettled,
-    rescaleOrders,
     setPriceMarks,
     splitsAppliedSince,
-    splitsWithOldOrders,
     type AppliedSplit,
+    type HeldThen,
     type PriceMark,
 } from '../../lib/db/stock-splits.js';
 import { etDateOf, etDayStart, etMinutesOfDay, regularSession } from '../../lib/market-session.js';
@@ -37,6 +36,7 @@ import {
 } from '../../lib/strategy/stock-split.js';
 import { getHoldings } from '../../lib/trading/account.js';
 import { splitPaperHolding } from '../../lib/trading/paper.js';
+import { withDeadline } from '../cron/_analysis-io.js';
 import { readDigestHour } from './digest-hour.js';
 import { nextSession } from './session.js';
 
@@ -62,6 +62,8 @@ const BROKER_LAG_DAYS = 5;
 const HOLD_MS = HOUR_MS / 2;
 /** 마감까지 이 분 이하로 남은 때 본 가격이면 그 장의 종가와 견줄 만하다. */
 const NEAR_CLOSE_MINUTES = 30;
+/** 예약을 걸 때 분할 목록을 기다리는 시간. */
+const LIST_WAIT_MS = 3000;
 
 type Quote = Pick<LivePriceDetail, 'price' | 'at' | 'previousClose'>;
 
@@ -78,6 +80,8 @@ const recentSplits = (db: Db, now: Date) =>
     splitsAppliedSince(db, new Date(now.getTime() - BROKER_LAG_DAYS * DAY_MS));
 const recentSplit = async (db: Db, symbol: string, now: Date) =>
     (await recentSplits(db, now)).find((s) => s.symbol === symbol);
+/** 주식 수가 바뀌는 분할인가. 분사는 가격만 내린다. */
+const changesShares = (split: AppliedSplit) => Number(split.shareFactor) !== 1;
 
 /** 그날의 첫 장(데이장)이 여는 시각: 전날 20:00(ET). */
 const dayStart = (day: Date) => etDayStart(day).getTime() - 4 * HOUR_MS;
@@ -132,11 +136,6 @@ async function explain(
     }
 }
 
-const asListed = (split: AppliedSplit): StockSplit => ({
-    date: split.splitDate,
-    numerator: Number(split.numerator),
-    denominator: Number(split.denominator),
-});
 const titleOf = (symbol: string, split: StockSplit) => `${symbol} ${splitName(split)}`;
 const usd = (n: number) => `$${n.toFixed(2)}`;
 
@@ -156,24 +155,27 @@ async function tell(db: Db, title: string, lines: string[]): Promise<void> {
     }
 }
 
-/** 분할을 봇 포지션과 적어 둔 가격에 반영한다. 바꾼 것을 메일에 적을 문장으로 돌려준다. 이미 반영한 분할이면 아무 일도 하지 않는다. */
+/** 분할을 장부에 반영한다. 메일에 적을 문장을 돌려준다. 이미 반영한 분할이면 null이다. */
 async function reflect(
     db: Db,
     symbol: string,
     split: StockSplit,
     effectiveAt: Date,
     seenAt: Date | null,
-): Promise<string[]> {
+): Promise<{ id: number; lines: string[] } | null> {
     const factors = { priceFactor: priceFactor(split), shareFactor: shareFactor(split) };
-    const changes = await applyStockSplit(db, {
+    const name = splitName(split);
+    const applied = await applyStockSplit(db, {
         symbol,
         ...split,
         ...factors,
+        name,
         effectiveAt,
+        opensAt: nextSession(effectiveAt, 'open'),
         seenAt,
     });
-    if (!changes) return [];
-    console.warn('[splits] 분할을 장부에 반영했다', { symbol, name: splitName(split), changes });
+    if (!applied) return null;
+    console.warn('[splits] 분할을 장부에 반영했다', { symbol, name, ...applied });
     if (configuredBrokers().includes('paper')) {
         // shortcut: 이 저장이 실패하면 가상 계좌의 보유는 옛 수량으로 남고, 분할 뒤 알아보기 전에 산 가상 주식도 함께 늘어난다.
         // 가짜 돈이라 그대로 둔다. 가상 계좌의 손익을 근거로 쓰게 되면 체결마다 시각을 보고 다시 계산한다.
@@ -181,48 +183,20 @@ async function reflect(
             console.error('[splits] 가상 계좌 반영 실패', symbol, err),
         );
     }
-    const lines = changes.map(({ broker, from, to }) => {
+    const { positions, orders } = applied;
+    const lines = positions.map(({ broker, from, to }) => {
         const stop =
             from.stopPrice == null || to.stopPrice == null
                 ? ''
                 : `, 재난 손절 ${usd(from.stopPrice)} → ${usd(to.stopPrice)}`;
         return `${broker} 봇 포지션: ${from.quantity}주 → ${to.quantity}주, 평단 ${usd(from.avgPrice)} → ${usd(to.avgPrice)}${stop}`;
     });
-    return lines.length === 0 || factors.shareFactor === 1
-        ? lines
-        : [...lines, '증권사가 새 수량을 반영하기 전에는 이 종목을 팔지 않습니다.'];
-}
-
-/**
- * 반영한 분할의 종목에 걸려 있던 예약을 새 기준으로 바꾼다. 분할마다 한 번, 그 뒤 첫 장에서 한다: 장이 열리기 전에는 화면에 옛
- * 가격이 보일 수 있어, 미리 바꾸면 그 뒤에 건 예약이 옛 기준으로 남는다.
- */
-async function settleReservations(
-    db: Db,
-    split: AppliedSplit,
-    price: number,
-    priorClose: number | undefined,
-): Promise<string[]> {
-    const listed = asListed(split);
-    const factor = priceFactor(listed);
-    // 앞 장의 가격이 아직 옛 기준이면(목록 장애로 늦게 알아본 날) 새 기준으로 바꿔 쓴다.
-    const stale = priorClose != null && splitBehind(priorClose, price, [listed]) != null;
-    const after = (priorClose ?? price) * (stale ? factor : 1);
-    const lastClose = closeBefore(split.effectiveAt);
-    const firstOpen = nextSession(split.effectiveAt, 'open');
-    const isOld = (order: ConditionalOrder) => {
-        const set = order.setAt ?? order.createdAt;
-        if (set < lastClose || set >= firstOpen) return set < lastClose;
-        // 분할 앞의 장이 끝나고 다음 장이 열리기 전에 걸었다. 화면의 가격이 언제 바뀌었는지는 알 수 없어, 걸 때의 가격으로 가른다.
-        return order.refPrice == null
-            ? set < split.effectiveAt
-            : nearer(Number(order.refPrice), after, after / factor);
-    };
-    const { changed, canceled } = await rescaleOrders(db, split, factor, splitName(listed), isOld);
-    return [
-        ...(changed > 0 ? [`가격과 수량을 바꾼 예약: ${changed}건`] : []),
-        ...(canceled > 0 ? [`1주가 되지 않아 취소한 예약: ${canceled}건`] : []),
-    ];
+    if (orders.changed > 0) lines.push(`가격과 수량을 바꾼 예약: ${orders.changed}건`);
+    if (orders.canceled > 0) lines.push(`취소한 예약: ${orders.canceled}건`);
+    if (lines.length > 0 && factors.shareFactor !== 1) {
+        lines.push('증권사가 새 수량을 반영하기 전에는 이 종목을 팔지 않습니다.');
+    }
+    return { id: applied.id, lines };
 }
 
 /**
@@ -240,8 +214,7 @@ export async function settleSplits(
     const hold = new Set<string>();
     const priorClose = new Map<string, number>();
     const seen = new Map<string, PriceMark>();
-    /** 분할마다 바꾼 것. 포지션과 예약을 한 메일로 알린다. */
-    const changed = new Map<string, string[]>();
+    const mails: Array<[title: string, lines: string[]]> = [];
     for (const [symbol, q] of quotes) {
         if (q?.price == null) continue;
         const { price, previousClose } = q;
@@ -268,10 +241,8 @@ export async function settleSplits(
                         : Math.min(listedStart(split), today);
                     const effectiveAt = new Date(Math.max(start, mark.at.getTime()));
                     try {
-                        changed.set(
-                            titleOf(symbol, split),
-                            await reflect(db, symbol, split, effectiveAt, mark.at),
-                        );
+                        const applied = await reflect(db, symbol, split, effectiveAt, mark.at);
+                        if (applied) mails.push([titleOf(symbol, split), applied.lines]);
                         // 다른 크론이 먼저 반영했으면 적어 둔 가격이 오늘 것일 수도 있다.
                         mark = (await getPriceMarks(db, [symbol])).get(symbol);
                     } catch (err) {
@@ -288,30 +259,12 @@ export async function settleSplits(
         if (prior != null) priorClose.set(symbol, prior);
         seen.set(symbol, { symbol, price, at: new Date(q.at), priorClose: prior });
     }
-    const unsettled = await splitsWithOldOrders(db).catch((err) => {
-        console.error('[splits] 예약을 바꿀 분할을 읽지 못함', err);
-        return [];
-    });
-    for (const split of unsettled) {
-        const today = seen.get(split.symbol);
-        if (!today) continue;
-        try {
-            const title = titleOf(split.symbol, asListed(split));
-            changed.set(title, [
-                ...(changed.get(title) ?? []),
-                ...(await settleReservations(db, split, today.price, priorClose.get(split.symbol))),
-            ]);
-        } catch (err) {
-            console.error('[splits] 예약 반영 실패', split.symbol, err);
-            hold.add(split.symbol);
-        }
-    }
     // 여러 크론이 같은 순서로 적어야 서로 기다리다 멈추지 않는다. 못 적어도 여기까지 가린 것은 돌려준다.
     await setPriceMarks(
         db,
         [...seen.values()].sort((a, b) => (a.symbol < b.symbol ? -1 : 1)),
     ).catch((err) => console.error('[splits] 가격을 적지 못함', err));
-    for (const [title, lines] of changed) await tell(db, title, lines);
+    for (const [title, lines] of mails) await tell(db, title, lines);
     return { hold, priorClose };
 }
 
@@ -345,16 +298,45 @@ export async function markPrice(db: Db, symbol: string, quote: Quote): Promise<v
     await setPriceMarks(db, [{ symbol, price, at: new Date(at), priorClose: null }]);
 }
 
+const holdingOf = (holdings: readonly BrokerHoldingLike[], symbol: string) =>
+    holdings.find((h) => h.symbol.toUpperCase() === symbol && isUsHolding(h));
+
+/**
+ * 이 보유가 아직 나누기 전의 것인가. `before`는 분할 앞의 마지막 대조, `ledger`는 지금 장부의 수량이다.
+ *
+ * 앱에서 사고판 것까지 더해 수량이 맞으면 나눈 것이다. 맞지 않으면 앱 밖에서 사고판 것이 있다: 팔아도 그대로인 평단으로 가른다.
+ * 앱에서 더 샀으면 평단이 섞이니 수량이 가까운 쪽으로 본다.
+ */
+function isUnsplit(
+    before: HeldThen,
+    holding: BrokerHoldingLike | undefined,
+    ledger: number,
+    factor: number,
+): boolean {
+    // 하나도 없으면 새 주식으로 바꾸는 중일 수 있다.
+    if (!holding || holding.quantity <= 0) return true;
+    const traded = ledger - before.ledger * factor;
+    const split = before.quantity * factor + traded;
+    // 나누어떨어지지 않는 몫은 증권사가 현금으로 준다.
+    if (Math.abs(holding.quantity - split) < 1) return false;
+    return Math.abs(traded) < 1 && before.avgPrice > 0 && holding.avgPrice > 0
+        ? nearer(holding.avgPrice, before.avgPrice / factor, before.avgPrice)
+        : nearer(holding.quantity, split, before.quantity + traded);
+}
+
 /**
  * 증권사의 수량이 장부에서 분할만큼 바뀌었으면 반영한다. 그 계좌의 컨텍스트에서, 보유를 장부와 견주기 **전에** 부른다.
  *
  * 돌려주는 것은 장부에는 반영했는데 이 증권사가 아직 반영하지 않은 종목이다. 그 수량은 나누기 전의 것이라 불일치로 알리지도,
  * 장부를 거기에 맞추지도, 그것을 팔지도 않는다.
+ *
+ * `only`를 주면 그 종목만 본다. 파는 길이다: 상관없는 종목 때문에 늦어지면 안 되고, 분할일 수 있는데 목록을 읽지 못했으면 던진다.
  */
 export async function settleSplitsByHoldings(
     db: Db,
     holdings: readonly BrokerHoldingLike[],
     now: Date,
+    only?: string,
 ): Promise<ReadonlySet<string>> {
     const simulated =
         ((await getConfigValue<string>(db, 'trading_mode')) ?? 'dry_run') === 'dry_run';
@@ -362,30 +344,40 @@ export async function settleSplitsByHoldings(
     const open = simulated ? [] : await getOpenPositions(db);
     const ledger = new Map(await getManualNetBySymbol(db));
     for (const p of open) ledger.set(p.symbol, (ledger.get(p.symbol) ?? 0) + p.quantity);
-    const recent = await recentSplits(db, now);
-    const lagging = new Set<string>();
-    for (const [symbol, quantity] of ledger) {
-        const holding = holdings.find((h) => h.symbol.toUpperCase() === symbol && isUsHolding(h));
-        const held = holding?.quantity ?? 0;
-        const done = recent.find((s) => s.symbol === symbol && Number(s.shareFactor) !== 1);
-        if (done) {
-            // 한 번 새 수량을 본 증권사면, 그 뒤의 차이는 앱 밖에서 판 것이다.
-            if (done.settledBrokers.includes(activeBroker())) continue;
-            // 나누기 전의 수량에 더 가까우면 아직이다. 하나도 없으면 새 주식으로 바꾸는 중일 수 있다.
-            const before = quantity / Number(done.shareFactor);
-            if (held <= 0 || nearer(held, quantity, before)) lagging.add(symbol);
-            else await markBrokerSettled(db, done.id);
-            continue;
+    const wanted = (symbol: string) => !only || symbol === only;
+    const recent = (await recentSplits(db, now)).filter(changesShares);
+    const behind = new Set<string>();
+    for (const { id, symbol, effectiveAt, shareFactor: factor, settledBrokers } of recent) {
+        // 한 번 새 수량을 본 증권사면, 그 뒤의 차이는 분할 때문이 아니다.
+        if (!wanted(symbol) || settledBrokers.includes(activeBroker())) continue;
+        // 장부와 견주지 않는다. 앱 밖에서 사고판 주식은 장부에 없다. 견줄 기록이 없으면 아직이라고 하지 않는다: 모르는 채로
+        // 손절을 며칠씩 막을 수는 없다(루트 원칙 7).
+        const before = await heldBefore(db, symbol, effectiveAt);
+        const holding = holdingOf(holdings, symbol);
+        if (before && isUnsplit(before, holding, ledger.get(symbol) ?? 0, Number(factor))) {
+            behind.add(symbol);
+        } else {
+            await markBrokerSettled(db, id);
         }
+    }
+    for (const [symbol, quantity] of ledger) {
+        if (!wanted(symbol) || recent.some((s) => s.symbol === symbol)) continue;
+        const holding = holdingOf(holdings, symbol);
+        const held = holding?.quantity ?? 0;
         if (!holding || held <= 0 || !isJump(quantity, held)) continue;
         const bot = open.find((p) => p.symbol === symbol);
         const mark = (await getPriceMarks(db, [symbol])).get(symbol);
-        /** 이미 시작한 분할인가. 봇의 주식이면 증권사의 평단으로 안다: 증권사 앱에서 더 산 것이면 평단은 그대로다. */
+        /** 증권사의 평단도 이만큼 바뀌었는가. 증권사 앱에서 더 산 것이면 평단은 그대로다. 봇의 주식이 없으면 모른다. */
+        const repriced = (factor: number) =>
+            bot && holding.avgPrice > 0
+                ? nearer(holding.avgPrice, Number(bot.avgPrice), Number(bot.avgPrice) * factor)
+                : undefined;
+        /** 이미 시작한 분할인가. */
         const started = (s: StockSplit) => {
-            if (!bot || !(holding.avgPrice > 0)) return listedStart(s) <= now.getTime();
-            const avg = Number(bot.avgPrice);
+            const changed = repriced(priceFactor(s));
+            if (changed === undefined) return listedStart(s) <= now.getTime();
             const upTo = isEtRegularSessionOpen(now) ? now : nextSession(now, 'open');
-            return s.date <= etDateOf(upTo) && nearer(holding.avgPrice, avg, avg * priceFactor(s));
+            return changed && s.date <= etDateOf(upTo);
         };
         /**
          * 적힌 날의 장을 보았는데 가격이 벌어지지 않았으면 날짜가 하루 이른 것일 수 있다. 그러면 새 기준이 언제 시작되는지 모르니,
@@ -395,8 +387,12 @@ export async function settleSplitsByHoldings(
             !mark ||
             etDateOf(mark.at) !== s.date ||
             (mark.priorClose != null && splitBehind(mark.priorClose, mark.price, [s]) != null);
-        // 목록을 못 읽었으면 지금까지처럼 수량 불일치로 남는다. 이틀에 겹쳐 적혀 있으면 나중 것이 맞다.
-        const listed = await fetchStockSplits(symbol).catch(() => []);
+        const listed = await fetchStockSplits(symbol).catch((err) => {
+            if (only && repriced(quantity / held)) throw err;
+            // 목록을 못 읽었으면 지금까지처럼 수량 불일치로 남는다.
+            return [];
+        });
+        // 이틀에 겹쳐 적혀 있으면 나중 것이 맞다.
         const split = listed
             .sort((a, b) => (a.date < b.date ? 1 : -1))
             .find(
@@ -412,13 +408,12 @@ export async function settleSplitsByHoldings(
         if (!split) continue;
         const effectiveAt = new Date(listedStart(split));
         const seenAt = mark && mark.at < effectiveAt ? mark.at : null;
-        await tell(
-            db,
-            titleOf(symbol, split),
-            await reflect(db, symbol, split, effectiveAt, seenAt),
-        );
+        const applied = await reflect(db, symbol, split, effectiveAt, seenAt);
+        if (!applied) continue;
+        await markBrokerSettled(db, applied.id);
+        await tell(db, titleOf(symbol, split), applied.lines);
     }
-    return lagging;
+    return behind;
 }
 
 /** 장부에 반영한 분할을 증권사가 아직 반영하지 않아 팔 수 없을 때 하는 말. */
@@ -432,14 +427,57 @@ export const AWAITING_SPLIT = '증권사가 아직 주식 분할을 반영하지
  */
 export async function isAwaitingSplit(db: Db, symbol: string, mixed = false): Promise<boolean> {
     const now = new Date();
-    const recent = await recentSplit(db, symbol, now);
-    if (!recent && !mixed) return false;
+    const last = await recentSplit(db, symbol, now);
+    const recent = last && changesShares(last) ? last : undefined;
+    if (recent ? recent.settledBrokers.includes(activeBroker()) : !mixed) return false;
+    let holdings: readonly BrokerHoldingLike[];
     try {
-        return (await settleSplitsByHoldings(db, await getHoldings(), now)).has(symbol);
+        holdings = await getHoldings();
     } catch (err) {
         if (recent) throw err;
         // 나눈 적이 없는 종목의 매도를 보유 조회 한 번의 실패로 막지 않는다.
         console.warn('[splits] 보유를 확인하지 못함', symbol, String(err));
         return false;
+    }
+    return (await settleSplitsByHoldings(db, holdings, now, symbol)).has(symbol);
+}
+
+const NEAR_SPLIT = '주식 분할 전후입니다. 예약은 개장 30분 뒤부터 걸거나 고칠 수 있습니다.';
+
+/**
+ * 분할 때문에 이 종목의 예약을 받을 수 없으면 그 까닭, 받아도 되면 null.
+ *
+ * 분할 전 장이 끝나고 다음 장이 열릴 때까지는 화면의 가격과 보유 수량이 **따로** 바뀐다. 그때 정한 "5주, 95달러"는 어느 쪽이 새
+ * 기준인지 알 수 없다. 이미 걸려 있는 것은 분할을 반영할 때 함께 바뀐다.
+ */
+export async function splitRefusal(
+    db: Db,
+    symbol: string,
+    side: string,
+    now: Date,
+): Promise<string | null> {
+    const open = isEtRegularSessionOpen(now);
+    try {
+        const recent = await recentSplit(db, symbol, now);
+        if (recent) {
+            if (now < nextSession(recent.effectiveAt, 'open')) return NEAR_SPLIT;
+            // 증권사가 아직이면 화면의 보유 수량은 옛것이다.
+            return side === 'sell' && (await isAwaitingSplit(db, symbol)) ? AWAITING_SPLIT : null;
+        }
+        if (open && now.getTime() >= regularSession(now).start + HOLD_MS) return null;
+        const listed = await withDeadline(fetchStockSplits(symbol), LIST_WAIT_MS);
+        // 목록의 날짜는 하루 다르기도 하다. 앞 장의 날짜부터 다음 장의 이튿날까지 본다.
+        const next = open ? now : nextSession(now, 'open');
+        const from = etDateOf(closeBefore(next));
+        const to = dayAfter(next, LISTED_LATE_DAYS);
+        const near = listed.some(
+            (s) => s.date >= from && s.date <= to && isJump(1, priceFactor(s)),
+        );
+        return near ? NEAR_SPLIT : null;
+    } catch (err) {
+        console.warn('[splits] 예약을 받아도 되는지 확인하지 못함', symbol, String(err));
+        // 장중에는 화면의 가격이 새 기준이다. 확인 하나가 실패했다고 손절을 못 걸게 하지 않는다. 장이 닫혀 있으면 어차피 다음
+        // 장에야 나가니 다시 하게 한다.
+        return open ? null : '주식 분할인지 확인하지 못했습니다. 잠시 뒤 다시 시도하세요.';
     }
 }

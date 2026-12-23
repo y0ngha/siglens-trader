@@ -4,6 +4,7 @@ import { currentBroker } from '../../lib/broker-context';
 const m = vi.hoisted(() => ({
     /** 정규장 밖에서 거래되는 가격. 없으면 정규장 가격이다. */
     traded: undefined as number | undefined,
+    refusal: null as string | null,
     auth: vi.fn(),
     cronAuth: vi.fn(),
     sessionOpen: vi.fn(),
@@ -57,6 +58,7 @@ vi.mock('../_lib/stock-splits', () => {
         settleSplits: async () => NO_SPLITS,
         withPriorClose: (quote: unknown) => quote,
         markPrice: (...a: unknown[]) => m.mark(...a),
+        splitRefusal: async () => m.refusal,
     };
 });
 vi.mock('../_lib/extended-price', () => ({
@@ -106,6 +108,7 @@ afterEach(() => {
 beforeEach(() => {
     vi.resetAllMocks();
     m.traded = undefined;
+    m.refusal = null;
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(NOW);
     process.env.BROKER = 'toss,meritz';
@@ -263,24 +266,29 @@ describe('/api/conditions', () => {
         expect(inserted()).toMatchObject({ triggerBasis: 'prev_close', triggerPct: 5 });
     });
 
-    it('걸 때의 가격을 적어 둔다. 밤에 건 예약이 다음 날 분할을 만나도 견줄 수 있게. 못 적어도 예약은 걸린다', async () => {
+    it('마지막으로 본 가격을 적어 둔다. 밤에 건 예약이 다음 날 분할을 만나도 견줄 수 있게. 못 적어도 예약은 걸린다', async () => {
         vi.spyOn(console, 'warn').mockImplementation(() => {});
-        m.mark.mockRejectedValue(new Error('fmp down'));
+        m.mark.mockRejectedValue(new Error('db down'));
         const quote = { price: 100, at: 1, previousClose: 99 };
         m.quote.mockResolvedValue(quote);
-        // 정규장 밖에서 거래되는 가격이 있으면 화면에 크게 보이는 것은 그쪽이다.
-        m.traded = 97;
         const { status } = await post({ ...valid, condition: 'price_lte', triggerPrice: 90 });
         expect(status).toBe(200);
-        expect(inserted().refPrice).toBe(97);
         expect(m.mark).toHaveBeenCalledWith({ fake: 'db' }, 'AAPL', quote);
-    });
-
-    it('시세를 못 읽어도 예약은 걸린다. 걸 때의 가격은 비워 둔다', async () => {
         m.quote.mockRejectedValue(new Error('fmp down'));
         expect((await post(valid)).status).toBe(200);
-        expect(inserted().refPrice).toBeNull();
-        expect(m.mark).not.toHaveBeenCalled();
+        expect(m.mark).toHaveBeenCalledTimes(1);
+    });
+
+    it('분할 전후에는 까닭을 말하고 걸거나 고치지 않는다', async () => {
+        m.refusal = '주식 분할 전후입니다.';
+        m.getOne.mockResolvedValue(row());
+        for (const body of [valid, { action: 'amend', id: 1, quantity: 3 }]) {
+            const res = await post(body);
+            expect(res.status).toBe(409);
+            expect(await res.json()).toEqual({ error: '주식 분할 전후입니다.' });
+        }
+        expect(m.insert).not.toHaveBeenCalled();
+        expect(m.amend).not.toHaveBeenCalled();
     });
 
     it('걸어 둘 수 있는 수를 넘으면 409', async () => {
@@ -313,11 +321,14 @@ describe('/api/conditions', () => {
             expect(m.amend).toHaveBeenCalledWith({ fake: 'db' }, 1, {
                 quantity: 3,
                 triggerPrice: 148.5,
-                refPrice: 160,
+                setAt: NOW,
             });
-            // 조건을 정한 것은 여전히 건 때다.
+            // 수량만 고쳤으면 조건을 정한 것은 여전히 건 때다. 가격이 없는 예약은 수량이 전부다.
             await amend({ quantity: 1 });
-            expect(m.amend.mock.calls[1][2]).not.toHaveProperty('refPrice');
+            expect(m.amend.mock.calls[1][2].setAt).toBeUndefined();
+            m.getOne.mockResolvedValue(row({ condition: 'at_open', triggerPrice: null }));
+            await amend({ quantity: 1 });
+            expect(m.amend.mock.calls[2][2].setAt).toEqual(NOW);
         });
 
         it('유효 기간과 짝도 바꾼다. 오늘까지였던 예약을 손절로 옮기면 30일이 된다', async () => {

@@ -1,5 +1,5 @@
 {
-  "id": "6bf945b7-1c79-4d28-86b1-549fcc0f6625",
+  "id": "d4005fe2-1563-4bea-a293-d2054eb0e873",
   "prevId": "88189492-aca4-4466-a3b8-99ddb5db8e1c",
   "version": "7",
   "dialect": "postgresql",
@@ -332,12 +332,6 @@
         "set_at": {
           "name": "set_at",
           "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "ref_price": {
-          "name": "ref_price",
-          "type": "numeric",
           "primaryKey": false,
           "notNull": false
         },
@@ -1611,12 +1605,6 @@
           "notNull": true,
           "default": "now()"
         },
-        "orders_at": {
-          "name": "orders_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
         "settled_brokers": {
           "name": "settled_brokers",
           "type": "jsonb",
@@ -1625,29 +1613,7 @@
           "default": "'[]'::jsonb"
         }
       },
-      "indexes": {
-        "idx_stock_splits_symbol_date": {
-          "name": "idx_stock_splits_symbol_date",
-          "columns": [
-            {
-              "expression": "symbol",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "split_date",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        }
-      },
+      "indexes": {},
       "foreignKeys": {},
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},

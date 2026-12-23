@@ -88,7 +88,7 @@ export async function cancelExitsIfSoldOut(
         // 걸어 둔 것이 없으면 증권사에 묻지 않는다.
         if (!(await hasPriceExits(db, broker, symbol, placedBefore))) return;
         // 증권사가 아직 분할을 반영하지 않았으면 남은 수량을 장부와 견줄 수 없다.
-        if (await isAwaitingSplit(db, symbol)) return;
+        if (await isAwaitingSplit(db, symbol, (await botShares(db, symbol)) > 0)) return;
         // 읽지 못한 수량이 0으로 올 수 있다. 보유 목록과 매도 가능 수량이 둘 다 없다고 할 때만 없는 것이다.
         const [holdings, sellable] = await Promise.all([
             getHoldings(),

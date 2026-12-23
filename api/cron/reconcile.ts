@@ -26,11 +26,13 @@ import { checkConsistency, autoRecoverFilledOrders } from '../../lib/db/recovery
 import {
     diffHoldings,
     excludeManualHoldings,
+    isUsHolding,
     manualShortfallMessages,
     quantityMismatchMessages,
 } from '../../lib/db/holdings-sync.js';
 import { getManualBrokerOrderIds, getManualNetBySymbol } from '../../lib/db/manual-orders.js';
 import { refreshManualOrders } from '../_lib/manual-orders.js';
+import type { HeldSnapshot } from '../../lib/db/stock-splits.js';
 import { settleSplitsByHoldings } from '../_lib/stock-splits.js';
 import { getOrder, listBrokerOrders } from '../../lib/trading/orders.js';
 import { cancelOrder, getHoldings } from '../../lib/trading/account.js';
@@ -571,6 +573,8 @@ async function handler(req: Request): Promise<Response> {
         const skipHoldingsCheck = marketClosedToday && nothingToReconcile;
 
         let holdingsMismatchCount = 0;
+        /** 이번에 읽은 보유. 다음 분할 때 증권사가 새 수량을 반영했는지를 이것과 견준다(`heldBefore`). */
+        let held: HeldSnapshot | null = null;
         if (tradingMode !== 'dry_run' && !skipHoldingsCheck) {
             const holdings = await getHoldings().catch((err) => {
                 holdingsCheckFailed = 1;
@@ -593,6 +597,14 @@ async function handler(req: Request): Promise<Response> {
                     getBotManagedSymbols(db),
                     getManualNetBySymbol(db),
                 ]);
+                held = Object.fromEntries(
+                    holdings.filter(isUsHolding).map(({ symbol, quantity, avgPrice }) => {
+                        const key = symbol.toUpperCase();
+                        const bot = openPositions.find((p) => p.symbol === key)?.quantity ?? 0;
+                        const ledger = bot + (manualNet.get(key) ?? 0);
+                        return [key, { quantity, avgPrice, ledger }];
+                    }),
+                );
                 // 비교는 대시보드 "Toss 보유 동기화"와 같은 함수다. 경보는 수량 불일치만 —
                 // 평단 차이는 동기화로 고치되 10분마다 메일을 보낼 일은 아니다.
                 const mismatches = quantityMismatchMessages(
@@ -651,6 +663,7 @@ async function handler(req: Request): Promise<Response> {
                 recoveryFailed: recovery.failed,
                 consistencyAlerts: consistency.alerts.length,
                 holdingsMismatches: holdingsMismatchCount,
+                ...(held ? { held } : {}),
                 ...(skipHoldingsCheck ? { holdingsCheckSkipped: 'market_closed' } : {}),
                 brokerPollFailures,
                 holdingsCheckFailed,
