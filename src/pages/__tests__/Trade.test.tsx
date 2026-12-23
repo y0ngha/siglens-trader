@@ -649,6 +649,51 @@ describe('TradePage: 화면', () => {
             expect(quantity()).toHaveValue('3');
         });
 
+        it('예약, 30일로 바꿔 둔 창에 다른 가격을 넣으면 가격만 바뀐다. 반대쪽을 고르면 새 주문이다', async () => {
+            mockedApi.getQuote.mockResolvedValue(quote({ symbol: 'AAPL', price: 110 }));
+            const user = renderPage('/trade?symbol=AAPL&view=chart');
+            await user.click(await screen.findByRole('button', { name: 'buy 90' }));
+            const chosen = (name: string) =>
+                expect(popup().getByRole('radio', { name })).toBeChecked();
+            await user.click(popup().getByRole('radio', { name: '예약' }));
+            await user.click(popup().getByRole('radio', { name: '30일' }));
+            await user.type(quantity(), '3');
+            for (const [pick, price] of [
+                ['buy 130', '130.00'],
+                ['buy 90', '90.00'],
+            ] as const) {
+                await user.click(screen.getByRole('button', { name: pick }));
+                chosen('예약');
+                chosen('30일');
+                expect(popup().getByRole('textbox', { name: '조건 가격' })).toHaveValue(price);
+                expect(quantity()).toHaveValue('3');
+            }
+            await user.click(screen.getByRole('button', { name: 'sell 130' }));
+            chosen('매도');
+            chosen('지정가');
+            expect(quantity()).toHaveValue('1');
+            // 칸 안에서 방향을 바꿔 두었으면, 고른 쪽의 주문을 새로 시작한다.
+            await user.click(popup().getByRole('radio', { name: '매수' }));
+            await user.click(screen.getByRole('button', { name: 'sell 130' }));
+            chosen('매도');
+        });
+
+        it('worst: 앞의 것을 보내는 중에 고른 가격은 새 주문이다. 앞의 답이 와도 그 창을 닫지 않는다', async () => {
+            let answer = (_: unknown) => {};
+            mockedApi.placeOrder.mockReturnValue(
+                new Promise((resolve) => (answer = resolve as never)),
+            );
+            mockedApi.getQuote.mockResolvedValue(quote({ symbol: 'AAPL', price: 110 }));
+            const user = renderPage('/trade?symbol=AAPL&view=chart');
+            await user.click(await screen.findByRole('button', { name: 'buy 90' }));
+            await user.click(popup().getByRole('button', { name: '매수' }));
+            await user.click(popup().getByRole('button', { name: /^한 번 더 누르면/ }));
+            await user.click(screen.getByRole('button', { name: 'buy 130' }));
+            await act(async () => answer({ order: order({ status: 'filled', side: 'buy' }) }));
+            expect(popup().getByRole('textbox', { name: '조건 가격' })).toHaveValue('130.00');
+            expect(screen.getByText(/매수했습니다/)).toBeInTheDocument();
+        });
+
         it('손절을 고른 뒤 익절도 분석에서 고른다. 앞에서 고른 것이 지워지지 않는다', async () => {
             const user = renderPage('/trade?symbol=AAPL&view=analysis');
             await user.click(await screen.findByRole('button', { name: 'stop' }));

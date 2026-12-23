@@ -15,3 +15,6 @@ export const makeQueryClient = () =>
             mutations: { networkMode: 'always' },
         },
     });
+
+/** 이 계좌, 이 종목에 보내고 있는 주문의 `mutationKey`. */
+export const sendingKey = (broker: string, symbol: string) => ['sending', broker, symbol];

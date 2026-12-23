@@ -16,6 +16,7 @@ import { LevelChips } from '@/components/PriceLadder';
 import { Choices, Stepper } from '@/components/Stepper';
 import type { ToastMessage } from '@/components/Toast';
 import { once } from '@/lib/once';
+import { sendingKey } from '@/lib/query-client';
 import { useConfirm } from '@/lib/useConfirm';
 import {
     AFTER_OPEN_MS,
@@ -207,6 +208,19 @@ export function OrderPanel({
         }
     }, [kind, limitText, price]);
 
+    // 떠 있는 채로 뒤의 차트나 분석에서 다른 가격을 골랐다. 예약으로 바꿔 둔 방식과 기간, 수량은 두고 가격만 바꾼다.
+    const applied = useRef(start);
+    useEffect(() => {
+        if (!start || applied.current === start) return;
+        applied.current = start;
+        const picked = priceText(start.price);
+        if (kind === 'reserve' && when === 'price') return setTriggerText(picked);
+        setKind(start.kind);
+        if (start.kind === 'limit') return setLimitText(picked);
+        setWhen('price');
+        setTriggerText(picked);
+    }, [start, kind, when]);
+
     const label = sideLabel(side);
     const splitting = kind === 'reserve' && when === 'price' && splits > 1;
     const typedQuantity = Number(quantityText) || 0;
@@ -393,7 +407,7 @@ export function OrderPanel({
             void queryClient.invalidateQueries({ queryKey: [key] });
         }
     };
-    const mutationKey = ['sending', account.broker, symbol];
+    const mutationKey = sendingKey(account.broker, symbol);
     const onMutate = (sent: Pressed) => {
         setNotice(null);
         onQuantity?.(sent.side, '1');

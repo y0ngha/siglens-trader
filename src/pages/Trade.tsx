@@ -7,7 +7,7 @@ import {
     useState,
     type ReactNode,
 } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router';
 import {
     type AccountHolding,
@@ -27,6 +27,7 @@ import { SymbolNews } from '@/components/SymbolNews';
 import { OrderPanel } from '@/components/OrderPanel';
 import { MyOrders, OpenOrders, Waiting, type ListTab } from '@/components/MyOrders';
 import { StopTargetForm } from '@/components/StopTargetForm';
+import { sendingKey } from '@/lib/query-client';
 import { useChart } from '@/lib/useChart';
 import { useConditions, useManualOrders } from '@/lib/useMyOrders';
 import { useWide } from '@/lib/useWide';
@@ -61,7 +62,7 @@ import {
     type Side,
 } from '@/lib/trade';
 
-/** 주문칸이 시작하는 방향과 가격. 가격을 고를 때마다 새 것이라(`id`) 주문칸도 그 가격으로 새로 시작한다. */
+/** 주문칸이 시작하는 방향과 가격. `id`가 바뀌면 새 주문칸이고, 그대로면 떠 있는 주문칸의 가격만 바뀐다. */
 interface Opened {
     id: number;
     side: Side;
@@ -115,6 +116,9 @@ export function TradePage() {
     /** 창이 아닌 주문칸(폰의 주문 탭, 넓은 화면의 오른쪽)이 시작하는 방향과 가격. */
     const [docked, setDocked] = useState(NOT_OPENED);
     const lastId = useRef(0);
+    /** 지금 주문칸의 방향. 칸 안에서도 바꾼다. */
+    const panelSide = useRef<Side>('buy');
+    const queryClient = useQueryClient();
     const [toast, setToast] = useState<ToastMessage | null>(null);
     // 상태 화면의 "주문 내역"은 내역을 펴고 그 자리로 온다.
     const [toHistory] = useState(() => params.get('list') === 'history');
@@ -215,11 +219,15 @@ export function TradePage() {
     useEffect(() => {
         setPopup(null);
         setDocked(NOT_OPENED);
+        panelSide.current = NOT_OPENED.side;
     }, [symbol, broker]);
     // 적다 만 수량. 창을 닫고 분석을 다시 보고 와도 남아 있어야 한다. 다른 종목이나 계좌, 반대 방향의 주문에는 쓰지 않는다.
     const [typed, setTyped] = useState(NOTHING_TYPED);
     const keepQuantity = useCallback(
-        (side: Side, text: string) => setTyped({ of: `${broker}:${symbol}:${side}`, text }),
+        (side: Side, text: string) => {
+            panelSide.current = side;
+            setTyped({ of: `${broker}:${symbol}:${side}`, text });
+        },
         [broker, symbol],
     );
     const share = holding && myShare(holding);
@@ -311,9 +319,20 @@ export function TradePage() {
         h.symbol === symbol ? (price ?? h.currentPrice) : h.currentPrice;
     const levels = chart.data?.levels ?? [];
     const exits = conditions.data && symbol ? exitsOf(reserved, symbol) : null;
-    /** 주문칸을 그 방향과 가격으로 새로 시작한다. 폰에서는 창으로 띄운다. */
+    /**
+     * 주문칸을 그 방향과 가격으로 시작한다. 폰에서는 창으로 띄운다. 같은 방향의 주문칸이 이미 떠 있으면 거기에 가격만 넣는다: 고른
+     * 방식(예약, 30일)까지 처음으로 돌아가면 안 된다. 앞의 것을 보내는 중이면 그 답이 이 주문을 닫지 않게 새로 연다.
+     */
     const startOrder = (side: Side, start: OrderStart | null) => {
-        const opened = { id: ++lastId.current, side, start };
+        const shownNow = wide ? docked : popup?.kind === 'order' ? popup : null;
+        const isSending =
+            broker != null &&
+            symbol != null &&
+            queryClient.isMutating({ mutationKey: sendingKey(broker, symbol) }) > 0;
+        const isSame = start != null && panelSide.current === side && !isSending;
+        const id = shownNow && isSame ? shownNow.id : ++lastId.current;
+        panelSide.current = side;
+        const opened = { id, side, start };
         if (wide) {
             setPopup(null);
             setDocked(opened);
