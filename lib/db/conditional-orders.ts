@@ -132,6 +132,7 @@ export async function amendConditionalOrder(
             triggerPct: changes.triggerPct == null ? undefined : String(changes.triggerPct),
             // 앞선 시도의 사유("다시 시도합니다")는 고친 조건의 것이 아니다.
             note: null,
+            setAt: new Date(),
         })
         .where(and(eq(conditionalOrders.id, id), eq(conditionalOrders.status, 'active')))
         .returning();

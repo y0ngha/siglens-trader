@@ -9,6 +9,7 @@ const m = vi.hoisted(() => ({
     config: vi.fn(),
     wideBars: vi.fn(),
     extended: vi.fn(),
+    splitAt: vi.fn(),
     patternsFail: false,
 }));
 vi.mock('../_lib/chart-drawings', async (orig) => {
@@ -29,6 +30,7 @@ vi.mock('../../lib/db/queries', () => ({
     getEnabledWatchlist: (...a: unknown[]) => m.watchlist(...a),
     getConfigValue: (_db: unknown, key: string) => m.config(key),
 }));
+vi.mock('../../lib/db/stock-splits', () => ({ lastSplitAt: () => m.splitAt() }));
 vi.mock('../../lib/data/fmp-market-data-provider', () => ({
     getMarketDataProvider: () => ({ getBars: (...a: unknown[]) => m.getBars(...a) }),
     // 시간외 봉까지 주는 공급자.
@@ -71,6 +73,7 @@ beforeEach(() => {
     m.params.mockResolvedValue({ rsiEntry: 10 });
     m.watchlist.mockResolvedValue([{ symbol: 'AAPL' }]);
     m.config.mockResolvedValue(null);
+    m.splitAt.mockResolvedValue(null);
 });
 
 afterEach(() => {
@@ -565,6 +568,26 @@ describe('GET /api/chart', () => {
             expect(ai).toHaveLength(used ? 1 : 0);
             expect(body.drawings.analyzedAt === null).toBe(!used);
             expect(body.drawings.levels.length).toBeGreaterThan(0);
+        });
+
+        it.each([
+            [
+                '분할 앞의 것은 쓰지 않는다. 옛 기준의 지지선이 1/10 가격의 차트에 그려진다',
+                5,
+                false,
+            ],
+            ['분할 뒤의 것은 쓴다', 15, true],
+        ])('주식 분할: %s', async (_name, daysAgo, used) => {
+            m.splitAt.mockResolvedValue(new Date(Date.now() - daysAgo * DAY_MS));
+            m.analysis.mockResolvedValue([stored('technical', 10), stored('news', 6)]);
+            const body = await chart('1Day');
+            // 뉴스 요약은 가격의 기준과 무관하다.
+            expect(body.analysis.map((a: { type: string }) => a.type)).toEqual(
+                used ? ['technical', 'news'] : ['news'],
+            );
+            // 못 읽었으면 분석을 버리지 않는다.
+            m.splitAt.mockRejectedValue(new Error('db down'));
+            expect((await chart('1Day')).analysis).toHaveLength(2);
         });
 
         it('5분봉: 화면의 첫 봉보다 앞선 분석은 쓰지 않는다', async () => {

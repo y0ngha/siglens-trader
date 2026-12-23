@@ -20,6 +20,7 @@ const m = vi.hoisted(() => ({
     submit: vi.fn(),
     getOne: vi.fn(),
     amend: vi.fn(),
+    mark: vi.fn(),
 }));
 
 vi.mock('../_lib/db', () => ({ getDb: () => ({ fake: 'db' }) }));
@@ -48,6 +49,16 @@ vi.mock('../../lib/db/conditional-orders', () => ({
     expireConditionalOrders: (...a: unknown[]) => m.expire(...a),
 }));
 vi.mock('../orders', () => ({ submitManualOrder: (...a: unknown[]) => m.submit(...a) }));
+// 분할은 실제 DB로 따로 본다(`api/__tests__/stock-splits.integration.test.ts`).
+vi.mock('../_lib/stock-splits', () => {
+    const NO_SPLITS = { hold: new Set(), priorClose: new Map() };
+    return {
+        NO_SPLITS,
+        settleSplits: async () => NO_SPLITS,
+        withPriorClose: (quote: unknown) => quote,
+        markPrice: (...a: unknown[]) => m.mark(...a),
+    };
+});
 vi.mock('../_lib/extended-price', () => ({
     tradedPrice: (_symbol: string, _broker: string, regular: number) =>
         Promise.resolve(m.traded ?? regular),
@@ -108,6 +119,7 @@ beforeEach(() => {
     m.insert.mockImplementation(async (_db, p) => ({ id: 9, status: 'active', ...p }));
     m.resolve.mockImplementation(async (_db, id, status) => ({ id, status }));
     m.outcome.mockResolvedValue(undefined);
+    m.mark.mockResolvedValue(undefined);
     m.reactivate.mockResolvedValue(undefined);
     m.settleGroup.mockResolvedValue(undefined);
     m.submit.mockResolvedValue(Response.json({ order: { id: 77, status: 'filled' } }));
@@ -248,6 +260,14 @@ describe('/api/conditions', () => {
             validDays: 30,
         });
         expect(inserted()).toMatchObject({ triggerBasis: 'prev_close', triggerPct: 5 });
+    });
+
+    it('걸 때의 가격을 적어 둔다. 밤에 건 예약이 다음 날 분할을 만나도 견줄 수 있게. 못 적어도 예약은 걸린다', async () => {
+        vi.spyOn(console, 'warn').mockImplementation(() => {});
+        m.mark.mockRejectedValue(new Error('fmp down'));
+        const { status } = await post({ ...valid, condition: 'price_lte', triggerPrice: 90 });
+        expect(status).toBe(200);
+        expect(m.mark).toHaveBeenCalledWith({ fake: 'db' }, 'AAPL');
     });
 
     it('걸어 둘 수 있는 수를 넘으면 409', async () => {
@@ -588,7 +608,8 @@ describe('조건 주문 감시 크론', () => {
         });
     });
 
-    it('장시작 주문: 개장 전에 건 것만, 개장 1분 뒤에, 시세를 읽지 않고 낸다. 장중에 건 것은 다음 장의 것이다', async () => {
+    it('장시작 주문: 개장 전에 건 것만, 개장 1분 뒤에, 시세를 못 읽어도 낸다. 장중에 건 것은 다음 장의 것이다', async () => {
+        m.quote.mockRejectedValue(new Error('fmp down'));
         const opened = Date.parse('2026-12-22T14:30:00Z');
         vi.setSystemTime(new Date(opened + 59_000));
         m.active.mockResolvedValue([
@@ -608,7 +629,6 @@ describe('조건 주문 감시 크론', () => {
             // 본 조건과 수량 그대로일 때만 잡는다(그사이 고쳤으면 다음 틱이 다시 본다).
             expect.objectContaining({ id: 1 }),
         );
-        expect(m.quote).not.toHaveBeenCalled();
     });
 
     it('조건 가격이 깨진 행은 내지 않는다', async () => {
@@ -632,13 +652,13 @@ describe('조건 주문 감시 크론', () => {
         expect(m.submit).not.toHaveBeenCalled();
     });
 
-    it('장마감 주문은 마감 5분 전 창에서만: 시세를 읽지 않고 낸다', async () => {
+    it('장마감 주문은 마감 5분 전 창에서만: 시세를 못 읽어도 낸다', async () => {
+        m.quote.mockRejectedValue(new Error('fmp down'));
         m.active.mockResolvedValue([row({ condition: 'at_close', triggerPrice: null })]);
         m.minutesLeft.mockReturnValue(6);
         expect(await (await tick()).json()).toMatchObject({ fired: 0 });
         m.minutesLeft.mockReturnValue(5);
         expect(await (await tick()).json()).toMatchObject({ fired: 1 });
-        expect(m.quote).not.toHaveBeenCalled();
         expect(m.resolve).toHaveBeenCalledWith(
             { fake: 'db' },
             1,

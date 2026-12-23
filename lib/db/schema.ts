@@ -495,8 +495,47 @@ export const conditionalOrders = pgTable(
          */
         groupId: text('group_id'),
         createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+        /** 지금의 가격과 수량을 정한 시각(걸거나 고친 때). 분할 뒤에 정한 것은 이미 새 기준이라 다시 바꾸지 않는다. */
+        setAt: timestamp('set_at', { withTimezone: true }).defaultNow().notNull(),
         resolvedAt: timestamp('resolved_at', { withTimezone: true }),
         userId: ownerUserId(),
     },
     (table) => [index('idx_conditional_orders_status').on(table.status, table.expiresAt)],
+);
+
+/**
+ * 종목마다 정규장에서 본 마지막 가격. 다음 장의 첫 가격과 견주어 주식 분할을 알아본다(`api/_lib/stock-splits.ts`).
+ * 시세 공급자는 분할 당일에 지난 일봉과 전일 종가까지 새 기준으로 바꿔 주므로, 분할 전 가격은 우리가 적어 둔 것만 믿을 수 있다.
+ */
+export const priceMarks = pgTable('price_marks', {
+    symbol: text('symbol').primaryKey(),
+    price: numeric('price').notNull(),
+    /** 그 가격이 체결된 시각. */
+    at: timestamp('at', { withTimezone: true }).notNull(),
+    /** 앞 장의 끝에 본 가격(분할을 반영한 지금 기준). 모르면 null. */
+    priorClose: numeric('prior_close'),
+});
+
+/**
+ * 장부에 반영한 주식 분할. 한 분할은 한 번만 반영한다. 수동 몫의 계산(`getManualNetBySymbol`)은 `effective_at` 앞의 체결에
+ * `share_factor`를 곱한다.
+ */
+export const stockSplits = pgTable(
+    'stock_splits',
+    {
+        id: serial('id').primaryKey(),
+        symbol: text('symbol').notNull(),
+        /** 분할 목록에 적힌 날짜(ET `YYYY-MM-DD`). 실제와 하루이틀 다를 수 있다. */
+        splitDate: text('split_date').notNull(),
+        numerator: numeric('numerator').notNull(),
+        denominator: numeric('denominator').notNull(),
+        /** 주식 수에 곱하는 값. 분사는 가격만 내리고 주식 수는 그대로라 1이다. */
+        shareFactor: numeric('share_factor').notNull(),
+        /** 새 기준이 시작된 시각. 그 앞의 체결과 예약은 옛 기준이다. */
+        effectiveAt: timestamp('effective_at', { withTimezone: true }).notNull(),
+        /** 무엇을 어떻게 바꿨는가. */
+        detail: jsonb('detail').notNull(),
+        appliedAt: timestamp('applied_at', { withTimezone: true }).defaultNow().notNull(),
+    },
+    (table) => [uniqueIndex('idx_stock_splits_symbol_date').on(table.symbol, table.splitDate)],
 );

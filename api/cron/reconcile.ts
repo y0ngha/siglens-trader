@@ -31,6 +31,7 @@ import {
 } from '../../lib/db/holdings-sync.js';
 import { getManualBrokerOrderIds, getManualNetBySymbol } from '../../lib/db/manual-orders.js';
 import { refreshManualOrders } from '../_lib/manual-orders.js';
+import { settleSplitsByHoldings } from '../_lib/stock-splits.js';
 import { getOrder, listBrokerOrders } from '../../lib/trading/orders.js';
 import { cancelOrder, getHoldings } from '../../lib/trading/account.js';
 import { isFinitePositive } from '../../lib/validation.js';
@@ -580,6 +581,13 @@ async function handler(req: Request): Promise<Response> {
             if (holdings) {
                 // 체결됐는데 `pending`으로 남은 수동 주문은 수동 몫에서 빠진다 — 대조 전에 브로커에 다시 묻는다.
                 await refreshManualOrders(db).catch(() => undefined);
+                // 증권사가 분할을 먼저 반영했으면 장부를 맞춘 뒤에 견준다. 아직 반영하지 않은 증권사의 차이는 불일치가 아니다.
+                const lagging = await settleSplitsByHoldings(db, holdings, startedAt).catch(
+                    (err): ReadonlySet<string> => {
+                        console.error('[reconcile] 분할 확인 실패', err);
+                        return new Set();
+                    },
+                );
                 const [openPositions, managedSymbols, manualNet] = await Promise.all([
                     getOpenPositions(db),
                     getBotManagedSymbols(db),
@@ -593,10 +601,16 @@ async function handler(req: Request): Promise<Response> {
                         openPositions,
                         excludeManualHoldings(holdings, openPositions, manualNet),
                         managedSymbols,
-                    ),
+                    ).filter((i) => !lagging.has(i.symbol)),
                 );
                 // 수동 몫이 가릴 수 있는 봇 장부 오류 — 덜어낸 비교에는 안 잡히므로 따로 알린다.
-                mismatches.push(...manualShortfallMessages(holdings, openPositions, manualNet));
+                mismatches.push(
+                    ...manualShortfallMessages(
+                        holdings.filter((h) => !lagging.has(h.symbol)),
+                        openPositions,
+                        manualNet,
+                    ),
+                );
 
                 holdingsMismatchCount = mismatches.length;
                 // 같은 불일치는 하루 한 번만 메일로 보낸다. 사람이 고칠 때까지 10분마다 같은 경보가

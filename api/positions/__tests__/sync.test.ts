@@ -41,6 +41,9 @@ vi.mock('../../_lib/manual-orders', () => ({
     refreshManualOrders: (...a: unknown[]) => mockRefresh(...a) ?? Promise.resolve(new Set()),
 }));
 
+// 분할은 실제 DB로 따로 본다(`api/__tests__/stock-splits.integration.test.ts`).
+vi.mock('../../_lib/stock-splits', () => ({ settleSplitsByHoldings: async () => new Set() }));
+
 const mockGetHoldings = vi.fn();
 vi.mock('../../../lib/trading/account', () => ({ getHoldings: () => mockGetHoldings() }));
 

@@ -15,6 +15,7 @@ The trading rule is the daily RSI(2) mean-reversion in `mean-reversion.ts` —
 | `daily-loss.ts` | Today's unrealized change for the daily loss breaker: reference = entry price if opened today, else previous close (entry price when missing — substitute, never exclude). A quote > 25% from its reference is flagged `divergent`; a loss still counts, a gain is dropped. |
 | `trade-plan.ts` | Budget → share count. `planEntry` = min(slot budget, per-symbol cap, total-exposure cap, cash), sanitizing every input with `safeNumber` so a NaN budget cannot disable a cap; `planExit` turns a fraction into shares (`hard: true` = full). |
 | `sizing.ts` | Equity-scaled sizing ([spec](../../docs/specs/2026-10-05-equity-scaled-sizing-design.md)) — no DB config. `accountEquity` (cash + holdings at live price, avg-price fallback; unknown cash → null — execute passes nothing and treats equity as unknown when a held quote is missing), `slotsFromPrices` (largest K ≤ `MAX_SLOTS` 8 whose slot buys ≥ 1 share of `TARGET_COVERAGE` 75% of the watchlist; a sample under half the watchlist → `carriedSlots`), `deriveSizing(equity, reading, share = 1, otherSlotShare = 0)` (slot = equity × share ÷ K, per-symbol cap = slot ∧ $25k, total = equity × share ∧ $110k, daily loss = the account's largest slot — stock slot ∨ equity × `otherSlotShare` — ∧ $25k, × 16%; `equity` in the result stays the whole account). No `lib/validation` import. |
+| `stock-split.ts` | 주식 분할 — 하룻밤에 벌어진 가격이 분할 때문인지(`splitBehind`), 가격과 주식 수에 곱하는 값(`priceFactor` · `shareFactor` — 분사는 가격만 내린다). |
 | `execute-interval.ts` | execute cron interval gate. `EXECUTE_INTERVALS` = **5 / 10** — the decision window (last 20 minutes before the close) must contain at least two ticks so one missed tick doesn't lose the day. |
 | `pnl.ts` | `realizedPnlForSell`. |
 | `safe-extract.ts` | Defensive extraction helpers for untyped AI analysis JSON — used by the AI review prompt (`lib/analysis/entry-review.ts`). Returns safe defaults instead of throwing. |
@@ -28,7 +29,7 @@ tests are still typed against the core interfaces (`satisfies AnalysisResponse` 
 
 ## Rules
 
-- **100% test coverage required** for `mean-reversion.ts`, `daily-loss.ts`, `index-dip.ts`, `allocation.ts` and `sizing.ts` (they are in the coverage include list).
+- **100% test coverage required** for `mean-reversion.ts`, `daily-loss.ts`, `index-dip.ts`, `allocation.ts`, `sizing.ts` and `stock-split.ts` (they are in the coverage include list).
 - **No imports from `lib/data/`, `lib/trading/`, `lib/db/`, or any external package.** Exception: `lib/validation.ts` (pure utility, no I/O).
 - Pure functions only — given inputs, return deterministic outputs.
 - Tunable thresholds are parameters (`MeanReversionParams`, read from config by `api/_lib/mr-config.ts`); the SMA periods (200/5, and 50 for the soft regime cap) are constants on purpose — they are the rule's identity.

@@ -4,6 +4,7 @@ import { isAuthenticated } from './_lib/auth.js';
 import { isConditionMet } from './_lib/condition-trigger.js';
 import { tradedPrice } from './_lib/extended-price.js';
 import { nextSession } from './_lib/session.js';
+import { markPrice } from './_lib/stock-splits.js';
 import {
     amendConditionalOrder,
     CONDITIONS,
@@ -138,6 +139,10 @@ async function create(body: Record<string, unknown>): Promise<Response> {
                 (side === 'sell' && !timed ? crypto.randomUUID() : null),
             expiresAt,
         }),
+    );
+    // 못 적어도 예약은 걸렸다. 다음 정규장의 첫 틱이 적는다.
+    await markPrice(db, symbol).catch((err) =>
+        console.warn('[conditions] 가격을 적지 못함', symbol, String(err)),
     );
     return json({ order });
 }
