@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { OrderPanel } from '../OrderPanel';
+import { OrderPanel, type OrderForm } from '../OrderPanel';
 import {
     api,
     ApiError,
@@ -84,6 +84,7 @@ const reserved = (over: object = {}) => ({
     order: { broker: 'toss', status: 'active', state: 'placed', note: null, ...over } as never,
 });
 const placed = reserved();
+const choose = (name: string) => fireEvent.click(screen.getByRole('radio', { name }));
 /** 주문을 내는 큰 버튼. */
 const submitButton = () =>
     screen.getByRole('button', { name: /^(한 번 더 누르면 .+에서 )?매[수도]( 예약)?$/ });
@@ -363,7 +364,6 @@ describe('OrderPanel: 보낸 뒤', () => {
         const promise = new Promise<T>((ok, fail) => (settle = { ok, fail }));
         return { promise, settle };
     };
-    const quantityOf = (onQuantity: ReturnType<typeof vi.fn>) => onQuantity.mock.lastCall;
 
     it('worst: 연결이 없으면 바로 말한다. 쥐고 있다가 연결이 돌아왔을 때 내지 않는다', async () => {
         renderPanel({}, makeQueryClient());
@@ -412,21 +412,176 @@ describe('OrderPanel: 보낸 뒤', () => {
         );
     });
 
-    it('worst: 보내는 순간 부모가 들고 있던 수량을 지운다. 나가지 않은 것이 확실할 때만 되돌린다', async () => {
-        const onQuantity = vi.fn();
-        renderPanel({ onQuantity });
-        set('수량', '3');
-        expect(quantityOf(onQuantity)).toEqual(['buy', '3']);
-        const first = later<never>();
-        mocked.placeOrder.mockReturnValueOnce(first.promise);
-        await press();
-        expect(quantityOf(onQuantity)).toEqual(['buy', '1']);
-        await act(async () => first.settle.fail(new ApiError(409, '{"error":"거부"}')));
-        expect(quantityOf(onQuantity)).toEqual(['buy', '3']);
-        mocked.placeOrder.mockRejectedValueOnce(new TypeError('Failed to fetch'));
-        await press();
-        await waitFor(() => expect(mocked.placeOrder).toHaveBeenCalledTimes(2));
-        expect(quantityOf(onQuantity)).toEqual(['buy', '1']);
+    describe('부모가 들고 있는, 적은 것', () => {
+        const onForm = vi.fn();
+        const kept = () => onForm.mock.lastCall![0] as OrderForm | null;
+
+        it('적을 때마다 알린다. 다시 그린 칸은 그것으로 시작한다', async () => {
+            const first = renderPanel({ onForm, holding });
+            expect(onForm).not.toHaveBeenCalled();
+            choose('매도');
+            choose('예약');
+            choose('30일');
+            set('조건 가격', '210');
+            set('수량', '3');
+            expect(kept()).toMatchObject({
+                side: 'sell',
+                kind: 'reserve',
+                triggerText: '210',
+                quantityText: '3',
+                validDays: 30,
+            });
+            const saved = kept()!;
+            first.unmount();
+            renderPanel({ saved: () => saved, holding });
+            expect(summary()).toContain('NVDA 3주 $210.00 지정가 매도');
+            expect(screen.getByRole('radio', { name: '30일' })).toBeChecked();
+        });
+
+        it('worst: 직접 고친 회차도 그대로다. 고르게 다시 나누면 확인한 것과 다른 값에 걸린다', () => {
+            const first = renderPanel({ onForm });
+            choose('예약');
+            set('조건 가격', '190');
+            fireEvent.change(screen.getByLabelText('나눠 걸기'), { target: { value: '2' } });
+            set('마지막 가격', '180');
+            set('수량', '4');
+            set('2회 가격', '171');
+            set('2회 수량', '3');
+            const saved = kept()!;
+            first.unmount();
+            renderPanel({ saved: () => saved });
+            expect(screen.getByLabelText('2회 가격')).toHaveValue('171');
+            expect(screen.getByLabelText('2회 수량')).toHaveValue('3');
+            // 나누는 기준을 바꾸면 다시 고르게 나눈다.
+            set('마지막 가격', '182');
+            expect(screen.getByLabelText('2회 가격')).toHaveValue('182.00');
+        });
+
+        it('worst: 보내는 순간 지운다. 다시 연 창에 남아 있으면 두 번 산다. 나가지 않은 것이 확실할 때만 되돌린다', async () => {
+            renderPanel({ onForm });
+            set('수량', '3');
+            const first = later<never>();
+            mocked.placeOrder.mockReturnValueOnce(first.promise);
+            await press();
+            expect(kept()).toBeNull();
+            await act(async () => first.settle.fail(new ApiError(409, '{"error":"거부"}')));
+            expect(kept()).toMatchObject({ quantityText: '3' });
+            // 그사이 새로 적은 것이 있으면 부모가 그쪽을 남긴다.
+            expect(onForm.mock.lastCall![1]).toBe(true);
+            mocked.placeOrder.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+            await press();
+            await waitFor(() => expect(mocked.placeOrder).toHaveBeenCalledTimes(2));
+            expect(kept()).toBeNull();
+        });
+
+        it('나간 뒤 칸이 비워진 것은 적은 것이 아니다. 다음 주문을 적기 시작하면 다시 알린다', async () => {
+            renderPanel({ onForm });
+            set('수량', '3');
+            await press();
+            await screen.findByRole('status');
+            expect(kept()).toBeNull();
+            set('수량', '7');
+            expect(kept()).toMatchObject({ quantityText: '7' });
+        });
+    });
+
+    it('worst: 떠 있는 칸의 방향과 다른 가격을 골랐으면 새 주문이다. 매도 칸에 매수 가격만 들어가면 반대로 나간다', () => {
+        const { rerender } = renderPanel({ firstSide: 'buy' });
+        choose('매도');
+        choose('예약');
+        choose('30일');
+        set('조건 가격', '210');
+        rerender({ firstSide: 'buy', start: { kind: 'limit', price: 190 } });
+        expect(summary()).toContain('NVDA 1주 $190.00 지정가 매수');
+    });
+
+    it('적던 칸을 다시 그리면서 새로 고른 가격이 있으면 그 가격을 넣는다', () => {
+        const saved = {
+            side: 'sell',
+            kind: 'reserve',
+            when: 'price',
+            triggerText: '210',
+            quantityText: '3',
+            start: null,
+        } as const;
+        renderPanel({
+            saved: () => saved,
+            holding,
+            firstSide: 'sell',
+            start: { kind: 'limit', price: 220 },
+        });
+        expect(summary()).toContain('NVDA 3주 $220.00 지정가 매도');
+    });
+
+    describe('현재가나 평단에서 몇 %인 예약', () => {
+        const inPct = (basis: string, pct: string) => {
+            choose('예약');
+            fireEvent.change(screen.getByLabelText('예약 조건'), { target: { value: basis } });
+            set('퍼센트', pct);
+            set('수량', '10');
+        };
+        const sent = () => mocked.createCondition.mock.calls.map(([c]) => c);
+
+        it('worst: 답을 못 받고 다시 누르는 사이 시세가 바뀌어도 같은 번호다. 새 번호면 두 번 걸린다', async () => {
+            mocked.createCondition.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+            const { rerender } = renderPanel();
+            inPct('now', '5');
+            await press();
+            await screen.findByRole('alert');
+            rerender({ quote: { ...quote, price: 201 } });
+            const already = { side: 'buy', condition: 'price_lte', triggerPrice: '190' };
+            mocked.createCondition.mockResolvedValue({
+                ...reserved({ ...already, quantity: 10 }),
+                duplicate: true,
+            });
+            await press();
+            const [first, second] = sent();
+            expect(second!.requestId).toBe(first!.requestId);
+            expect(second!.triggerPrice).not.toBe(first!.triggerPrice);
+            // 걸려 있는 것은 앞의 가격이다.
+            expect(await screen.findByRole('status')).toHaveTextContent(
+                '앞에서 이미 건 예약입니다. NVDA 10주 $190.00 지정가',
+            );
+        });
+
+        it('%를 바꾸면 다른 예약이다', async () => {
+            mocked.createCondition.mockRejectedValue(new TypeError('Failed to fetch'));
+            renderPanel();
+            inPct('now', '5');
+            await press();
+            await screen.findByRole('alert');
+            set('퍼센트', '6');
+            await press();
+            await waitFor(() => expect(sent()).toHaveLength(2));
+            expect(sent()[1]!.requestId).not.toBe(sent()[0]!.requestId);
+        });
+    });
+
+    describe('매수 예약이 묶은 현금', () => {
+        it('직접 사는 주문은 그것까지 쓴다. 서버가 예약을 거두고 낸다', async () => {
+            renderPanel({ reservedCash: 5000, account: { ...account, cash: 100 } });
+            set('수량', '20');
+            expect(screen.getByText('$5,100.00')).toBeInTheDocument();
+            expect(screen.getByText(/^매수 예약이 묶은 현금까지 씁니다\./)).toBeInTheDocument();
+            await press();
+            expect(mocked.placeOrder).toHaveBeenCalledTimes(1);
+        });
+
+        it('예약은 다른 예약이 묶은 현금을 쓰지 못한다', () => {
+            renderPanel({ reservedCash: 5000, account: { ...account, cash: 400 } });
+            expect(screen.getByText('$5,400.00')).toBeInTheDocument();
+            choose('예약');
+            expect(screen.getByText('$400.00')).toBeInTheDocument();
+            expect(screen.queryByText('$5,400.00')).not.toBeInTheDocument();
+        });
+
+        it('그래도 모자라면 막는다. 묶이지 않은 현금으로 되면 아무 말도 하지 않는다', () => {
+            renderPanel({ reservedCash: 300, account: { ...account, cash: 250 } });
+            expect(screen.queryByText(/매수 예약이 묶은/)).not.toBeInTheDocument();
+            set('수량', '3');
+            expect(summary()).toContain('2주까지 살 수 있습니다');
+            expect(screen.queryByText(/매수 예약이 묶은/)).not.toBeInTheDocument();
+        });
     });
 
     it('worst: 답이 오기 전에 창을 닫았으면 부모가 알린다. 다시 연 창은 앞의 주문을 기다리는 중이라고 말한다', async () => {
@@ -476,7 +631,9 @@ describe('OrderPanel: 차트와 분석을 보면서 내는 낮은 모양', () =>
         renderPanel({ book: false, levels: [{ price: 190, kind: 'support' }] });
         expect(mocked.getOrderbook).not.toHaveBeenCalled();
         expect(screen.getByText('매수 가능').nextSibling).toHaveTextContent('5주');
-        expect(screen.getByText(/^팔 가격 참고/)).toHaveTextContent('손절 (지지) $190.00 -5.0%');
+        expect(screen.getByText('팔 가격 참고, 손절 (지지)').nextSibling).toHaveTextContent(
+            '$190.00 -5.0%',
+        );
         fireEvent.click(screen.getByRole('radio', { name: '예약' }));
         fireEvent.click(screen.getByRole('button', { name: '지지 $190.00' }));
         expect(screen.getByText('유효 기간')).toBeInTheDocument();
@@ -1123,12 +1280,12 @@ describe('OrderPanel: 예약', () => {
             mocked.createCondition
                 .mockResolvedValueOnce(placed)
                 .mockRejectedValueOnce(new TypeError('Load failed'));
-            const onQuantity = vi.fn();
-            renderPanel({ onQuantity });
+            const onForm = vi.fn();
+            renderPanel({ onForm });
             split('2', '190', '180', '4');
             await press();
             await screen.findByRole('alert');
-            expect(onQuantity.mock.lastCall).toEqual(['buy', '1']);
+            expect(onForm.mock.lastCall![0]).toBeNull();
             await press();
             await screen.findByRole('status');
             const ids = mocked.createCondition.mock.calls.map(([c]) => c.requestId);

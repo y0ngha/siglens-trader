@@ -182,7 +182,7 @@ describe('가상 계좌: 주문 조회', () => {
         await expect(paper.cancelOrder('paper-1')).rejects.toThrow('order not found');
         const { orderId } = await paper.executeBuyOrder('AAPL', 1);
         await expect(paper.cancelOrder(orderId)).rejects.toThrow('not open (FILLED)');
-        await expect(paper.modifyOrder(orderId, 90)).rejects.toThrow('not open (FILLED)');
+        await expect(paper.modifyOrder(orderId, 90, 'BUY')).rejects.toThrow('not open (FILLED)');
     });
 
     it('호가창은 없다: 잔량을 지어내지 않는다', async () => {
@@ -219,7 +219,22 @@ describe('가상 계좌: 지정가', () => {
         expect(await paper.getHoldings()).toEqual([]);
         expect((await paper.getOrder(out.orderId)).status).toBe('PENDING');
 
+        expect(await paper.listOpenOrders()).toEqual([
+            {
+                orderId: out.orderId,
+                symbol: 'AAPL',
+                side: 'BUY',
+                type: 'limit',
+                quantity: 10,
+                filledQuantity: 0,
+                limitPrice: 95,
+                orderedAt: OPEN,
+            },
+        ]);
+        expect(await paper.listReservedOrders()).toEqual([]);
+
         price.fetch.mockResolvedValue(94.2);
+        expect(await paper.listOpenOrders()).toEqual([]);
         expect(await paper.getOrder(out.orderId)).toMatchObject({
             status: 'FILLED',
             filledQuantity: 10,
@@ -258,18 +273,39 @@ describe('가상 계좌: 지정가', () => {
 
     it('정정: 원주문은 REPLACED, 새 주문은 새 가격으로 대기한다. 묶인 현금도 새 가격으로', async () => {
         const { orderId } = await paper.executeBuyOrder('AAPL', 10, 'l1', 90);
-        const next = await paper.modifyOrder(orderId, 92.5);
+        const next = await paper.modifyOrder(orderId, 92.5, 'BUY');
         expect(next.orderId).not.toBe(orderId);
         expect((await paper.getOrder(orderId)).status).toBe('REPLACED');
         expect((await paper.getOrder(next.orderId)).status).toBe('PENDING');
         expect(await paper.getBuyingPower('USD')).toBe(10_000 - 925);
         // 이미 정정된 주문은 다시 정정하거나 취소할 수 없다.
-        await expect(paper.modifyOrder(orderId, 93)).rejects.toThrow('not open (REPLACED)');
+        await expect(paper.modifyOrder(orderId, 93, 'BUY')).rejects.toThrow('not open (REPLACED)');
         // 현금이 모자라는 가격으로는 바꿀 수 없다. 주문은 그대로 남는다.
-        await expect(paper.modifyOrder(next.orderId, 1000.01)).rejects.toThrow('insufficient-cash');
+        await expect(paper.modifyOrder(next.orderId, 1000.01, 'BUY')).rejects.toThrow(
+            'insufficient-cash',
+        );
         expect((await paper.getOrder(next.orderId)).status).toBe('PENDING');
         price.fetch.mockResolvedValue(92.5);
         expect(await paper.getOrder(next.orderId)).toMatchObject({ avgFilledPrice: 92.5 });
+    });
+
+    it('worst: 주문 하나를 볼 때는 그 종목의 시세만 묻는다. 예약이 많으면 호출이 제곱으로 늘어 손절이 볼 시세까지 막힌다', async () => {
+        const { orderId } = await paper.executeBuyOrder('AAPL', 1, 'l1', 90);
+        await paper.executeBuyOrder('MSFT', 1, 'l2', 90);
+        await paper.executeBuyOrder('NVDA', 1, 'l3', 90);
+        const asked = async (work: () => Promise<unknown>) => {
+            price.fetch.mockClear();
+            await work();
+            return price.fetch.mock.calls.map(([symbol]) => symbol);
+        };
+        expect(await asked(() => paper.getOrder(orderId))).toEqual(['AAPL']);
+        expect(await asked(() => paper.getSellableQuantity('MSFT'))).toEqual(['MSFT']);
+        expect(
+            await asked(() => paper.listBrokerOrders('NVDA', '2026-12-01', '2026-12-31')),
+        ).toEqual(['NVDA']);
+        expect(await asked(() => paper.cancelOrder(orderId))).toEqual(['AAPL']);
+        // 현금과 보유, 걸린 주문 전체는 모든 종목을 맞춰야 안다.
+        expect(await asked(() => paper.getBuyingPower('USD'))).toEqual(['MSFT', 'NVDA']);
     });
 
     it('worst: 묶인 현금은 다시 쓸 수 없다', async () => {

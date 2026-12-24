@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     botExitFacts,
+    brokerReservationText,
     clockText,
     decimalInput,
     describeCondition,
@@ -53,6 +54,7 @@ import {
 } from '../trade';
 import {
     ApiError,
+    type BrokerReservation,
     type ChartData,
     type ConditionalOrder,
     type ManualOrder,
@@ -693,7 +695,16 @@ describe('예약이 어디에 있는가', () => {
         ],
         [{ state: undefined }, ''],
     ] as const)('건 뒤에: %o → %s', (over, text) => {
-        expect(reservedText(r(over as Partial<ConditionalOrder>), now)).toBe(text);
+        expect(reservedText(r(over as Partial<ConditionalOrder>), r().quantity, now)).toBe(text);
+    });
+
+    it('worst: 묶인 주식이 있어 일부만 걸렸으면 전부 걸렸다고 하지 않는다. 그사이 체결된 것은 모자란 것이 아니다', () => {
+        const at = (over: Partial<ConditionalOrder>) => reservedText(r(over), 800, now);
+        expect(at({ quantity: 300 })).toBe(
+            '300주만 메리츠에 주문됐습니다. 나머지는 묶인 주식이 풀리면 주문됩니다.',
+        );
+        expect(at({ quantity: 300, filledQuantity: 500 })).toBe('메리츠에 주문됐습니다.');
+        expect(at({ quantity: 800 })).toBe('메리츠에 주문됐습니다.');
     });
 
     it('마지막 날의 지정가는 증권사가 끝을 정한다. 정규장이 끝나도 애프터장까지 남는다', () => {
@@ -715,6 +726,31 @@ describe('예약이 어디에 있는가', () => {
         ];
         const conditions = [r(), r({ id: 2, status: 'canceled' })];
         expect(withoutReserved(orders, conditions).map((x) => x.id)).toEqual([2, 3, 4, 5]);
+    });
+});
+
+describe('증권사에 맡겨 둔 예약주문이 언제 나가는가', () => {
+    const now = new Date(2026, 11, 24, 10, 0).getTime();
+    const text = (over: Partial<BrokerReservation> = {}) =>
+        brokerReservationText(
+            { startsAt: null, at: 'open', from: '2026-12-28', to: '2026-12-28', ...over },
+            now,
+        );
+    const at = (day: number) => new Date(2026, 11, day, 23, 30).toISOString();
+
+    it.each([
+        ['하루 안이면 시각만', { startsAt: at(24) }, '23:30에 주문'],
+        ['그보다 멀면 날짜까지', { startsAt: at(28) }, '12. 28. 23:30에 주문'],
+        ['시각을 모르면 날짜와 때', { at: 'close-10' as const }, '12. 28. 장 마감 10분 전에 주문'],
+        [
+            '여러 날에 걸친 것은 언제까지인지도',
+            { startsAt: at(28), to: '2026-12-31' },
+            '12. 28. 23:30에 주문, 12. 31.까지',
+        ],
+        ['날짜뿐이면 날짜만', { at: null }, '12. 28.에 주문'],
+        ['worst: 아무것도 모르면 지어내지 않는다', { at: null, from: '', to: '' }, ''],
+    ])('%s', (_name, over, expected) => {
+        expect(text(over)).toBe(expected);
     });
 });
 

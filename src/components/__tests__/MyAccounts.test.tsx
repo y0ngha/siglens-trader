@@ -7,7 +7,12 @@ import { api, type Account, type ConditionalOrder, type ManualOrder } from '@/li
 
 vi.mock('@/lib/api', async (orig) => ({
     ...(await orig<typeof import('@/lib/api')>()),
-    api: { getAccounts: vi.fn(), getManualOrders: vi.fn(), getConditions: vi.fn() },
+    api: {
+        getAccounts: vi.fn(),
+        getManualOrders: vi.fn(),
+        getConditions: vi.fn(),
+        getOutsideOrders: vi.fn(),
+    },
 }));
 const mocked = vi.mocked(api);
 
@@ -57,9 +62,32 @@ beforeEach(() => {
     mocked.getAccounts.mockResolvedValue([account()]);
     mocked.getManualOrders.mockResolvedValue([]);
     mocked.getConditions.mockResolvedValue([]);
+    mocked.getOutsideOrders.mockResolvedValue({ orders: [], reserved: [], failed: [] });
 });
 
 describe('MyAccounts', () => {
+    it('대기 주문은 증권사 앱에서 낸 것과 맡겨 둔 예약주문까지 센다', async () => {
+        mocked.getManualOrders.mockResolvedValue([
+            order({ status: 'pending', filledQuantity: 0, resolvedAt: null }),
+        ]);
+        mocked.getOutsideOrders.mockResolvedValue({
+            orders: [{ orderId: 'a' }] as never,
+            reserved: [{ id: 'b' }] as never,
+            failed: [],
+        });
+        renderCard();
+        const link = await screen.findByRole('link', { name: /주문 내역/ });
+        await waitFor(() => expect(link).toHaveTextContent('대기 주문 3건, 예약 0건'));
+    });
+
+    it('worst: 증권사의 목록을 다 읽지 못했으면 몇 건인지 말하지 않는다', async () => {
+        mocked.getOutsideOrders.mockResolvedValue({ orders: [], reserved: [], failed: ['meritz'] });
+        renderCard();
+        const link = await screen.findByRole('link', { name: /주문 내역/ });
+        await waitFor(() => expect(link).toHaveTextContent('예약 0건'));
+        expect(link).toHaveTextContent('대기 주문 확인 못 함');
+    });
+
     it('계좌마다 현금과 주식을 더한다. 봇이 산 것과 직접 산 것 모두, 손익까지', async () => {
         mocked.getAccounts.mockResolvedValue([
             account(),

@@ -386,6 +386,68 @@ describe('StopTargetForm', () => {
         );
     });
 
+    it('worst: 하나가 늦게 실패해도 닫은 창을 다시 띄우지 않는다. 그사이 다른 종목을 보고 있다', async () => {
+        let fail = (_: unknown) => {};
+        mockedApi.createCondition
+            .mockResolvedValueOnce({ order: {} as never })
+            .mockReturnValueOnce(new Promise((_, reject) => (fail = reject)));
+        const onDraft = vi.fn();
+        const user = humanUser();
+        const draft = { mode: 'pct', stop: '5', target: '20' } as const;
+        const client = new QueryClient();
+        const props = { broker: 'toss', symbol: 'AAPL', avgPrice: 100, price: 104, levels: [] };
+        const { unmount } = render(
+            <QueryClientProvider client={client}>
+                <StopTargetForm
+                    {...props}
+                    maxQuantity={3}
+                    exits={[]}
+                    draft={draft}
+                    onDraft={onDraft}
+                    onDone={onDone}
+                />
+            </QueryClientProvider>,
+        );
+        await user.click(submitButton());
+        await user.click(submitButton());
+        await waitFor(() => expect(mockedApi.createCondition).toHaveBeenCalledTimes(2));
+        unmount();
+        await act(async () => fail(new ApiError(409, '{"error":"한도 초과"}')));
+        expect(onDraft).not.toHaveBeenCalled();
+        expect(onDone).toHaveBeenCalledWith(
+            { ok: false, text: expect.stringContaining('손절만 걸렸습니다') },
+            false,
+        );
+    });
+
+    it('worst: 답을 못 받고 다시 누르는 사이 평단이 바뀌어도 같은 번호다. %로 적은 손절의 가격이 달라진다', async () => {
+        mockedApi.createCondition.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+        const user = humanUser();
+        const { rerender } = renderForm();
+        await user.click(screen.getByRole('button', { name: '-10%' }));
+        await user.click(submitButton());
+        await user.click(submitButton());
+        await screen.findByRole('alert');
+        rerender({ avgPrice: 102 });
+        await user.click(submitButton());
+        await user.click(submitButton());
+        await waitFor(() => expect(mockedApi.createCondition).toHaveBeenCalledTimes(2));
+        const [first, second] = mockedApi.createCondition.mock.calls.map(([c]) => c);
+        expect(second!.triggerPrice).not.toBe(first!.triggerPrice);
+        expect(second!.requestId).toBe(first!.requestId);
+    });
+
+    it('적은 수량은 보유가 바뀌어도 덮지 않는다. 적지 않았으면 보유를 따라간다', async () => {
+        const user = humanUser();
+        const { rerender } = renderForm({ maxQuantity: 10 });
+        const quantity = screen.getByRole('textbox', { name: '손절, 익절 수량' });
+        rerender({ maxQuantity: 8 });
+        expect(quantity).toHaveValue('8');
+        await user.type(quantity, '4');
+        rerender({ maxQuantity: 9 });
+        expect(quantity).toHaveValue('4');
+    });
+
     it('장이 열리거나 닫히면 다시 확인받는다. 익절이 지금 주문되는지가 달라진다', async () => {
         const user = humanUser();
         const { rerender } = renderForm({ quote: { marketOpen: false } });

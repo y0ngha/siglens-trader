@@ -3,7 +3,15 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 const mockTossFetch = vi.fn();
 vi.mock('../client', () => ({
     tossFetch: (...args: unknown[]) => mockTossFetch(...args),
-    TossApiError: class extends Error {},
+    TossApiError: class extends Error {
+        constructor(
+            public code: string,
+            message: string,
+            public status: number,
+        ) {
+            super(message);
+        }
+    },
 }));
 
 describe('account', () => {
@@ -125,6 +133,21 @@ describe('account', () => {
         expect(mockTossFetch).toHaveBeenCalledWith('POST', '/api/v1/orders/o1/cancel', {
             account: true,
         });
+    });
+
+    it.each([
+        ['처음 보낸 취소에 바로 "이미 취소됐다": 토스 앱에서 거둔 것이다. 거절로 던진다', false],
+        ['다시 보낸 끝의 "이미 취소됐다": 앞의 우리 요청이 한 것일 수 있다. 모른다고 던진다', true],
+    ])('worst: %s', async (_name, mayHaveRun) => {
+        const { TossApiError } = await import('../client');
+        const { UnknownOutcomeError } = await import('../../types');
+        const answer = Object.assign(new TossApiError('already-canceled', '이미 취소', 409), {
+            mayHaveRun,
+        });
+        mockTossFetch.mockRejectedValueOnce(answer);
+        const { cancelOrder } = await import('../account');
+        const thrown = await cancelOrder('o1').catch((e: unknown) => e);
+        expect(thrown instanceof UnknownOutcomeError).toBe(mayHaveRun);
     });
 
     it('worst: cancelOrder 에러 전파', async () => {

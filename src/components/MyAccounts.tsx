@@ -12,7 +12,7 @@ import {
     withoutReserved,
     type RecentEvent,
 } from '@/lib/trade';
-import { useConditions, useManualOrders } from '@/lib/useMyOrders';
+import { useConditions, useManualOrders, useOutsideOrders } from '@/lib/useMyOrders';
 
 const EVENT_TONE: Record<RecentEvent['kind'], string> = {
     filled: 'text-neutral-200',
@@ -33,9 +33,14 @@ export function MyAccounts() {
     });
     const orders = useManualOrders();
     const conditions = useConditions();
+    const outside = useOutsideOrders();
+    // 증권사 앱에서 낸 것까지 센다. 한 계좌라도 못 읽었으면 몇 건인지 모르는 것이다.
     const waiting =
-        orders.data &&
-        withoutReserved(orders.data, conditions.data ?? []).filter(isLiveOrder).length;
+        orders.data && outside.data?.failed.length === 0
+            ? withoutReserved(orders.data, conditions.data ?? []).filter(isLiveOrder).length +
+              outside.data.orders.length +
+              outside.data.reserved.length
+            : undefined;
     const reserved = conditions.data?.filter((c) => c.status === 'active').length;
     const recent =
         orders.data && conditions.data ? recentEvents(orders.data, conditions.data) : null;

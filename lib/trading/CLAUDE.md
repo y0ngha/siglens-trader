@@ -28,7 +28,7 @@ orphans them** — no cron runs for that account any more, so nothing exits or r
 | `types.ts` | `Broker` interface + the normalized vocabulary every implementation returns: `OrderOutcome`, `OrderDetail`, `BrokerOrderSummary`, `TossOrderStatus` (the status vocabulary — Meritz maps onto it), `TossHolding` |
 | `broker.ts` | `getBroker()` — the implementation for the account in context (`activeBroker()`) |
 | `paper.ts` | Virtual account — see §Paper |
-| `orders.ts` / `account.ts` | Dispatchers: the eleven functions callers use, each forwarding to `getBroker()` |
+| `orders.ts` / `account.ts` | Dispatchers: the functions callers use, each forwarding to `getBroker()` |
 | `oauth-token.ts` | `createTokenManager(cfg)` — OAuth2 `client_credentials` lifecycle shared by both brokers: Redis cache (`{prefix}:oauth:token`) + distributed refresh lock (`{prefix}:oauth:refresh`) |
 | `_util.ts` | `delay`, `getTradingRedis`, and order helpers shared by both brokers (`validateOrderInputs`, `limitPriceText` — US tick: 2 decimals from $1, 4 below — `positiveOrNull`, `mapStatus`) |
 | `toss/token.ts` | Token manager instance (`toss` prefix, `TOSS_APP_KEY` / `TOSS_SECRET_KEY`) |
@@ -57,13 +57,15 @@ The bot sends market orders only. The 매매 screen (`api/orders.ts`) also uses:
 - **`OrderDetail.canceledAt` / `BrokerOrderSummary.limitPrice`** — when it was canceled (a cancel during the session means the operator took it
   back in the broker's app; one after the close is the day order ending) and the limit it was sent with (used to find an order whose number was
   never received). Missing when the broker does not say.
-- **`modifyOrder(orderId, limitPrice)`** — price only, on every broker. The broker closes the original (`REPLACED`) and
+- **`modifyOrder(orderId, limitPrice, side)`** — price only, on every broker. The broker closes the original (`REPLACED`) and
   opens a new order **with a new id** for the remaining quantity; the returned id is the new one (`''` when the amend
   was accepted but the id could not be read — never a guess). Known not to be applied → throw; sent but the outcome is
   unknown (timeout, 5xx, gateway code) → throw `UnknownOutcomeError`, which the caller must not report as a refusal. A
   quantity change is cancel + new order, done in `api/orders.ts`.
 - **`getOrderbook(symbol)`** — nearest price first on both sides; `null` when this account has no book. For US stocks Toss
   returns a single level per side, Meritz ten (measured on the live accounts, 2026-12-22, regular session).
+- **`listOpenOrders()` / `listReservedOrders()`** — everything resting at the broker for US stocks, including orders placed in the broker's own app; the caller subtracts its own (`api/_lib/open-orders.ts`). Toss answers `status=OPEN` in one page (KRW orders
+  are dropped); its app-side reservations are not in the API, so the second list is empty there.
 
 ## Authentication
 
@@ -72,7 +74,8 @@ OAuth2 `client_credentials` flow via `POST /oauth2/token`:
   session and its window). `null` when nothing traded in it yet or the price belongs to an earlier session; `undefined` when this
   account does not quote that session at all (Meritz pre-market, `paper`), so its silence is never read as "no trades"; a failed call throws. Toss gives one last price with a time, so it counts only if that time is inside the window (no
   volume). Meritz gives no time: day market (`prices/daytime`) and after-hours (`prices/after`) have their own endpoints, a
-  cumulative volume of 0 means no trade yet, and there is no pre-market endpoint in the spec.
+  cumulative volume of 0 means no trade yet, and there is no pre-market endpoint in the spec. The after-hours volume counts **the whole day from the regular session** (measured, 2026-12-24), so it is not passed on as after-hours volume, and a symbol that
+  has not traded after the close comes back with its regular close.
 - `TOSS_APP_KEY` = `client_id`, `TOSS_SECRET_KEY` = `client_secret`.
 - Token cached in Redis at `toss:oauth:token` with TTL = `expires_in − 60s` (up to 24 h).
 - Refresh protected by distributed lock `toss:oauth:refresh` (15 s TTL) — only one instance issues a new token; waiters reuse the result from cache.
@@ -105,7 +108,7 @@ Toss idempotency key: passed as a **body field** (not a header), max 36 chars, `
 
 ## Large orders
 
-Toss refuses an order of ₩100M or more unless `confirmHighValueOrder` is set. Every **sell** sets it: a stop must not end there, and the
+Toss refuses an order or an amend of ₩100M or more unless `confirmHighValueOrder` is set. Every **sell** sets it (`modifyOrder` takes the side for this): a stop must not end there, and the
 operator has already pressed twice. Buys do not: the broker's refusal (`confirm-high-value-required`) catches a mistyped quantity.
 
 ## Retry Policy
@@ -125,7 +128,10 @@ operator has already pressed twice. Buys do not: the broker's refusal (`confirm-
 
 Toss error envelope: `{error: {code, message, data?}}` → `TossApiError(code, message, status, data)`.
 
-In the orders facade, business 4xx errors (e.g. insufficient funds, market closed) are caught and returned as `OrderOutcome{status: 'rejected', rejectReason: err.code}`. Transient errors (408, 429, `idempotency-key-conflict`, `request-in-progress`) are rethrown so `order_tracking` records an `error` status.
+In the orders facade, business 4xx errors (e.g. insufficient funds, market closed) are caught and returned as `OrderOutcome{status: 'rejected', rejectReason: err.code}`. A 429 that survives the retries is `rejected` with `rate-limited`: the request was never processed, and calling it unknown would
+make a stop wait minutes for the order list — **unless an earlier try may have been processed** (a 5xx or `request-in-progress` before it, `TossApiError.mayHaveRun`): then the outcome is unknown and closing it as rejected would send the order twice. Ambiguous errors (408, `idempotency-key-conflict`, `request-in-progress`) are rethrown so `order_tracking` records an `error` status.
+
+`already-canceled` / `already-modified` on the **first** try of a cancel or amend is a refusal — somebody else did it (the Toss app). When an earlier try may have been processed (`mayHaveRun`) it may be our own request, so the outcome is unknown.
 
 ## Meritz
 
@@ -152,7 +158,7 @@ How it differs from Toss — each of these shaped the implementation:
   exception is `EGW00200` (per-second rate limit): the gateway did not process the request, so it is retried.
   `approve-{pendingOrderId}` therefore gives no broker-side protection against a double submit on Meritz.
 - **`rejected` only when the order is known not to be placed**: a business `rsp_cd` (numeric family), `EGW00200`, a
-  readable `warn_cls_code` other than `"0"`, or no exchange found (nothing was sent). Everything ambiguous is **not** a
+  readable `warn_cls_code` other than `"0"`, or no exchange found (nothing was sent; when the lookup itself failed the reason starts with `not-sent`, which a reservation retries). Everything ambiguous is **not** a
   rejection — a 5xx without `rsp_cd` or a gateway code (`EGW…` / `IGW…`, possibly raised after the order was forwarded)
   is rethrown (`order_tracking` → `error`), and a 200 whose ack cannot be read becomes an id-less `pending`. Closing an
   accepted order as rejected leaves its fill off the books and lets the next tick send the same order again.
@@ -160,11 +166,14 @@ How it differs from Toss — each of these shaped the implementation:
   The facade reads the date (and the fill) from `/orders/today`; failing that it searches `/orders/history` one day
   either side and trusts the result only if exactly one order matches number · symbol · side · quantity. Otherwise it
   returns `pending` with an **empty id** rather than guessing a date — a guessed date can point at another day's order.
-- **Status is derived, not reported.** `REJECTED` (`ovrs_stck_oder_stat_cls_code` 1·2) → `FILLED` (filled ≥ ordered) →
+- **Status is derived, not reported.** `REJECTED` (`ovrs_stck_oder_stat_cls_code` 1·2) → `FILLED` (filled ≥ what the order still stands for: ordered minus a partial cancel) →
   `REPLACED` (an accepted amend row whose `orgl_oder_no` points at the order — same date, or the previous date when that
-  date has no such order: an amend sent after KST midnight may carry the next day's `oder_date`) → `CANCELED` (today: `cncl_cnfr_qty > 0`; history: an accepted cancel row whose `orgl_oder_no` points at the order; or
-  stat 3) → `PARTIAL_FILLED` → `PENDING`. A row whose quantities cannot be read is dropped, so the lookup fails
+  date has no such order: an amend sent after KST midnight may carry the next day's `oder_date`) → `CANCELED` (an accepted cancel row whose `orgl_oder_no` points at the order, or
+  stat 3 — see the next point) → `PARTIAL_FILLED` → `PENDING`. A row whose quantities cannot be read is dropped, so the lookup fails
   ("not found") instead of reporting a fill of 0. `getOrder` looks in `/orders/today` first, then `/orders/history`.
+- **A cancel is confirmed on the cancel row, not on the order it cancels** (measured on the live account, 2026-12-24). In `/orders/today` the cancel is a row of its own (`oder_rctf_cncl_cls_code` = `2`) and `cncl_cnfr_qty` is filled **there**; the
+  original row keeps `cncl_cnfr_qty` = 0 forever and only its `ncnt_qty` (unfilled) drops to 0. Reading the original row alone made every canceled order look open: the app would re-cancel it, refuse to edit the reservation and hold back direct sells. A cancel row
+  with `cncl_cnfr_qty` 0 is only accepted, not confirmed — it does not count until the exchange confirms it, unless the order has nothing left resting (`ncnt_qty` 0). `/orders/history` has no confirmed quantity, so the cancel row's own quantity counts.
 - **Average fill price = `cntg_camt ÷ filled quantity`** (the spec does not say whether `cntg_crnc_prc` is an average
   across fills); unreadable → `null`, never 0.
 - **Orders need the exchange vendor code** (`0537` NASDAQ / `0321` NYSE / `0066` AMEX) and no endpoint maps a symbol to
@@ -180,21 +189,23 @@ How it differs from Toss — each of these shaped the implementation:
 - **Dead token**: HTTP 401 → refresh + retry (any method). The spec documents no REST token error and returns 500 for
   everything, so a gateway code (`EGW…`) on a **GET** also triggers one refresh, at most every 10 minutes. A POST is
   never re-sent on a gateway code; the reads that precede orders on every tick repair the token.
-- **`cancelOrder`** needs the order date, number, order class (`05` market / `01` limit, read from the row's
-  `aspr_type_code`) and the remaining quantity, so it looks the order up first.
+- **`cancelOrder`** needs the order date, number, order class (read from the row's `aspr_type_code`, so an LOO / LOC / MOO / MOC / VWAP / TWAP order placed in the Meritz app is canceled with its own class)
+  and the remaining quantity, so it looks the order up first. An ack that cannot be read is not a refusal: treating it as one makes the cancel look like the operator's own.
 - **Amended orders are rows of their own** (`oder_rctf_cncl_cls_code` = `1`) with their own number and fills. Whether an
   order was replaced is read only from an amend row pointing at it: the spec does not say which row carries
   `rctf_cnfr_qty`, and reading it off the live amended row would close an order that is still working.
   `modifyOrder` always sends the **whole remaining quantity** — the spec does not say whether `odqt` is the quantity to
   move or the new order's quantity, and the full remainder means the same thing either way. `listBrokerOrders` marks
   them `amended`: the bot never amends, so they cannot be the bot's orders, but shares sold in the broker's own app can be.
-- `listBrokerOrders` reads `/orders/history` **and** `/orders/today` and merges them by number: the spec does not say whether the history
-  holds today's orders. Orders placed in the broker's own app are in the list (seen on real accounts at both brokers, 2026-12-23).
+- `listBrokerOrders` reads `/orders/history` **and** `/orders/today` and merges them by number. The history does hold today's orders, resting ones included, and only it carries the fill time (seen on the live account, 2026-12-24); the merge covers a row that reaches one
+  list before the other. Orders placed in the broker's own app are in both (seen on real accounts at both brokers, 2026-12-23).
+- **`listOpenOrders`** — every resting US order, whoever placed it: `/orders/today` rows that are `PENDING` / `PARTIAL_FILLED` with something still resting and whose trading day has not ended. **`listReservedOrders`** — the "해외 예약" orders the operator
+  left in the Meritz app (`GET /trading/v1/overseas/reserved-orders`, only those still waiting); they become ordinary rows in `/orders/today` when Meritz sends them. The app never places or cancels one: the spec does not say that the number in the list is the
+  number the cancel takes. The Meritz app's automatic orders ("해외 자동") are not in the API.
 
 Unverified against a live account (the spec is silent) — check on the first real order:
-the timezone of `oder_exec_ymdh` (read as KST; reconcile's adoption window depends on it), whether `oder_date` is the
-KST date (`listBrokerOrders` starts one day early, `findOrder` reads one day past the order's date), how an expired token is actually reported, whether order status
-`4` (미접수) is terminal (read as `PENDING`), and whether a cancel row's `oder_date` is the original order's date.
+what an order looks like once its day has ended unfilled, what `/orders/today` reports for an order whose cancel is accepted but not confirmed, how an expired token is actually reported, and whether order status
+`4` (미접수) is terminal (read as `PENDING`). Settled on 2026-12-24 against three months of real orders: times are KST, `oder_date` is the US trading date, and a cancel or amend row carries the date of the order it points at.
 
 ## Paper (virtual account)
 
@@ -212,6 +223,7 @@ holdings comparison and manual close all work, which `dry_run` (that never calls
 - `splitPaperHolding` applies a stock split the way a broker does: shares and average price are rescaled, the fraction is paid in cash, resting
   orders at the old price are canceled. Called once per split by `api/_lib/stock-splits.ts`.
 - A repeated `clientOrderId` returns the first fill (the approve path's `approve-{id}`).
+- Looking at one order (or one symbol) asks for that symbol's quote only; with many reservations a quote for every resting symbol on every call would grow with the square of their number.
 - `cancelOrder` / `modifyOrder` throw unless the order is still resting; `getOrderbook` is `null`; `isUsMarketOpen` is always true — unscheduled closures are unknown to it.
 - Orders and reads are serialized **in-process** (`serialized`) — the cron, an approval and a manual order can hit the one
   book at the same moment, and an unserialized read-modify-write loses a fill. Several server processes would need

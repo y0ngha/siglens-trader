@@ -1180,7 +1180,6 @@ describe('POST /api/orders', () => {
                             soldInApp({ filledQuantity: 0 }),
                         ]),
                 ],
-                ['목록을 못 읽었다', () => m.list.mockRejectedValue(new Error('down'))],
                 [
                     '보유가 잠깐 비어 왔다',
                     () => m.holdings.mockResolvedValueOnce([]).mockResolvedValue([us('AAPL', 5)]),
@@ -1205,8 +1204,40 @@ describe('POST /api/orders', () => {
                 expect(m.holdings).not.toHaveBeenCalled();
             });
 
-            it('worst: 보유를 읽지 못해도 매수는 나간다', async () => {
-                m.holdings.mockRejectedValue(new Error('toss 503'));
+            it.each([
+                ['보유를 읽지 못했다', () => m.holdings.mockRejectedValue(new Error('toss 503'))],
+                ['주문 목록을 읽지 못했다', () => m.list.mockRejectedValue(new Error('down'))],
+            ])(
+                'worst: %s: 사지 않는다. 옛 손절이 남아 있으면 산 주식을 곧바로 판다',
+                async (_name, arrange) => {
+                    m.holdings.mockResolvedValue([]);
+                    arrange();
+                    const res = await buyIt();
+                    expect(res.status).toBe(502);
+                    // 주문이 실려 있지 않아야 예약의 매수가 다음 분에 다시 본다.
+                    expect(await res.json()).toEqual({
+                        error: expect.stringContaining('사지 않았습니다'),
+                    });
+                    expect(m.buy).not.toHaveBeenCalled();
+                    expect(m.cancelExits).not.toHaveBeenCalled();
+                },
+            );
+
+            it('worst: 답이 늦다: 확인이 끝나기 전에 사면 늦은 답이 새 주식을 보고 옛 손절을 남긴다. 사지 않는다', async () => {
+                vi.useFakeTimers({ shouldAdvanceTime: true });
+                let answer = (_rows: unknown[]) => {};
+                m.holdings.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+                const buying = buyIt();
+                await vi.advanceTimersByTimeAsync(9_000);
+                expect(m.buy).not.toHaveBeenCalled();
+                await vi.advanceTimersByTimeAsync(1_500);
+                expect((await buying).status).toBe(502);
+                expect(m.buy).not.toHaveBeenCalled();
+                answer([]);
+            });
+
+            it('결말을 모르는 봇의 매도가 있어 셀 수 없는 것은 다시 물어도 같다. 매수를 며칠씩 막지 않는다', async () => {
+                m.botOrders.mockResolvedValue([{ symbol: 'AAPL', side: 'sell' }]);
                 expect((await buyIt()).status).toBe(200);
                 expect(m.cancelExits).not.toHaveBeenCalled();
             });

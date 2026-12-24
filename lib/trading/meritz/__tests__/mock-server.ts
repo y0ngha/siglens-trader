@@ -2,6 +2,9 @@
  * 메리츠증권 Open API의 인메모리 가짜 서버(MSW). 스펙(2026-12-22)의 응답 모양을 따른다:
  * 오류는 HTTP 500 + `rsp_cd`, 목록은 30건 단위 연속조회(`tr_cont` / `tr_cont_key`), 당일 목록과
  * 기간 내역은 수량·체결 필드 이름이 다르다.
+ *
+ * 스펙이 말하지 않는 것은 실계좌의 응답을 따른다(2026-12-24). 취소하면 따로 취소 행이 생기고, **확정된 수량(`cncl_cnfr_qty`)은 그 행에만
+ * 적힌다.** 원주문의 행에서는 그 칸이 0으로 남고 미체결 수량(`ncnt_qty`)만 0이 된다.
  */
 import { http, HttpResponse } from 'msw';
 
@@ -19,7 +22,9 @@ export interface FakeOrder {
     qty: number;
     fills: Array<{ qty: number; price: number }>;
     stat: '0' | '1' | '2' | '3' | '4';
+    /** 취소가 확정된 수량. 취소 주문(또는 자동취소)으로 거둔 것이다. */
     cancelQty: number;
+    /** 취소 행의 번호. 번호만 있고 `cancelQty`가 0이면 접수만 된 취소다. */
     cancelNo?: number;
     /** 취소 행의 시각. 없으면 낸 시각이다. */
     cancelTime?: string;
@@ -33,6 +38,13 @@ export interface FakeOrder {
     /** 체결 시각. 없으면 낸 시각에 체결된 것이다. 기간 내역에만 실린다. */
     filledAt?: string;
     reason?: string;
+    /** 시장 구분. 없으면 미국("01")이다. */
+    market?: string;
+    /** 메리츠 앱에서만 내는 방식(호가유형코드, "5" LOC 등)과 그 주문구분코드. 없으면 지정가나 시장가다. */
+    aspr?: string;
+    cls?: string;
+    /** 주문조건코드. 메리츠 앱에서 데이장에 낸 주문은 "8"이다. */
+    cond?: string;
 }
 
 export interface FakeHolding {
@@ -66,6 +78,8 @@ export const state = {
     /** 데이장(주간거래)과 애프터장 현재가 응답의 data. */
     daytime: {} as Record<string, string | number>,
     after: {} as Record<string, string | number>,
+    /** 메리츠 앱의 "해외 예약"에 걸려 있는 예약주문의 행. */
+    reserved: [] as Array<Record<string, unknown>>,
     /** 죽은 토큰에 대한 응답. 스펙에 없어 두 형태를 다 둔다: HTTP 401, 또는 500 + 게이트웨이 코드. */
     tokenErrorStatus: 401,
     /** 주문 접수 직후의 체결 동작. 기본은 100.5에 전량 체결. */
@@ -103,6 +117,7 @@ export function resetState(): void {
         book: {},
         daytime: {},
         after: {},
+        reserved: [],
         tokenErrorStatus: 401,
         onOrder: (o: FakeOrder) => {
             o.fills.push({ qty: o.qty, price: 100.5 });
@@ -120,6 +135,9 @@ const err = (rsp_cd: string, rsp_msg: string, status = 500) =>
 const filled = (o: FakeOrder) => o.fills.reduce((s, f) => s + f.qty, 0);
 const amount = (o: FakeOrder) => o.fills.reduce((s, f) => s + f.qty * f.price, 0);
 const lastPrice = (o: FakeOrder) => o.fills.at(-1)?.price ?? 0;
+/** 취소 행이 있는가. 자동취소("3")는 취소 주문 없이 거둔 것이라 행이 없다. */
+const hasCancelRow = (o: FakeOrder) => o.cancelNo != null || (o.cancelQty > 0 && o.stat !== '3');
+const cancelRowNo = (o: FakeOrder) => o.cancelNo ?? 900_000 + o.no;
 
 function todayRows(): unknown[] {
     return state.orders
@@ -129,32 +147,39 @@ function todayRows(): unknown[] {
                 oder_date: o.date,
                 oder_no: o.no,
                 orgl_oder_no: o.amendOf ?? 0,
+                ovrs_stck_mrkt_tr_cls_code: o.market ?? '01',
                 iscd: `${o.symbol}.${o.exch}`,
                 ovrs_stck_symb_iscd: o.symbol,
                 ovrs_exch_vndr_idno: VENDOR[o.exch],
                 seln_byov_clcd: o.side,
-                aspr_type_code: o.limit == null ? '1' : '2',
+                aspr_type_code: o.aspr ?? (o.limit == null ? '1' : '2'),
+                oder_cond_cls_code: o.cond ?? '0',
                 ovrs_stck_oder_prc: (o.limit ?? 0).toFixed(8),
                 odqt: o.qty,
-                cncl_cnfr_qty: o.cancelQty,
+                cncl_odqt: 0,
+                cncl_cnfr_qty: 0,
                 // 어느 행에 채워지는지 스펙이 말하지 않는다. 두 행 모두에 채워 구현이 이 값에 기대지 않는지 본다.
                 rctf_cnfr_qty: o.amendOf ? o.qty : (o.amendedQty ?? 0),
                 cntg_qty: filled(o),
                 cntg_crnc_prc: lastPrice(o).toFixed(8),
                 cntg_camt: amount(o).toFixed(4),
-                ncnt_qty: o.qty - filled(o) - o.cancelQty,
+                ncnt_qty: remainingOf(o),
                 oder_rctf_cncl_cls_code: o.amendOf ? '1' : '0',
                 oder_exec_ymdh: o.time,
                 ovrs_stck_oder_stat_cls_code: o.stat,
                 ovrs_stck_rfus_reas: o.reason ?? '',
             };
-            return o.cancelNo
+            return hasCancelRow(o)
                 ? [
                       base,
                       {
                           ...base,
-                          oder_no: o.cancelNo,
+                          oder_no: cancelRowNo(o),
                           orgl_oder_no: o.no,
+                          odqt: o.cancelQty || o.qty - filled(o),
+                          cncl_odqt: o.cancelQty || o.qty - filled(o),
+                          cncl_cnfr_qty: o.cancelQty,
+                          ncnt_qty: 0,
                           cntg_qty: 0,
                           oder_rctf_cncl_cls_code: '2',
                           oder_exec_ymdh: o.cancelTime ?? o.time,
@@ -181,7 +206,7 @@ function historyRows(from: string, to: string): unknown[] {
                 cntg_dqty: filled(o).toFixed(10),
                 cntg_crnc_prc: lastPrice(o).toFixed(8),
                 cntg_camt: amount(o).toFixed(4),
-                ncnt_odqt: 0,
+                ncnt_odqt: remainingOf(o).toFixed(10),
                 oder_rctf_cncl_cls_code: o.amendOf ? '1' : '0',
                 rctf_cncl_cls_name: o.amendOf ? '정정' : '',
                 oder_exec_ymdh: o.time,
@@ -189,14 +214,16 @@ function historyRows(from: string, to: string): unknown[] {
                 ovrs_stck_oder_stat_cls_code: o.stat,
                 ovrs_stck_rfus_reas: o.reason ?? '',
             };
-            return o.cancelNo
+            return hasCancelRow(o)
                 ? [
                       base,
                       {
                           ...base,
-                          oder_no: o.cancelNo,
+                          oder_no: cancelRowNo(o),
                           orgl_oder_no: o.no,
+                          oder_dqty: (o.cancelQty || o.qty - filled(o)).toFixed(10),
                           cntg_dqty: '0.0000000000',
+                          ncnt_odqt: '0.0000000000',
                           oder_rctf_cncl_cls_code: '2',
                           oder_exec_ymdh: o.cancelTime ?? o.time,
                           rctf_cncl_cls_name: '취소',
@@ -376,7 +403,8 @@ export const handlers = [
         const remaining = remainingOf(o);
         if (remaining <= 0 || body.odqt !== remaining) return err('3175', '취소 가능 수량 없음');
         // "원주문의 주문 구분 코드를 그대로 넣습니다"
-        if (body.oder_cls_code !== (o.limit == null ? '05' : '01')) return err('3176', '구분 오류');
+        const cls = o.cls ?? (o.limit == null ? '05' : '01');
+        if (body.oder_cls_code !== cls) return err('3176', '구분 오류');
         o.cancelQty += remaining;
         o.cancelNo = state.nextNo++;
         o.cancelTime = state.time;
@@ -392,6 +420,7 @@ export const handlers = [
         if (!o) return err('3174', '원주문 없음');
         const limit = body.oder_cls_code === '01' ? limitPrice(body) : null;
         if (limit === null) return err('IGW50002', '주문 구분, 가격 오류');
+        if (body.oder_cond_cls_code !== (o.cond ?? '0')) return err('3178', '주문 조건 오류');
         const remaining = remainingOf(o);
         if (remaining <= 0 || body.odqt !== remaining) return err('3177', '정정 가능 수량 없음');
         o.amendedQty = remaining;
@@ -464,6 +493,14 @@ export const handlers = [
         if (!url.searchParams.get('cntg_cls_code')) return err('IGW50002', 'cntg_cls_code 필수');
         if (from > to) return err('3174', '조회 기간 오류');
         return page(historyRows(from, to), url);
+    }),
+
+    api('get', '/trading/v1/overseas/reserved-orders', ({ url }) => {
+        const query = Object.fromEntries(url.searchParams);
+        if (!query.iqry_sta_date || !query.iqry_fin_date || !query.seln_byov_clcd) {
+            return err('IGW50002', '조회 기간과 매도매수구분은 필수');
+        }
+        return page(state.reserved, url);
     }),
 
     api('get', '/accounts/v1/me/overseas/holdings', ({ url }) =>

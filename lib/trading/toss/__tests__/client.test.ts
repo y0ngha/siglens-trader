@@ -177,6 +177,45 @@ describe('tossFetch', () => {
         expect(await p).toEqual({ orderId: 'o1' });
     });
 
+    it('실패가 다시 보낸 뒤의 답인지 말한다. "이미 취소됐다"가 우리의 앞 요청 때문인지 여기서 갈린다', async () => {
+        vi.useFakeTimers();
+        const { tossFetch } = await import('../client');
+        const cancel = async () => {
+            const p = tossFetch('POST', '/api/v1/orders/o1/cancel').catch((e: unknown) => e);
+            await vi.runAllTimersAsync();
+            return p;
+        };
+        const canceled = () => res({ error: { code: 'already-canceled' } }, 409);
+        mockFetch.mockResolvedValueOnce(canceled());
+        expect(await cancel()).toMatchObject({ code: 'already-canceled', mayHaveRun: false });
+        mockFetch
+            .mockResolvedValueOnce(res({ error: { code: 'request-in-progress' } }, 409))
+            .mockResolvedValueOnce(canceled());
+        expect(await cancel()).toMatchObject({ code: 'already-canceled', mayHaveRun: true });
+        // 한도에 걸린 앞 요청은 처리되지 않았다.
+        mockFetch
+            .mockResolvedValueOnce(res({}, 429, { 'Retry-After': '0' }))
+            .mockResolvedValueOnce(canceled());
+        expect(await cancel()).toMatchObject({ code: 'already-canceled', mayHaveRun: false });
+    });
+
+    it.each([
+        ['세 번 다 한도에 걸렸다: 나간 적이 없다', [429, 429, 429], false],
+        ['처음 것이 500이었다: 접수됐을 수 있다', [500, 429, 429], true],
+        ['가운데 것이 500이었다', [429, 500, 429], true],
+    ])('worst: 주문이 429로 끝났다. %s', async (_name, answers, mayHaveRun) => {
+        vi.useFakeTimers();
+        for (const status of answers) {
+            mockFetch.mockResolvedValueOnce(res({ error: {} }, status, { 'Retry-After': '0' }));
+        }
+        const { tossFetch } = await import('../client');
+        const body = { clientOrderId: 'c1' };
+        const p = tossFetch('POST', '/api/v1/orders', { body }).catch((e: unknown) => e);
+        await vi.runAllTimersAsync();
+        expect(await p).toMatchObject({ status: 429, mayHaveRun });
+        expect(mockFetch).toHaveBeenCalledTimes(3);
+    });
+
     it('worst: 409 idempotency-key-conflict는 재시도 없이 throw', async () => {
         mockFetch.mockResolvedValueOnce(res({ error: { code: 'idempotency-key-conflict' } }, 409));
         const { tossFetch, TossApiError } = await import('../client');

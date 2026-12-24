@@ -17,6 +17,15 @@ export function useManualOrders(limit = FIRST_PAGE) {
         placeholderData: keepPreviousData,
     });
 }
+/** 증권사 앱에서 낸 미체결 주문과 예약주문. 이 앱의 장부에는 없어 증권사에 물어 온다. */
+export function useOutsideOrders() {
+    return useQuery({
+        queryKey: ['open-orders'],
+        queryFn: ({ signal }) => api.getOutsideOrders(signal),
+        refetchInterval: (query) =>
+            query.state.data?.orders.length ? LIVE_REFRESH_MS : REFRESH_MS,
+    });
+}
 export function useConditions() {
     return useQuery({
         queryKey: ['conditions'],

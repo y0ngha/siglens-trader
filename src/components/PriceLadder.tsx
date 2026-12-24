@@ -129,7 +129,7 @@ export function PriceLadder({
                         </span>
                         {/* 살지 팔지를 정하는 까닭이다. 옆에 끼워 넣으면 버튼에 밀려 몇 글자만 남는다. */}
                         {row.note && (
-                            <span className="text-2xs line-clamp-2 break-keep text-neutral-400">
+                            <span className="text-2xs block break-keep text-neutral-400">
                                 {row.note}
                             </span>
                         )}

@@ -288,11 +288,17 @@ describe('api', () => {
             expect(bodyOf()).toEqual({ action: 'cancel', id: 4 });
             await api.amendCondition(4, { triggerPct: -3 });
             expect(bodyOf()).toEqual({ action: 'amend', id: 4, triggerPct: -3 });
+            const outside = { broker: 'meritz', orderId: '20261224-1' };
+            expect(await urlOf(api.cancelOutsideOrder(outside))).toBe('/api/open-orders');
+            expect(bodyOf()).toEqual({ action: 'cancel', ...outside });
+            await api.amendOutsideOrder(outside, 99.5);
+            expect(bodyOf()).toEqual({ action: 'amend', ...outside, limitPrice: 99.5 });
         });
 
         it('목록과 조회', async () => {
             expect(await urlOf(api.getManualOrders(30))).toBe('/api/orders?limit=30');
             expect(await urlOf(api.getConditions())).toBe('/api/conditions');
+            expect(await urlOf(api.getOutsideOrders())).toBe('/api/open-orders');
             expect(await urlOf(api.getAccounts())).toBe('/api/accounts');
             expect(await urlOf(api.getNews('MARKET'))).toBe('/api/news?symbol=MARKET');
             expect(await urlOf(api.getMoves('AAPL'))).toBe('/api/moves?symbol=AAPL');

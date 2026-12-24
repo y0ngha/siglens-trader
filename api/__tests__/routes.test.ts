@@ -164,6 +164,7 @@ vi.mock('../../lib/db/queries', () => ({
     getCronRuns: (...args: unknown[]) => mockGetCronRuns(...args),
     getCronDecisions: (...args: unknown[]) => mockGetCronDecisions(...args),
     hasUnbookedBotSell: () => Promise.resolve(false),
+    getPendingSubmittedOrders: () => Promise.resolve([]),
 }));
 
 // ---------------------------------------------------------------------------
@@ -1604,6 +1605,12 @@ describe('POST /api/approve/[id]', () => {
         });
         mockApprovePendingOrder.mockResolvedValue(true);
         mockGetConfigValue.mockResolvedValue('auto');
+        mockGetOpenPositionBySymbol.mockResolvedValue({
+            id: 98,
+            symbol: 'TSLA',
+            quantity: 3,
+            status: 'open',
+        });
         mockExecuteSellOrder.mockResolvedValue({
             orderId: '',
             clientOrderId: 'approve-51',

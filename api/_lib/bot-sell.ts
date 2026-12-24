@@ -1,6 +1,10 @@
 import crypto from 'node:crypto';
 import type { Db } from '../../lib/db/index.js';
-import { getLiveManualOrders, getManualNetBySymbol } from '../../lib/db/manual-orders.js';
+import {
+    getLiveManualOrders,
+    getManualNetBySymbol,
+    STILL_BLOCKED,
+} from '../../lib/db/manual-orders.js';
 import { hasUnbookedBotSell } from '../../lib/db/queries.js';
 import { activeBroker } from '../../lib/broker-context.js';
 import { getSellableQuantity } from '../../lib/trading/account.js';
@@ -20,7 +24,7 @@ import { isAwaitingSplit } from './stock-splits.js';
 const OPPOSITE = 'opposite-pending-order-exists';
 /** 걸린 주문과 무관한 것이 분명한 사유: 호출 한도, 거래소를 못 찾음, 잔고나 수량 부족, 장 시간. */
 const UNRELATED =
-    /EGW00200|exchange not found|부족|장\s?(종료|마감|시작)|(주문|거래|영업|장)\s?시간/;
+    /EGW00200|exchange not found|부족|초과|장\s?(종료|마감|시작)|(주문|거래|영업|장)\s?시간/;
 
 /**
  * 반대 방향으로 걸린 주문 때문에 거절됐을 수 있는가. 토스는 코드로 말한다. 메리츠는 사유를 글로 주고 이 경우의 글이 문서에
@@ -32,6 +36,9 @@ const mayBeBlocked = (reason = '') =>
 /**
  * 반대 방향으로 걸어 둔 지정가 때문에 거절된 주문이면 그것을 취소하고 한 번 더 낸다. 아니면 앞의 결과를 그대로 돌려준다.
  * `reservedOnly`면 예약이 건 것만 치운다. 이미 `inOrderQueue` 안에서 부른다.
+ *
+ * 취소가 확정되기 전이어도 내 본다. 그래도 막혀 있으면 사유를 `STILL_BLOCKED`로 바꾼다: 풀리면 나갈 수 있는 주문이라 손절을 여기서
+ * 끝내면 안 된다.
  */
 export async function resendPastResting(
     db: Db,
@@ -43,11 +50,13 @@ export async function resendPastResting(
     if (outcome.status !== 'rejected' || !mayBeBlocked(outcome.rejectReason)) return outcome;
     const { symbol, side, quantity, limitPrice } = order;
     const opposite = side === 'sell' ? 'buy' : 'sell';
-    const { cleared } = await cancelResting(db, symbol, opposite, reason, reservedOnly);
-    if (!cleared) return outcome;
+    const { cleared, stuck } = await cancelResting(db, symbol, opposite, reason, reservedOnly);
+    if (!cleared && !stuck) return outcome;
     // 거절된 주문의 멱등 키를 다시 쓰면 같은 거절이 돌아온다. 장부는 앞의 키를 그대로 쓴다.
     const send = side === 'sell' ? executeSellOrder : executeBuyOrder;
-    return send(symbol, quantity, crypto.randomUUID(), limitPrice);
+    const again = await send(symbol, quantity, crypto.randomUUID(), limitPrice);
+    const isBlocked = stuck && again.status === 'rejected' && mayBeBlocked(again.rejectReason);
+    return isBlocked ? { ...again, rejectReason: STILL_BLOCKED } : again;
 }
 
 /** 앱에서 산 내 주식 가운데 매도 가능 수량에 들어 있는 것. 걸어 둔 매도가 묶은 몫은 이미 빠져 있다. */
@@ -72,7 +81,8 @@ async function freeManualShares(db: Db, symbol: string): Promise<number> {
  * 증권사가 아직 분할을 반영하지 않았으면(`awaitingSplit`) 팔지 않는다. 새 가격에 옛 1주를 파는 셈이다.
  *
  * `needed`보다 모자라면 걸어 둔 수동 매도가 봇의 주식까지 묶고 있을 수 있다(증권사 앱에서 내 주식을 팔면 그렇게 된다). 그 주문을
- * 취소하고 다시 센다. 예약이 건 것은 앱이 맞는 수량으로 다시 건다.
+ * 취소하고 다시 센다. 예약이 건 것은 앱이 맞는 수량으로 다시 걸지만 직접 건 것은 되돌려 놓지 못하므로, 두 번 물어 두 번 다 모자랄 때만
+ * 취소한다.
  */
 export async function botSellable(
     db: Db,
@@ -90,6 +100,11 @@ export async function botSellable(
         const kept = await freeManualShares(db, symbol);
         if (kept > 0) return { quantity: Math.max(0, (quantity ?? 0) - kept), kept };
         return { quantity, kept };
+    }
+    if (quantity != null && quantity < needed) {
+        await sleep(SETTLE_INTERVAL_MS);
+        const again = await read();
+        quantity = again == null ? null : Math.max(quantity, again);
     }
     // 예약이 건 것부터 푼다. 그것은 앱이 다시 건다.
     for (const reservedOnly of [true, false]) {

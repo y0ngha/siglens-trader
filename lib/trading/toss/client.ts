@@ -8,6 +8,11 @@ const BASE_DELAY_MS = 1000;
 const ACCOUNT_SEQ_KEY = 'toss:account:seq';
 
 export class TossApiError extends Error {
+    /**
+     * 같은 요청을 앞서 보냈고 그것이 처리됐을 수 있는가(5xx, 처리 중). 그러면 이 답만으로 나가지 않았다고 할 수 없고, "이미 됐다"는
+     * 답이 앞의 우리 요청 때문일 수 있다. 호출 한도(429)에 걸린 앞 요청은 처리되지 않은 것이라 세지 않는다.
+     */
+    mayHaveRun = false;
     constructor(
         public code: string,
         message: string,
@@ -86,6 +91,7 @@ export async function tossFetch<T>(
     if (opts.query) url += `?${new URLSearchParams(opts.query).toString()}`;
 
     let triedRefresh = false;
+    let mayHaveRun = false;
 
     for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
         const token = await getAccessToken();
@@ -109,6 +115,8 @@ export async function tossFetch<T>(
 
         const text = await httpRes.text();
         const err = parseError(httpRes.status, text);
+        err.mayHaveRun = mayHaveRun;
+        mayHaveRun ||= httpRes.status >= 500 || RETRYABLE_CONFLICT.has(err.code);
 
         // 401 → 실패한 토큰을 넘겨 강제 재발급 후 1회 재시도
         if (httpRes.status === 401 && !triedRefresh) {

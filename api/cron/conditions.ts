@@ -2,10 +2,11 @@ import { isEtRegularSessionOpen, minutesUntilUsMarketClose } from '@y0ngha/sigle
 import { verifyCronSecret } from '../_lib/cron-auth.js';
 import { getDb } from '../_lib/db.js';
 import {
+    BLOCKED_OUTSIDE,
     getReservationOrders,
     isPartnerSelling,
-    isRateLimited,
-    RATE_LIMITED,
+    isUnsent,
+    PASSING_NOTES,
 } from '../../lib/db/manual-orders.js';
 import {
     endConditionalOrder,
@@ -22,6 +23,7 @@ import { regularSession } from '../../lib/market-session.js';
 import { isConditionMet, isTimed } from '../_lib/condition-trigger.js';
 import { perBroker } from '../_lib/brokers.js';
 import { adoptLostOrders, cancelPartner, inOrderQueue } from '../_lib/manual-orders.js';
+import { hasOutsideBuy } from '../_lib/open-orders.js';
 import { MAX_PER_SESSION, whereIs } from '../_lib/resting.js';
 import { OPEN_MINUTE, todaysQuote } from '../_lib/session.js';
 import { isSplitPending, NO_SPLITS, settleSplits, withPriorClose } from '../_lib/stock-splits.js';
@@ -63,7 +65,7 @@ const RETRY = '다시 시도합니다: ';
 /** 조건이 다시 풀리면 지우는 사유. 며칠 뒤에도 "1분 뒤"라고 적혀 있으면 안 된다. */
 const isPassing = (note: string | null) =>
     note != null &&
-    ([RATE_LIMITED, NO_SHARES, PARTNER_ALIVE].includes(note) ||
+    ([...PASSING_NOTES, NO_SHARES, PARTNER_ALIVE].includes(note) ||
         note.startsWith(RETRY) ||
         /^\d+주는 /.test(note));
 
@@ -98,7 +100,7 @@ async function ready(
     if (seen.side === 'sell') {
         await adoptLostOrders(db, seen.symbol);
         const partner = await cancelPartner(db, seen);
-        // 짝이 낸 시장가가 어떻게 됐는지 모르는 것도 거두지 못한 것이다.
+        // 짝이 낸 시장가가 어떻게 됐는지, 익절이 걸렸는지 모르는 것도 거두지 못한 것이다.
         const isAlive = partner.stuck || (await isPartnerSelling(db, seen));
         if (isAlive && !isRepeated(seen.id, 'partner')) return 'waits';
         freed = partner.freed;
@@ -197,7 +199,7 @@ async function handler(req: Request): Promise<Response> {
         }
         try {
             const sentBefore = tried.filter(
-                (o) => o.limitPrice == null && !isRateLimited(o.rejectReason),
+                (o) => o.limitPrice == null && !isUnsent(o.rejectReason),
             );
             if (sentBefore.length >= MAX_PER_SESSION) {
                 // 낼 때마다 다 체결되지 않고 끝난다. 끝없이 내지 않고 사람이 보게 한다.
@@ -205,6 +207,9 @@ async function handler(req: Request): Promise<Response> {
                 await endConditionalOrder(db, order.id, 'failed', note);
                 continue;
             }
+            // 증권사 앱에서 낸 매수에 막혔던 손절이다. 그것이 아직 있으면 내지 않는다: 거절만 쌓이고, 스무 번이면 손절이 끝난다.
+            const { broker, symbol, note } = order;
+            if (note === BLOCKED_OUTSIDE && (await hasOutsideBuy(db, broker, symbol))) continue;
             // 짝을 거두고 주문을 내기까지 그 종목의 줄 하나에서 한다. 사이에 익절이 다시 걸리거나 다른 매도가 끼면 둘 다 나간다.
             const res = await inOrderQueue(order.broker, order.symbol, async () => {
                 const go = await ready(db, order);

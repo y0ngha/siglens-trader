@@ -15,8 +15,9 @@ import {
     getReservationOrders,
     isLiveManualOrder,
     isPartnerSelling,
-    isRateLimited,
+    isUnsent,
     NOT_ACCEPTED,
+    passingNote,
     type ManualOrder,
 } from '../../lib/db/manual-orders.js';
 import type { LivePriceDetail } from '../../lib/data/live-price.js';
@@ -29,7 +30,7 @@ import {
     cancelManualOrder,
     inOrderQueue,
     openOrderOf,
-    settleResting,
+    settleRestingSoon,
     sharesHeld,
     syncManualOrder,
 } from './manual-orders.js';
@@ -52,9 +53,9 @@ export const restsAtBroker = ({ side, condition }: Pick<ConditionalOrder, 'side'
 /** 한 장에 이만큼 냈는데도 끝나지 않으면 무언가 잘못된 것이다. 더 내지 않는다. */
 export const MAX_PER_SESSION = 20;
 
-/** 증권사가 받지 않았다. 접수된 적이 없거나 초당 호출 한도(메리츠 `EGW00200`)에 걸린 것이면 다시 걸어 본다. */
+/** 증권사가 받지 않았다. 접수된 적이 없거나 호출 한도에 걸린 것처럼 나가지 못했을 뿐이면 다시 걸어 본다. */
 const isRefused = ({ status, rejectReason }: ManualOrder) =>
-    status === 'rejected' && rejectReason !== NOT_ACCEPTED && !isRateLimited(rejectReason);
+    status === 'rejected' && rejectReason !== NOT_ACCEPTED && !passingNote(rejectReason);
 
 /**
  * 살아 있는 예약이 지금 어디에 있는가.
@@ -78,7 +79,8 @@ export function whereIs(
     // 고친 뒤면 앞선 거절은 옛 가격과 수량의 것이다.
     const since = Math.max(regularSession(now).start, (o.setAt ?? o.createdAt).getTime());
     const tried = orders.filter((x) => x.createdAt.getTime() >= since);
-    return tried.some(isRefused) || tried.length >= MAX_PER_SESSION ? 'watching' : 'scheduled';
+    const sent = tried.filter((x) => !isUnsent(x.rejectReason));
+    return tried.some(isRefused) || sent.length >= MAX_PER_SESSION ? 'watching' : 'scheduled';
 }
 
 /**
@@ -178,7 +180,7 @@ export function amendReservation(
         const filledNow = async () => (await getReservationFills(db, [o.id])).get(o.id) ?? 0;
         const seen = filled ?? (await filledNow());
         // 짝(익절)의 체결을 먼저 적는다. 고친 뒤에 알게 되면 고친 수량에서 빠진다.
-        if (!restsAtBroker(o)) await settleResting(db, o.symbol);
+        if (!restsAtBroker(o)) await settleRestingSoon(db, o.symbol);
         const live = await openOrderOf(db, o.id);
         if (live) {
             if (!live.brokerOrderId) return 'busy';

@@ -51,10 +51,8 @@ vi.mock('../../lib/db/conditional-orders', () => ({
     noteCondition: (...a: unknown[]) => m.note(...a),
 }));
 // 증권사에 걸어 두는 일은 실제 DB로 따로 본다(`api/__tests__/resting.integration.test.ts`).
-vi.mock('../../lib/db/manual-orders', () => ({
-    NOT_ACCEPTED: 'not-accepted',
-    RATE_LIMITED: '증권사가 바빠 받지 않았습니다.',
-    isRateLimited: (reason?: string | null) => !!reason?.includes('EGW00200'),
+vi.mock('../../lib/db/manual-orders', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('../../lib/db/manual-orders')>()),
     getReservationOrders: (...a: unknown[]) => m.sent(...a),
     getReservationFills: (...a: unknown[]) => m.fills(...a),
     getOpenReservationOrder: async () => undefined,
@@ -613,6 +611,8 @@ describe('조건 주문 감시 크론', () => {
         it.each([
             ['접수되지 않은 것', { ...refused, rejectReason: 'not-accepted' }],
             ['호출 한도', { ...refused, rejectReason: 'EGW00200: 초당 거래건수 초과' }],
+            ['토스의 호출 한도', { ...refused, rejectReason: 'rate-limited' }],
+            ['보내지 못한 것', { ...refused, rejectReason: 'not-sent: Failed to fetch' }],
             ['어제의 거절', { ...refused, createdAt: new Date('2026-12-21T16:00:00Z') }],
         ])('다시 걸어 볼 것은 내지 않는다: %s', async (_name, over) => {
             expect(await touched([order(over)])).toBe(0);
