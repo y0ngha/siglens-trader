@@ -486,7 +486,7 @@ async function settleReplacement(
 /** 접수된 정정은 이 안에 확정되거나 거절된다. */
 const AMEND_SETTLES_MS = 60_000;
 export type RecentManualOrder = ManualOrder & {
-    /** 접수된 정정이 아직 확정되지 않았다. 이 가격에 걸려 있다고 할 수 없다. */
+    /** 접수된 정정이 확정된 것을 아직 보지 못했다. 이 가격에 이 수량이 걸려 있다고 할 수 없다. */
     amending?: boolean;
     /** 가격 정정으로 이어진 앞 주문까지 모두 체결한 수량(`chainFilled`). 살아 있는 주문에만 있다. */
     chainFilled?: number;
@@ -549,7 +549,9 @@ async function recentManualOrders(tx: DbOrTx, limit: number): Promise<RecentManu
         else if (original && Date.now() - order.createdAt.getTime() < AMEND_SETTLES_MS) {
             hidden.add(original.id);
         }
-        const amending = original != null && order.filledQuantity === 0;
+        // 새 주문이 일부 체결됐어도 원주문이 끝난 것을 보기 전이면 확정 전이다. 원주문의 체결이 이 주문의 수량에서 아직 빠지지 않아, 이
+        // 줄을 보고 고치면 그만큼을 더 사거나 판다.
+        const amending = original != null;
         shown.push({ ...order, amending, chainFilled: await chainFilled(tx, order) });
     }
     return [...shown.filter((o) => !hidden.has(o.id)), ...ended];

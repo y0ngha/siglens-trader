@@ -25,7 +25,7 @@ import type { ConditionalOrder } from '../../lib/db/conditional-orders';
 import type { ManualOrder, RecentManualOrder } from '../../lib/db/manual-orders';
 import { runWithBroker } from '../../lib/broker-context';
 import { getBuyingPower } from '../../lib/trading/account';
-import { listOpenOrders } from '../../lib/trading/orders';
+import { getOrder, listOpenOrders } from '../../lib/trading/orders';
 import * as toss from '../../lib/trading/toss/__tests__/mock-server';
 import * as meritz from '../../lib/trading/meritz/__tests__/mock-server';
 
@@ -1258,6 +1258,33 @@ describe('토스는 정정을 접수한 뒤에 확정하거나 거부한다', ()
             '앞서 낸 정정이 아직 확정되지 않았습니다. 잠시 뒤 다시 하세요.',
         ]);
         expect(toss.orderCalls()).toHaveLength(sent);
+    });
+
+    it('worst: 새 주문이 일부 체결됐어도 원주문을 못 읽었으면 아직 확인 중이다. 남은 수량이 실제보다 많아 보인다', async () => {
+        const id = await placed();
+        toss.state.settleAfter = Infinity;
+        await amend(id);
+        const [original] = toss.state.orders;
+        toss.fill(original!, 4);
+        await waiting();
+        // 확정되고 새 주문이 2주 체결됐는데, 원주문의 조회만 실패한다.
+        toss.state.settleAfter = 0;
+        await runWithBroker('toss', () => getOrder(toss.state.orders[1]!.orderId));
+        toss.fill(toss.state.orders[1]!, 2);
+        msw.use(
+            http.get(`${toss.BASE}/api/v1/orders/${original!.orderId}`, () =>
+                reply(404, { error: { code: 'order-not-found', message: '없음' } }),
+            ),
+        );
+        const [row] = await live();
+        expect(row).toMatchObject({ quantity: 10, filledQuantity: 2, amending: true });
+        msw.resetHandlers();
+        await waiting();
+        expect((await live())[0]).toMatchObject({
+            quantity: 6,
+            filledQuantity: 2,
+            amending: false,
+        });
     });
 
     it('worst: 1분이 지나도 확정되지 않으면 둘 다 보인다. 어느 쪽이 걸려 있는지 모른다', async () => {
