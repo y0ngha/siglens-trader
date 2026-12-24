@@ -509,6 +509,17 @@ describe('MyOrders', () => {
             expect(screen.getByRole('button', { name: 'NVDA 매수 5주 취소' })).toBeEnabled();
         });
 
+        it('다른 줄이 움직여 잠깐 잠긴 동안, 고치던 칸이 보내는 중이라고 하지 않는다', async () => {
+            mocked.getManualOrders.mockResolvedValue(two);
+            const user = renderList();
+            await user.click(await screen.findByRole('button', { name: 'KO 매수 5주 정정' }));
+            fireEvent.change(screen.getByLabelText('가격'), { target: { value: '59' } });
+            act(() => client.setQueryData(['manual-orders', 30], [two[1]!]));
+            const send = screen.getByRole('button', { name: '정정하기' });
+            await waitFor(() => expect(send).toBeDisabled());
+            expect(send).toHaveTextContent('정정하기');
+        });
+
         it('worst: 겹쳐 누른 것 가운데 앞의 것이 실패했으면 뒤의 성공이 그 말을 덮지 않는다', async () => {
             readOnce(two);
             let refuse!: (err: unknown) => void;
@@ -655,6 +666,27 @@ describe('MyOrders', () => {
                 expect(screen.getByRole('alert')).toHaveTextContent('이미 정정된 주문입니다.');
             });
 
+            it('증권사가 느려 목록이 3초 넘게 걸려도 어떻게 끝났는지 본다. 서버가 증권사를 3초까지 기다린다', async () => {
+                mocked.getManualOrders.mockResolvedValue(two);
+                mocked.cancelOrder.mockResolvedValue({ order: two[0]! });
+                await press('NVDA 매수 5주 취소');
+                const filled = { status: 'filled', filledQuantity: 5 } as const;
+                mocked.getManualOrders.mockImplementation(
+                    () =>
+                        new Promise((ok) =>
+                            setTimeout(
+                                () =>
+                                    ok([order({ ...filled, resolvedAt: '2026-12-22T18:00:03Z' })]),
+                                3400,
+                            ),
+                        ),
+                );
+                await pass(4600);
+                expect(screen.getByRole('alert')).toHaveTextContent(
+                    'NVDA 매수: 이미 체결된 주문입니다.',
+                );
+            });
+
             it('worst: 끝내 확정되지 않으면 요청했다고 하고, 다시 누를 수 있다', async () => {
                 mocked.getManualOrders.mockResolvedValue(two);
                 mocked.cancelOrder.mockResolvedValue({ order: two[0]! });
@@ -745,6 +777,47 @@ describe('MyOrders', () => {
                     mocked.getManualOrders.mockRejectedValue(new Error('boom'));
                     await pass(12_000);
                     expect(screen.getByRole('status')).toHaveTextContent('의 취소를 요청했습니다.');
+                });
+
+                it('worst: 증권사 앱에서 정정해 이어진 주문이 살아 있으면 취소했다고 하지 않는다', async () => {
+                    await start();
+                    mocked.getManualOrders.mockResolvedValue([
+                        resting({ id: 10, limitPrice: '151' }),
+                    ]);
+                    await pass(12_000);
+                    expect(screen.getByRole('status')).toHaveTextContent('의 취소를 요청했습니다.');
+                });
+
+                it('예약은 이미 끝났고 남은 주문을 직접 취소해도, 목록에서 없어지면 취소된 것이다', async () => {
+                    mocked.getManualOrders.mockResolvedValue([resting()]);
+                    mocked.getConditions.mockResolvedValue([ended]);
+                    mocked.cancelOrder.mockResolvedValue({ order: resting() });
+                    await press('AAPL 매도 3주 취소');
+                    mocked.getManualOrders.mockResolvedValue([]);
+                    await pass(1100);
+                    expect(screen.getByRole('status')).toHaveTextContent(
+                        'AAPL 3주 매도 주문($190.00)을 취소했습니다.',
+                    );
+                    expect(screen.queryByRole('listitem')).not.toBeInTheDocument();
+                });
+
+                it('worst: 그 주문이 맨 위에 새로 나타나 다른 줄이 손가락 밑으로 오면 잠깐 받지 않는다. 손절이 확인 없이 취소된다', async () => {
+                    const stop = reservation({ id: 2, symbol: 'KO', condition: 'price_lte' });
+                    mocked.getManualOrders.mockResolvedValue([resting()]);
+                    mocked.getConditions.mockResolvedValue([stop, target]);
+                    mocked.cancelCondition.mockImplementation(async () => {
+                        mocked.getConditions.mockResolvedValue([stop, ended]);
+                        return new Promise(() => {});
+                    });
+                    await press('AAPL 익절 3주 취소');
+                    expect(symbols()).toEqual(['KO', 'AAPL']);
+                    for (let i = 0; symbols()[0] === 'KO' && i < 300; i++) await pass(20);
+                    // 누르던 둘째 자리에 다른 종목의 손절이 와 있다.
+                    expect(symbols()).toEqual(['AAPL', 'KO']);
+                    const other = screen.getByRole('button', { name: 'KO 손절 3주 취소' });
+                    expect(other).toBeDisabled();
+                    await pass(1100);
+                    expect(other).toBeEnabled();
                 });
 
                 it('worst: 전체 취소는 그 주문을 따로 세거나 또 취소하지 않는다', async () => {

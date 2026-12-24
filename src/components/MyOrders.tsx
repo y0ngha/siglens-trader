@@ -19,6 +19,7 @@ import {
 } from '@/lib/api';
 import { Stepper } from '@/components/Stepper';
 import {
+    dropOrder,
     dropOutside,
     dropReservation,
     putOrder,
@@ -262,6 +263,11 @@ interface CancelTarget {
     reservation?: ConditionalOrder;
     outside?: OutsideOrder;
 }
+/** 못 했다는 말에 붙이는 이름. 여러 줄을 겹쳐 누를 수 있어, 붙이지 않으면 다른 줄의 일로 읽는다. */
+const nameOf = ({ order, reservation, outside }: CancelTarget) =>
+    reservation
+        ? `${reservation.symbol} ${reservedAction(reservation)}`
+        : `${(order ?? outside)!.symbol} ${sideLabel((order ?? outside)!.side)}`;
 const orderKey = (o: ManualOrder) => `order-${o.id}`;
 const reservationKey = (id: number) => `reservation-${id}`;
 const outsideKey = (o: OutsideOrder) => `outside-${o.broker}-${o.orderId}`;
@@ -326,8 +332,11 @@ async function sendCancel(client: QueryClient, target: CancelTarget): Promise<Ca
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-/** 다시 읽는 것을 이만큼만 기다린다. 연결이 멈추면 버튼이 잠긴 채로 남는다. */
-const READ_MS = 3000;
+/**
+ * 다시 읽는 것을 이만큼만 기다린다. 연결이 멈추면 버튼이 잠긴 채로 남는다. 서버는 목록을 주기 전에 증권사를 3초까지 기다리므로 그보다 길어야
+ * 한다: 짧으면 느린 증권사의 답을 늘 버린다.
+ */
+const READ_MS = 5000;
 /** 증권사가 취소를 받기만 했을 때 확정되기를 지켜보는 간격과 시간. */
 const WATCH_EVERY_MS = 1000;
 const WATCH_MS = 10_000;
@@ -359,10 +368,18 @@ function settledNow(
     const id = order?.id ?? sent.left?.placedId;
     if (!orders || id == null) return null;
     const found = orders.find((o) => o.id === id);
-    if (found ? found.resolvedAt == null : order) return null;
+    if (found && found.resolvedAt == null) return null;
+    if (!found) {
+        const of = order ? order.conditionId : sent.left!.reservation.id;
+        // 예약이 건 지정가는 한 주도 체결되지 않고 끝나면 목록에 없다. 직접 낸 주문은 늘 있으므로 없으면 모르는 것이고, 그 예약의 다른 주문이
+        // 살아 있으면 증권사 앱에서 정정해 이어진 것이다.
+        if (of == null || orders.some((o) => o.conditionId === of && isLiveOrder(o))) return null;
+    }
     if (sent.left) dropReservation(client, sent.left.reservation);
-    // 예약이 걸어 둔 지정가는 한 주도 체결되지 않고 끝나면 목록에 없다.
-    if (!found) return { ...sent, outcome: 'canceled' };
+    if (!found) {
+        if (order) dropOrder(client, order.id);
+        return { ...sent, outcome: 'canceled' };
+    }
     putOrder(client, found);
     return endOf(found);
 }
@@ -390,8 +407,8 @@ async function watchCancels(
     return results;
 }
 
-/** 줄 하나가 사라지면 아래 줄이 올라온다. 이어서 닿은 손가락이 그 줄까지 취소하지 않게 잠깐 받지 않는다. */
-const AFTER_GONE_MS = 1000;
+/** 줄의 자리가 바뀌면 이만큼 받지 않는다. 이어서 닿은 손가락이 그 자리에 온 다른 줄을 취소하지 않게 한다. */
+const AFTER_MOVED_MS = 1000;
 const JUST_TOLD_MS = 500;
 interface QuantityChange {
     /** 고치기 시작할 때 보여준 남은 수량과, 그때까지 체결된 수량. */
@@ -486,9 +503,9 @@ export function Waiting({
         onSuccess: ({ outcome, quantity }, [target]) => {
             const { order: own, reservation, outside: other } = target!;
             const order = own ?? other;
-            if (outcome === 'filled') return tell({ ok: false, text: '이미 체결된 주문입니다.' });
-            if (outcome === 'replaced') {
-                return tell({ ok: false, text: '이미 정정된 주문입니다. 목록을 확인하세요.' });
+            if (outcome === 'filled' || outcome === 'replaced') {
+                const why = outcome === 'filled' ? '체결된 주문입니다.' : '정정된 주문입니다.';
+                return tell({ ok: false, text: `${nameOf(target!)}: 이미 ${why}` });
             }
             // 무엇이 지워졌는지 가격까지 말한다. 비슷한 줄이 여럿이다.
             const what = order
@@ -501,13 +518,8 @@ export function Waiting({
                 text: `${what}${outcome === 'canceled' ? '을 취소했습니다.' : '의 취소를 요청했습니다.'}`,
             });
         },
-        onError: (err, [target]) => {
-            const { symbol } = (target!.order ?? target!.reservation ?? target!.outside)!;
-            tell({
-                ok: false,
-                text: `${mounted.current ? '' : `${symbol} `}${unsure(err, '취소')}`,
-            });
-        },
+        onError: (err, [target]) =>
+            tell({ ok: false, text: `${nameOf(target!)}: ${unsure(err, '취소')}` }),
         onSettled: refresh,
     });
     const cancelAll = useMutation({
@@ -553,18 +565,26 @@ export function Waiting({
         ...outside.map((o) => ({ outside: o })),
         ...reservations.map((reservation) => ({ reservation })),
     ].filter((target) => !isCanceling(target));
-    const rows = orders.length + outside.length + reservations.length + brokerReservations.length;
+    const keys = [
+        ...orders.map(orderKey),
+        ...outside.map(outsideKey),
+        ...reservations.map((r) => reservationKey(r.id)),
+        ...brokerReservations.map((r) => `broker-${r.broker}-${r.id}`),
+    ];
+    const rows = keys.length;
+    // 남아 있는 줄의 자리가 바뀌었다: 위의 줄이 사라졌거나, 취소하는 예약의 주문이 맨 위에 새로 나타났다. 방금까지 누르던 자리에 다른 주문이
+    // 와 있으므로 잠깐 받지 않는다.
     const [resting, setResting] = useState(false);
-    const [rowsBefore, setRowsBefore] = useState(rows);
-    if (rows !== rowsBefore) {
-        setRowsBefore(rows);
-        if (rows < rowsBefore) setResting(true);
+    const [keysBefore, setKeysBefore] = useState(keys);
+    if (keys.join() !== keysBefore.join()) {
+        setKeysBefore(keys);
+        if (keysBefore.some((key, i) => keys.includes(key) && keys[i] !== key)) setResting(true);
     }
     useEffect(() => {
         if (!resting) return;
-        const timer = setTimeout(() => setResting(false), AFTER_GONE_MS);
+        const timer = setTimeout(() => setResting(false), AFTER_MOVED_MS);
         return () => clearTimeout(timer);
-    }, [resting, rows]);
+    }, [resting, keysBefore]);
     const all = useConfirm(() => cancelAll.mutate(targets));
     const stops = targets.filter(
         ({ reservation: r }) => r?.side === 'sell' && r.condition === 'price_lte',
@@ -632,7 +652,8 @@ export function Waiting({
             if (change.order && err instanceof ApiError && err.order) {
                 putOrder(queryClient, err.order, change.order.id);
             }
-            tell({ ok: false, text: unsure(err, change.reservation ? '수정' : '정정') });
+            const why = unsure(err, change.reservation ? '수정' : '정정');
+            tell({ ok: false, text: `${nameOf(change)}: ${why}` });
         },
         onSettled: refresh,
     });
@@ -692,6 +713,7 @@ export function Waiting({
                                         filled={o.chainFilled ?? o.filledQuantity}
                                         submitLabel="정정하기"
                                         busy={busy}
+                                        sending={amend.isPending}
                                         onSubmit={(value, quantity) =>
                                             amend.mutate({ order: o, value, quantity })
                                         }
@@ -733,6 +755,7 @@ export function Waiting({
                                         priceOnly
                                         submitLabel="정정하기"
                                         busy={busy}
+                                        sending={amend.isPending}
                                         onSubmit={(value, quantity) =>
                                             amend.mutate({ outside: o, value, quantity })
                                         }
@@ -810,6 +833,7 @@ export function Waiting({
                                         filled={r.filledQuantity}
                                         submitLabel="수정하기"
                                         busy={busy}
+                                        sending={amend.isPending}
                                         onSubmit={(value, quantity) =>
                                             amend.mutate({
                                                 reservation: r,
@@ -998,6 +1022,7 @@ function EditForm({
     priceOnly = false,
     submitLabel,
     busy,
+    sending,
     onSubmit,
 }: {
     /** 가격이나 %. 장 시작, 장 마감 예약은 고칠 것이 수량뿐이라 null이다. */
@@ -1011,6 +1036,8 @@ function EditForm({
     priceOnly?: boolean;
     submitLabel: string;
     busy: boolean;
+    /** 고친 것을 보내고 있다. */
+    sending: boolean;
     onSubmit: (value: number | null, quantity: QuantityChange | null) => void;
 }) {
     const [valueText, setValueText] = useState(field?.value ?? '');
@@ -1085,7 +1112,7 @@ function EditForm({
                 onClick={ask ? press : save}
                 className="bg-ink text-page col-span-2 min-h-11 rounded text-sm font-semibold disabled:opacity-40"
             >
-                {busy ? '처리 중…' : armed ? `한 번 더 누르면 ${submitLabel}` : submitLabel}
+                {sending ? '처리 중…' : armed ? `한 번 더 누르면 ${submitLabel}` : submitLabel}
             </button>
         </div>
     );

@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { vi, describe, it, expect, beforeEach } from 'vitest';
@@ -387,10 +387,31 @@ describe('PositionsPage', () => {
         await user.click(screen.getByLabelText('AAPL 포지션 청산'));
 
         await waitFor(() => {
-            expect(screen.getByText(/^청산하지 못했습니다: /)).toBeInTheDocument();
+            expect(screen.getByText(/^AAPL: 청산하지 못했습니다: /)).toBeInTheDocument();
         });
         // Rolled back: the position is visible again.
         expect(screen.getByLabelText('AAPL 포지션 청산')).toBeInTheDocument();
+    });
+
+    it('worst: 겹쳐 청산한 것 가운데 앞의 것이 실패했으면, 뒤의 성공이 그 말을 덮지 않는다', async () => {
+        const user = userEvent.setup();
+        mockedApi.getPositions.mockResolvedValue(mockPositions);
+        let refuse!: (err: Error) => void;
+        let accept!: (value: object) => void;
+        mockedApi.closePosition
+            .mockReturnValueOnce(new Promise((_, no) => (refuse = no)))
+            .mockReturnValueOnce(new Promise((ok) => (accept = ok as never)));
+        renderWithQuery(<PositionsPage />);
+        for (const symbol of ['AAPL', 'TSLA']) {
+            await user.click(await screen.findByLabelText(`${symbol} 포지션 청산`));
+            await user.click(screen.getByLabelText(`${symbol} 포지션 청산`));
+        }
+        await act(async () => refuse(new ApiError(409, '{"error":"진행 중인 매도가 있습니다"}')));
+        const failed = /^AAPL: 청산하지 못했습니다: 진행 중인 매도가 있습니다/;
+        expect(screen.getByText(failed)).toBeInTheDocument();
+        await act(async () => accept({}));
+        expect(screen.getByText(failed)).toBeInTheDocument();
+        expect(screen.queryByText('TSLA 포지션을 청산했습니다')).not.toBeInTheDocument();
     });
 
     it('worst: 주문이 나갔는지 모르면 청산하지 못했다고 하지 않는다. 다시 누르면 두 번 판다', async () => {
@@ -405,11 +426,11 @@ describe('PositionsPage', () => {
         };
         renderWithQuery(<PositionsPage />);
         await close(new ApiError(502, JSON.stringify({ error: unknown })));
-        expect(await screen.findByText(unknown)).toBeInTheDocument();
+        expect(await screen.findByText(`AAPL: ${unknown}`)).toBeInTheDocument();
         await close(new TypeError('Failed to fetch'));
         expect(
             await screen.findByText(
-                '답을 받지 못했습니다. 주문이 나갔을 수 있으니 증권사 앱에서 확인하세요.',
+                'AAPL: 답을 받지 못했습니다. 주문이 나갔을 수 있으니 증권사 앱에서 확인하세요.',
             ),
         ).toBeInTheDocument();
         expect(screen.queryByText(/청산하지 못했습니다/)).not.toBeInTheDocument();

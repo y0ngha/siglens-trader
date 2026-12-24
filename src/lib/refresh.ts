@@ -74,6 +74,10 @@ const changeOrders = (client: QueryClient, change: (list: ManualOrder[]) => Manu
 export const putOrder = (client: QueryClient, order: ManualOrder, replaced = order.id) =>
     changeOrders(client, (list) => put(list, order, replaced, mergeOrder(order)));
 
+/** 끝났는데 목록에는 남지 않는 주문(예약이 걸어 둔 지정가가 체결 없이 끝난 것). */
+export const dropOrder = (client: QueryClient, id: number) =>
+    changeOrders(client, (list) => list.filter((o) => o.id !== id));
+
 /** 새로 걸었거나 고친 예약. */
 export const putReservation = (client: QueryClient, reservation: ConditionalOrder) =>
     client.setQueryData<ConditionalOrder[]>(

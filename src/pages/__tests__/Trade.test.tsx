@@ -1021,8 +1021,32 @@ describe('TradePage: 화면', () => {
         await user.click(popup().getByRole('button', { name: '닫기' }));
         refuse(new ApiError(502, '{"error":"취소하지 못했습니다: 처리 불가"}'));
         expect(await screen.findByRole('alert')).toHaveTextContent(
-            'AAPL 취소하지 못했습니다: 처리 불가',
+            'AAPL 매도: 취소하지 못했습니다: 처리 불가',
         );
+    });
+
+    it('worst: 창을 닫은 뒤 온 성공이 앞의 실패를 덮지 않는다. 실패는 직접 닫을 때까지 남는다', async () => {
+        let refuse = (_err: Error) => {};
+        let accept = (_value: { order: ManualOrder }) => {};
+        const buy = order({ id: 2, symbol: 'KO', side: 'buy', limitPrice: '60' });
+        mockedApi.cancelOrder
+            .mockReturnValueOnce(new Promise((_, reject) => (refuse = reject)))
+            .mockReturnValueOnce(new Promise((resolve) => (accept = resolve)));
+        mockedApi.getManualOrders.mockResolvedValue([order(), buy]);
+        const user = renderPage('/trade?symbol=AAPL&view=analysis');
+        await user.click(await screen.findByRole('button', { name: '대기 2' }));
+        await user.click(popup().getByRole('button', { name: 'AAPL 매도 2주 취소' }));
+        await user.click(popup().getByRole('button', { name: 'KO 매수 2주 취소' }));
+        await user.click(popup().getByRole('button', { name: '닫기' }));
+        await act(async () => refuse(new ApiError(502, '{"error":"취소하지 못했습니다"}')));
+        const resolvedAt = '2026-12-22T15:01:00Z';
+        await act(async () => accept({ order: { ...buy, status: 'canceled', resolvedAt } }));
+        expect(screen.getByText('KO 2주 매수 주문($60.00)을 취소했습니다.')).toBeInTheDocument();
+        const failed = screen.getByRole('alert');
+        expect(failed).toHaveTextContent('AAPL 매도: 취소하지 못했습니다');
+        await user.click(within(failed.parentElement!).getByRole('button', { name: '닫기' }));
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+        expect(screen.getByText('KO 2주 매수 주문($60.00)을 취소했습니다.')).toBeInTheDocument();
     });
 
     it('예약이 증권사에 걸어 둔 매수가 묶은 현금까지 써서 살 수 있다. 직접 건 주문과 다른 계좌의 것은 아니다', async () => {

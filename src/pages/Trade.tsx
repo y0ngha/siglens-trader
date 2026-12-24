@@ -123,7 +123,12 @@ export function TradePage() {
     /** 주문칸에 적던 것과, 어느 계좌와 종목의 어느 칸(`Opened.id`)이었는지. 창을 닫거나 탭을 옮겨 칸이 사라져도 남는다. */
     const written = useRef<{ of: string; id: number; form: OrderForm } | null>(null);
     const queryClient = useQueryClient();
-    const [toast, setToast] = useState<ToastMessage | null>(null);
+    /** 화면 위에 띄운 결과들. 실패는 직접 닫을 때까지 남는다: 그 뒤에 온 다른 것의 성공이 덮으면, 걸려 있는 주문을 취소된 줄 안다. */
+    const [toasts, setToasts] = useState<Array<{ id: number; message: ToastMessage }>>([]);
+    const showToast = useCallback((message: ToastMessage) => {
+        const id = ++lastId.current;
+        setToasts((now) => [...now.filter((t) => t.message.ok === false), { id, message }]);
+    }, []);
     // 상태 화면의 "주문 내역"은 내역을 펴고 그 자리로 온다.
     const [toHistory] = useState(() => params.get('list') === 'history');
     const [listTab, setListTab] = useState<ListTab | null>(toHistory ? 'history' : null);
@@ -405,7 +410,7 @@ export function TradePage() {
     );
     /** 걸어 둔 주문을 보던 화면 위에 띄운다. 아래 목록까지 내려갔다가 읽던 자리로 돌아오지 않게 한다. */
     const showOpenOrders = () => {
-        setToast(null);
+        setToasts([]);
         if (!wide) return setPopup({ kind: 'open' });
         setListTab('open');
         listRef.current?.scrollIntoView?.({ block: 'nearest' });
@@ -434,7 +439,7 @@ export function TradePage() {
     );
     /** 방금 산 주식의 손절, 익절. */
     const setExits = () => {
-        setToast(null);
+        setToasts([]);
         setPopup({ kind: 'exit', draft: EMPTY_EXIT });
     };
     /** 주문칸. `inSheet`면 보던 화면 위의 창이고, 아니면 주문 탭이나 넓은 화면의 오른쪽이다. */
@@ -459,7 +464,7 @@ export function TradePage() {
                     // 떠 있는 주문칸은 결과를 스스로 보여준다. 거절됐으면 거기서 고친다.
                     if (seen && !(inSheet && done)) return;
                     if (seen) setPopup(null);
-                    setToast(result);
+                    showToast(result);
                 }}
                 onShowOpen={showOpenOrders}
                 onSetExits={setExits}
@@ -483,7 +488,7 @@ export function TradePage() {
                         brief
                         orders={live.filter((o) => o.side === 'sell' && o.conditionId != null)}
                         reservations={exits ?? []}
-                        onLate={setToast}
+                        onLate={showToast}
                     />
                 </div>
                 <StopTargetForm
@@ -500,7 +505,7 @@ export function TradePage() {
                     onDraft={(next) => setPopup({ kind: 'exit', draft: next })}
                     onDone={(result, seen) => {
                         if (seen) setPopup(null);
-                        setToast(result);
+                        showToast(result);
                     }}
                 />
             </>
@@ -524,7 +529,7 @@ export function TradePage() {
                 chosenTab={listTab}
                 onTab={setListTab}
                 onPick={openSymbol}
-                onLate={setToast}
+                onLate={showToast}
             />
         </div>
     );
@@ -785,7 +790,7 @@ export function TradePage() {
                             <OpenOrders
                                 accounts={accounts.data}
                                 onPick={openSymbol}
-                                onLate={setToast}
+                                onLate={showToast}
                             />
                         </div>
                     ) : (
@@ -793,17 +798,23 @@ export function TradePage() {
                     )}
                 </Sheet>
             )}
-            {toast && (
-                <Toast
-                    message={toast}
-                    onClose={() => setToast(null)}
-                    onShowOpen={showOpenOrders}
-                    onSetExits={
-                        toast.bought?.symbol === symbol && toast.bought.broker === broker
-                            ? setExits
-                            : undefined
-                    }
-                />
+            {toasts.length > 0 && (
+                <div className="fixed inset-x-3 top-[calc(0.5rem+env(safe-area-inset-top))] z-50 mx-auto flex max-w-md flex-col gap-2">
+                    {toasts.map(({ id, message }) => (
+                        <Toast
+                            key={id}
+                            message={message}
+                            onClose={() => setToasts((now) => now.filter((t) => t.id !== id))}
+                            onShowOpen={showOpenOrders}
+                            onSetExits={
+                                message.bought?.symbol === symbol &&
+                                message.bought.broker === broker
+                                    ? setExits
+                                    : undefined
+                            }
+                        />
+                    ))}
+                </div>
             )}
         </div>
     );

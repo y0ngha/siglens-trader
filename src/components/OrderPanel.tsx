@@ -699,6 +699,11 @@ export function OrderPanel({
         price == null || isPast(side, Number(text), price)
             ? writePrice(text, reads ?? undefined)
             : writePrice(text, 'limit');
+    const changeKind = (next: Kind) => {
+        setKind(next);
+        // 저절로 채운 가격은 다시 고를 때 지금 가격으로 채운다. 직접 적은 가격은 둔다.
+        if (atText === autoText) setAtText(null);
+    };
     const changeSide = (next: Side) => {
         setSide(next);
         setReads(atText === autoText ? 'limit' : readPrice(next, at, price));
@@ -885,7 +890,7 @@ export function OrderPanel({
         // 호가창 옆에서는 바로 위가 방향이다. 줄로 가르지 않는다.
         <section className={book ? 'flex flex-col gap-2' : area}>
             {specialChoice || (
-                <Choices label="주문 방식" options={KINDS} value={kind} onChange={setKind} />
+                <Choices label="주문 방식" options={KINDS} value={kind} onChange={changeKind} />
             )}
             {plan && kind === 'limit' && priceRow('가격', atText ?? '')}
             {splitting && priceRow('첫 가격', firstText)}

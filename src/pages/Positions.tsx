@@ -58,20 +58,24 @@ export function PositionsPage() {
     const closeMutation = useMutation({
         mutationKey: CLOSING,
         mutationFn: (position: Position) => api.closePosition(position.id),
+        onMutate: () => setResult(null),
         onSuccess: ({ accepted, message }, { id, symbol }) => {
             if (!accepted) {
                 queryClient.setQueryData<Position[]>(['positions'], (old) =>
                     old?.filter((p) => p.id !== id),
                 );
             }
-            setResult({
-                ok: true,
-                text: accepted
-                    ? `${symbol} 매도 주문을 냈습니다. ${message ?? '아직 체결 전입니다.'}`
-                    : `${symbol} 포지션을 청산했습니다`,
-            });
+            const text = accepted
+                ? `${symbol} 매도 주문을 냈습니다. ${message ?? '아직 체결 전입니다.'}`
+                : `${symbol} 포지션을 청산했습니다`;
+            // 겹쳐 누른 것 가운데 앞의 것이 실패했으면 그 말을 덮지 않는다.
+            setResult((said) => (said && !said.ok ? said : { ok: true, text }));
         },
-        onError: (err) => setResult({ ok: false, text: failureText(err, '청산하지 못했습니다') }),
+        onError: (err, { symbol }) =>
+            setResult({
+                ok: false,
+                text: `${symbol}: ${failureText(err, '청산하지 못했습니다')}`,
+            }),
         onSettled: () => {
             void refreshMine(queryClient, ['positions', 'accounts', 'conditions']);
             // 잔고가 늦게 바뀌면 방금 판 봇의 주식이 "직접 산 주식"으로 보인다.

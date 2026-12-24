@@ -878,6 +878,19 @@ describe('OrderPanel: 지정가', () => {
         expect(screen.getByLabelText('가격')).toHaveValue('200.00');
     });
 
+    it('시장가로 갔다 오면 저절로 채운 가격은 지금 가격이 된다. 직접 적은 가격은 그대로다', () => {
+        const { rerender } = renderPanel();
+        limit();
+        rerender({ quote: { ...quote, price: 205 } });
+        choose('시장가');
+        limit();
+        expect(screen.getByLabelText('가격')).toHaveValue('205.00');
+        set('가격', '190');
+        choose('시장가');
+        limit();
+        expect(screen.getByLabelText('가격')).toHaveValue('190');
+    });
+
     it('호가를 누르면 시장가여도 그 가격의 지정가가 된다', async () => {
         renderPanel();
         await humanUser().click(await screen.findByRole('button', { name: '매수 호가 $199.90' }));
