@@ -61,8 +61,9 @@ describe('useConfirm', () => {
         press();
         expect(result.current.armed).toBe(true);
         expect(run).not.toHaveBeenCalled();
-        // 돌아와도 처음부터다. 5초 안이어도 앞의 확인은 끝났다.
+        // 잠깐 다른 내용이었다가 돌아와도 처음부터다. 5초 안이어도 앞의 확인은 끝났다.
         rerender({ what: '10주' });
+        rerender({ what: '20주' });
         expect(result.current.armed).toBe(false);
     });
 

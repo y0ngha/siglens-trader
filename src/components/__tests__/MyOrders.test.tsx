@@ -1348,6 +1348,22 @@ describe('MyOrders', () => {
             );
         });
 
+        it('worst: 확인하는 사이 목록이 바뀌면 다시 확인받는다. 방금 건 손절까지 세지 않고 취소하면 안 된다', async () => {
+            mocked.getConditions.mockResolvedValue([]);
+            const user = renderList();
+            await screen.findByRole('tab', { name: '대기 2' });
+            await user.click(all());
+            expect(all()).toHaveTextContent('한 번 더 누르면 2건');
+            const stop = reservation({ id: 9, condition: 'price_lte' });
+            act(() => client.setQueryData(['conditions'], [stop]));
+            await waitFor(() => expect(all()).toHaveTextContent('전체 취소'));
+            await user.click(all());
+            expect(all()).toHaveTextContent(
+                '한 번 더 누르면 3건 모두 취소 (토스, 메리츠, 손절 1건 포함)',
+            );
+            expect(mocked.cancelOrder).not.toHaveBeenCalled();
+        });
+
         it('worst: 지켜보는 사이 체결된 것까지 "모두 취소했습니다"라고 하지 않는다', async () => {
             vi.useFakeTimers({ shouldAdvanceTime: true });
             mocked.cancelOrder.mockImplementation(async (id) => ({ order: order({ id }) }));
