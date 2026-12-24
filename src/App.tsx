@@ -1,5 +1,5 @@
 import { BrowserRouter, Routes, Route, NavLink } from 'react-router';
-import { lazy, Suspense } from 'react';
+import { lazy, Suspense, useEffect } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, type SessionUser } from '@/lib/api';
 import { setTheme, useTheme } from '@/lib/theme';
@@ -43,6 +43,12 @@ export function App() {
         staleTime: 5 * 60_000,
         retry: false,
     });
+    const queryClient = useQueryClient();
+    // 앞 사람의 것은 남기지 않는다. 로그인 화면으로 바뀐 뒤에 지운다: 화면이 떠 있는 동안 지우면 그 화면이 다시 만든다.
+    useEffect(() => {
+        if (user !== null) return;
+        queryClient.removeQueries({ predicate: ({ queryKey }) => queryKey[0] !== 'me' });
+    }, [user, queryClient]);
 
     if (isPending) {
         return (
@@ -138,12 +144,7 @@ function LogoutButton() {
     const queryClient = useQueryClient();
     const logout = useMutation({
         mutationFn: () => api.logout(),
-        onSuccess: () => {
-            // 먼저 로그인 화면으로 바꾼다. 캐시를 지우는 것만으로는 이미 그려진 화면이 그대로 남는다.
-            queryClient.setQueryData(['me'], null);
-            // Nothing cached should survive a user change.
-            queryClient.removeQueries({ predicate: ({ queryKey }) => queryKey[0] !== 'me' });
-        },
+        onSuccess: () => queryClient.setQueryData(['me'], null),
     });
 
     return (
