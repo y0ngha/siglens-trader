@@ -760,6 +760,8 @@ describe('OrderPanel: 지정가', () => {
             closesAt: new Date(2026, 11, 29, 6, 0).toISOString(),
         };
         const atOpen = () => screen.queryByRole('button', { name: '장 시작에 시장가' });
+        // 개장이 하루 안이면 시각만 적힌다. 날짜까지 적히는 주말에 본다.
+        beforeEach(() => vi.setSystemTime(new Date(2026, 11, 26, 12, 0)));
 
         it('한 번에 "장 시작" 예약으로 바꾼다. 언제 나가는지 시각으로 적는다', () => {
             renderPanel({ quote: closed });

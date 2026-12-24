@@ -37,8 +37,9 @@ const exit = (over: Partial<ConditionalOrder> = {}) =>
         triggerBasis: null,
         triggerPct: null,
         status: 'active',
-        expiresAt: '2027-01-22T00:30:00Z',
-        createdAt: '2026-12-23T00:30:00Z',
+        // 끝나기 7일 전부터는 언제까지인지도 적는다. 날짜를 박아 두면 그때부터 시험이 실패한다.
+        expiresAt: new Date(Date.now() + 30 * 86_400_000).toISOString(),
+        createdAt: new Date().toISOString(),
         note: null,
         ...over,
     }) as ConditionalOrder;
