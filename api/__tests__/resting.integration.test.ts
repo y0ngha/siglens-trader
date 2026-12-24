@@ -416,6 +416,22 @@ describe('장이 닫혀 있으면 다음 개장에 나간다', () => {
         expect(await held()).toBe(0);
     });
 
+    it('worst: 닫힌 장에 지금 가격보다 싸게 적은 지정가 매도도 지정가로 나간다. 손절처럼 시장가로 팔지 않는다', async () => {
+        await clock(22, '18:00');
+        price(52.8);
+        // 화면이 "다음 개장에 지정가로 팝니다"라고 말하고 보내는 것이다.
+        const { body } = await target({ triggerPrice: 52.5, validDays: 1 });
+        expect(body.order).toMatchObject({ state: 'scheduled', status: 'active' });
+        await clock(23, '09:31');
+        // 밤사이 더 내려 열렸다. 적은 값 아래로는 팔리지 않고 걸려 있다.
+        price(51);
+        await watch();
+        await rest();
+        expect(atMeritz()).toEqual([['매도', 52.5, HELD]]);
+        // 오늘까지다.
+        expect((await reservation(body.order.id)).expiresAt).toBe('2026-12-23T21:00:00.000Z');
+    });
+
     it('장 시작 예약과 장 마감 예약은 언제 나가는지 말한다', async () => {
         await clock(22, '18:00');
         const at = { triggerPrice: undefined, validDays: undefined };

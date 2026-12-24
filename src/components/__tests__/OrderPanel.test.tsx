@@ -505,6 +505,20 @@ describe('OrderPanel: 보낸 뒤', () => {
         });
     });
 
+    it('떠 있는 칸에 가격을 고르면 지정가칸에 들어간다. 나눠 거는 중이면 첫 가격이고, 반대쪽이면 나누지 않는다', () => {
+        const { rerender } = renderPanel({ firstSide: 'buy' });
+        special('open');
+        rerender({ firstSide: 'buy', start: { reads: 'limit', price: 190 } });
+        expect(screen.getByLabelText('가격')).toHaveValue('190.00');
+        special('split');
+        rerender({ firstSide: 'buy', start: { reads: 'limit', price: 185 } });
+        expect(screen.getByLabelText('첫 가격')).toHaveValue('185.00');
+        choose('매도');
+        rerender({ firstSide: 'buy', start: { reads: 'limit', price: 180 } });
+        expect(screen.getByLabelText('가격')).toHaveValue('180.00');
+        expect(summary()).toContain('NVDA 1주 $180.00 지정가 매수');
+    });
+
     it('worst: 떠 있는 칸의 방향과 다른 가격을 골랐으면 새 주문이다. 매도 칸에 매수 가격만 들어가면 반대로 나간다', () => {
         const { rerender } = renderPanel({ firstSide: 'buy' });
         choose('매도');
@@ -1062,16 +1076,17 @@ describe('OrderPanel: 지정가', () => {
         });
 
         it('worst: 싼 종목은 바로 옆 호가도 1%가 넘게 떨어져 있다. 호가를 누르면 늘 지금 내는 지정가다', async () => {
-            const cheap = { ...holding, avgPrice: 2, currentPrice: 2 };
-            renderPanel({ holding: cheap, firstSide: 'sell', quote: { ...quote, price: 0.5 } });
             mocked.getOrderbook.mockResolvedValue({
                 symbol: 'NVDA',
-                source: null,
-                asks: [],
-                bids: [],
+                source: 'toss',
+                asks: [{ price: 0.51, quantity: 10 }],
+                bids: [{ price: 0.48, quantity: 10 }],
             });
-            const bids = await screen.findAllByRole('button', { name: /^매수 호가/ });
-            await humanUser().click(bids.at(-1)!);
+            renderPanel({ holding, firstSide: 'sell', quote: { ...quote, price: 0.5 } });
+            await humanUser().click(
+                await screen.findByRole('button', { name: /^매수 호가 \$0\.48/ }),
+            );
+            expect(screen.getByLabelText('가격')).toHaveValue('0.4800');
             expect(how()).toBe('지금 지정가로 팝니다');
         });
 

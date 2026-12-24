@@ -525,6 +525,13 @@ describe('MyOrders', () => {
             await waitFor(() => expect(symbols()).toEqual(['NVDA']));
             expect(screen.getByRole('alert')).toHaveTextContent('취소하지 못했습니다');
             expect(screen.queryByRole('status')).not.toBeInTheDocument();
+            // 다시 누르면 앞의 말은 지운다.
+            mocked.cancelOrder.mockResolvedValueOnce(canceled(two[0]!));
+            const again = screen.getByRole('button', { name: 'NVDA 매수 5주 취소' });
+            await waitFor(() => expect(again).toBeEnabled(), { timeout: 2000 });
+            await user.click(again);
+            expect(await screen.findByRole('status')).toHaveTextContent('을 취소했습니다.');
+            expect(screen.queryByRole('alert')).not.toBeInTheDocument();
         });
 
         it('마지막 하나를 취소해도 대기에 머문다. 저절로 보유로 넘어가면 결과를 읽을 새가 없다', async () => {
@@ -633,6 +640,19 @@ describe('MyOrders', () => {
                 ]);
                 await pass(1100);
                 expect(screen.getByRole('alert')).toHaveTextContent('이미 체결된 주문입니다.');
+            });
+
+            it('worst: 지켜보는 사이 증권사 앱에서 정정됐으면 취소했다고 하지 않는다. 이은 주문이 살아 있다', async () => {
+                mocked.getManualOrders.mockResolvedValue(two);
+                mocked.cancelOrder.mockResolvedValue({ order: two[0]! });
+                await press('NVDA 매수 5주 취소');
+                const next = order({ id: 3, limitPrice: '189' });
+                mocked.getManualOrders.mockResolvedValue([
+                    next,
+                    order({ status: 'replaced', resolvedAt: '2026-12-22T18:00:03Z' }),
+                ]);
+                await pass(1100);
+                expect(screen.getByRole('alert')).toHaveTextContent('이미 정정된 주문입니다.');
             });
 
             it('worst: 끝내 확정되지 않으면 요청했다고 하고, 다시 누를 수 있다', async () => {
