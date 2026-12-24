@@ -1265,6 +1265,98 @@ describe('답을 받지 못한 주문', () => {
         expect(sentToMeritz()).toHaveLength(1);
     });
 
+    describe('답을 잃은 사이 장이 열리거나 닫혀, 예약이던 것이 주문으로(그 반대로) 다시 온다', () => {
+        const OPEN = '2026-12-22T14:30:00.000Z';
+        const atOpen = (over: Record<string, unknown> = {}) =>
+            target({
+                condition: 'at_open',
+                triggerPrice: undefined,
+                validDays: undefined,
+                ...over,
+            });
+
+        it('worst: 개장 전에 건 시장가 예약이 있으면 개장 뒤의 시장가를 내지 않는다. 내면 두 번 판다', async () => {
+            const requestId = crypto.randomUUID();
+            await clock(22, '09:29');
+            await atOpen({ requestId, quantity: 10 });
+            await clock(22, '09:30');
+            const again = await manual({ requestId, quantity: 10 });
+            expect(again.status).toBe(409);
+            expect(again.body.error).toContain('예약으로 걸려 있습니다');
+            expect(sentToMeritz()).toEqual([]);
+            await clock(22, '09:31');
+            price(52.4);
+            await watch();
+            expect(sentToMeritz()).toEqual([['매도', '시장가', 10]]);
+            // 나간 뒤에 온 것도 막는다. 무엇이 됐는지는 말한다.
+            const late = await manual({ requestId, quantity: 10 });
+            expect(late.body.error).toContain('체결됐습니다');
+            expect(sentToMeritz()).toHaveLength(1);
+        });
+
+        it('그 예약이 체결 없이 끝났으면 그렇다고 한다', async () => {
+            const requestId = crypto.randomUUID();
+            const { body } = await target({ requestId });
+            await cancel(body.order.id);
+            const again = await manual({ requestId, limitPrice: 53.5 });
+            expect(again.status).toBe(409);
+            expect(again.body.error).toContain('체결되지 않고 끝났습니다');
+        });
+
+        it('worst: 이미 나간 지정가를 예약으로 또 걸지 않는다', async () => {
+            const requestId = crypto.randomUUID();
+            expect((await manual({ requestId, limitPrice: 53.5 })).status).toBe(200);
+            const again = await target({ requestId });
+            expect(again.status).toBe(409);
+            expect(again.body.error).toContain('이미 주문으로 들어갔습니다');
+            expect(await reservations()).toEqual([]);
+            expect(sentToMeritz()).toHaveLength(1);
+        });
+
+        it.each([
+            ['주문이 먼저', [manual, target]],
+            ['예약이 먼저', [target, manual]],
+        ] as const)(
+            'worst: 앞의 요청이 아직 돌고 있을 때 와도 하나만 나간다(%s). 장부에 적기 전이면 없는 것으로 읽는다',
+            async (_name, both) => {
+                const over = { requestId: crypto.randomUUID(), limitPrice: 53.5, quantity: 10 };
+                const answers = await Promise.all(both.map((send) => send(over)));
+                expect(answers.map(({ status }) => status)).toEqual([200, 409]);
+                expect(sentToMeritz()).toEqual([['매도', 53.5, 10]]);
+            },
+        );
+
+        it('worst: 화면이 적은 그 장이 아니면 시각 예약을 걸지 않는다. 개장 2초 뒤의 "장 시작"은 하루 뒤에 나간다', async () => {
+            await clock(22, '09:29');
+            expect((await atOpen({ expects: OPEN })).status).toBe(200);
+            await clock(22, '09:30');
+            const late = await atOpen({ expects: OPEN });
+            expect(late.status).toBe(409);
+            expect(late.body.error).toBe('그사이 장이 열렸습니다. 다시 주문하세요.');
+            const closed = await atOpen({ condition: 'at_close', expects: OPEN });
+            expect(closed.body.error).toBe('그사이 장이 닫혔습니다. 다시 주문하세요.');
+            expect(await reservations()).toHaveLength(1);
+            // 장중에 고른 "장 시작"은 다음 장이고, 화면도 그렇게 적는다.
+            expect((await atOpen({ expects: '2026-12-23T14:30:00.000Z' })).status).toBe(200);
+            expect(
+                (await atOpen({ condition: 'at_close', expects: '2026-12-22T21:00:00.000Z' }))
+                    .status,
+            ).toBe(200);
+        });
+
+        it('답을 잃고 다시 누른 시각 예약은, 그사이 장이 열렸어도 앞에서 건 것을 돌려준다', async () => {
+            const requestId = crypto.randomUUID();
+            await clock(22, '09:29');
+            const { body } = await atOpen({ requestId, expects: OPEN });
+            await clock(22, '09:30');
+            const again = await atOpen({ requestId, expects: OPEN });
+            expect(again).toMatchObject({
+                status: 200,
+                body: { duplicate: true, order: { id: body.order.id } },
+            });
+        });
+    });
+
     it('걸렸는지 모르는 채로 취소하면, 나중에 찾았을 때 그 주문도 취소한다', async () => {
         loseReply(true);
         const { body } = await target();

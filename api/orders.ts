@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import { isEtRegularSessionOpen } from '@y0ngha/siglens-core';
 import { getDb } from './_lib/db.js';
 import { isAuthenticated } from './_lib/auth.js';
-import { getConditionalOrder } from '../lib/db/conditional-orders.js';
+import { getConditionalOrder, getConditionalOrderByRequest } from '../lib/db/conditional-orders.js';
 import {
     chainFilled,
     getListedOrder,
@@ -28,6 +28,7 @@ import {
     endedText,
     freeReservedCash,
     inOrderQueue,
+    inRequestQueue,
     isBotSelling,
     refreshManualOrders,
     REPLACE_ATTEMPTS,
@@ -79,6 +80,15 @@ const validQuantity = (n: unknown): n is number =>
 const validPrice = (n: unknown): n is number =>
     typeof n === 'number' && Number.isFinite(n) && n > 0 && n <= MAX_PRICE;
 
+/**
+ * 답을 잃은 앞의 요청은 예약이었다: 누른 뒤에 장이 열려, 같은 것이 이번에는 주문으로 왔다. 그대로 내면 두 번 산다. 화면은 이 답을 받으면
+ * 새 번호를 쓰므로 한 번 더 누르면 나간다.
+ */
+const RESERVED_BEFORE: Record<string, string> = {
+    active: '앞에서 누른 것이 예약으로 걸려 있습니다. 대기 목록을 확인하세요.',
+    triggered: '앞에서 누른 것이 예약으로 나가 체결됐습니다. 내역을 확인하세요.',
+};
+
 async function place(db: Db, body: Record<string, unknown> | null): Promise<Response> {
     const broker = body?.broker;
     const symbol = typeof body?.symbol === 'string' ? body.symbol.trim().toUpperCase() : '';
@@ -99,6 +109,12 @@ async function place(db: Db, body: Record<string, unknown> | null): Promise<Resp
     }
     if (requestId !== undefined && !(typeof requestId === 'string' && UUID.test(requestId))) {
         return json({ error: '요청 번호를 확인하세요.' }, 400);
+    }
+    const reserved = requestId && (await getConditionalOrderByRequest(db, requestId));
+    if (reserved) {
+        const before =
+            RESERVED_BEFORE[reserved.status] ?? '앞에서 누른 예약은 체결되지 않고 끝났습니다.';
+        return json({ error: `${before} 새로 내려면 한 번 더 누르세요.` }, 409);
     }
     return submitManualOrder(db, { broker, symbol, side, quantity, limitPrice, requestId });
 }
@@ -772,7 +788,7 @@ async function handler(req: Request): Promise<Response> {
         const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
         if (body?.action === 'cancel') return cancel(db, body.id);
         if (body?.action === 'amend') return amend(db, body);
-        return place(db, body);
+        return inRequestQueue(body?.requestId, () => place(db, body));
     }
     if (req.method !== 'GET') return new Response(null, { status: 405 });
     await refreshSoon(db);

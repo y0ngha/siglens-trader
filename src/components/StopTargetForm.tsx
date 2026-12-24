@@ -268,24 +268,28 @@ export function StopTargetForm({
         // 익절은 정규장이면 바로 주문된다. 그사이 체결됐을 수도 있다.
         onSettled: () => void refreshMine(queryClient, TRADING),
     });
-    const { armed, press, disarm } = useConfirm(() =>
-        submit.mutate({
-            plans,
-            draft,
-            quantity,
-            known: exits ?? [],
-            text: `${verb === '바꾸기' ? '바꿨습니다' : '걸었습니다'}. ${symbol} ${quantity}주, ${summary}.`,
-        }),
-    );
     // 확인한 것과 다른 조건이 걸리면 안 된다. 그사이 걸어 둔 것이 바뀌어도(무엇을 옮기는지가 달라진다) 다시 확인받는다.
-    // 목록은 화면이 다시 그려질 때마다 새 배열이라 내용으로 견준다. 그러지 않으면 시세가 올 때마다 확인이 풀린다.
-    const placed = exits
-        ?.map((o) => [o.id, o.triggerPrice, o.triggerPct, o.quantity].join(':'))
-        .join();
-    useEffect(
-        () => disarm(),
+    const placed = exits?.map((o) => [o.id, o.triggerPrice, o.triggerPct, o.quantity].join(':'));
+    const { armed, press } = useConfirm(
+        () =>
+            submit.mutate({
+                plans,
+                draft,
+                quantity,
+                known: exits ?? [],
+                text: `${verb === '바꾸기' ? '바꿨습니다' : '걸었습니다'}. ${symbol} ${quantity}주, ${summary}.`,
+            }),
         // 장이 열리면 익절이 지금 주문된다.
-        [disarm, draft, qtyText, broker, symbol, placed, problem, summary, quote?.marketOpen],
+        JSON.stringify([
+            broker,
+            symbol,
+            draft,
+            qtyText,
+            placed,
+            problem,
+            summary,
+            quote?.marketOpen,
+        ]),
     );
 
     const half = Math.floor(maxQuantity / 2);

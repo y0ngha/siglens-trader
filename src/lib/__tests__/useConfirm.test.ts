@@ -11,8 +11,10 @@ describe('useConfirm', () => {
     afterEach(() => vi.useRealTimers());
     const wait = (ms: number) => act(() => vi.advanceTimersByTime(ms));
     const start = () => {
-        const { result } = renderHook(() => useConfirm(run));
-        return { result, press: () => act(() => result.current.press()) };
+        const { result, rerender } = renderHook(({ what }) => useConfirm(run, what), {
+            initialProps: { what: '10주' },
+        });
+        return { result, rerender, press: () => act(() => result.current.press()) };
     };
 
     it('조금 뒤에 다시 눌러야 나간다. 나가면 처음으로 돌아온다', () => {
@@ -48,16 +50,36 @@ describe('useConfirm', () => {
     });
 
     it('5초가 지나거나 내용이 바뀌면 풀린다', () => {
-        const { result, press } = start();
+        const { result, rerender, press } = start();
         wait(APPEAR_MS);
         press();
         wait(5000);
         expect(result.current.armed).toBe(false);
         press();
-        act(() => result.current.disarm());
+        rerender({ what: '20주' });
         wait(1000);
         press();
         expect(result.current.armed).toBe(true);
         expect(run).not.toHaveBeenCalled();
+        // 돌아와도 처음부터다. 5초 안이어도 앞의 확인은 끝났다.
+        rerender({ what: '10주' });
+        expect(result.current.armed).toBe(false);
+    });
+
+    it('worst: 바뀐 내용이 확인된 채로 그려지는 순간이 없다. 그린 뒤에 풀면 그 틈의 누름이 바뀐 주문을 낸다', () => {
+        const drawn: Array<[string, boolean]> = [];
+        const { result, rerender } = renderHook(
+            ({ what }) => {
+                const confirm = useConfirm(run, what);
+                drawn.push([what, confirm.armed]);
+                return confirm;
+            },
+            { initialProps: { what: '10주' } },
+        );
+        wait(APPEAR_MS);
+        act(() => result.current.press());
+        expect(drawn.at(-1)).toEqual(['10주', true]);
+        rerender({ what: '20주' });
+        expect(drawn.filter(([what]) => what === '20주').some(([, armed]) => armed)).toBe(false);
     });
 });

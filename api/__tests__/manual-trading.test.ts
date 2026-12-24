@@ -99,6 +99,7 @@ vi.mock('../../lib/db/conditional-orders', () => ({
     cancelPriceExits: (...a: unknown[]) => m.cancelExits(...a),
     hasPriceExits: (...a: unknown[]) => m.hasExits(...a),
     getConditionalOrder: (...a: unknown[]) => m.reservation(...a),
+    getConditionalOrderByRequest: async () => undefined,
 }));
 vi.mock('../../lib/sleep', () => ({ sleep: async () => {} }));
 vi.mock('../../lib/trading/account', () => ({

@@ -419,6 +419,20 @@ describe('OrderPanel: 보낸 뒤', () => {
         expect(ids[2]).not.toBe(ids[0]);
     });
 
+    it('worst: 시세를 모르는 채 낸 지정가의 답을 잃고, 시세가 온 뒤 다시 눌러도 같은 번호다. 새 번호면 두 번 나간다', async () => {
+        mocked.placeOrder.mockRejectedValue(new TypeError('Failed to fetch'));
+        const { rerender } = renderPanel({ quote: undefined });
+        choose('지정가');
+        set('가격', '199.5');
+        await press();
+        await screen.findByRole('alert');
+        rerender({ quote });
+        await press();
+        await waitFor(() => expect(mocked.placeOrder).toHaveBeenCalledTimes(2));
+        const [first, second] = mocked.placeOrder.mock.calls.map(([o]) => o);
+        expect(second).toEqual(first);
+    });
+
     it('worst: 앞에서 낸 주문이 거절됐던 것이면 나갔다고 하지 않는다', async () => {
         mocked.placeOrder.mockResolvedValue({
             order: order({ status: 'rejected', rejectReason: 'not-accepted', filledQuantity: 0 }),
@@ -551,6 +565,48 @@ describe('OrderPanel: 보낸 뒤', () => {
 
     describe('답을 받지 못한 예약', () => {
         const sent = () => mocked.createCondition.mock.calls.map(([c]) => c);
+        const lose = () =>
+            mocked.createCondition.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+
+        it('worst: 30일로 건 것은 시세가 그 가격에 닿아도 같은 예약이다. 당일 주문으로 바뀌면 다른 번호로 한 번 더 산다', async () => {
+            lose();
+            const { rerender } = renderPanel();
+            choose('지정가');
+            set('가격', '199.5');
+            choose('30일');
+            await press();
+            await screen.findByRole('alert');
+            for (const price of [199.6, 199.5, 199]) {
+                rerender({ quote: { ...quote, price } });
+                expect(screen.getByRole('radio', { name: '30일' })).toBeChecked();
+                expect(submitButton()).toHaveTextContent(/^매수 걸기$/);
+            }
+            await press();
+            expect(mocked.placeOrder).not.toHaveBeenCalled();
+            expect(sent()[1]).toEqual(sent()[0]);
+        });
+
+        it.each([
+            ['시장가', { session: 'pre' }, { marketOpen: true, session: 'regular' }],
+            ['지정가', { session: 'closed' }, { session: 'day' }],
+        ] as const)(
+            'worst: %s 예약의 답을 잃은 사이 장이 열려 바로 내는 주문이 돼도 번호는 같다. 서버가 그것으로 한 번만 낸다',
+            async (name, then, now) => {
+                lose();
+                const { rerender } = renderPanel({
+                    quote: { ...quote, marketOpen: false, ...then },
+                });
+                choose(name);
+                await press();
+                await screen.findByRole('alert');
+                rerender({ quote: { ...quote, marketOpen: false, ...now } });
+                expect(submitButton()).toHaveTextContent(/^매수$/);
+                await press();
+                expect(mocked.placeOrder).toHaveBeenCalledTimes(1);
+                const [again] = mocked.placeOrder.mock.calls[0]!;
+                expect(again.requestId).toBe(sent()[0]!.requestId);
+            },
+        );
 
         it('worst: 다시 누르는 사이 시세가 바뀌어도 같은 번호, 같은 가격이다. 새 번호면 두 번 걸린다', async () => {
             mocked.createCondition.mockRejectedValueOnce(new TypeError('Failed to fetch'));
@@ -634,6 +690,24 @@ describe('OrderPanel: 보낸 뒤', () => {
             done: false,
         });
         await waitFor(() => expect(screen.queryByRole('status')).not.toBeInTheDocument());
+    });
+
+    it('worst: 예약의 답을 기다리는 사이 장이 열려 바로 내는 주문이 돼도, 앞의 것이 끝나기 전에는 누를 수 없다', async () => {
+        const answer = later<ReturnType<typeof reserved>>();
+        mocked.createCondition.mockReturnValueOnce(answer.promise);
+        const { rerender } = renderPanel({
+            quote: { ...quote, marketOpen: false, session: 'pre' },
+        });
+        choose('시장가');
+        await press();
+        const button = screen.getByRole('button', { name: '예약 중…' });
+        rerender({ quote });
+        expect(button).toBeDisabled();
+        expect(button).toHaveTextContent('예약 중…');
+        expect(screen.queryByText(/^앞에서 낸 주문의 답을/)).not.toBeInTheDocument();
+        await act(async () => answer.settle.ok(reserved()));
+        expect(submitButton()).toBeEnabled();
+        expect(mocked.placeOrder).not.toHaveBeenCalled();
     });
 
     it('worst: 보내는 사이 시세가 그 값을 지나쳐도 결과는 확인한 그대로 적는다', async () => {
@@ -995,8 +1069,21 @@ describe('OrderPanel: 지정가', () => {
                 side: 'buy',
                 quantity: 1,
                 condition: 'at_open',
+                expects: closed.opensAt,
                 requestId: expect.any(String),
             });
+        });
+
+        it('worst: 두 번째로 누르는 사이 장이 열렸으면 서버가 견줄 수 있게, 화면이 적은 개장 시각을 보낸다. 거절되면 시세를 다시 읽는다', async () => {
+            const client = new QueryClient();
+            const reread = vi.spyOn(client, 'invalidateQueries');
+            const error = '그사이 장이 열렸습니다. 다시 주문하세요.';
+            mocked.createCondition.mockRejectedValue(new ApiError(409, JSON.stringify({ error })));
+            renderPanel({ quote: closed }, client);
+            choose('시장가');
+            await press();
+            expect(await screen.findByRole('alert')).toHaveTextContent(error);
+            expect(reread).toHaveBeenCalledWith({ queryKey: ['quote'] });
         });
 
         it('worst: 닫힌 장의 지정가는 증권사가 받지 않는다. 다음 개장에 거는 예약이 된다', async () => {
@@ -1080,13 +1167,41 @@ describe('OrderPanel: 지정가', () => {
             for (let i = 0; i < 3; i++) flip('가격 줄이기');
             expect(screen.getByLabelText('가격')).toHaveValue('197.75');
             expect(how()).toBe('지금 지정가로 팝니다');
-            // 현재가 위로 올리면 걸어 두는 것뿐이다.
+            // 손절선을 올리다 현재가를 넘어도 "지금 팔기"가 되지 않는다. 막고, 옆에서 바꾸게 한다.
             set('가격', '199.9');
             flip('$199.90까지 내리면 팔기');
             for (let i = 0; i < 4; i++) flip('가격 늘리기');
             expect(screen.getByLabelText('가격')).toHaveValue('201.10');
+            expect(how()).toContain('손절 $201.10까지 내리면');
+            expect(summary()).toBe('손절은 현재가보다 낮아야 합니다');
+            expect(submitButton()).toBeDisabled();
+            flip('지정가로 팔기');
             expect(how()).toBe('익절 토스에 지정가로 걸립니다');
         });
+
+        it.each([
+            ['sell', '190', 188, '가격 줄이기', 'price_lte', '손절'],
+            ['buy', '210', 212, '가격 늘리기', 'price_gte', '돌파 매수'],
+        ] as const)(
+            'worst: 시세가 지나쳐 막힌 %s $%s을 다시 옮겨도 그대로다. 손절선을 내리던 손이 주식을 팔면 안 된다',
+            async (firstSide, at, price, step, condition, name) => {
+                const { rerender } = renderPanel({ holding, firstSide });
+                limit();
+                set('가격', at);
+                rerender({ quote: { ...quote, price } });
+                expect(submitButton()).toBeDisabled();
+                for (let i = 0; i < 30; i++) {
+                    flip(step);
+                    expect(how()).toContain(`${name} $`);
+                    expect(submitButton()).toHaveTextContent(`${name} 걸기`);
+                }
+                await press();
+                expect(mocked.placeOrder).not.toHaveBeenCalled();
+                expect(mocked.createCondition).toHaveBeenCalledWith(
+                    expect.objectContaining({ side: firstSide, condition }),
+                );
+            },
+        );
 
         it('worst: 싼 종목은 바로 옆 호가도 1%가 넘게 떨어져 있다. 호가를 누르면 늘 지금 내는 지정가다', async () => {
             mocked.getOrderbook.mockResolvedValue({
@@ -1110,7 +1225,7 @@ describe('OrderPanel: 지정가', () => {
             await press(1);
             expect(submitButton()).toHaveTextContent('한 번 더');
             rerender({ quote: { ...quote, price: 188 } });
-            expect(summary()).toBe('이미 $190.00를 지났습니다');
+            expect(summary()).toBe('손절은 현재가보다 낮아야 합니다');
             expect(submitButton()).toBeDisabled();
             expect(submitButton()).not.toHaveTextContent('한 번 더');
             flip('지정가로 팔기');
@@ -1138,6 +1253,50 @@ describe('OrderPanel: 지정가', () => {
         expect(screen.getByRole('radio', { name: '30일' })).toBeChecked();
         set('가격', '215');
         expect(screen.getByRole('radio', { name: '오늘만' })).toBeChecked();
+    });
+
+    it('worst: 방향을 바꾸거나 주문이 나가면 고른 기간을 잊는다. 앞에서 고른 "오늘만"이 다음 손절에 남으면 오늘 밤에 사라진다', async () => {
+        renderPanel({ holding, firstSide: 'sell' });
+        limit();
+        const stop = (at: string) => {
+            set('가격', at);
+            expect(how()).toContain('손절');
+            expect(screen.getByRole('radio', { name: '30일' })).toBeChecked();
+        };
+        stop('190');
+        choose('오늘만');
+        choose('매수');
+        choose('매도');
+        stop('191');
+        choose('오늘만');
+        await press();
+        await screen.findByRole('status');
+        stop('192');
+        // 바로 내는 주문이 나간 뒤에도 그렇다.
+        choose('오늘만');
+        flip('지금 지정가로 팔기');
+        set('수량', '2');
+        await press();
+        await waitFor(() => expect(screen.getByLabelText('수량')).toHaveValue('1'));
+        stop('193');
+    });
+
+    it('worst: 시세가 움직여도 기간을 고르는 칸이 생기거나 사라지지 않는다. 아래의 +가 손가락 밑에서 밀려난다', () => {
+        for (const book of [true, false]) {
+            const { rerender, unmount } = renderPanel({ holding, firstSide: 'sell', book });
+            limit();
+            set('가격', '200.3');
+            for (const price of [200, 200.15, 200.3, 201, 199]) {
+                rerender({ quote: { ...quote, price } });
+                expect(screen.getByRole('radiogroup', { name: '유효 기간' })).toBeVisible();
+                // 바꾸는 줄이 생기고 사라지는 자리도 늘 비워 둔다.
+                expect(screen.getByTestId('order-how').parentElement).toHaveClass('min-h-12');
+            }
+            // 적는 도중에 비워도 그렇다.
+            set('가격', '');
+            expect(screen.getByRole('radiogroup', { name: '유효 기간' })).toBeVisible();
+            unmount();
+        }
     });
 
     it('손절은 언제까지인지, 증권사 앱에 없다는 것, 정규장 가격만 본다는 것을 버튼 위에 적는다', () => {
@@ -1324,11 +1483,12 @@ describe('OrderPanel: 예약', () => {
 
         it('장 시작, 장 마감: 가격도 기간도 묻지 않는다. 언제 나가는지 시각으로 적는다', async () => {
             vi.setSystemTime(new Date(2026, 11, 23, 23, 50));
+            const closesAt = new Date(2026, 11, 24, 6, 0).toISOString();
             renderPanel({
                 quote: {
                     ...quote,
                     opensAt: new Date(2026, 11, 24, 23, 30).toISOString(),
-                    closesAt: new Date(2026, 11, 24, 6, 0).toISOString(),
+                    closesAt,
                 },
             });
             special('at_open');
@@ -1344,6 +1504,7 @@ describe('OrderPanel: 예약', () => {
                 side: 'buy',
                 quantity: 1,
                 condition: 'at_close',
+                expects: closesAt,
                 requestId: expect.any(String),
             });
             // 걸고 나면 처음의 모양이다.

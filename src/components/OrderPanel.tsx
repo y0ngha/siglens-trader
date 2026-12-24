@@ -33,7 +33,6 @@ import {
     exitHints,
     integerInput,
     isNoAnswer,
-    isPast,
     isUnknown,
     levelsFor,
     MAX_SPLITS,
@@ -81,6 +80,7 @@ const SPECIALS: ReadonlyArray<readonly [Special, string]> = [
     ['at_open', '장 시작'],
     ['at_close', '장 마감 직전'],
 ];
+const HOW_TONES: Record<string, string> = { 손절: 'text-red-400', 익절: 'text-green-400' };
 const PORTIONS = [10, 25, 50, 100];
 /** 기준(현재가, 평단)에서 몇 %. 기다리는 쪽이 먼저다: 매도는 익절 다음에 손절, 매수는 싸게 사기 다음에 돌파. */
 const PERCENTS = {
@@ -105,7 +105,10 @@ export interface OrderForm {
     quantityText: string;
     pctText: string;
     up: boolean;
-    /** 고른 유효 기간. 방식마다 따로다: 익절에 고른 "오늘만"이 손절에 옮아 가면 오늘 밤에 손절이 사라진다. */
+    /**
+     * 고른 유효 기간. 방식마다 따로고, 방향을 바꾸거나 주문이 나가면 잊는다: 앞에서 고른 "오늘만"이 다음 손절에 옮아 가면 오늘 밤에 손절이
+     * 사라진다.
+     */
     days: Partial<Record<PriceReading | Special, number>>;
     splits: number;
     splitEndText: string;
@@ -126,6 +129,11 @@ interface Pressed {
     order?: NewOrder;
     /** 예약. 나눠 걸면 회차마다 하나다. */
     parts?: NewReservation[];
+    /**
+     * 사람이 적은 것. 같은 것을 다시 누르면 같은 요청이다(`once`). 보내는 것으로 가르면 안 된다: 답을 잃은 사이 장이 열려 예약이던 것이
+     * 주문이 되면, 두 번 산다.
+     */
+    asked?: object;
     rows: SplitRow[] | null;
 }
 
@@ -337,7 +345,9 @@ export function OrderPanel({
         setQuantityText(String(sharesOf(next)));
     };
     // 팔려고 거는 예약은 남아 있어야 하는 것(손절, 나눠 파는 익절)이라 30일로 시작한다. 지정가 하나는 당일 주문이다.
-    const daysOf = special ?? reads ?? 'limit';
+    // 시세를 모르는 채로 적은 가격은 아직 읽지 못했다. 지금 내면 적은 그대로 나가는 지정가다.
+    const readAs = reads ?? 'limit';
+    const daysOf = special ?? readAs;
     const chosenDays = days[daysOf] ?? (side === 'sell' && daysOf !== 'limit' ? 30 : 1);
     const plan = special
         ? null
@@ -346,13 +356,13 @@ export function OrderPanel({
               side,
               kind,
               at,
-              reads: reads ?? 'limit',
+              reads: readAs,
               days: chosenDays,
               quote,
               price,
           });
     const isReserved = plan == null || plan.reservation != null;
-    const isStop = plan != null && kind === 'limit' && reads === 'stop';
+    const isStop = plan != null && kind === 'limit' && readAs === 'stop';
 
     // 팔 수 있는 수량은 봇 몫과 대기 중인 매도를 뺀 것이다. 예약은 나갈 때 서버가 다시 보므로 대기 매도를 빼지 않는다.
     const buyPrice = plan && kind === 'limit' && at > 0 ? at : price;
@@ -526,6 +536,8 @@ export function OrderPanel({
         report.current?.(form, true);
     };
     const onError = (err: Error, sent: Pressed) => {
+        // 그사이 장이 열리거나 닫혀 거절됐을 수 있다.
+        void queryClient.invalidateQueries({ queryKey: ['quote'] });
         if (!isUnknown(err)) {
             giveBack(sent.form);
             return tell({ ok: false, text: errorText(err) });
@@ -543,8 +555,8 @@ export function OrderPanel({
 
     const place = useMutation({
         mutationKey,
-        mutationFn: ({ order }: Pressed) =>
-            once(order!, (requestId) => api.placeOrder({ ...order!, requestId })),
+        mutationFn: ({ order, asked }: Pressed) =>
+            once(asked!, (requestId) => api.placeOrder({ ...order!, requestId })),
         onMutate,
         onSuccess: ({ order, duplicate }, sent) => {
             putOrder(queryClient, order);
@@ -561,6 +573,7 @@ export function OrderPanel({
             if (result.ok) {
                 setQuantityText('1');
                 setEdited(null);
+                setDays({});
             } else {
                 // 거절됐으면 고쳐서 다시 낸다. 적은 것을 지우지 않는다.
                 giveBack(sent.form);
@@ -576,14 +589,14 @@ export function OrderPanel({
 
     const reserve = useMutation({
         mutationKey,
-        mutationFn: async ({ parts }: Pressed) => {
+        mutationFn: async ({ parts, asked }: Pressed) => {
             // 회차마다 예약 하나. 서로 묶지 않는다(각자 가격에 닿을 때 나간다).
             const created: ConditionalOrder[] = [];
             /** 답을 못 받은 앞의 요청이 이미 건 것. */
             let earlier: ConditionalOrder | null = null;
             for (const content of parts!) {
                 try {
-                    const { order, duplicate } = await once(content, (requestId) =>
+                    const { order, duplicate } = await once(asked ?? content, (requestId) =>
                         api.createCondition({ ...content, requestId }),
                     );
                     created.push(order);
@@ -631,6 +644,7 @@ export function OrderPanel({
             setSplits(2);
             setSplitEndText('');
             setEdited(null);
+            setDays({});
             setQuantityText('1');
             tell(
                 {
@@ -650,34 +664,48 @@ export function OrderPanel({
         onError,
         onSettled: refresh,
     });
-    const submit = isReserved ? reserve : place;
+    /** 보내는 중인가. 답을 기다리는 사이 장이 열려 예약이 주문이 돼도, 앞의 것이 끝나기 전에는 내지 않는다. */
+    const isSending = place.isPending || reserve.isPending;
     /** 창을 닫았다 열어도, 앞에서 낸 주문의 답을 아직 기다리는 중이면 그렇다고 말한다. */
-    const isWaitingForAnother = useIsMutating({ mutationKey }) > (submit.isPending ? 1 : 0);
-    const { armed, press, disarm } = useConfirm(() => {
-        const base = { broker: account.broker, symbol, side };
-        const pressed = { form, summary, rows };
-        if (!isReserved) {
-            const order = { ...base, quantity, ...(kind === 'limit' && { limitPrice: at }) };
-            return place.mutate({ ...pressed, order });
-        }
-        const terms = { ...base, ...(!isTimed && { validDays }) };
-        const parts: NewReservation[] = tranches
-            ? tranches.map((t) => ({
-                  ...terms,
-                  // 방향은 고친 회차에서 읽는다. 첫 가격 칸은 고치기 전의 것일 수 있다.
-                  condition: split!.condition,
-                  quantity: t.quantity,
-                  triggerPrice: t.price,
-              }))
-            : [{ ...terms, quantity, ...reservation! }];
-        reserve.mutate({ ...pressed, parts });
-    });
-    // 확인하는 사이 나가는 것이 달라지면 다시 확인받는다: 시세가 적은 가격을 지나쳤다, 장이 열리거나 닫혀 지금 나가던 것이 예약이 됐다.
-    const rowsKey = JSON.stringify(rows);
-    const marketOpen = quote?.marketOpen;
-    useEffect(
-        () => disarm(),
-        [disarm, account.broker, summary, action, special, validDays, rowsKey, problem, marketOpen],
+    const isWaitingForAnother = useIsMutating({ mutationKey }) > (isSending ? 1 : 0);
+    const base = { broker: account.broker, symbol, side };
+    /** 시각 예약이면 화면이 적은 그 장의 개장이나 마감. 누르는 사이 장이 열리면 "장 시작"은 하루 뒤라, 서버가 견준다. */
+    const expects = { at_open: quote?.opensAt, at_close: quote?.closesAt }[
+        reservation?.condition as string
+    ];
+    /** 지금 누르면 나가는 것. */
+    const request: Pick<Pressed, 'order' | 'parts' | 'asked'> = {
+        ...(!isReserved
+            ? { order: { ...base, quantity, ...(kind === 'limit' && { limitPrice: at }) } }
+            : tranches
+              ? {
+                    parts: tranches.map((t) => ({
+                        ...base,
+                        validDays,
+                        // 방향은 고친 회차에서 읽는다. 첫 가격 칸은 고치기 전의 것일 수 있다.
+                        condition: split!.condition,
+                        quantity: t.quantity,
+                        triggerPrice: t.price,
+                    })),
+                }
+              : reservation && {
+                    parts: [
+                        {
+                            ...base,
+                            ...(isTimed ? { expects } : { validDays }),
+                            quantity,
+                            ...reservation,
+                        },
+                    ],
+                }),
+        ...(plan && {
+            asked: { ...base, quantity, kind, ...(kind === 'limit' && { at, readAs, chosenDays }) },
+        }),
+    };
+    const { armed, press } = useConfirm(
+        () => (isReserved ? reserve : place).mutate({ form, summary, rows, ...request }),
+        // 확인하는 사이 나가는 것이 달라지면 다시 확인받는다: 시세가 적은 가격을 지나쳤다, 장이 열려 예약이던 것이 지금 나간다.
+        JSON.stringify([request, summary, action, plan?.name, plan?.text, problem]),
     );
 
     /** 가격을 새로 적거나 골랐다. 지금 시세로 무엇인지 읽는다. */
@@ -694,11 +722,11 @@ export function OrderPanel({
     };
     /** 호가를 누르면 늘 그 가격의 지정가다. 싼 종목은 바로 옆 호가도 1%가 넘게 떨어져 있다. */
     const pickFromBook = (picked: number) => pickPrice(priceText(picked), 'limit');
-    /** +, −는 가격을 조금 옮길 뿐이라 읽은 대로 둔다. 현재가를 넘어 기다리는 쪽으로 가면 지정가뿐이다. */
-    const writeStep = (text: string) =>
-        price == null || isPast(side, Number(text), price)
-            ? writePrice(text, reads ?? undefined)
-            : writePrice(text, 'limit');
+    /**
+     * +, −는 가격을 조금 옮길 뿐이라 읽은 대로 둔다. 현재가를 넘어가도 그렇다: 손절선을 옮기던 손가락이 "지금 팔기"로 바뀐 버튼을 누르면 안
+     * 된다. 손절일 수 없는 가격이면 막고, 옆에서 지정가로 바꾸게 한다.
+     */
+    const writeStep = (text: string) => writePrice(text, reads ?? undefined);
     const changeKind = (next: Kind) => {
         setKind(next);
         // 저절로 채운 가격은 다시 고를 때 지금 가격으로 채운다. 직접 적은 가격은 둔다.
@@ -706,6 +734,7 @@ export function OrderPanel({
     };
     const changeSide = (next: Side) => {
         setSide(next);
+        setDays({});
         setReads(atText === autoText ? 'limit' : readPrice(next, at, price));
     };
     const stepPrice = (text: string | null, set: (text: string) => void) => (direction: 1 | -1) => {
@@ -850,22 +879,17 @@ export function OrderPanel({
             onChange={(value) => setDays({ ...days, [daysOf]: value })}
         />
     );
-    /** 누르면 어떻게 되는가. 적은 가격을 보고 앱이 정한 것이라, 아니면 여기서 한 번에 바꾼다. */
-    const how = plan?.name && (
+    /**
+     * 누르면 어떻게 되는가. 적은 가격을 보고 앱이 정한 것이라, 아니면 여기서 한 번에 바꾼다. 시세가 움직이면 말이 길어지고 바꾸는 줄이 생기고
+     * 사라진다. 그 자리를 미리 비워 둔다: 아래의 +, −가 손가락 밑에서 밀려난다.
+     */
+    const how = plan && (plan.name || kind === 'limit') && (
         <div
-            className={`border-line flex border-t pt-1.5 ${book ? 'flex-col gap-1.5' : '-mb-1.5 min-h-12 items-center justify-between gap-3'}`}
+            className={`border-line flex border-t pt-1.5 ${book ? 'flex-col gap-1.5' : '-mb-1.5 items-center justify-between gap-3'}`}
         >
-            <div className="min-w-0">
+            <div className={`flex min-h-12 min-w-0 flex-col ${book ? '' : 'justify-center'}`}>
                 <p className="text-xs break-keep text-neutral-200" data-testid="order-how">
-                    <b
-                        className={`font-semibold ${
-                            side === 'buy' || !plan.hasDays
-                                ? 'text-ink'
-                                : isStop
-                                  ? 'text-red-400'
-                                  : 'text-green-400'
-                        }`}
-                    >
+                    <b className={`font-semibold ${HOW_TONES[plan.name] ?? 'text-ink'}`}>
                         {plan.name}
                     </b>{' '}
                     {plan.text}
@@ -874,16 +898,13 @@ export function OrderPanel({
                     <button
                         type="button"
                         onClick={() => setReads(plan.flip!.to)}
-                        className="text-2xs relative text-blue-400 before:absolute before:-inset-x-2 before:-inset-y-3.5"
+                        className="text-2xs relative self-start text-blue-400 before:absolute before:-inset-x-2 before:-inset-y-3.5"
                     >
                         {plan.flip.text} <span aria-hidden>›</span>
                     </button>
                 )}
             </div>
-            {/* 창에서는 자리를 늘 둔다. 가격을 누르는 동안 생기고 사라지면 버튼이 손가락 밑에서 밀려난다. */}
-            {(plan.hasDays || !book) && (
-                <div className={plan.hasDays ? '' : 'invisible'}>{daysChoice(!book)}</div>
-            )}
+            {kind === 'limit' && daysChoice(!book)}
         </div>
     );
     const priceArea = (
@@ -1213,14 +1234,14 @@ export function OrderPanel({
                 </div>
                 <button
                     type="button"
-                    disabled={problem != null || submit.isPending}
+                    disabled={problem != null || isSending}
                     onClick={press}
                     className={`mt-2.5 min-h-12 w-full rounded-lg text-sm font-semibold disabled:opacity-40 ${
                         side === 'buy' ? 'text-on-buy bg-green-500' : 'bg-red-500 text-white'
                     } ${armed ? 'ring-ink ring-2' : ''}`}
                 >
-                    {submit.isPending
-                        ? `${isReserved ? '예약' : '주문'} 중…`
+                    {isSending
+                        ? `${reserve.isPending ? '예약' : '주문'} 중…`
                         : `${armed ? `한 번 더 누르면 ${brokerLabel(account.broker)}에서 ` : ''}${action}`}
                 </button>
             </div>

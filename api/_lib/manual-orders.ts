@@ -174,16 +174,9 @@ export async function cancelExitsIfSoldOut(
 }
 
 const queues = new Map<string, Promise<unknown>>();
-/**
- * 같은 계좌·종목의 주문을 한 줄로 세우고 그 계좌의 컨텍스트에서 돌린다 — 매도 가능 수량 확인과 주문 사이에 다른 매도가
- * 끼면(두 탭, 두 기기) 둘 다 같은 수량을 보고 나가 봇의 주식까지 판다. 정정과 취소, 봇이 걸린 매수를 치우는 일도 같은
- * 줄에 선다.
- * shortcut: 프로세스 안에서만 줄 세운다, 서버가 여러 대가 되면 Redis 락으로 올린다.
- */
-export function inOrderQueue<T>(broker: string, symbol: string, fn: () => Promise<T>): Promise<T> {
-    const key = `${broker}:${symbol}`;
-    const turnOf = () => runWithBroker(broker, fn);
-    const run = (queues.get(key) ?? Promise.resolve()).then(turnOf, turnOf);
+/** 이름이 같은 일을 한 줄로 세운다. 앞의 것이 실패해도 다음 것은 돈다. */
+function inLine<T>(key: string, fn: () => Promise<T>): Promise<T> {
+    const run = (queues.get(key) ?? Promise.resolve()).then(fn, fn);
     const tail = run.catch(() => undefined);
     queues.set(key, tail);
     void tail.then(() => {
@@ -191,6 +184,22 @@ export function inOrderQueue<T>(broker: string, symbol: string, fn: () => Promis
     });
     return run;
 }
+
+/**
+ * 같은 요청 번호로 온 것을 한 줄로 세운다. 답을 잃은 화면이 다시 눌렀을 때 앞의 요청이 아직 돌고 있을 수 있다. 장부에 적기 전이면 없는
+ * 것으로 읽어, 앞의 것은 예약으로 뒤의 것은 주문으로 두 번 나간다.
+ */
+export const inRequestQueue = <T>(requestId: unknown, fn: () => Promise<T>): Promise<T> =>
+    typeof requestId === 'string' ? inLine(`request:${requestId}`, fn) : fn();
+
+/**
+ * 같은 계좌·종목의 주문을 한 줄로 세우고 그 계좌의 컨텍스트에서 돌린다 — 매도 가능 수량 확인과 주문 사이에 다른 매도가
+ * 끼면(두 탭, 두 기기) 둘 다 같은 수량을 보고 나가 봇의 주식까지 판다. 정정과 취소, 봇이 걸린 매수를 치우는 일도 같은
+ * 줄에 선다.
+ * shortcut: 프로세스 안에서만 줄 세운다, 서버가 여러 대가 되면 Redis 락으로 올린다.
+ */
+export const inOrderQueue = <T>(broker: string, symbol: string, fn: () => Promise<T>): Promise<T> =>
+    inLine(`${broker}:${symbol}`, () => runWithBroker(broker, fn));
 
 /** 브로커가 돌려준 주문 상태 → 수동 주문 장부 상태. 일부 체결 뒤 취소는 `partial`로 끝난다(체결분이 있다). */
 export function manualStatusFromDetail(detail: OrderDetail) {

@@ -585,7 +585,7 @@ export function Waiting({
         const timer = setTimeout(() => setResting(false), AFTER_MOVED_MS);
         return () => clearTimeout(timer);
     }, [resting, keysBefore]);
-    const all = useConfirm(() => cancelAll.mutate(targets));
+    const all = useConfirm(() => cancelAll.mutate(targets), targets.map(keyOf).join());
     const stops = targets.filter(
         ({ reservation: r }) => r?.side === 'sell' && r.condition === 'price_lte',
     ).length;
@@ -1060,8 +1060,7 @@ function EditForm({
     const more = nextQuantity > from;
     const sooner = toward != null && change * toward >= SOONER_CHANGE;
     const ask = far || more || sooner;
-    const { armed, press, disarm } = useConfirm(save);
-    useEffect(() => disarm(), [disarm, valueText, quantityText]);
+    const { armed, press } = useConfirm(save, [valueText, quantityText].join('|'));
     return (
         <div className="mt-2 grid grid-cols-2 gap-2">
             {field && (
