@@ -1,5 +1,12 @@
 # Changelog
 
+# [0.55.0](https://github.com/y0ngha/siglens-trader/compare/v0.54.0...v0.55.0) (2026-12-24)
+
+
+### Features
+
+* 계좌마다 봇이 쓸 수 있는 돈을 정한다 ([#132](https://github.com/y0ngha/siglens-trader/issues/132)) ([66fd1df](https://github.com/y0ngha/siglens-trader/commit/66fd1df5927dd36dae816cb428f8635c4d2da45b))
+
 # [0.54.0](https://github.com/y0ngha/siglens-trader/compare/v0.53.0...v0.54.0) (2026-12-24)
 
 
