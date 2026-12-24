@@ -281,8 +281,9 @@ function takenBack(order: ManualOrder, wasCanceled?: boolean): string | null {
 const RATE_LIMITED = '증권사가 바빠 받지 않았습니다. 1분 뒤 다시 냅니다.';
 const BLOCKED = '걸어 둔 다른 주문의 취소를 기다립니다. 1분 뒤 다시 냅니다.';
 const UNREACHABLE = '증권사에 연결하지 못했습니다. 1분 뒤 다시 냅니다.';
-/** 토스는 같은 종목에 반대 방향의 주문이 걸려 있으면 받지 않는다. */
-const OPPOSITE_RESTING = 'opposite-pending-order-exists';
+/** 토스는 같은 종목에 반대 방향의 주문이 걸려 있으면 받지 않는다. 몇 번을 거절돼도 그 주문이 없어지면 나간다. */
+export const isBlockedByOpposite = (reason: string | null | undefined) =>
+    !!reason?.startsWith('opposite-pending-order-exists');
 export const BLOCKED_OUTSIDE =
     '증권사 앱에서 낸 매수 주문이 막고 있습니다. 그 주문을 취소하면 1분 안에 팝니다.';
 export const PASSING_NOTES: readonly string[] = [
@@ -326,7 +327,7 @@ function afterCut(order: ManualOrder, wasCanceled?: boolean): Partial<Conditiona
     if (note) return { status: 'canceled', note };
     // 막고 있던 이 앱의 주문은 거두고 다시 냈다(`resendPastResting`). 그래도 막혀 있으면 증권사 앱에서 낸 것이고, 사람이 치우면 나갈 수
     // 있다.
-    if (isRefused && isMarket && order.side === 'sell' && why?.startsWith(OPPOSITE_RESTING)) {
+    if (isRefused && isMarket && order.side === 'sell' && isBlockedByOpposite(why)) {
         return { note: BLOCKED_OUTSIDE };
     }
     if (!isMarket) {

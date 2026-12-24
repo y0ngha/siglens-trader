@@ -605,6 +605,24 @@ describe('StopTargetForm', () => {
             },
         );
 
+        it('worst: 10주 가운데 3주를 직접 판 뒤 옮겨 남은 7주가 모두 걸렸다. 일부만 걸렸다고 하지 않는다', async () => {
+            const target = placed({
+                broker: 'meritz',
+                condition: 'price_gte',
+                triggerPrice: '120',
+                quantity: 10,
+                filledQuantity: 0,
+                state: 'placed',
+            });
+            mockedApi.amendCondition.mockResolvedValue({ order: { ...target, quantity: 7 } });
+            renderForm({ broker: 'meritz', maxQuantity: 7, exits: [target] });
+            const user = await put('익절', '125');
+            await user.click(submitButton());
+            await user.click(submitButton());
+            await waitFor(() => expect(onDone).toHaveBeenCalled());
+            expect(onDone.mock.calls[0]![0].text).toContain('익절은 메리츠에 주문됐습니다.');
+        });
+
         it('worst: 예약은 아직 10주인데 보유는 체결을 먼저 알아 7주면, 7주에서 센 것이라고 보낸다', async () => {
             const target = placed({ condition: 'price_gte', triggerPrice: '120', quantity: 10 });
             renderForm({ maxQuantity: 7, exits: [target] });

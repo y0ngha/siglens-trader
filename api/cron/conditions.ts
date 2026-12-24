@@ -4,6 +4,7 @@ import { getDb } from '../_lib/db.js';
 import {
     BLOCKED_OUTSIDE,
     getReservationOrders,
+    isBlockedByOpposite,
     isPartnerSelling,
     isUnsent,
     PASSING_NOTES,
@@ -199,7 +200,10 @@ async function handler(req: Request): Promise<Response> {
         }
         try {
             const sentBefore = tried.filter(
-                (o) => o.limitPrice == null && !isUnsent(o.rejectReason),
+                ({ limitPrice, rejectReason }) =>
+                    limitPrice == null &&
+                    !isUnsent(rejectReason) &&
+                    !isBlockedByOpposite(rejectReason),
             );
             if (sentBefore.length >= MAX_PER_SESSION) {
                 // 낼 때마다 다 체결되지 않고 끝난다. 끝없이 내지 않고 사람이 보게 한다.
@@ -207,7 +211,7 @@ async function handler(req: Request): Promise<Response> {
                 await endConditionalOrder(db, order.id, 'failed', note);
                 continue;
             }
-            // 증권사 앱에서 낸 매수에 막혔던 손절이다. 그것이 아직 있으면 내지 않는다: 거절만 쌓이고, 스무 번이면 손절이 끝난다.
+            // 증권사 앱에서 낸 매수에 막혔던 손절이다. 그것이 아직 있으면 내지 않는다: 거절만 쌓인다.
             const { broker, symbol, note } = order;
             if (note === BLOCKED_OUTSIDE && (await hasOutsideBuy(db, broker, symbol))) continue;
             // 짝을 거두고 주문을 내기까지 그 종목의 줄 하나에서 한다. 사이에 익절이 다시 걸리거나 다른 매도가 끼면 둘 다 나간다.

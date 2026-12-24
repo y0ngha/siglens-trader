@@ -7,7 +7,7 @@ import {
 } from '../../lib/db/manual-orders.js';
 import { hasUnbookedBotSell } from '../../lib/db/queries.js';
 import { activeBroker } from '../../lib/broker-context.js';
-import { getSellableQuantity } from '../../lib/trading/account.js';
+import { getHoldings, getSellableQuantity } from '../../lib/trading/account.js';
 import { executeBuyOrder, executeSellOrder } from '../../lib/trading/orders.js';
 import { sleep } from '../../lib/sleep.js';
 import type { OrderOutcome } from '../../lib/trading/types.js';
@@ -59,16 +59,23 @@ export async function resendPastResting(
     return isBlocked ? { ...again, rejectReason: STILL_BLOCKED } : again;
 }
 
-/** 앱에서 산 내 주식 가운데 매도 가능 수량에 들어 있는 것. 걸어 둔 매도가 묶은 몫은 이미 빠져 있다. */
-async function freeManualShares(db: Db, symbol: string): Promise<number> {
-    const [net, live] = await Promise.all([
-        getManualNetBySymbol(db),
-        getLiveManualOrders(db, symbol),
-    ]);
-    const tied = live
+/** 걸어 둔 수동 매도가 묶은 수량. */
+const tiedShares = async (db: Db, symbol: string): Promise<number> =>
+    (await getLiveManualOrders(db, symbol))
         .filter((o) => o.side === 'sell')
         .reduce((sum, o) => sum + o.quantity - o.filledQuantity, 0);
+
+/** 앱에서 산 내 주식 가운데 매도 가능 수량에 들어 있는 것. 걸어 둔 매도가 묶은 몫은 이미 빠져 있다. */
+async function freeManualShares(db: Db, symbol: string): Promise<number> {
+    const [net, tied] = await Promise.all([getManualNetBySymbol(db), tiedShares(db, symbol)]);
     return Math.max(0, (net.get(symbol) ?? 0) - tied);
+}
+
+/** 걸어 둔 매도보다 적게 있다는 답은 잘못 읽은 것이다: 증권사는 없는 주식의 매도를 받지 않는다. */
+async function isMisread(db: Db, symbol: string, sellable: number): Promise<boolean> {
+    const [tied, holdings] = await Promise.all([tiedShares(db, symbol), getHoldings()]);
+    const row = holdings.find((h) => h.symbol.toUpperCase() === symbol && h.marketCountry === 'US');
+    return Math.max(sellable, row?.quantity ?? 0) < tied;
 }
 
 /**
@@ -81,8 +88,8 @@ async function freeManualShares(db: Db, symbol: string): Promise<number> {
  * 증권사가 아직 분할을 반영하지 않았으면(`awaitingSplit`) 팔지 않는다. 새 가격에 옛 1주를 파는 셈이다.
  *
  * `needed`보다 모자라면 걸어 둔 수동 매도가 봇의 주식까지 묶고 있을 수 있다(증권사 앱에서 내 주식을 팔면 그렇게 된다). 그 주문을
- * 취소하고 다시 센다. 예약이 건 것은 앱이 맞는 수량으로 다시 걸지만 직접 건 것은 되돌려 놓지 못하므로, 두 번 물어 두 번 다 모자랄 때만
- * 취소한다.
+ * 취소하고 다시 센다. 예약이 건 것은 앱이 맞는 수량으로 다시 걸지만 직접 건 것은 되돌려 놓지 못하므로, 두 번 물어 두 번 다 모자라고
+ * 잔고를 제대로 읽었을 때만 취소한다.
  */
 export async function botSellable(
     db: Db,
@@ -105,6 +112,10 @@ export async function botSellable(
         await sleep(SETTLE_INTERVAL_MS);
         const again = await read();
         quantity = again == null ? null : Math.max(quantity, again);
+        if (quantity != null && quantity < needed) {
+            const isWrong = await isMisread(db, symbol, quantity).catch(() => false);
+            if (isWrong) quantity = null;
+        }
     }
     // 예약이 건 것부터 푼다. 그것은 앱이 다시 건다.
     for (const reservedOnly of [true, false]) {

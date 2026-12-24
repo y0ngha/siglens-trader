@@ -167,7 +167,7 @@ export function StopTargetForm({
                 (plans.length === 1
                     ? partnerGroup(plans[0]!.side, known, quantity)
                     : free.find((o) => o.groupId != null)?.groupId) ?? crypto.randomUUID();
-            /** `asked`는 이 예약이 앞서 체결한 것까지 더한, 걸려던 수량이다. */
+            /** `asked`는 이 예약이 앞서 체결한 것까지 더한, 걸려던 수량이다. 직접 판 것은 이 예약의 체결이 아니다. */
             const done: Array<{
                 side: 'stop' | 'target';
                 order: ConditionalOrder;
@@ -222,7 +222,8 @@ export function StopTargetForm({
                         // 답을 받지 못해 다시 누른 것이면 앞에서 건 예약이 온다. 짝은 그것의 묶음에 들어가야 한다.
                         groupId = order.groupId ?? groupId;
                     }
-                    done.push({ side, order, asked: filled + quantity });
+                    const sold = Math.min(filled, order.filledQuantity ?? 0);
+                    done.push({ side, order, asked: sold + quantity });
                 }
                 return done;
             } catch (err) {

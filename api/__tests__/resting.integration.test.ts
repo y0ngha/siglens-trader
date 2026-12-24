@@ -2740,6 +2740,26 @@ describe('막고 있는 주문의 취소가 늦다', () => {
             expect(await held()).toBe(0);
         });
 
+        it('worst: 막는 주문이 보이지 않아 스물다섯 번을 거절돼도 손절은 살아 있다. 그 주문이 없어지면 판다', async () => {
+            const { body } = await stop();
+            let blocked = true;
+            msw.use(
+                http.post(sendUrl('sell'), () => (blocked ? refused() : undefined)),
+                http.get(`${BASE}/trading/v1/overseas/reserved-orders`, () => HttpResponse.error()),
+            );
+            for (let i = 1; i <= 25; i++) {
+                await minute(22, `11:${String(i).padStart(2, '0')}`, 49.8);
+            }
+            expect(await sentSells()).toBe(25);
+            expect(await reservation(body.order.id)).toMatchObject({
+                status: 'active',
+                note: OUTSIDE,
+            });
+            blocked = false;
+            await minute(22, '11:26', 49.7);
+            expect((await reservation(body.order.id)).status).toBe('triggered');
+        });
+
         it('가격이 돌아오면 그 까닭을 지운다', async () => {
             atBroker({ side: '2', qty: 1, limit: 45 });
             const { body } = await stop();
@@ -2950,6 +2970,21 @@ describe('봇의 주식을 묶지 않는다', () => {
         meritz.holdings = [{ symbol: 'INTC', exch: 'OQ', qty: '500', avg: '51' }];
         const can = await runWithBroker('meritz', () => botSellable(db, 'INTC', 300));
         expect(can.quantity).toBeGreaterThanOrEqual(300);
+        expect(atMeritz()).toEqual([]);
+    });
+});
+
+describe('봇의 청산과 직접 건 주문', () => {
+    it('worst: 잔고가 연달아 비어 왔다고 직접 건 매도를 취소하지 않는다. 되돌려 놓을 수 없다', async () => {
+        await manual({ quantity: HELD, limitPrice: 60 });
+        const held = meritz.holdings;
+        meritz.holdings = [];
+        const can = () => runWithBroker('meritz', () => botSellable(db, 'INTC', 10));
+        expect(await can()).toEqual({ quantity: null, kept: 0 });
+        expect(atMeritz()).toEqual([['매도', 60, HELD]]);
+        // 제대로 읽혔는데 정말 묶여 있으면 거둔다.
+        meritz.holdings = held;
+        expect((await can()).quantity).toBeGreaterThanOrEqual(10);
         expect(atMeritz()).toEqual([]);
     });
 });

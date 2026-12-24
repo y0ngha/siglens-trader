@@ -10,6 +10,7 @@ const m = vi.hoisted(() => ({
     getOrder: vi.fn(),
     update: vi.fn(),
     sellable: vi.fn(),
+    holdings: vi.fn(),
     net: vi.fn(),
     unbooked: vi.fn(),
 }));
@@ -21,6 +22,7 @@ vi.mock('../../lib/trading/orders', () => ({
 vi.mock('../../lib/trading/account', () => ({
     cancelOrder: (...a: unknown[]) => m.cancel(...a),
     getSellableQuantity: (...a: unknown[]) => m.sellable(...a),
+    getHoldings: () => m.holdings(),
 }));
 vi.mock('../../lib/db/queries', () => ({
     hasUnbookedBotSell: (...a: unknown[]) => m.unbooked(...a),
@@ -266,6 +268,10 @@ describe('buyForBot', () => {
     });
 });
 
+/** 증권사의 보유 목록. */
+const holds = (quantity: number, symbol = 'NVDA') =>
+    m.holdings.mockResolvedValue([{ symbol, marketCountry: 'US', quantity }]);
+
 describe('botSellable: 봇이 지금 팔 수 있는 수량', () => {
     const read = (needed = 5) => runWithBroker('toss', () => botSellable(db, 'NVDA', needed));
     beforeEach(() => {
@@ -273,6 +279,7 @@ describe('botSellable: 봇이 지금 팔 수 있는 수량', () => {
         m.net.mockResolvedValue(new Map([['NVDA', 2]]));
         m.resting.mockResolvedValue([]);
         m.unbooked.mockResolvedValue(true);
+        holds(10);
     });
 
     it('앞선 매도의 결말을 알면 증권사의 수량 그대로다. 내 주식을 따로 세지 않는다', async () => {
@@ -374,6 +381,27 @@ describe('botSellable: 봇이 지금 팔 수 있는 수량', () => {
                 expect(m.cancel).not.toHaveBeenCalled();
             },
         );
+
+        it.each([
+            ['잔고도 비어 왔다', () => holds(0)],
+            ['다른 종목만 왔다', () => holds(10, 'AAPL')],
+            ['걸린 5주보다 적게 왔다', () => holds(4)],
+        ])(
+            '두 번 다 모자란데 %s: 걸린 매도보다 적을 수는 없다. 가드 없이 내고 직접 건 주문은 둔다',
+            async (_name, answer) => {
+                m.sellable.mockResolvedValue(0);
+                answer();
+                expect(await read()).toEqual({ quantity: null, kept: 0 });
+                expect(m.cancel).not.toHaveBeenCalled();
+            },
+        );
+
+        it('두 번 다 모자라고 잔고를 못 읽었으면 거둔다. 확인 하나의 실패가 봇의 청산을 막으면 안 된다', async () => {
+            m.sellable.mockResolvedValue(0);
+            m.holdings.mockRejectedValue(new Error('down'));
+            await read();
+            expect(m.cancel).toHaveBeenCalledWith('s-1');
+        });
 
         it('첫 답이 맞고 두 번째가 비어 왔다: 많은 쪽을 믿는다', async () => {
             m.sellable.mockResolvedValueOnce(4).mockResolvedValue(0);
