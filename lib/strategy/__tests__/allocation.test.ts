@@ -3,6 +3,7 @@ import {
     DEFAULT_ETF_PCT,
     DEFAULT_LEV_PCT,
     allocationShares,
+    budgetCash,
     cashBracket,
     indexSleeve,
     largestIndexSlotShare,
@@ -36,6 +37,43 @@ describe('cashBracket: 현금 구간', () => {
         expect(cashBracket(1000, { '1x': true, '3x': false })).toBeNull();
         expect(cashBracket(2000, { '1x': false, '3x': true })).toBeNull();
         expect(cashBracket(2000, { '1x': true, '3x': false })).toBe('1x');
+    });
+});
+
+describe('budgetCash: 봇이 보는 현금', () => {
+    const budget = (usd: number, realized = 0) => ({ usd, realized });
+
+    it('예산이 없으면 계좌의 현금 그대로다. 묶인 돈을 몰라도 그렇다', () => {
+        expect(budgetCash(5000, null, 800)).toBe(5000);
+        expect(budgetCash(5000, null, null)).toBe(5000);
+    });
+
+    it.each([
+        ['예산이 계좌보다 작으면 예산까지', 5000, budget(3000), 0, 3000],
+        ['계좌가 예산보다 작으면 계좌까지', 1200, budget(3000), 0, 1200],
+        ['이미 산 만큼 뺀다', 5000, budget(3000), 1000, 2000],
+        ['잃은 만큼 준다', 5000, budget(3000, -300), 1000, 1700],
+        ['번 만큼 는다', 5000, budget(3000, 400), 1000, 2400],
+        ['예산보다 많이 들고 있으면 0', 5000, budget(3000), 4000, 0],
+        ['예산보다 많이 잃었으면 0', 5000, budget(3000, -3500), 0, 0],
+        ['0이면 그 뒤에 번 돈으로도 사지 않는다', 5000, budget(0, 400), 0, 0],
+    ])('%s', (_name, cash, b, committed, expected) => {
+        expect(budgetCash(cash, b, committed)).toBe(expected);
+    });
+
+    it('worst: 현금이나 묶인 돈을 모르면 쓸 수 있는 돈도 모른다', () => {
+        expect(budgetCash(null, null, 0)).toBeNull();
+        expect(budgetCash(null, budget(3000), 0)).toBeNull();
+        expect(budgetCash(5000, budget(3000), null)).toBeNull();
+        // 0은 몰라도 0이다.
+        expect(budgetCash(5000, budget(0), null)).toBe(0);
+    });
+
+    it('worst: 손상된 숫자가 제한을 풀지 않는다', () => {
+        expect(budgetCash(5000, budget(NaN), 0)).toBe(0);
+        expect(budgetCash(5000, budget(3000, NaN), 0)).toBe(0);
+        expect(budgetCash(5000, budget(3000), NaN)).toBe(0);
+        expect(budgetCash(5000, budget(-100), 0)).toBe(0);
     });
 });
 

@@ -20,6 +20,7 @@ import { http, HttpResponse } from 'msw';
 import { setupServer } from 'msw/node';
 import * as schema from '../../../lib/db/schema';
 import { runWithBroker } from '../../../lib/broker-context';
+import { resetPaperAccount } from '../../../lib/trading/paper';
 import type { Db } from '../../../lib/db';
 import type { DailyBar } from '../../../lib/strategy/mean-reversion';
 import {
@@ -873,6 +874,126 @@ describe('두 계좌 동시 운용 (paper + meritz, 실제 Postgres)', () => {
             expect(await watch()).toMatchObject({ fired: 0 });
             expect(await sold()).toBe(before + 2);
             ctx.prices.FLAT = 111;
+        }, 60_000);
+    });
+
+    describe('계좌별 봇 예산', () => {
+        const setBudget = async (value: number | null) => {
+            const { POST } = await import('../../config');
+            const res = await POST(
+                new Request('http://localhost/api/config', {
+                    method: 'POST',
+                    body: JSON.stringify({ type: 'config', key: 'bot_budget_meritz', value }),
+                }),
+            );
+            expect(res.status).toBe(200);
+        };
+        /** 장부와 두 계좌를 비우고 새 하루의 판단을 한 번 돌린다. 계좌마다 산 수량과 남긴 결정을 준다. */
+        const decide = async () => {
+            for (const table of [
+                schema.cronDecisions,
+                schema.cronRuns,
+                schema.trades,
+                schema.positions,
+                schema.orderTracking,
+                schema.priceMarks,
+            ]) {
+                await db.delete(table);
+            }
+            ctx.prices = { DIP: 104, FLAT: 111, SPY: 111 };
+            resetPaperAccount();
+            resetState();
+            meritz.listings = { DIP: 'OQ', FLAT: 'OQ' };
+            wireMeritzAccount(4000);
+            ctx.minutesLeft = 10;
+            const { GET } = await import('../execute');
+            expect((await GET(cronReq('execute'))).status).toBe(200);
+            const runs = await db.select().from(schema.cronRuns);
+            const decisions = await db.select().from(schema.cronDecisions);
+            return {
+                bought: Object.fromEntries(
+                    (await openPositions()).map((p) => [p.broker, p.quantity]),
+                ),
+                meritzActions: decisions
+                    .filter((d) => runs.find((r) => r.runId === d.runId)!.broker === 'meritz')
+                    .map((d) => `${d.symbol ?? '-'}:${d.action}`)
+                    .sort(),
+                done: await doneBrokers(),
+            };
+        };
+
+        it('한 계좌의 예산은 그 계좌만 조인다', async () => {
+            await setBudget(1000);
+            // 가상 계좌는 $10,000 그대로 12주. 메리츠에는 $4,000이 있지만 $1,000 ÷ 8칸 = $125 → 1주.
+            expect(await decide()).toMatchObject({
+                bought: { paper: 12, meritz: 1 },
+                done: ['meritz', 'paper'],
+            });
+        }, 60_000);
+
+        it('0이면 그 계좌에서 사지 않는다. 다른 계좌는 산다. 비우면 달러를 전부 쓴다', async () => {
+            await setBudget(0);
+            const off = await decide();
+            expect(off).toMatchObject({ bought: { paper: 12 }, done: ['meritz', 'paper'] });
+            expect(off.bought).not.toHaveProperty('meritz');
+            expect(off.meritzActions).toEqual(['-:skip_bot_budget']);
+            expect(meritz.orders).toHaveLength(0);
+
+            await setBudget(null);
+            expect(
+                await db
+                    .select()
+                    .from(schema.config)
+                    .where(eq(schema.config.key, 'bot_budget_meritz')),
+            ).toEqual([]);
+            expect((await decide()).bought).toEqual({ paper: 12, meritz: 4 });
+        }, 60_000);
+
+        it('손익은 저장한 뒤의 그 계좌 실거래만 센다. 다시 저장하면 새로 센다', async () => {
+            await db.delete(schema.trades);
+            const sell = (over: Partial<typeof schema.trades.$inferInsert>) =>
+                db.insert(schema.trades).values({
+                    symbol: 'DIP',
+                    side: 'sell',
+                    orderType: 'market',
+                    quantity: 1,
+                    price: '100',
+                    executedAt: new Date(),
+                    mode: 'auto',
+                    broker: 'meritz',
+                    ...over,
+                });
+            await sell({ realizedPnl: '-999', executedAt: new Date(Date.now() - 60_000) }); // 저장하기 전
+            await setBudget(3000);
+            await sell({ realizedPnl: '-300' });
+            await sell({ realizedPnl: '120.5' });
+            await sell({ realizedPnl: '-500', broker: 'paper' }); // 다른 계좌
+            await sell({ realizedPnl: '-700', mode: 'dry_run' }); // 모의 체결
+            await sell({ realizedPnl: null }); // 원가를 모르는 매도
+            const budgets = async () => {
+                const { GET } = await import('../../status');
+                const { accounts } = await (
+                    await GET(new Request('http://localhost/api/status'))
+                ).json();
+                return Object.fromEntries(
+                    accounts.map((a: { broker: string; botBudget: { limit: number } | null }) => [
+                        a.broker,
+                        a.botBudget?.limit ?? null,
+                    ]),
+                );
+            };
+            expect(await budgets()).toEqual({ paper: null, meritz: 2820.5 });
+            // 모의투자의 예산은 모의 체결만 센다.
+            const { readBotBudget } = await import('../../_lib/bot-budget');
+            expect(await runWithBroker('meritz', () => readBotBudget(db, 'dry_run'))).toMatchObject(
+                {
+                    usd: 3000,
+                    realized: -700,
+                },
+            );
+            await setBudget(3000);
+            expect(await budgets()).toEqual({ paper: null, meritz: 3000 });
+            await setBudget(null);
         }, 60_000);
     });
 });

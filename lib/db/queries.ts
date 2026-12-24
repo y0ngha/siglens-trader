@@ -138,6 +138,24 @@ export async function getConfigValue<T>(db: Db, key: string): Promise<T | null> 
     return rows[0].value as T;
 }
 
+/** 설정 한 줄의 값과 저장한 때. 행이 없으면 null. */
+export async function getConfigRow(
+    db: Db,
+    key: string,
+): Promise<{ value: unknown; updatedAt: Date } | null> {
+    const rows = await db
+        .select({ value: config.value, updatedAt: config.updatedAt })
+        .from(config)
+        .where(eq(config.key, key))
+        .limit(1);
+    return rows[0] ?? null;
+}
+
+/** 설정을 저장한 적 없는 상태로 되돌린다. */
+export async function deleteConfigValue(db: Db, key: string) {
+    return db.delete(config).where(eq(config.key, key));
+}
+
 export async function setConfigValue(db: Db, key: string, value: unknown) {
     return db
         .insert(config)
@@ -616,14 +634,34 @@ export async function getTodayInflightOrderCount(db: Db): Promise<number> {
  * 종전대로 제외한다.
  */
 export async function getTodayRealizedPnl(db: Db, tradingMode?: string): Promise<number> {
-    const modeFilter =
+    return sumRealizedPnl(
+        db,
         tradingMode === 'dry_run'
             ? sql`${trades.mode} != 'skipped'`
-            : sql`${trades.mode} NOT IN ('skipped', 'dry_run')`;
-    return getTodayRealizedPnlWhere(db, modeFilter);
+            : sql`${trades.mode} NOT IN ('skipped', 'dry_run')`,
+        sql`${trades.executedAt} AT TIME ZONE 'America/New_York' >= date_trunc('day', now() AT TIME ZONE 'America/New_York')`,
+    );
 }
 
-async function getTodayRealizedPnlWhere(db: Db, modeFilter: SQL): Promise<number> {
+/**
+ * `since`부터의 봇 실현 손익. 계좌의 봇 예산이 손익을 반영하는 데 쓴다. 모의투자면 모의 체결만 센다: 실거래에서 잃은 돈이 모의 예산을
+ * 줄이면 안 된다.
+ */
+export async function getRealizedPnlSince(
+    db: Db,
+    tradingMode: string,
+    since: Date,
+): Promise<number> {
+    return sumRealizedPnl(
+        db,
+        tradingMode === 'dry_run'
+            ? sql`${trades.mode} = 'dry_run'`
+            : sql`${trades.mode} NOT IN ('skipped', 'dry_run')`,
+        gte(trades.executedAt, since),
+    );
+}
+
+async function sumRealizedPnl(db: Db, modeFilter: SQL, during: SQL): Promise<number> {
     const rows = await db
         .select({
             pnl: sql<number>`COALESCE(SUM(${trades.realizedPnl}::numeric), 0)`,
@@ -638,7 +676,7 @@ async function getTodayRealizedPnlWhere(db: Db, modeFilter: SQL): Promise<number
                 // false라 그날 내내 차단기가 침묵한다. 손상된 행은 합계에서 뺀다.
                 // (Postgres numeric은 IEEE와 달리 `'NaN' = 'NaN'`이 참이므로 등호로 거른다.)
                 sql`${trades.realizedPnl}::numeric != 'NaN'::numeric`,
-                sql`${trades.executedAt} AT TIME ZONE 'America/New_York' >= date_trunc('day', now() AT TIME ZONE 'America/New_York')`,
+                during,
                 brokerScope(trades.broker),
             ),
         );
@@ -1268,21 +1306,26 @@ export interface SizingRecord {
     maxPositionSize: number | null;
     maxTotalExposure: number | null;
     dailyLossLimit: number | null;
+    /** 봇 예산이 걸린 런이면, 예산이 없을 때의 총자산과 칸 수. 강제 청산의 문턱은 여기서 나온다. */
+    account?: { equity: number; slots: number };
 }
 
 const SIZING_SOURCES = new Set(['prices', 'carried', 'default']);
 const numOrNull = (v: unknown): number | null =>
     typeof v === 'number' && Number.isFinite(v) ? v : null;
 
+const isSlots = (v: unknown): v is number =>
+    typeof v === 'number' && Number.isInteger(v) && v >= 1 && v <= 20;
+
 /** 손상된 jsonb는 null — 호출자가 "기록 없음"으로 처리한다. */
 function parseSizingRecord(raw: unknown): SizingRecord | null {
     if (!raw || typeof raw !== 'object') return null;
     const r = raw as Record<string, unknown>;
     const slots = r.slots;
-    if (typeof slots !== 'number' || !Number.isInteger(slots) || slots < 1 || slots > 20) {
-        return null;
-    }
+    if (!isSlots(slots)) return null;
     if (typeof r.slotsSource !== 'string' || !SIZING_SOURCES.has(r.slotsSource)) return null;
+    const account = (r.account ?? {}) as Record<string, unknown>;
+    const accountEquity = numOrNull(account.equity);
     return {
         equity: numOrNull(r.equity),
         slots,
@@ -1293,6 +1336,9 @@ function parseSizingRecord(raw: unknown): SizingRecord | null {
         maxPositionSize: numOrNull(r.maxPositionSize),
         maxTotalExposure: numOrNull(r.maxTotalExposure),
         dailyLossLimit: numOrNull(r.dailyLossLimit),
+        ...(accountEquity !== null && isSlots(account.slots)
+            ? { account: { equity: accountEquity, slots: account.slots } }
+            : {}),
     };
 }
 

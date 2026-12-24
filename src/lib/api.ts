@@ -85,6 +85,12 @@ export interface AccountStatus {
     activePositions: number;
     todayTrades: number;
     sizing: SizingSnapshot | null;
+    /** 봇이 든 주식의 원가. */
+    invested?: number;
+    /**
+     * 봇 예산: `since`에 저장한 금액에 그 뒤의 손익 `realized`를 더한 지금 예산 `limit`. null이면 제한 없이 달러를 전부 쓴다.
+     */
+    botBudget?: { limit: number; realized: number; since: string } | null;
 }
 
 export interface StatusResponse {

@@ -65,6 +65,32 @@ export function cashBracket(
     return group && live[group] ? group : null;
 }
 
+/** 계좌의 봇 예산: 운영자가 저장한 금액과, 그 뒤로 봇이 실현한 손익. */
+export interface BotBudget {
+    usd: number;
+    realized: number;
+}
+
+/**
+ * 봇이 보는 현금 — 계좌의 달러와 예산에서 남은 돈 중 작은 쪽. 봇은 그 계좌에 이만큼만 있는 것으로 보고 총자산, 칸 수, 한도, 현금 구간을
+ * 모두 여기서 낸다. 예산이 없으면(null) 계좌의 달러 그대로다. 근거: `docs/specs/2026-12-24-bot-budget-design.md`.
+ *
+ * `committed`는 봇이 묶어 둔 돈(포지션의 **원가** + 아직 포지션이 아닌 매수)이다. 평가액으로 빼면 값이 내릴수록 예산이 되살아나, 내린
+ * 종목이 많은 날 더 산다. 모르면(null) 남은 돈도 모른다: 넘겨 사느니 이번 틱에는 사지 않는다.
+ */
+export function budgetCash(
+    cash: number | null,
+    budget: BotBudget | null,
+    committed: number | null,
+): number | null {
+    if (cash === null || budget === null) return cash;
+    // 0은 이 계좌에서 사지 않겠다는 뜻이다. 그 뒤에 번 돈으로도 사지 않는다. 손상된 값도 여기로 온다.
+    if (!(budget.usd > 0)) return 0;
+    if (committed === null) return null;
+    const left = budget.usd + budget.realized - committed;
+    return Number.isFinite(left) ? Math.max(0, Math.min(cash, left)) : 0;
+}
+
 /** 지수 묶음 하나의 예산. `slots`가 0이면 살 수 없다. */
 export interface IndexSleeve {
     budget: number;

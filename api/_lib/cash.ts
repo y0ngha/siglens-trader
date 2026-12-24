@@ -21,6 +21,8 @@ export const DEFAULT_DRY_RUN_CASH_USD = 5000;
  * **execute cron과 대시보드가 이 함수를 공유한다.** 같은 계산을 두 곳에 두면 화면에
  * 찍히는 현금과 실제 사이징이 쓰는 현금이 갈라지고, 그 불일치는 조용하다 —
  * 대시보드가 "$4,500 있음"이라 하는데 주문은 다른 예산으로 나가는 상태가 된다.
+ *
+ * 계좌에 봇 예산이 있으면 봇은 이 현금이 아니라 예산에서 남은 만큼까지만 쓴다(`bot-budget.ts`). 대시보드도 그 금액을 따로 적는다.
  */
 export async function getAvailableCashUsd(db: Db, tradingMode: string): Promise<number | null> {
     if (tradingMode !== 'dry_run') {

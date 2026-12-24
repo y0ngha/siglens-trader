@@ -2,6 +2,7 @@ import { Fragment } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api, brokerLabel } from '@/lib/api';
 import type {
+    AccountStatus,
     CronRun,
     IndexDipStats,
     Position,
@@ -86,6 +87,8 @@ function formatUsd(value: number): string {
  */
 function sizingLabel(sizing: SizingSnapshot | null | undefined): string {
     if (!sizing) return '아직 판단 기록 없음';
+    // 봇 예산이 0이고 든 것도 없다. "1칸, 칸당 $0.00"은 아무 말도 아니다.
+    if (sizing.equity === 0) return '쓸 돈 없음';
     const parts = [`${sizing.slots}칸`];
     if (sizing.slotBudget != null) parts.push(`칸당 ${formatUsd(sizing.slotBudget)}`);
     if (sizing.dailyLossLimit != null) parts.push(`손실 한도 ${formatUsd(sizing.dailyLossLimit)}`);
@@ -102,8 +105,25 @@ function perAccount(data: StatusResponse) {
               name: brokerLabel(a.broker),
               trades: a.todayTrades,
               sizing: a.sizing,
+              account: a,
           }))
-        : [{ name: '', trades: data.todayTrades, sizing: data.sizing }];
+        : [
+              {
+                  name: '',
+                  trades: data.todayTrades,
+                  sizing: data.sizing,
+                  account: accounts[0],
+              },
+          ];
+}
+
+/** 이 계좌에서 봇이 산 금액 / 쓸 수 있는 돈. 예산을 줄였으면 앞이 더 클 수 있다. */
+function budgetLabel(account: AccountStatus | undefined): string {
+    if (!account?.botBudget) return '제한 없음';
+    const { limit } = account.botBudget;
+    return limit > 0
+        ? `${formatUsd(account.invested ?? 0)} / ${formatUsd(limit)}`
+        : '새로 사지 않음';
 }
 
 const signedPct = (v: number) => `${v > 0 ? '+' : ''}${(v * 100).toFixed(2)}%`;
@@ -517,6 +537,24 @@ export function StatusPage() {
                                     {formatUsd(totalAssets)}
                                 </span>
                             </div>
+                            {data.accounts?.some((a) => a.botBudget) && (
+                                <div className="flex items-center justify-between gap-3 px-4 py-2.5">
+                                    <span className="shrink-0 text-xs text-neutral-400">
+                                        봇 예산
+                                    </span>
+                                    <span
+                                        className="text-right font-mono text-xs text-neutral-300"
+                                        data-testid="bot-budget"
+                                    >
+                                        {perAccount(data).map(({ name, account }) => (
+                                            <span key={name} className="block">
+                                                {name && `${name} `}
+                                                {budgetLabel(account)}
+                                            </span>
+                                        ))}
+                                    </span>
+                                </div>
+                            )}
                             <div className="flex items-center justify-between gap-3 px-4 py-2.5">
                                 <span className="shrink-0 text-xs text-neutral-400">
                                     자동 사이징

@@ -92,6 +92,9 @@ const mockGetAllAnalysisConfigs = vi.fn();
 const mockGetNotificationConfig = vi.fn();
 const mockEnqueueNotification = vi.fn().mockResolvedValue(undefined);
 const mockSetConfigValue = vi.fn();
+const mockDeleteConfigValue = vi.fn();
+const mockGetConfigRow = vi.fn().mockResolvedValue(null);
+const mockGetRealizedPnlSince = vi.fn().mockResolvedValue(0);
 const mockAddToWatchlist = vi.fn();
 const mockRemoveFromWatchlist = vi.fn();
 const mockToggleWatchlistItem = vi.fn();
@@ -132,6 +135,9 @@ vi.mock('../../lib/db/queries', () => ({
     getAllAnalysisConfigs: (...args: unknown[]) => mockGetAllAnalysisConfigs(...args),
     getNotificationConfig: (...args: unknown[]) => mockGetNotificationConfig(...args),
     setConfigValue: (...args: unknown[]) => mockSetConfigValue(...args),
+    deleteConfigValue: (...args: unknown[]) => mockDeleteConfigValue(...args),
+    getConfigRow: (...args: unknown[]) => mockGetConfigRow(...args),
+    getRealizedPnlSince: (...args: unknown[]) => mockGetRealizedPnlSince(...args),
     addToWatchlist: (...args: unknown[]) => mockAddToWatchlist(...args),
     removeFromWatchlist: (...args: unknown[]) => mockRemoveFromWatchlist(...args),
     toggleWatchlistItem: (...args: unknown[]) => mockToggleWatchlistItem(...args),
@@ -229,7 +235,10 @@ describe('GET /api/status', () => {
     });
 
     it('returns correct status shape', async () => {
-        mockGetOpenPositions.mockResolvedValue([{ id: 1 }, { id: 2 }]);
+        mockGetOpenPositions.mockResolvedValue([
+            { id: 1, quantity: 1, avgPrice: '80' },
+            { id: 2, quantity: 2, avgPrice: '10' },
+        ]);
         mockGetConfigValue.mockResolvedValue('live');
         mockGetTodayTradeCount.mockResolvedValue(5);
 
@@ -271,10 +280,43 @@ describe('GET /api/status', () => {
                         dailyLossLimit: 500,
                         at: '2026-01-01T00:00:00.000Z',
                     },
+                    invested: 100,
+                    botBudget: null,
                 },
             ],
         });
         expect(mockGetLatestSizing).toHaveBeenCalledWith(fakeDb);
+    });
+
+    it('봇 예산이 있는 계좌는 손익을 더한 지금 예산과, 그중 얼마를 샀는지 원가로 준다', async () => {
+        const savedAt = new Date('2026-12-24T05:00:00Z');
+        mockGetOpenPositions.mockResolvedValue([
+            { id: 1, quantity: 10, avgPrice: '80' },
+            { id: 2, quantity: 2, avgPrice: '100' },
+        ]);
+        mockGetConfigValue.mockResolvedValue('auto');
+        const budgetOf = async () => {
+            const res = await handler(makeRequest('https://example.com/api/status'));
+            const { invested, botBudget } = (await res.json()).accounts[0];
+            expect(invested).toBe(1000);
+            return botBudget;
+        };
+        const since = savedAt.toISOString();
+        mockGetConfigRow.mockResolvedValue({ value: 3000, updatedAt: savedAt });
+        mockGetRealizedPnlSince.mockResolvedValue(-300);
+        expect(await budgetOf()).toEqual({ limit: 2700, realized: -300, since });
+        expect(mockGetRealizedPnlSince).toHaveBeenCalledWith(fakeDb, 'auto', savedAt);
+        // 다 잃었어도 음수는 아니다.
+        mockGetRealizedPnlSince.mockResolvedValue(-5000);
+        expect(await budgetOf()).toEqual({ limit: 0, realized: -5000, since });
+        // 0은 그 뒤에 벌어도 0이다.
+        mockGetConfigRow.mockResolvedValue({ value: 0, updatedAt: savedAt });
+        mockGetRealizedPnlSince.mockResolvedValue(400);
+        expect(await budgetOf()).toEqual({ limit: 0, realized: 400, since });
+        // 예산이 없어도 산 금액은 준다.
+        mockGetConfigRow.mockResolvedValue(null);
+        expect(await budgetOf()).toBeNull();
+        mockGetRealizedPnlSince.mockResolvedValue(0);
     });
 
     describe('계좌가 둘일 때', () => {
@@ -1242,6 +1284,52 @@ describe('POST /api/config', () => {
         );
         expect(res.status).toBe(400);
         expect(await res.json()).toEqual({ error: `Unknown config key: "${key}"` });
+    });
+
+    describe('계좌별 봇 예산', () => {
+        const save = (key: string, value: unknown) =>
+            handler(
+                makeRequest('https://example.com/api/config', 'POST', {
+                    type: 'config',
+                    key,
+                    value,
+                }),
+            );
+        beforeEach(() => {
+            mockSetConfigValue.mockReset();
+            mockDeleteConfigValue.mockReset();
+        });
+
+        it.each([
+            ['bot_budget_toss', 3000],
+            ['bot_budget_meritz', 0],
+            ['bot_budget_paper', 1_000_000],
+        ])('%s = %s를 저장한다', async (key, value) => {
+            expect((await save(key, value)).status).toBe(200);
+            expect(mockSetConfigValue).toHaveBeenCalledWith(fakeDb, key, value);
+            expect(mockDeleteConfigValue).not.toHaveBeenCalled();
+        });
+
+        it('비우면(null) 행을 지운다. 0으로 저장하지 않는다', async () => {
+            expect((await save('bot_budget_meritz', null)).status).toBe(200);
+            expect(mockDeleteConfigValue).toHaveBeenCalledWith(fakeDb, 'bot_budget_meritz');
+            expect(mockSetConfigValue).not.toHaveBeenCalled();
+        });
+
+        it.each([
+            ['음수', 'bot_budget_toss', -1],
+            ['너무 큰 수', 'bot_budget_toss', 1_000_001],
+            ['글자', 'bot_budget_toss', '3000'],
+            ['빈 글자', 'bot_budget_toss', ''],
+            ['값을 빠뜨림', 'bot_budget_toss', undefined],
+            ['모르는 계좌', 'bot_budget_kiwoom', 3000],
+            // 다른 설정의 null은 비우기가 아니다.
+            ['다른 설정의 null', 'mr_stop_atr', null],
+        ])('worst: %s는 400이고 아무것도 바뀌지 않는다', async (_name, key, value) => {
+            expect((await save(key, value)).status).toBe(400);
+            expect(mockSetConfigValue).not.toHaveBeenCalled();
+            expect(mockDeleteConfigValue).not.toHaveBeenCalled();
+        });
     });
 
     it.each([
