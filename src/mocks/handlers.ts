@@ -984,6 +984,28 @@ export const handlers = [
                 dailyLossLimit: 80,
                 at: new Date().toISOString(),
             },
+            accounts: mockAccounts.map(({ broker, cash }) => {
+                const usd = configEntries.find((c) => c.key === `bot_budget_${broker}`)?.value;
+                const held = positions.filter((p) => p.status === 'open' && broker === 'toss');
+                return {
+                    broker,
+                    cashBalance: cash,
+                    activePositions: held.length,
+                    todayTrades: broker === 'toss' ? todayCount : 0,
+                    sizing: null,
+                    botBudget:
+                        typeof usd === 'number'
+                            ? {
+                                  usd,
+                                  limit: usd,
+                                  used: held.reduce(
+                                      (sum, p) => sum + Number(p.avgPrice) * p.quantity,
+                                      0,
+                                  ),
+                              }
+                            : null,
+                };
+            }),
             indexDip: {
                 open: [{ symbol: 'QQQ', entryDate: '2026-12-16', entryPrice: 612.4 }],
                 '1x': { closed: 12, winRate: 0.58, avgReturn: 0.0061 },
@@ -1182,7 +1204,10 @@ export const handlers = [
                     }
                 }
                 const entry = configEntries.find((c) => c.key === key);
-                if (entry) {
+                // 봇 예산을 비우면 행이 없어진다(제한 없음).
+                if (value === null) {
+                    if (entry) configEntries.splice(configEntries.indexOf(entry), 1);
+                } else if (entry) {
                     entry.value = value as string | number | boolean;
                     entry.updatedAt = new Date().toISOString();
                 } else {

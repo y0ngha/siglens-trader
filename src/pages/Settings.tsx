@@ -8,6 +8,7 @@ import { ErrorMessage } from '@/components/ErrorMessage';
 import { LoadingSkeleton } from '@/components/LoadingSkeleton';
 import { TickerSearch } from '@/components/TickerSearch';
 import { HoldingsSync } from '@/components/HoldingsSync';
+import { BotBudgets } from '@/components/BotBudgets';
 
 /**
  * 선택 가능한 분석 모델. **MODELS[0]가 신규/미설정 분석 설정의 기본 모델이다** —
@@ -221,7 +222,7 @@ export function SettingsPage() {
         queryFn: ({ signal }) => api.getConfig(signal) as Promise<ConfigData>,
     });
 
-    // 보유 동기화 카드를 계좌마다 하나씩 그리기 위한 계좌 목록. 못 읽으면 카드 하나(첫 번째 계좌).
+    // 봇 예산과 보유 동기화를 계좌마다 그리기 위한 계좌 목록. 못 읽으면 동기화 카드 하나(첫 번째 계좌)만 그린다.
     const { data: status } = useQuery({
         queryKey: ['status'],
         queryFn: ({ signal }) => api.getStatus(signal),
@@ -298,6 +299,19 @@ export function SettingsPage() {
             helper: '현금이 $3,000 미만이면 1배 ETF만, $1,500 미만이면 3배 ETF만 삽니다',
         },
     ].map((t) => ({ ...t, on: getConfigValue(configData.config, t.key, true) !== false }));
+    const isOn = (...keys: string[]) => keys.every((key) => tracks.find((t) => t.key === key)?.on);
+
+    const budgets = (status?.accounts ?? []).map(({ broker, cashBalance, botBudget }) => {
+        const value = getConfigValue(configData.config, `bot_budget_${broker}`, null);
+        const saved = typeof value === 'number' ? value : null;
+        return {
+            broker,
+            saved,
+            // 방금 저장했으면 상태는 아직 앞의 금액을 말한다.
+            limit: botBudget && botBudget.usd === saved ? botBudget.limit : null,
+            cash: cashBalance ?? null,
+        };
+    });
 
     const mrRegimeFilter = getConfigValue(configData.config, 'mr_regime_filter', true) === true;
     // 소프트 국면 캡은 옵션 — 행이 없으면(기존 운영 DB) OFF, 서버 기본값과 같다.
@@ -500,6 +514,17 @@ export function SettingsPage() {
                     </button>
                 </div>
             </section>
+
+            {budgets.length > 0 && (
+                <BotBudgets
+                    accounts={budgets}
+                    only={{
+                        etf: isOn('alloc_cash_bracket', 'idx_track_enabled', 'idx_orders_1x'),
+                        lev: isOn('alloc_cash_bracket', 'idx_track_enabled', 'idx_orders_3x'),
+                    }}
+                    onMessage={setSaveMessage}
+                />
+            )}
 
             <section className="border-line bg-card rounded-lg border p-4">
                 <h2 className="text-sm font-semibold">전략 트랙</h2>

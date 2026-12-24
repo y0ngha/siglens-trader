@@ -941,7 +941,10 @@ describe('CronRunsPage', () => {
             runs: [
                 {
                     ...mockRuns[0],
-                    summary: { symbolsEvaluated: 3, decisionsByAction: { mr_buy: 1, mr_hold: 2 } },
+                    summary: {
+                        symbolsEvaluated: 4,
+                        decisionsByAction: { mr_buy: 1, mr_hold: 2, skip_bot_budget: 1 },
+                    },
                 },
             ],
         });
@@ -952,6 +955,7 @@ describe('CronRunsPage', () => {
             expect(screen.getByText(/매수 1/)).toBeInTheDocument();
         });
         expect(screen.getByText(/신호 없음 2/)).toBeInTheDocument();
+        expect(screen.getByText(/봇 예산 0: 매수 안 함 1/)).toBeInTheDocument();
         // raw action keys are gone from the summary line
         expect(screen.queryByText(/mr_buy 1/)).not.toBeInTheDocument();
     });

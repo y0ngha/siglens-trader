@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { vi, describe, it, expect, beforeEach } from 'vitest';
@@ -16,6 +16,8 @@ vi.mock('@/lib/api', async (importOriginal) => {
             getConfig: vi.fn(),
             updateConfig: vi.fn(),
             searchTickers: vi.fn(),
+            // 계좌 목록을 못 읽은 상태가 기본이다. 봇 예산 시험에서만 준다.
+            getStatus: vi.fn(async () => ({})),
         },
     };
 });
@@ -1597,5 +1599,79 @@ describe('SettingsPage', () => {
         });
         // Typed value stays — it is not silently cleared back to the last saved 5.
         expect(stopAtrInput).toHaveValue(25);
+    });
+
+    describe('봇 예산', () => {
+        const account = (broker: string, botBudget: object | null = null) => ({
+            broker,
+            cashBalance: 9000,
+            activePositions: 0,
+            todayTrades: 0,
+            sizing: null,
+            botBudget,
+        });
+        const open = async (config: object[], accounts: object[]) => {
+            mockedApi.getConfig.mockResolvedValue({
+                ...mockConfig,
+                config: [...mockConfig.config, ...config],
+            });
+            mockedApi.getStatus.mockResolvedValue({ accounts } as never);
+            renderWithQuery(<SettingsPage />);
+            return screen.findByRole('textbox', { name: '메리츠' });
+        };
+
+        it('계좌마다 저장된 금액을 보여주고, 저장하면 알린다', async () => {
+            mockedApi.updateConfig.mockResolvedValue(undefined);
+            const meritz = await open(
+                [{ key: 'bot_budget_meritz', value: 5000, updatedAt: '2026-01-01T00:00:00Z' }],
+                [account('toss'), account('meritz', { usd: 5000, limit: 4700, used: 0 })],
+            );
+            expect(meritz).toHaveValue('5000');
+            expect(screen.getByRole('textbox', { name: '토스' })).toHaveValue('');
+            expect(screen.getByText('손익을 반영해 지금 $4,700.00입니다.')).toBeInTheDocument();
+            await userEvent.clear(meritz);
+            await userEvent.type(meritz, '4000');
+            await userEvent.click(screen.getByRole('button', { name: '저장' }));
+            expect(await screen.findByText('설정이 저장되었습니다')).toBeInTheDocument();
+            expect(mockedApi.updateConfig).toHaveBeenCalledWith({
+                type: 'config',
+                key: 'bot_budget_meritz',
+                value: 4000,
+            });
+        });
+
+        it('worst: 상태가 아직 앞의 금액을 말하면 그 손익을 지금 것처럼 적지 않는다', async () => {
+            await open(
+                [{ key: 'bot_budget_meritz', value: 4000, updatedAt: '2026-01-01T00:00:00Z' }],
+                [account('meritz', { usd: 5000, limit: 4700, used: 0 })],
+            );
+            expect(screen.queryByText(/손익을 반영해/)).not.toBeInTheDocument();
+        });
+
+        it('현금 구간을 껐으면 작은 예산이 ETF만 산다고 적지 않는다', async () => {
+            const saved = {
+                key: 'bot_budget_meritz',
+                value: 1000,
+                updatedAt: '2026-01-01T00:00:00Z',
+            };
+            await open([saved], [account('meritz')]);
+            expect(screen.getByText('3배 ETF만 삽니다. 손절이 없습니다.')).toBeInTheDocument();
+            cleanup();
+            await open(
+                [saved, { key: 'alloc_cash_bracket', value: false, updatedAt: '' }],
+                [account('meritz')],
+            );
+            expect(
+                screen.queryByText('3배 ETF만 삽니다. 손절이 없습니다.'),
+            ).not.toBeInTheDocument();
+        });
+
+        it('worst: 어느 계좌가 있는지 못 읽었으면 칸을 지어내지 않는다', async () => {
+            mockedApi.getConfig.mockResolvedValue(mockConfig);
+            mockedApi.getStatus.mockResolvedValue({} as never);
+            renderWithQuery(<SettingsPage />);
+            await screen.findByText('시스템 제어');
+            expect(screen.queryByText('봇 예산 ($)')).not.toBeInTheDocument();
+        });
     });
 });

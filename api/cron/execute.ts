@@ -6,6 +6,7 @@ import {
 } from '@y0ngha/siglens-core';
 import { verifyCronSecret } from '../_lib/cron-auth.js';
 import { getDb } from '../_lib/db.js';
+import { readBotBudget } from '../_lib/bot-budget.js';
 import { getAvailableCashUsd } from '../_lib/cash.js';
 import { readDryRunCostBps, readMrParams } from '../_lib/mr-config.js';
 import {
@@ -98,6 +99,7 @@ import {
 } from '../../lib/strategy/index-dip.js';
 import {
     allocationShares,
+    budgetCash,
     cashBracket,
     indexSleeve,
     largestIndexSlotShare,
@@ -293,6 +295,8 @@ async function handler(req: Request): Promise<Response> {
             // 복구가 끼어들면(주문을 지우고 포지션을 만듦) 순서가 반대였을 때 그 심볼이 이번
             // 런의 두 스냅샷 어디에도 없어 물타기 가드가 통째로 비어 버린다.
             const pendingSubmittedOrders = await getPendingSubmittedOrders(db);
+            // 승인 대기도 같다. 시세를 받는 동안 승인되면 대기 목록에도 아래 포지션에도 없어, 묶인 돈이 모자라게 세어진다.
+            const approvals = await getPendingOrders(db);
             let openPositions = await getOpenPositions(db);
             const watchlistItems = decisionTick ? await getEnabledWatchlist(db) : [];
             // 지수 트랙이 주문을 내는 묶음. 그 묶음의 심볼은 지수 규칙의 것이다 — RSI(2)의 진입·청산·손절이 보지 않는다.
@@ -434,10 +438,61 @@ async function handler(req: Request): Promise<Response> {
             openPositions = openPositions.flatMap((p) => current.get(p.id) ?? []);
             const priceOf = (sym: string) => quotes.get(sym)?.price ?? 0;
 
+            // 노출 한도의 단위는 **투입 원가**다 — 평가액이면 가격이 내릴수록 예산이 커진다.
+            const costBasisOf = (p: { avgPrice: unknown; quantity: number }) =>
+                safeNumber(Number(p.avgPrice), 0) * p.quantity;
+            // 묶음별로 따로 센다 — 개별종목 한도(`sizing.maxTotalExposure`)에 지수 ETF가 섞이지 않게.
+            let currentExposure = 0;
+            const idxExposure: Record<IndexDipGroup, number> = { '1x': 0, '3x': 0 };
+            const addExposure = (sym: string, delta: number) => {
+                const group = idxGroup(sym);
+                if (group) idxExposure[group] = Math.max(0, idxExposure[group] + delta);
+                else currentExposure = Math.max(0, currentExposure + delta);
+            };
+            for (const p of openPositions) addExposure(p.symbol, costBasisOf(p));
+            // in-flight 매수(`error` 포함 — 브로커가 갖고 있을 수 있다)와 semi_auto 승인 대기 매수도 노출이다.
+            let pendingBuyExposure = 0;
+            const pendingBuyExposureMissingPrice: string[] = [];
+            for (const order of pendingSubmittedOrders) {
+                if (order.side !== 'buy') continue;
+                const px = priceOf(order.symbol);
+                if (px > 0) {
+                    pendingBuyExposure += px * order.quantity;
+                    addExposure(order.symbol, px * order.quantity);
+                } else pendingBuyExposureMissingPrice.push(order.symbol);
+            }
+            for (const pending of approvals) {
+                if (pending.side !== 'buy' || pending.status !== 'pending') continue;
+                const limit = safeNumber(Number(pending.priceLimit), 0);
+                const px = limit > 0 ? limit : priceOf(pending.symbol);
+                if (px > 0) {
+                    pendingBuyExposure += px * pending.quantity;
+                    addExposure(pending.symbol, px * pending.quantity);
+                } else pendingBuyExposureMissingPrice.push(pending.symbol);
+            }
+
             // --- 사이징 — 칸 수와 금액 한도를 총자산에서 도출한다(docs/specs/2026-10-05-equity-scaled-sizing-design.md).
             // 차단기 **앞**에서 한다: 일일 손실 한도가 총자산과 칸 수에서 나온다.
             // 세 모드 모두 "지금 쓸 수 있는 돈"(auto·semi_auto = 브로커 잔고, dry_run = 예치금 + 원장).
-            let remainingBuyingPower: number | null = await getAvailableCashUsd(db, tradingMode);
+            // 계좌에 봇 예산이 있으면 그 계좌에 예산에서 남은 만큼만 있는 것으로 본다(`budgetCash`). 조이는 것은 진입뿐이다: 청산은
+            // 현금을 보지 않는다(원칙 7). 예산이나 나가 있는 매수의 금액을 모르면 현금도 모르는 것으로 둔다.
+            const accountCash = await getAvailableCashUsd(db, tradingMode);
+            const committed = openPositions.reduce(
+                (sum, p) => sum + costBasisOf(p),
+                pendingBuyExposure,
+            );
+            const botBudget = await readBotBudget(db, tradingMode).catch((err) => {
+                console.error('[execute] 봇 예산 조회 실패: 이번 틱은 사지 않는다', err);
+                return undefined;
+            });
+            let remainingBuyingPower: number | null =
+                botBudget === undefined
+                    ? null
+                    : budgetCash(
+                          accountCash,
+                          botBudget,
+                          pendingBuyExposureMissingPrice.length > 0 ? null : committed,
+                      );
             // 총자산 = 현금 + 보유 평가액(실시간 가격). 런 시작 시점에 한 번 고정한다 — 이번
             // 런의 청산 대금·매수 지출로 칸 크기가 흔들리지 않게. 보유 종목 시세가 하나라도 비면 이번
             // 틱의 총자산은 **모르는 것**으로 둔다: 평단으로 채우면 눌린 포지션만큼 부풀어 손실 한도·칸이
@@ -484,16 +539,19 @@ async function handler(req: Request): Promise<Response> {
                     : null;
             // 총자산을 모르면(브로커 잔고 조회 실패) 손실 한도는 마지막 판단 기록의 총자산으로 잰다.
             // 그것도 없으면 손실 검사를 건너뛴다 — 그 상태의 판단 틱은 진입 자체를 하지 않는다(§5).
+            // 총자산이 0이면(예산 0에 든 것도 없다) 막을 진입이 없다. 재면 "한도 $0을 넘었다"는 메일만 간다.
             const maxDailyLoss: number | null =
-                sizing?.dailyLossLimit ??
-                (lastPriced?.sizing.equity != null
-                    ? deriveSizing(
-                          lastPriced.sizing.equity,
-                          slotsReading,
-                          allocation.stock,
-                          idxSlotShare,
-                      ).dailyLossLimit
-                    : null);
+                equity === 0
+                    ? null
+                    : (sizing?.dailyLossLimit ??
+                      (lastPriced?.sizing.equity != null
+                          ? deriveSizing(
+                                lastPriced.sizing.equity,
+                                slotsReading,
+                                allocation.stock,
+                                idxSlotShare,
+                            ).dailyLossLimit
+                          : null));
 
             // --- 차단기. 새 리스크만 막고 리스크 축소(청산)는 막지 않는다(원칙 7) ---
             let entryBlock: {
@@ -597,40 +655,6 @@ async function handler(req: Request): Promise<Response> {
                     return [] as string[];
                 }),
             );
-
-            // 노출 한도의 단위는 **투입 원가**다 — 평가액이면 가격이 내릴수록 예산이 커진다.
-            const costBasisOf = (p: { avgPrice: unknown; quantity: number }) =>
-                safeNumber(Number(p.avgPrice), 0) * p.quantity;
-            // 묶음별로 따로 센다 — 개별종목 한도(`sizing.maxTotalExposure`)에 지수 ETF가 섞이지 않게.
-            let currentExposure = 0;
-            const idxExposure: Record<IndexDipGroup, number> = { '1x': 0, '3x': 0 };
-            const addExposure = (sym: string, delta: number) => {
-                const group = idxGroup(sym);
-                if (group) idxExposure[group] = Math.max(0, idxExposure[group] + delta);
-                else currentExposure = Math.max(0, currentExposure + delta);
-            };
-            for (const p of openPositions) addExposure(p.symbol, costBasisOf(p));
-            // in-flight 매수(`error` 포함 — 브로커가 갖고 있을 수 있다)와 semi_auto 승인 대기 매수도 노출이다.
-            let pendingBuyExposure = 0;
-            const pendingBuyExposureMissingPrice: string[] = [];
-            for (const order of pendingSubmittedOrders) {
-                if (order.side !== 'buy') continue;
-                const px = priceOf(order.symbol);
-                if (px > 0) {
-                    pendingBuyExposure += px * order.quantity;
-                    addExposure(order.symbol, px * order.quantity);
-                } else pendingBuyExposureMissingPrice.push(order.symbol);
-            }
-            const approvals = await getPendingOrders(db);
-            for (const pending of approvals) {
-                if (pending.side !== 'buy' || pending.status !== 'pending') continue;
-                const limit = safeNumber(Number(pending.priceLimit), 0);
-                const px = limit > 0 ? limit : priceOf(pending.symbol);
-                if (px > 0) {
-                    pendingBuyExposure += px * pending.quantity;
-                    addExposure(pending.symbol, px * pending.quantity);
-                } else pendingBuyExposureMissingPrice.push(pending.symbol);
-            }
 
             const orderCtx = { db, tradingMode, cronRunId, dispatcher, notifyError, dryRunCostBps };
             const killSwitchOff = async () =>
@@ -1155,12 +1179,15 @@ async function handler(req: Request): Promise<Response> {
                               },
                           }
                         : {};
+                // 예산 0은 이 계좌의 신규 진입을 끈 것이다. 현금 0으로 흘리면 "현금 구간", "예산 부족"처럼 까닭이 아닌 말이 남는다.
+                const entriesOff = botBudget?.usd === 0;
+                if (entriesOff) decisions.push({ action: 'skip_bot_budget', score: 0 });
                 // ── 지수 트랙 진입 — 묶음마다 자기 몫 안에서. 개별종목보다 먼저 낸다(백테스트와 같은 순서).
                 // 구간이 걸린 틱은 런 시작 현금이 새 계좌다 — 묶음 상한은 이번 런에 산 것만 세고, 이미 든 포지션은 그 밖이다.
                 const idxExposureBase: Record<IndexDipGroup, number> =
                     bracket === null ? { '1x': 0, '3x': 0 } : { ...idxExposure };
                 for (const group of ['1x', '3x'] as const) {
-                    if (!idxLive[group]) continue;
+                    if (!idxLive[group] || entriesOff) continue;
                     const members: readonly string[] = INDEX_DIP_GROUPS[group];
                     // 구간의 묶음이 현금을 전부 받고 다른 묶음의 예산은 0이다(`idx_skip_budget`).
                     const [sleeveBase, sleeveShare] =
@@ -1366,9 +1393,11 @@ async function handler(req: Request): Promise<Response> {
                     }
                 }
 
-                const notHeldOrExited = stockItems.filter(
-                    (w) => !heldSymbols.has(w.symbol) && !exitedSymbols.has(w.symbol),
-                );
+                const notHeldOrExited = entriesOff
+                    ? []
+                    : stockItems.filter(
+                          (w) => !heldSymbols.has(w.symbol) && !exitedSymbols.has(w.symbol),
+                      );
                 // A1: 오늘 이미 팔렸거나 매도 진행 중인 심볼은 다시 사지 않는다(§3 "물타기 없음" —
                 // 백테스트도 청산 다음 날부터 재진입했다). 조회가 실패하면 오늘 진입 전체를 막는다.
                 let candidates = notHeldOrExited;
@@ -1782,6 +1811,8 @@ async function handler(req: Request): Promise<Response> {
                     allocation,
                     // 현금 구간이 걸렸으면 그 묶음과 기준 현금 — 이 틱의 진입 예산은 위 몫이 아니라 이 현금에서 나왔다.
                     ...(bracket ? { cashBracket: { group: bracket, cash: runStartCash } } : {}),
+                    // 계좌의 봇 예산과 이미 묶인 돈. 아래 총자산이 계좌의 달러보다 작은 까닭이다.
+                    ...(botBudget ? { botBudget: { ...botBudget, committed } } : {}),
                     // 이번 런이 쓴 사이징 — 위험 틱·승인이 이어 쓰고 대시보드가 보여 준다(§4).
                     sizing: sizing ?? {
                         equity: null,

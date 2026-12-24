@@ -12,6 +12,8 @@ import {
     updateAnalysisConfig,
     getConfigValue,
     setConfigValue,
+    getConfigRow,
+    deleteConfigValue,
     getAllConfig,
     saveAnalysisResult,
     getLatestAnalysisResult,
@@ -33,6 +35,7 @@ import {
     getTodayTradeCount,
     getTodayInflightOrderCount,
     getTodayRealizedPnl,
+    getRealizedPnlSince,
     insertPendingOrder,
     getPendingOrders,
     expireOldPendingOrders,
@@ -424,6 +427,30 @@ describe('Config queries', () => {
             );
 
             expect(result).toEqual(complexValue);
+        });
+    });
+
+    describe('getConfigRow', () => {
+        it('값과 저장한 때를 함께 준다. 행이 없으면 null이다', async () => {
+            const updatedAt = new Date('2026-12-24T05:00:00Z');
+            const db = createMockDb([{ value: 3000, updatedAt }]);
+            expect(await getConfigRow(db as unknown as Db, 'bot_budget_meritz')).toEqual({
+                value: 3000,
+                updatedAt,
+            });
+            expect(
+                await getConfigRow(createMockDb([]) as unknown as Db, 'bot_budget_meritz'),
+            ).toBeNull();
+        });
+    });
+
+    describe('deleteConfigValue', () => {
+        it('그 키의 행만 지운다', async () => {
+            const db = createMockDb(undefined);
+            await deleteConfigValue(db as unknown as Db, 'bot_budget_meritz');
+            const query = new PgDialect().sqlToQuery(db._chain.where.mock.calls[0]![0]);
+            expect(query.sql).toBe('"config"."key" = $1');
+            expect(query.params).toEqual(['bot_budget_meritz']);
         });
     });
 
@@ -1313,6 +1340,28 @@ describe('Trades queries', () => {
             const result = await getTodayRealizedPnl(db as unknown as Db);
 
             expect(result).toBe(-500);
+        });
+    });
+
+    describe('getRealizedPnlSince', () => {
+        const since = new Date('2026-12-24T05:00:00Z');
+        const queryOf = async (mode: string) => {
+            const db = createMockDb([{ pnl: '-300.5' }]);
+            expect(await getRealizedPnlSince(db as unknown as Db, mode, since)).toBe(-300.5);
+            return new PgDialect().sqlToQuery(db._chain.where.mock.calls[0]![0]);
+        };
+
+        it('그 시각부터의 매도만 센다. 모의 체결은 실거래 손익에 섞지 않는다', async () => {
+            const { sql, params } = await queryOf('auto');
+            expect(sql).toContain('"trades"."executed_at" >= $2');
+            expect(params).toEqual(['sell', since.toISOString()]);
+            expect(sql).toContain("NOT IN ('skipped', 'dry_run')");
+            expect(sql).toContain("!= 'NaN'::numeric");
+            expect(sql).not.toContain('date_trunc');
+        });
+
+        it('모의투자에서는 모의 체결이 손익이다', async () => {
+            expect((await queryOf('dry_run')).sql).toContain("!= 'skipped'");
         });
     });
 });

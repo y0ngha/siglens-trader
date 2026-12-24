@@ -88,6 +88,8 @@ Mobile-first PWA dashboard for monitoring and controlling the auto-trading syste
   `body::before`가 어두운 색으로 덮는다(시계 글자는 늘 흰색이라 라이트에서도 어둡다). 화면 위에 붙는 것은 `top-(--top)`(폰은 상태바 아래, 넓은 화면은 위쪽 메뉴 아래), 아래에 붙는 것은 `--dock`(하단 메뉴 높이 + `env(safe-area-inset-bottom)`)이다.
 - 화면 확대는 꺼 둔다: `index.html` viewport의 `maximum-scale=1, user-scalable=no`와 `index.css`의 `html { touch-action: pan-x pan-y }`(iOS Safari는 viewport 쪽을 무시해서 CSS가 실제로 막는다). 차트의 핀치 확대는 lightweight-charts가 직접 처리하므로 그대로 된다.
 - 입력칸 글자는 터치 기기에서 16px 이상이다(`index.css`의 `(max-width: 640px), (pointer: coarse)` 규칙) — iOS Safari가 16px 미만 입력칸에 포커스하면 화면을 확대한다. 입력칸에 더 작은 글자 크기를 강제하지 말 것(`!important` 금지).
+- Settings page: 봇 예산(`components/BotBudgets.tsx`)은 계좌마다 한 칸이다. **빈칸(제한 없음)과 0(새로 사지 않음)의 뜻이 정반대**라 `type="number"`를 쓰지 않는다 — 그 칸은 "3,000"처럼 읽지 못하는 글자를
+  빈칸으로 돌려준다. 비우면 `null`을 보낸다. 칸 아래에 손익을 반영한 지금 예산과, 작은 예산이 무엇만 사는지(서버의 현금 구간과 같은 경계)를 적는다. 상태가 말하는 지금 예산은 그것이 저장된 금액의 것일 때만(`botBudget.usd`) 쓴다.
 - Status page: 맨 위에 내 계좌(`components/MyAccounts.tsx`: 계좌마다 현금 + 모든 주식, 대기와 예약, 지난 24시간에 무엇이 얼마에 나가고 실패하고 만료됐는지(`recentEvents`)), 그 아래가 봇: portfolio overview, position targets table
   (매수가 · 현재가 · 마감 때 매도 · 손절 · 보유 기한), watchlist ON/OFF color badges, skipped trade alerts. `오늘의 판단`은 끝난 계좌의 판단을 모두 더하고, 아직인 계좌가 있으면 그렇게 적는다.
 

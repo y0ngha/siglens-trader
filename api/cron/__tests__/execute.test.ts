@@ -23,6 +23,8 @@ vi.mock('../../_lib/cash', () => ({ getAvailableCashUsd: (...a: unknown[]) => mo
 const q = vi.hoisted(() => ({
     getEnabledWatchlist: vi.fn(),
     getConfigValue: vi.fn(),
+    getConfigRow: vi.fn(),
+    getRealizedPnlSince: vi.fn(),
     getOpenPositions: vi.fn(),
     getPendingOrders: vi.fn(),
     getTodayTradeCount: vi.fn(),
@@ -221,6 +223,9 @@ beforeEach(() => {
     ]) {
         fn.mockResolvedValue(undefined);
     }
+    // 봇 예산은 저장한 적 없음(달러 전부). '계좌별 봇 예산'에서 켠다.
+    q.getConfigRow.mockResolvedValue(null);
+    q.getRealizedPnlSince.mockResolvedValue(0);
     q.getOpenPositions.mockResolvedValue([]);
     q.getPendingOrders.mockResolvedValue([]);
     q.getTodayTradeCount.mockResolvedValue(0);
@@ -2408,6 +2413,242 @@ describe('지수 실주문과 자금 배분', () => {
         await run(DECISION_NOW);
         expect(actions()).toEqual(['SPY:mr_buy']);
         expect(summary()).toMatchObject({ allocation: { stock: 1, '1x': 0, '3x': 0 } });
+    });
+});
+
+describe('계좌별 봇 예산', () => {
+    const dip = dipAbove(); // 마지막 종가 142.8, 진입 신호
+    const savedAt = new Date('2026-01-02T00:00:00Z');
+    const budget = (usd: unknown) =>
+        q.getConfigRow.mockResolvedValue({ value: usd, updatedAt: savedAt });
+    const entry = () => mockExecuteEntry.mock.calls.at(-1)?.[1];
+    const errorMails = () => JSON.stringify(mockSendError.mock.calls);
+
+    beforeEach(() => {
+        watch('AAA');
+        setBars({ SPY: rising(), AAA: dip, NVDA: dip });
+        setQuotes(
+            { SPY: lastOf(rising()), AAA: lastOf(dip), NVDA: 120, BBB: 50 },
+            { NVDA: 120, BBB: 50 },
+        );
+    });
+
+    it('봇은 계좌에 예산만큼만 있는 것으로 보고 산다', async () => {
+        budget(4000); // 계좌에는 25,000이 있다.
+        await run(DECISION_NOW);
+        // 4,000 ÷ 8칸 = 500 → 3주.
+        expect(entry()).toMatchObject({ symbol: 'AAA', quantity: 3, remainingBuyingPower: 4000 });
+        expect(summary()).toMatchObject({
+            sizing: { equity: 4000, slots: 8, slotBudget: 500 },
+            botBudget: { usd: 4000, realized: 0, committed: 0 },
+        });
+        expect(q.getConfigRow).toHaveBeenCalledWith(fakeDb, 'bot_budget_toss');
+        expect(q.getRealizedPnlSince).toHaveBeenCalledWith(fakeDb, 'dry_run', savedAt);
+    });
+
+    it('예산이 계좌보다 크면 계좌의 현금까지다. 저장하지 않았으면 기록도 없다', async () => {
+        budget(100_000);
+        await run(DECISION_NOW);
+        expect(summary()).toMatchObject({ sizing: { equity: 25000 } });
+        q.getConfigRow.mockResolvedValue(null);
+        await run(DECISION_NOW);
+        expect(summary()).toMatchObject({ sizing: { equity: 25000 } });
+        expect(summary().botBudget).toBeUndefined();
+    });
+
+    it('이미 산 주식의 원가, 미체결 매수, 승인 대기 매수를 빼고 산다. 손익은 더한다', async () => {
+        budget(4000);
+        q.getRealizedPnlSince.mockResolvedValue(-300);
+        q.getOpenPositions.mockResolvedValue([position()]); // 원가 1,000, 지금 1,200
+        q.getPendingSubmittedOrders.mockResolvedValue([
+            { symbol: 'BBB', side: 'buy', quantity: 4, status: 'error' }, // 4 × 50
+        ]);
+        q.getPendingOrders.mockResolvedValue([
+            { symbol: 'CCC', side: 'buy', quantity: 5, priceLimit: '20', status: 'pending' },
+        ]);
+        await run(DECISION_NOW);
+        // 4,000 − 300 − (1,000 + 200 + 100) = 2,400. 총자산은 여기에 평가액 1,200을 더한다.
+        expect(entry()).toMatchObject({ symbol: 'AAA', remainingBuyingPower: 2400 });
+        expect(summary()).toMatchObject({
+            sizing: { equity: 3600 },
+            botBudget: { usd: 4000, realized: -300, committed: 1300 },
+        });
+    });
+
+    it('값이 내린 만큼 예산이 되살아나지 않는다. 원가로 센다', async () => {
+        budget(3000);
+        q.getOpenPositions.mockResolvedValue([position({ stopPrice: '1' })]); // 원가 1,000, 지금 500
+        setQuotes(
+            { SPY: lastOf(rising()), AAA: lastOf(dip), NVDA: 50 },
+            { NVDA: 50, AAA: lastOf(dip) },
+        );
+        await run(DECISION_NOW);
+        expect(entry()).toMatchObject({ remainingBuyingPower: 2000 });
+    });
+
+    it('worst: 시세를 받는 동안 승인된 매수도 센다. 포지션보다 먼저 읽는다', async () => {
+        budget(4000);
+        const waiting = [
+            { symbol: 'CCC', side: 'buy', quantity: 5, priceLimit: '100', status: 'pending' },
+        ];
+        // 포지션을 읽은 뒤에 승인되면 대기 목록에서 사라진다.
+        q.getPendingOrders.mockImplementation(async () =>
+            q.getOpenPositions.mock.calls.length > 0 ? [] : waiting,
+        );
+        await run(DECISION_NOW);
+        expect(entry()).toMatchObject({ remainingBuyingPower: 3500 });
+    });
+
+    it('예산보다 많이 들고 있으면 팔지 않고, 새로 사지만 않는다', async () => {
+        budget(500);
+        q.getOpenPositions.mockResolvedValue([position()]);
+        await run(DECISION_NOW);
+        expect(mockExecuteEntry).not.toHaveBeenCalled();
+        expect(mockExecuteExit).not.toHaveBeenCalled();
+        expect(actions()).toEqual(['NVDA:mr_hold', 'AAA:mr_skip_budget']);
+        expect(summary()).toMatchObject({ decisionPhase: 'done' });
+    });
+
+    it('작은 예산에는 현금 구간이 걸린다. 1,000이면 3배 묶음만 산다', async () => {
+        config.idx_orders_1x = true;
+        config.idx_orders_3x = true;
+        budget(1000);
+        // 당일 저가 근처에서 끝난 봉이라야 지수 신호가 난다.
+        const weak = series(dip);
+        weak[weak.length - 1] = { ...weak.at(-1)!, high: lastOf(dip) + 5, low: lastOf(dip) - 0.5 };
+        const calm = ['QQQ', 'IWM', 'SMH', 'UPRO', 'TNA', 'SOXL'];
+        mockFetchDailyBars.mockImplementation(async (sym) =>
+            sym === 'AAA' ? series(dip) : calm.includes(sym) ? series(rising()) : weak,
+        );
+        setQuotes({
+            ...Object.fromEntries(calm.map((s) => [s, lastOf(rising())])),
+            SPY: lastOf(dip),
+            TQQQ: lastOf(dip),
+            AAA: lastOf(dip),
+        });
+        await run(DECISION_NOW);
+        expect(mockExecuteEntry.mock.calls.map((c) => [c[1].symbol, c[1].quantity])).toEqual([
+            ['TQQQ', 1],
+        ]);
+        expect(actions()).toEqual([
+            'SPY:idx_skip_budget',
+            'TQQQ:idx_entry',
+            '-:mr_skip_cash_bracket',
+        ]);
+        expect(summary()).toMatchObject({ cashBracket: { group: '3x', cash: 1000 } });
+    });
+
+    describe('0이면 그 계좌에서 새로 사지 않는다', () => {
+        beforeEach(() => budget(0));
+
+        it('까닭을 한 줄로 남기고, 청산은 그대로 하고, 그날 판단은 끝낸다', async () => {
+            config.idx_orders_1x = true;
+            q.getOpenPositions.mockResolvedValue([position({ stopPrice: '1' })]);
+            // NVDA는 5일선 위로 돌아왔다. SPY에는 지수 신호가 난다.
+            const weak = series(dip);
+            weak[weak.length - 1] = { ...weak.at(-1)!, high: 148, low: 142.3 };
+            mockFetchDailyBars.mockImplementation(async (sym) =>
+                sym === 'SPY' ? weak : sym === 'NVDA' ? series(rising()) : series(dip),
+            );
+            setQuotes({ SPY: 142.8, QQQ: 142.8, IWM: 142.8, SMH: 142.8, AAA: 142.8, NVDA: 151.8 });
+            await run(DECISION_NOW);
+            expect(mockExecuteEntry).not.toHaveBeenCalled();
+            expect(mockExecuteExit).toHaveBeenCalledTimes(1);
+            expect(actions()).toEqual(['NVDA:mr_exit_ma5', '-:skip_bot_budget']);
+            expect(summary()).toMatchObject({
+                decisionPhase: 'done',
+                botBudget: { usd: 0, committed: 1000 },
+            });
+        });
+
+        it('재난 손절은 매 틱 나간다', async () => {
+            q.getOpenPositions.mockResolvedValue([position()]);
+            setQuotes({ NVDA: 89.5 });
+            await run(RISK_NOW);
+            expect(actions()).toEqual(['NVDA:mr_stop_atr']);
+        });
+
+        it('그 뒤에 번 돈으로도 사지 않는다', async () => {
+            q.getRealizedPnlSince.mockResolvedValue(5000);
+            await run(DECISION_NOW);
+            expect(actions()).toEqual(['-:skip_bot_budget']);
+        });
+
+        it('든 것도 없으면 한도 0을 넘었다는 메일을 보내지 않는다', async () => {
+            q.getTodayRealizedPnl.mockResolvedValue(-120);
+            await run(DECISION_NOW);
+            expect(errorMails()).not.toContain('일일 손실 한도');
+            expect(summary().entriesBlockedBy).toBeUndefined();
+            expect(actions()).toEqual(['-:skip_bot_budget']);
+        });
+
+        it('든 것이 있으면 그 평가액으로 손실 한도를 잰다. 한도가 0이 되지 않는다', async () => {
+            q.getOpenPositions.mockResolvedValue([position()]); // 평가액 1,200
+            q.getTodayRealizedPnl.mockResolvedValue(-20);
+            await run(RISK_NOW);
+            // 1,200 ÷ 8칸 × 16% = 24
+            expect(summary()).toMatchObject({ sizing: { equity: 1200, dailyLossLimit: 24 } });
+            expect(summary().entriesBlockedBy).toBeUndefined();
+        });
+    });
+
+    it('일일 손실 한도는 예산으로 정한 총자산에서 나온다', async () => {
+        budget(2000);
+        q.getOpenPositions.mockResolvedValue([position({ avgPrice: '50', stopPrice: '1' })]);
+        setQuotes({ NVDA: 50 }, { NVDA: 50 });
+        q.getTodayRealizedPnl.mockResolvedValue(-40.01);
+        await run(RISK_NOW);
+        // 남은 1,500 + 평가액 500 = 2,000 → 2,000 ÷ 8 × 16% = 40. 계좌의 25,000으로 재면 500이다.
+        expect(summary()).toMatchObject({
+            entriesBlockedBy: 'daily_loss_limit',
+            sizing: { equity: 2000, dailyLossLimit: 40 },
+        });
+    });
+
+    describe('worst: 모르면 사지 않는다. 청산은 그대로 한다', () => {
+        it.each([
+            ['예산 행을 못 읽었다', () => q.getConfigRow.mockRejectedValue(new Error('db down'))],
+            [
+                '손익을 못 읽었다',
+                () => {
+                    budget(4000);
+                    q.getRealizedPnlSince.mockRejectedValue(new Error('db down'));
+                },
+            ],
+            [
+                '나가 있는 매수가 얼마짜리인지 모른다',
+                () => {
+                    budget(4000);
+                    q.getPendingSubmittedOrders.mockResolvedValue([
+                        { symbol: 'ZZZ', side: 'buy', quantity: 2, status: 'submitted' },
+                    ]);
+                },
+            ],
+        ])('%s', async (_name, broken) => {
+            broken();
+            await run(DECISION_NOW);
+            expect(mockExecuteEntry).not.toHaveBeenCalled();
+            expect(decisionsOf()[0]).toMatchObject({
+                symbol: 'AAA',
+                action: 'mr_data_error',
+                detail: { reason: 'equity_unavailable' },
+            });
+            // 창의 다음 틱이 다시 본다.
+            expect(summary().decisionPhase).toBeUndefined();
+
+            q.getOpenPositions.mockResolvedValue([position()]);
+            setQuotes({ NVDA: 89.5 });
+            await run(RISK_NOW);
+            expect(actions()).toEqual(['NVDA:mr_stop_atr']);
+        });
+
+        it('예산이 없으면 나가 있는 매수의 시세를 몰라도 지금처럼 산다', async () => {
+            q.getPendingSubmittedOrders.mockResolvedValue([
+                { symbol: 'ZZZ', side: 'buy', quantity: 2, status: 'submitted' },
+            ]);
+            await run(DECISION_NOW);
+            expect(actions()).toEqual(['AAA:mr_buy']);
+        });
     });
 });
 

@@ -1,8 +1,10 @@
 import { getDb } from './_lib/db.js';
 import { isAuthenticated } from './_lib/auth.js';
+import { BOT_BUDGET_KEYS } from './_lib/bot-budget.js';
 import {
     getAllConfig,
     setConfigValue,
+    deleteConfigValue,
     getAllWatchlist,
     addToWatchlist,
     removeFromWatchlist,
@@ -67,6 +69,7 @@ async function handler(req: Request): Promise<Response> {
         // 칸 수·종목/총 노출·일일 손실 한도는 설정이 아니다 — 계좌 총자산에서 도출한다
         // (docs/specs/2026-10-05-equity-scaled-sizing-design.md). 그 키를 저장하려 하면 400.
         const ALLOWED_CONFIG_KEYS = new Set([
+            ...BOT_BUDGET_KEYS,
             'trading_mode',
             'trading_enabled',
             'max_trades_per_day',
@@ -91,6 +94,7 @@ async function handler(req: Request): Promise<Response> {
         ]);
 
         const NUMERIC_CONFIG_KEYS = new Set([
+            ...BOT_BUDGET_KEYS,
             'max_trades_per_day',
             'dry_run_cash_usd',
             'mr_rsi_entry',
@@ -153,6 +157,11 @@ async function handler(req: Request): Promise<Response> {
                         { error: `Unknown config key: "${key}"` },
                         { status: 400 },
                     );
+                }
+                // 예산을 비우면 제한이 없어진다: 행을 지운다. 빈칸이 0으로 저장되면 그 계좌에서 봇이 새로 사지 않는다.
+                if (BOT_BUDGET_KEYS.has(key) && value === null) {
+                    await deleteConfigValue(db, key);
+                    return Response.json({ success: true });
                 }
                 if (key === 'trading_mode') {
                     const ALLOWED_MODES = new Set(['dry_run', 'semi_auto', 'auto']);

@@ -1,5 +1,6 @@
 import { getDb } from './_lib/db.js';
 import { isAuthenticated } from './_lib/auth.js';
+import { readBotBudget } from './_lib/bot-budget.js';
 import { getAvailableCashUsd } from './_lib/cash.js';
 import {
     getOpenPositions,
@@ -9,6 +10,7 @@ import {
     getIndexDipRows,
 } from '../lib/db/queries.js';
 import { configuredBrokers, runWithBroker } from '../lib/broker-context.js';
+import { budgetCash } from '../lib/strategy/allocation.js';
 import { INDEX_DIP_SYMBOLS, foldIndexDip, indexDipStats } from '../lib/strategy/index-dip.js';
 
 async function handler(req: Request): Promise<Response> {
@@ -41,12 +43,20 @@ async function handler(req: Request): Promise<Response> {
         configuredBrokers().map((broker) =>
             runWithBroker(broker, async () => {
                 const sizing = await getLatestSizing(db).catch(() => null);
+                const held = await getOpenPositions(db);
+                const budget = await readBotBudget(db, mode);
                 return {
                     broker,
                     cashBalance: await getAvailableCashUsd(db, mode).catch(() => null),
-                    activePositions: (await getOpenPositions(db)).length,
+                    activePositions: held.length,
                     todayTrades: await getTodayTradeCount(db),
                     sizing: sizing ? { ...sizing.sizing, at: sizing.at.toISOString() } : null,
+                    // 봇이 쓰는 돈은 위의 현금이 아니라 이것까지다: 저장한 금액, 손익을 더한 지금 예산, 그중 산 금액(원가).
+                    botBudget: budget && {
+                        usd: budget.usd,
+                        limit: budgetCash(Infinity, budget, 0),
+                        used: held.reduce((sum, p) => sum + Number(p.avgPrice) * p.quantity, 0),
+                    },
                 };
             }),
         ),

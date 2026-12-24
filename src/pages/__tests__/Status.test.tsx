@@ -845,6 +845,49 @@ describe('StatusPage', () => {
         expect(line).toHaveTextContent('메리츠 4칸, 칸당 $1,000.00, 손실 한도 $143.00');
     });
 
+    it('봇 예산이 있는 계좌가 있으면 지금 예산과 산 금액을 계좌별로 적는다', async () => {
+        const account = (broker: string, botBudget: object | null) => ({
+            broker,
+            cashBalance: 9000,
+            activePositions: 0,
+            todayTrades: 0,
+            sizing: null,
+            botBudget,
+        });
+        mockedApi.getStatus.mockResolvedValue({
+            ...defaultStatus,
+            accounts: [
+                account('toss', null),
+                account('meritz', { usd: 3000, limit: 2700, used: 1000 }),
+                account('paper', { usd: 0, limit: 0, used: 0 }),
+            ],
+        } as never);
+        renderWithQuery(<StatusPage />);
+        expect(await screen.findByTestId('bot-budget')).toHaveTextContent(
+            '토스 제한 없음메리츠 $1,000.00 / $2,700.00가상계좌 새로 사지 않음',
+        );
+    });
+
+    it('총자산이 0인 계좌의 사이징은 칸 수를 늘어놓지 않는다', async () => {
+        const sizing = { slots: 1, slotsSource: 'prices', slotBudget: 0, dailyLossLimit: 0 };
+        mockedApi.getStatus.mockResolvedValue({
+            ...defaultStatus,
+            sizing: { ...sizing, equity: 0 },
+        } as never);
+        renderWithQuery(<StatusPage />);
+        expect(await screen.findByTestId('auto-sizing')).toHaveTextContent(/^쓸 돈 없음$/);
+    });
+
+    it('봇 예산을 정한 계좌가 없으면 그 줄이 없다', async () => {
+        mockedApi.getStatus.mockResolvedValue({
+            ...defaultStatus,
+            accounts: [{ broker: 'toss', cashBalance: 1, todayTrades: 0, botBudget: null }],
+        } as never);
+        renderWithQuery(<StatusPage />);
+        await screen.findByTestId('auto-sizing');
+        expect(screen.queryByTestId('bot-budget')).not.toBeInTheDocument();
+    });
+
     it('shows the 국면 필터로 진입 없음 tag when mr_regime_off occurred', async () => {
         mockedApi.getStatus.mockResolvedValue(defaultStatus);
         mockedApi.getCronRuns.mockResolvedValue({

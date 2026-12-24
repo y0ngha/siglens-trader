@@ -68,6 +68,7 @@ bounds-checked (0 to 1,000,000), and strategy keys carry their own ranges (`NUME
 | `idx_orders_1x` / `idx_orders_3x` | boolean — 그 묶음(1배: SPY QQQ IWM SMH / 3배: UPRO TQQQ TNA SOXL)의 **실제 주문**. `false`면 그 묶음은 가상 기록만 하고 몫은 개별종목으로 돌아간다 | true |
 | `alloc_etf_pct` / `alloc_lev_pct` | integer 0–100, 합 ≤ 100 — 총자산 중 1배·3배 지수 ETF 몫(%). 나머지가 개별종목. 합 ≤ 100은 설정 화면이 두 값을 함께 보고 막는다(이 API는 키를 하나씩 받는다); 합이 넘은 채 저장되면 런타임은 기본값을 쓴다 | 50 / 15 |
 | `alloc_cash_bracket` | boolean — 판단 틱의 런 시작 현금이 $3,000 미만이면 그 현금을 1배 묶음에만, $1,500 미만이면 3배 묶음에만 쓴다(`cashBracket`). 진입 예산만 바꾼다 | true |
+| `bot_budget_toss` / `bot_budget_meritz` / `bot_budget_paper` | USD 0–1,000,000, or `null` — 그 계좌에서 봇이 쓸 수 있는 돈(`_lib/bot-budget.ts`). `null`은 행을 지운다(제한 없음); 0은 그 계좌의 신규 진입을 끈다. 빈칸을 0으로 바꿔 보내면 봇이 멈추므로 화면과 이 API가 각각 가른다. 손익은 그 행의 `updated_at`부터 센다 — 다시 저장하면 새로 센다 | 행 없음 |
 | `mr_weekend_entry_block` | boolean — 내일이 휴장이면 RSI(2) 신규 진입을 내지 않는다(`mr_skip_weekend`). 청산은 계속 | true |
 | `dry_run_cost_bps` | 0–100 (one-way) | 10 |
 
@@ -173,8 +174,10 @@ The handler decides; `api/cron/_orders.ts` executes (dry_run ledger tx / semi_au
    re-reads the open positions. A symbol whose overnight jump could not be told apart from a split (within 30 min of the open), or whose ledger
    update failed, is not judged this tick (`skipped_split`, one mail a day). It never counts as a missing price, so the loss breaker does not
    market-sell it. A throw here never stops the exits.
-4a. **Sizing** (`lib/strategy/sizing.ts`) — equity = cash (`getAvailableCashUsd`) + open positions at live price, fixed
-   for the run. **Any held position without a live price → equity unknown** for the tick (an avg-price mark inflated
+4a. **Sizing** (`lib/strategy/sizing.ts`) — equity = cash (`getAvailableCashUsd`, capped by the account's bot budget:
+   `budgetCash(cash, readBotBudget, committed)`, committed = cost of open positions + in-flight buys + pending approvals) + open
+   positions at live price, fixed for the run. A failed budget read, or a budget with an in-flight buy whose price is unknown → cash unknown
+   (nothing is bought, the window retries; exits run). `summary.botBudget = { usd, realized, committed }`. **Any held position without a live price → equity unknown** for the tick (an avg-price mark inflated
    it by the dip, 2026-10-16 $4,079 → $4,300): the loss limit comes from the last record and nothing is bought. Slot count K: on a decision tick with known equity, from the watchlist quotes
    (largest K ≤ 8 whose slot buys ≥ 1 share of 75% of them); otherwise carried from the latest `slotsSource = 'prices'`
    record (`getLatestSizing`), else 8. Caps: per-symbol = slot ∧ $25k, total = equity ∧ $110k, daily loss = per-symbol
@@ -263,7 +266,8 @@ execute는 진입 루프에서 여유(`room`)를 소진한 뒤의 신호를 `mr_
 
 **매수 가능 현금은 세 모드 모두 같은 뜻의 숫자다 — "지금 쓸 수 있는 돈".**
 계산은 `api/_lib/cash.ts`의 `getAvailableCashUsd` 하나뿐이고 **execute cron과
-`/api/status`(대시보드 `보유 현금`)가 그 함수를 공유한다.** 두 벌로 두면 화면에 찍히는
+`/api/status`(대시보드 `보유 현금`)가 그 함수를 공유한다.** 계좌에 봇 예산이 있으면 사이징은 이 현금이 아니라 예산에서 남은
+만큼까지만 쓰고, 대시보드는 그것을 `봇 예산`으로 따로 적는다(`accounts[].botBudget`: 저장한 금액 `usd` · 손익을 더한 `limit` · 산 원가 `used`). 두 벌로 두면 화면에 찍히는
 현금과 실제 사이징이 쓰는 현금이 조용히 갈라진다 — 대시보드가 "$4,500 있음"이라 하는데
 주문은 다른 예산으로 나가는 상태가 된다.
 
@@ -642,6 +646,7 @@ was submitted** — a re-entry, not the shares that order sold) is moved to `nee
 | Cash bracket | `alloc_cash_bracket` | on | Decision tick only. Run-start cash < $1,500 → the 3x group, < $3,000 → the 1x group (`cashBracket`; not applied when that group places no orders or cash is unknown). That cash is treated as a fresh small account: the group's sleeve = run-start cash × 100% (slots by `indexSleeve`), its cap counts only this run's buys (positions already held are outside it), the other group's sleeve is 0 (`idx_skip_budget`, `detail.budget.cashBracket`), and the RSI(2) candidates are dropped with one `mr_skip_cash_bracket` row. Exits, the daily loss limit, K and `summary.allocation` stay on the configured shares; `summary.cashBracket = { group, cash }` records the tick. Not a risk breaker, no mail |
 | Second track ledger (record-only) | `idx_track_enabled` | on | `_index-dip.ts` runs at the end of the decision tick, after every order, and only returns rows: `idx_buy` / `idx_sell` / `idx_hold` / `idx_data_error` (`detail.idx`). They are stored with the run but kept out of `decisionsByAction` and the 'done' check, so a failure there neither blocks nor retries the real decision. No orders, positions, cash or mail. `/api/status` → `indexDip` summarises the virtual book |
 | Budget | — (derived) / cash | slot / equity | `planEntry` quantity 0 → `mr_skip_budget`. Absolute caps $25k / $110k |
+| Account bot budget | `bot_budget_<broker>` | no row = all USD | Caps the cash the run sees (step 4a), so equity, K, the caps, the daily loss limit and the cash bracket are those of an account holding only that much. Cost basis, not market value: a falling position must not free budget. Holdings above the budget are kept, never sold for it. **0** → one `skip_bot_budget` row, entries of both tracks are not evaluated, exits already ran, the decision is `done`. Equity 0 (budget 0, nothing held) skips the daily loss check — there is no entry to block and the mail would quote a $0 limit. Approving a queued buy does not re-check it. Not a risk breaker, no mail |
 
 **A risk breaker stops new risk, never risk reduction.** The loss breaker used to sum the unrealized P&L **since
 entry**. With multi-day holds one −10% position filled the $500 limit and blocked every entry for days — exactly the
