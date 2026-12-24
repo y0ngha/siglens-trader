@@ -846,20 +846,21 @@ describe('StatusPage', () => {
     });
 
     it('봇 예산이 있는 계좌가 있으면 지금 예산과 산 금액을 계좌별로 적는다', async () => {
-        const account = (broker: string, botBudget: object | null) => ({
+        const account = (broker: string, limit: number | null, invested = 0) => ({
             broker,
             cashBalance: 9000,
             activePositions: 0,
             todayTrades: 0,
             sizing: null,
-            botBudget,
+            invested,
+            botBudget: limit === null ? null : { limit, realized: 0, since: '' },
         });
         mockedApi.getStatus.mockResolvedValue({
             ...defaultStatus,
             accounts: [
-                account('toss', null),
-                account('meritz', { usd: 3000, limit: 2700, used: 1000 }),
-                account('paper', { usd: 0, limit: 0, used: 0 }),
+                account('toss', null, 500),
+                account('meritz', 2700, 1000),
+                account('paper', 0),
             ],
         } as never);
         renderWithQuery(<StatusPage />);

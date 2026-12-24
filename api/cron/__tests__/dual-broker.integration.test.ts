@@ -983,6 +983,14 @@ describe('두 계좌 동시 운용 (paper + meritz, 실제 Postgres)', () => {
                 );
             };
             expect(await budgets()).toEqual({ paper: null, meritz: 2820.5 });
+            // 모의투자의 예산은 모의 체결만 센다.
+            const { readBotBudget } = await import('../../_lib/bot-budget');
+            expect(await runWithBroker('meritz', () => readBotBudget(db, 'dry_run'))).toMatchObject(
+                {
+                    usd: 3000,
+                    realized: -700,
+                },
+            );
             await setBudget(3000);
             expect(await budgets()).toEqual({ paper: null, meritz: 3000 });
             await setBudget(null);

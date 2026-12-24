@@ -235,7 +235,10 @@ describe('GET /api/status', () => {
     });
 
     it('returns correct status shape', async () => {
-        mockGetOpenPositions.mockResolvedValue([{ id: 1 }, { id: 2 }]);
+        mockGetOpenPositions.mockResolvedValue([
+            { id: 1, quantity: 1, avgPrice: '80' },
+            { id: 2, quantity: 2, avgPrice: '10' },
+        ]);
         mockGetConfigValue.mockResolvedValue('live');
         mockGetTodayTradeCount.mockResolvedValue(5);
 
@@ -277,6 +280,7 @@ describe('GET /api/status', () => {
                         dailyLossLimit: 500,
                         at: '2026-01-01T00:00:00.000Z',
                     },
+                    invested: 100,
                     botBudget: null,
                 },
             ],
@@ -291,21 +295,27 @@ describe('GET /api/status', () => {
             { id: 2, quantity: 2, avgPrice: '100' },
         ]);
         mockGetConfigValue.mockResolvedValue('auto');
-        const budgetOf = async () =>
-            (await (await handler(makeRequest('https://example.com/api/status'))).json())
-                .accounts[0].botBudget;
+        const budgetOf = async () => {
+            const res = await handler(makeRequest('https://example.com/api/status'));
+            const { invested, botBudget } = (await res.json()).accounts[0];
+            expect(invested).toBe(1000);
+            return botBudget;
+        };
+        const since = savedAt.toISOString();
         mockGetConfigRow.mockResolvedValue({ value: 3000, updatedAt: savedAt });
         mockGetRealizedPnlSince.mockResolvedValue(-300);
-        expect(await budgetOf()).toEqual({ usd: 3000, limit: 2700, used: 1000 });
+        expect(await budgetOf()).toEqual({ limit: 2700, realized: -300, since });
         expect(mockGetRealizedPnlSince).toHaveBeenCalledWith(fakeDb, 'auto', savedAt);
         // 다 잃었어도 음수는 아니다.
         mockGetRealizedPnlSince.mockResolvedValue(-5000);
-        expect(await budgetOf()).toEqual({ usd: 3000, limit: 0, used: 1000 });
+        expect(await budgetOf()).toEqual({ limit: 0, realized: -5000, since });
         // 0은 그 뒤에 벌어도 0이다.
         mockGetConfigRow.mockResolvedValue({ value: 0, updatedAt: savedAt });
         mockGetRealizedPnlSince.mockResolvedValue(400);
-        expect(await budgetOf()).toEqual({ usd: 0, limit: 0, used: 1000 });
+        expect(await budgetOf()).toEqual({ limit: 0, realized: 400, since });
+        // 예산이 없어도 산 금액은 준다.
         mockGetConfigRow.mockResolvedValue(null);
+        expect(await budgetOf()).toBeNull();
         mockGetRealizedPnlSince.mockResolvedValue(0);
     });
 

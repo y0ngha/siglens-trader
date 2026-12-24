@@ -1620,15 +1620,22 @@ describe('SettingsPage', () => {
             return screen.findByRole('textbox', { name: '메리츠' });
         };
 
-        it('계좌마다 저장된 금액을 보여주고, 저장하면 알린다', async () => {
+        it('계좌마다 지금 예산을 보여주고, 저장하면 알린다', async () => {
             mockedApi.updateConfig.mockResolvedValue(undefined);
             const meritz = await open(
                 [{ key: 'bot_budget_meritz', value: 5000, updatedAt: '2026-01-01T00:00:00Z' }],
-                [account('toss'), account('meritz', { usd: 5000, limit: 4700, used: 0 })],
+                [
+                    account('toss'),
+                    account('meritz', {
+                        limit: 4700,
+                        realized: -300,
+                        since: '2026-01-01T00:00:00Z',
+                    }),
+                ],
             );
-            expect(meritz).toHaveValue('5000');
+            expect(meritz).toHaveValue('4700');
             expect(screen.getByRole('textbox', { name: '토스' })).toHaveValue('');
-            expect(screen.getByText('손익을 반영해 지금 $4,700.00입니다.')).toBeInTheDocument();
+            expect(screen.getByText('$5,000.00에서 손익 -$300.00.')).toBeInTheDocument();
             await userEvent.clear(meritz);
             await userEvent.type(meritz, '4000');
             await userEvent.click(screen.getByRole('button', { name: '저장' }));
@@ -1641,11 +1648,19 @@ describe('SettingsPage', () => {
         });
 
         it('worst: 상태가 아직 앞의 금액을 말하면 그 손익을 지금 것처럼 적지 않는다', async () => {
-            await open(
-                [{ key: 'bot_budget_meritz', value: 4000, updatedAt: '2026-01-01T00:00:00Z' }],
-                [account('meritz', { usd: 5000, limit: 4700, used: 0 })],
+            // 같은 5,000을 다시 저장해도 손익은 처음부터 센다.
+            const meritz = await open(
+                [{ key: 'bot_budget_meritz', value: 5000, updatedAt: '2026-01-02T00:00:00Z' }],
+                [
+                    account('meritz', {
+                        limit: 4700,
+                        realized: -300,
+                        since: '2026-01-01T00:00:00Z',
+                    }),
+                ],
             );
-            expect(screen.queryByText(/손익을 반영해/)).not.toBeInTheDocument();
+            expect(meritz).toHaveValue('5000');
+            expect(screen.queryByText(/에서 손익/)).not.toBeInTheDocument();
         });
 
         it('현금 구간을 껐으면 작은 예산이 ETF만 산다고 적지 않는다', async () => {
@@ -1654,16 +1669,32 @@ describe('SettingsPage', () => {
                 value: 1000,
                 updatedAt: '2026-01-01T00:00:00Z',
             };
+            const levOnly = '지금 남은 $1,000.00로는 3배 ETF만 삽니다. 손절이 없습니다.';
             await open([saved], [account('meritz')]);
-            expect(screen.getByText('3배 ETF만 삽니다. 손절이 없습니다.')).toBeInTheDocument();
+            expect(screen.getByText(levOnly)).toBeInTheDocument();
             cleanup();
             await open(
                 [saved, { key: 'alloc_cash_bracket', value: false, updatedAt: '' }],
                 [account('meritz')],
             );
-            expect(
-                screen.queryByText('3배 ETF만 삽니다. 손절이 없습니다.'),
-            ).not.toBeInTheDocument();
+            expect(screen.queryByText(levOnly)).not.toBeInTheDocument();
+        });
+
+        it('봇이 이미 산 만큼은 남은 돈이 아니다', async () => {
+            await open(
+                [{ key: 'bot_budget_meritz', value: 2000, updatedAt: '2026-01-01T00:00:00Z' }],
+                [{ ...account('meritz'), invested: 700 }],
+            );
+            expect(screen.getByText(/^지금 남은 \$1,300.00로는 3배 ETF만/)).toBeInTheDocument();
+        });
+
+        it('worst: 저장된 값이 손상됐으면 봇이 보는 대로(0) 보여준다. 제한 없음이라고 하지 않는다', async () => {
+            const updatedAt = '2026-01-01T00:00:00Z';
+            const meritz = await open(
+                [{ key: 'bot_budget_meritz', value: '3000', updatedAt }],
+                [account('meritz', { limit: 0, realized: 0, since: updatedAt })],
+            );
+            expect(meritz).toHaveValue('0');
         });
 
         it('worst: 어느 계좌가 있는지 못 읽었으면 칸을 지어내지 않는다', async () => {

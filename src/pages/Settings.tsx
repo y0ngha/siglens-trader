@@ -301,14 +301,17 @@ export function SettingsPage() {
     ].map((t) => ({ ...t, on: getConfigValue(configData.config, t.key, true) !== false }));
     const isOn = (...keys: string[]) => keys.every((key) => tracks.find((t) => t.key === key)?.on);
 
-    const budgets = (status?.accounts ?? []).map(({ broker, cashBalance, botBudget }) => {
-        const value = getConfigValue(configData.config, `bot_budget_${broker}`, null);
-        const saved = typeof value === 'number' ? value : null;
+    const budgets = (status?.accounts ?? []).map((account) => {
+        const { broker, cashBalance, invested, botBudget } = account;
+        const row = configData.config.find((c) => c.key === `bot_budget_${broker}`);
+        // 방금 저장했으면 상태는 아직 앞의 금액과 손익을 말한다.
+        const now = row && botBudget?.since === row.updatedAt ? botBudget : null;
         return {
             broker,
-            saved,
-            // 방금 저장했으면 상태는 아직 앞의 금액을 말한다.
-            limit: botBudget && botBudget.usd === saved ? botBudget.limit : null,
+            saved: typeof row?.value === 'number' ? row.value : null,
+            limit: now?.limit ?? null,
+            realized: now?.realized ?? 0,
+            invested: invested ?? 0,
             cash: cashBalance ?? null,
         };
     });

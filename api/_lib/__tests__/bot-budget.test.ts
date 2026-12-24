@@ -39,7 +39,11 @@ describe('readBotBudget: 계좌의 봇 예산', () => {
     it('손익은 금액을 저장한 때부터, 그 모드의 것만 센다', async () => {
         q.getConfigRow.mockResolvedValue({ value: 3000, updatedAt: savedAt });
         q.getRealizedPnlSince.mockResolvedValue(-300);
-        expect(await read('meritz', 'dry_run')).toEqual({ usd: 3000, realized: -300 });
+        expect(await read('meritz', 'dry_run')).toEqual({
+            usd: 3000,
+            realized: -300,
+            since: savedAt,
+        });
         expect(q.getRealizedPnlSince).toHaveBeenCalledWith(db, 'dry_run', savedAt);
     });
 

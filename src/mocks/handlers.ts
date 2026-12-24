@@ -985,7 +985,7 @@ export const handlers = [
                 at: new Date().toISOString(),
             },
             accounts: mockAccounts.map(({ broker, cash }) => {
-                const usd = configEntries.find((c) => c.key === `bot_budget_${broker}`)?.value;
+                const row = configEntries.find((c) => c.key === `bot_budget_${broker}`);
                 const held = positions.filter((p) => p.status === 'open' && broker === 'toss');
                 return {
                     broker,
@@ -993,16 +993,10 @@ export const handlers = [
                     activePositions: held.length,
                     todayTrades: broker === 'toss' ? todayCount : 0,
                     sizing: null,
+                    invested: held.reduce((sum, p) => sum + Number(p.avgPrice) * p.quantity, 0),
                     botBudget:
-                        typeof usd === 'number'
-                            ? {
-                                  usd,
-                                  limit: usd,
-                                  used: held.reduce(
-                                      (sum, p) => sum + Number(p.avgPrice) * p.quantity,
-                                      0,
-                                  ),
-                              }
+                        typeof row?.value === 'number'
+                            ? { limit: row.value, realized: 0, since: row.updatedAt }
                             : null,
                 };
             }),

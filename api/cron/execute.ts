@@ -474,18 +474,17 @@ async function handler(req: Request): Promise<Response> {
             // --- 사이징 — 칸 수와 금액 한도를 총자산에서 도출한다(docs/specs/2026-10-05-equity-scaled-sizing-design.md).
             // 차단기 **앞**에서 한다: 일일 손실 한도가 총자산과 칸 수에서 나온다.
             // 세 모드 모두 "지금 쓸 수 있는 돈"(auto·semi_auto = 브로커 잔고, dry_run = 예치금 + 원장).
-            // 계좌에 봇 예산이 있으면 그 계좌에 예산에서 남은 만큼만 있는 것으로 본다(`budgetCash`). 조이는 것은 진입뿐이다: 청산은
-            // 현금을 보지 않는다(원칙 7). 예산이나 나가 있는 매수의 금액을 모르면 현금도 모르는 것으로 둔다.
+            // 계좌에 봇 예산이 있으면 그 계좌에 예산에서 남은 만큼만 있는 것으로 본다(`budgetCash`). 예산이나 나가 있는 매수의 금액을
+            // 모르면 현금도 모르는 것으로 둔다.
             const accountCash = await getAvailableCashUsd(db, tradingMode);
-            const committed = openPositions.reduce(
-                (sum, p) => sum + costBasisOf(p),
-                pendingBuyExposure,
-            );
+            const invested = openPositions.reduce((sum, p) => sum + costBasisOf(p), 0);
             const botBudget = await readBotBudget(db, tradingMode).catch((err) => {
                 console.error('[execute] 봇 예산 조회 실패: 이번 틱은 사지 않는다', err);
                 return undefined;
             });
-            let remainingBuyingPower: number | null =
+            /** 예산 0은 이 계좌의 신규 진입을 끈 것이다. */
+            const entriesOff = botBudget?.usd === 0;
+            const cashAfter = (committed: number): number | null =>
                 botBudget === undefined
                     ? null
                     : budgetCash(
@@ -493,6 +492,7 @@ async function handler(req: Request): Promise<Response> {
                           botBudget,
                           pendingBuyExposureMissingPrice.length > 0 ? null : committed,
                       );
+            let remainingBuyingPower: number | null = cashAfter(invested + pendingBuyExposure);
             // 총자산 = 현금 + 보유 평가액(실시간 가격). 런 시작 시점에 한 번 고정한다 — 이번
             // 런의 청산 대금·매수 지출로 칸 크기가 흔들리지 않게. 보유 종목 시세가 하나라도 비면 이번
             // 틱의 총자산은 **모르는 것**으로 둔다: 평단으로 채우면 눌린 포지션만큼 부풀어 손실 한도·칸이
@@ -506,16 +506,19 @@ async function handler(req: Request): Promise<Response> {
                     ? cashBracket(runStartCash, idxLive)
                     : null;
             const heldPriceMissing = openPositions.some((p) => priceOf(p.symbol) <= 0);
-            const equity = heldPriceMissing
-                ? null
-                : accountEquity(
-                      remainingBuyingPower,
-                      openPositions.map((p) => ({
-                          quantity: p.quantity,
-                          avgPrice: safeNumber(Number(p.avgPrice), 0),
-                          price: priceOf(p.symbol),
-                      })),
-                  );
+            const equityWith = (cash: number | null) =>
+                heldPriceMissing
+                    ? null
+                    : accountEquity(
+                          cash,
+                          openPositions.map((p) => ({
+                              quantity: p.quantity,
+                              avgPrice: safeNumber(Number(p.avgPrice), 0),
+                              price: priceOf(p.symbol),
+                          })),
+                      );
+            // 예산에서 나가 있는 매수를 빼지 않는다 — 그 돈도 봇의 것이다. 빼면 판단을 다시 하는 틱마다 칸과 한도가 줄어든다.
+            const equity = equityWith(cashAfter(invested));
             // 칸 수의 출처: 판단 틱이고 총자산을 알면 감시 종목 시세로 새로 계산한다. 아니면 마지막 판단
             // 기록을 이어 쓴다(§4) — 위험 틱은 감시 종목 시세를 받지 않는다. 총자산을 모르는 판단 틱도
             // 이어 쓴다: 0으로 계산하면 K=1이 나와 손실 한도가 8배 느슨해진다.
@@ -524,40 +527,50 @@ async function handler(req: Request): Promise<Response> {
                 return null;
             });
             const idxSlotShare = largestIndexSlotShare(allocation);
-            const slotsReading: SlotsReading =
-                decisionTick && equity !== null
-                    ? slotsFromPrices(
-                          equity * allocation.stock,
-                          stockItems.map((w) => quotes.get(w.symbol)?.price ?? null),
-                          stockItems.length,
-                          lastPriced?.sizing.slots ?? null,
-                      )
-                    : carriedSlots(lastPriced?.sizing.slots ?? null);
-            const sizing: Sizing | null =
-                equity !== null
-                    ? deriveSizing(equity, slotsReading, allocation.stock, idxSlotShare)
-                    : null;
             // 총자산을 모르면(브로커 잔고 조회 실패) 손실 한도는 마지막 판단 기록의 총자산으로 잰다.
             // 그것도 없으면 손실 검사를 건너뛴다 — 그 상태의 판단 틱은 진입 자체를 하지 않는다(§5).
-            // 총자산이 0이면(예산 0에 든 것도 없다) 막을 진입이 없다. 재면 "한도 $0을 넘었다"는 메일만 간다.
-            const maxDailyLoss: number | null =
-                equity === 0
-                    ? null
-                    : (sizing?.dailyLossLimit ??
-                      (lastPriced?.sizing.equity != null
-                          ? deriveSizing(
-                                lastPriced.sizing.equity,
-                                slotsReading,
-                                allocation.stock,
-                                idxSlotShare,
-                            ).dailyLossLimit
-                          : null));
+            const sizeBy = (
+                total: number | null,
+                last: { equity: number | null; slots: number } | null,
+            ) => {
+                const reading: SlotsReading =
+                    decisionTick && total !== null
+                        ? slotsFromPrices(
+                              total * allocation.stock,
+                              stockItems.map((w) => quotes.get(w.symbol)?.price ?? null),
+                              stockItems.length,
+                              last?.slots ?? null,
+                          )
+                        : carriedSlots(last?.slots ?? null);
+                const derive = (value: number): Sizing =>
+                    deriveSizing(value, reading, allocation.stock, idxSlotShare);
+                const known = total === null ? null : derive(total);
+                return {
+                    reading,
+                    sizing: known,
+                    lossLimit:
+                        known?.dailyLossLimit ??
+                        (last?.equity != null ? derive(last.equity).dailyLossLimit : null),
+                };
+            };
+            // 예산이 정하는 것은 진입뿐이다. 강제 청산의 문턱은 예산이 없을 때의 총자산으로 잰다 — 예산으로 작아진 한도로 재면 없던
+            // 매도가 생긴다(원칙 7).
+            const lastOwn = lastPriced?.sizing ?? null;
+            const lastAccount = lastOwn?.account ?? lastOwn;
+            const {
+                reading: slotsReading,
+                sizing,
+                lossLimit,
+            } = sizeBy(equity, botBudget === null ? lastAccount : lastOwn);
+            const account =
+                botBudget === null ? null : sizeBy(equityWith(accountCash), lastAccount);
+            // 예산이 0이면 막을 진입이 없다. 재면 "진입을 막고 있다"는 틀린 메일만 간다.
+            const maxDailyLoss: number | null = entriesOff ? null : lossLimit;
 
             // --- 차단기. 새 리스크만 막고 리스크 축소(청산)는 막지 않는다(원칙 7) ---
             let entryBlock: {
                 outcome: 'daily_trade_limit' | 'daily_loss_limit' | 'market_status_unavailable';
             } | null = null;
-            let forceFullExit = false;
 
             const maxTradesPerDay = (await getConfigValue<number>(db, 'max_trades_per_day')) ?? 20;
             const [todayTradeCount, todayInflightCount] = await Promise.all([
@@ -568,6 +581,24 @@ async function handler(req: Request): Promise<Response> {
             if (tradeLimitHit) entryBlock = { outcome: 'daily_trade_limit' };
 
             const todayPnl = await getTodayRealizedPnl(db, tradingMode);
+            // 미실현 항은 **오늘 변동분**이다(§4.5) — 누적이면 눌린 포지션 하나가 며칠씩 진입을 막는다.
+            const change =
+                openPositions.length === 0
+                    ? null
+                    : todayUnrealizedChange(
+                          openPositions.map((p) => ({
+                              symbol: p.symbol,
+                              quantity: p.quantity,
+                              avgPrice: safeNumber(Number(p.avgPrice), 0),
+                              openedDate: etDateOf(p.openedAt),
+                          })),
+                          quotes,
+                          todayEt,
+                      );
+            const exceeds = (limit: number | null) =>
+                limit !== null &&
+                (todayPnl < -limit || (change !== null && todayPnl + change.total < -limit));
+            const forceFullExit = exceeds(account ? account.lossLimit : maxDailyLoss);
             let unrealizedToday = 0;
             const lossLimitText = maxDailyLoss === null ? '' : maxDailyLoss.toFixed(2);
             // 차단은 틱마다 다시 재는 그 틱의 판정이고 메일은 하루 1통이다 — "오늘 내내 금지"로 읽히지 않게.
@@ -583,19 +614,7 @@ async function handler(req: Request): Promise<Response> {
                     `오늘 실현 손실($${Math.abs(todayPnl).toFixed(2)})이 한도($${lossLimitText})를 넘어 지금은 신규 진입을 막고 있습니다.\n${lossRecheckNote}\n${exitPolicyNote}`,
                 );
                 entryBlock = { outcome: 'daily_loss_limit' };
-                forceFullExit = true;
-            } else if (openPositions.length > 0) {
-                // 미실현 항은 **오늘 변동분**이다(§4.5) — 누적이면 눌린 포지션 하나가 며칠씩 진입을 막는다.
-                const change = todayUnrealizedChange(
-                    openPositions.map((p) => ({
-                        symbol: p.symbol,
-                        quantity: p.quantity,
-                        avgPrice: safeNumber(Number(p.avgPrice), 0),
-                        openedDate: etDateOf(p.openedAt),
-                    })),
-                    quotes,
-                    todayEt,
-                );
+            } else if (change !== null) {
                 unrealizedToday = change.total;
                 if (change.divergent.length > 0) {
                     await notifyOncePerDay(
@@ -612,7 +631,6 @@ async function handler(req: Request): Promise<Response> {
                         `오늘 실현 손실($${Math.abs(todayPnl).toFixed(2)}) + 오늘 미실현 변동($${Math.abs(unrealizedToday).toFixed(2)}) = 총 $${Math.abs(total).toFixed(2)}이 한도($${lossLimitText})를 넘어 지금은 신규 진입을 막고 있습니다.\n${lossRecheckNote}\n${exitPolicyNote}`,
                     );
                     entryBlock = { outcome: 'daily_loss_limit' };
-                    forceFullExit = true;
                 }
             }
 
@@ -693,6 +711,32 @@ async function handler(req: Request): Promise<Response> {
                     detail: { ...detail, ...(outcome.order ? { order: outcome.order } : {}) },
                 });
                 return outcome;
+            };
+
+            /**
+             * 진입 하나를 내고 그 돈을 현금과 노출에서 뺀다. 던지면 나갔는지 모르는 것이라 나간 것으로 보고 뺀다: 안 빼면 다음 신호가
+             * 같은 돈을 또 쓴다. 계좌에 예산 밖의 달러가 있으면 증권사도 막아 주지 않는다.
+             */
+            const enter = async (
+                entry: Omit<Parameters<typeof executeEntry>[1], 'remainingBuyingPower'>,
+            ): Promise<OrderOutcome> => {
+                const spend = (exposure: number, cash: number) => {
+                    addExposure(entry.symbol, exposure);
+                    if (remainingBuyingPower !== null) {
+                        remainingBuyingPower = Math.max(0, remainingBuyingPower - cash);
+                    }
+                };
+                try {
+                    const outcome = await executeEntry(orderCtx, {
+                        ...entry,
+                        remainingBuyingPower,
+                    });
+                    spend(outcome.exposureDelta, outcome.cashDebit);
+                    return outcome;
+                } catch (err) {
+                    spend(entry.price * entry.quantity, entry.price * entry.quantity);
+                    throw err;
+                }
             };
 
             // 이 실행에서 청산(또는 청산 주문)한 종목 — 같은 틱에 다시 사지 않는다(백테스트도 청산 다음 날부터).
@@ -1179,8 +1223,7 @@ async function handler(req: Request): Promise<Response> {
                               },
                           }
                         : {};
-                // 예산 0은 이 계좌의 신규 진입을 끈 것이다. 현금 0으로 흘리면 "현금 구간", "예산 부족"처럼 까닭이 아닌 말이 남는다.
-                const entriesOff = botBudget?.usd === 0;
+                // 현금 0으로 흘리면 "현금 구간", "예산 부족"처럼 까닭이 아닌 말이 남는다.
                 if (entriesOff) decisions.push({ action: 'skip_bot_budget', score: 0 });
                 // ── 지수 트랙 진입 — 묶음마다 자기 몫 안에서. 개별종목보다 먼저 낸다(백테스트와 같은 순서).
                 // 구간이 걸린 틱은 런 시작 현금이 새 계좌다 — 묶음 상한은 이번 런에 산 것만 세고, 이미 든 포지션은 그 밖이다.
@@ -1353,22 +1396,14 @@ async function handler(req: Request): Promise<Response> {
                                 continue;
                             }
                             const reason = `지수 저가 마감: 200일선 위, 당일 위치 ${(reading.ibs * 100).toFixed(0)}%, RSI(2) ${reading.rsi2.toFixed(1)} (현재 $${reading.price.toFixed(2)})`;
-                            const outcome = await executeEntry(orderCtx, {
+                            const outcome = await enter({
                                 symbol,
                                 quantity: plan.quantity,
                                 price: reading.price,
                                 reason,
                                 stopPrice: null,
                                 score: reading.rsi2,
-                                remainingBuyingPower,
                             });
-                            addExposure(symbol, outcome.exposureDelta);
-                            if (remainingBuyingPower !== null) {
-                                remainingBuyingPower = Math.max(
-                                    0,
-                                    remainingBuyingPower - outcome.cashDebit,
-                                );
-                            }
                             decisions.push({
                                 symbol,
                                 action: outcome.action ?? 'idx_entry',
@@ -1689,16 +1724,14 @@ async function handler(req: Request): Promise<Response> {
                             }
                             const reason = `RSI(2) ${reading.rsi2.toFixed(1)} < ${params.rsiEntry}, 200일선 위 눌림 (현재 $${reading.price.toFixed(2)}, SMA200 $${reading.sma200.toFixed(2)})`;
                             entryCallStarted = true;
-                            const outcome = await executeEntry(orderCtx, {
+                            const outcome = await enter({
                                 symbol,
                                 quantity: plan.quantity,
                                 price: reading.price,
                                 reason,
                                 stopPrice,
                                 score: reading.rsi2,
-                                remainingBuyingPower,
                             });
-                            currentExposure += outcome.exposureDelta;
                             // 주문이 나가 칸을 쓴 진입만 센다(체결·접수·승인 대기). 거절·잔고 부족은 칸이 아니다.
                             if (
                                 outcome.executed ||
@@ -1706,12 +1739,6 @@ async function handler(req: Request): Promise<Response> {
                                 outcome.cashDebit > 0
                             ) {
                                 softRegimeAdmitted += 1;
-                            }
-                            if (remainingBuyingPower !== null) {
-                                remainingBuyingPower = Math.max(
-                                    0,
-                                    remainingBuyingPower - outcome.cashDebit,
-                                );
                             }
                             decisions.push({
                                 symbol,
@@ -1812,18 +1839,30 @@ async function handler(req: Request): Promise<Response> {
                     // 현금 구간이 걸렸으면 그 묶음과 기준 현금 — 이 틱의 진입 예산은 위 몫이 아니라 이 현금에서 나왔다.
                     ...(bracket ? { cashBracket: { group: bracket, cash: runStartCash } } : {}),
                     // 계좌의 봇 예산과 이미 묶인 돈. 아래 총자산이 계좌의 달러보다 작은 까닭이다.
-                    ...(botBudget ? { botBudget: { ...botBudget, committed } } : {}),
+                    ...(botBudget
+                        ? { botBudget: { ...botBudget, committed: invested + pendingBuyExposure } }
+                        : {}),
                     // 이번 런이 쓴 사이징 — 위험 틱·승인이 이어 쓰고 대시보드가 보여 준다(§4).
-                    sizing: sizing ?? {
-                        equity: null,
-                        slots: slotsReading.slots,
-                        slotsSource: slotsReading.source,
-                        coverage: slotsReading.coverage,
-                        priceCount: slotsReading.priceCount,
-                        slotBudget: null,
-                        maxPositionSize: null,
-                        maxTotalExposure: null,
-                        dailyLossLimit: maxDailyLoss,
+                    sizing: {
+                        ...(sizing ?? {
+                            equity: null,
+                            slots: slotsReading.slots,
+                            slotsSource: slotsReading.source,
+                            coverage: slotsReading.coverage,
+                            priceCount: slotsReading.priceCount,
+                            slotBudget: null,
+                            maxPositionSize: null,
+                            maxTotalExposure: null,
+                            dailyLossLimit: maxDailyLoss,
+                        }),
+                        ...(account?.sizing
+                            ? {
+                                  account: {
+                                      equity: account.sizing.equity,
+                                      slots: account.sizing.slots,
+                                  },
+                              }
+                            : {}),
                     },
                     ...(softRegimeSummary ? { softRegime: softRegimeSummary } : {}),
                     ...(stopBackfilled > 0 ? { stopBackfilled } : {}),
@@ -1833,9 +1872,9 @@ async function handler(req: Request): Promise<Response> {
                         ? {
                               exitOnly: true,
                               entriesBlockedBy: entryBlock.outcome,
-                              exitsForcedFull: forceFullExit,
                           }
                         : {}),
+                    ...(entryBlock || forceFullExit ? { exitsForcedFull: forceFullExit } : {}),
                 },
                 ...elapsed(),
             };

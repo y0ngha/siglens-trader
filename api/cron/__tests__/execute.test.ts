@@ -2467,10 +2467,11 @@ describe('계좌별 봇 예산', () => {
             { symbol: 'CCC', side: 'buy', quantity: 5, priceLimit: '20', status: 'pending' },
         ]);
         await run(DECISION_NOW);
-        // 4,000 − 300 − (1,000 + 200 + 100) = 2,400. 총자산은 여기에 평가액 1,200을 더한다.
+        // 4,000 − 300 − (1,000 + 200 + 100) = 2,400.
         expect(entry()).toMatchObject({ symbol: 'AAA', remainingBuyingPower: 2400 });
         expect(summary()).toMatchObject({
-            sizing: { equity: 3600 },
+            // 나가 있는 매수의 300도 봇의 돈이다: 2,700 + 평가액 1,200.
+            sizing: { equity: 3900 },
             botBudget: { usd: 4000, realized: -300, committed: 1300 },
         });
     });
@@ -2497,6 +2498,39 @@ describe('계좌별 봇 예산', () => {
         );
         await run(DECISION_NOW);
         expect(entry()).toMatchObject({ remainingBuyingPower: 3500 });
+    });
+
+    describe('worst: 주문이 나갔는지 모르면 나간 것으로 보고 뺀다. 계좌에 남은 달러로 넘겨 사지 않는다', () => {
+        const left = () => mockExecuteEntry.mock.calls.map((c) => c[1].remainingBuyingPower);
+
+        it('개별종목', async () => {
+            budget(1000);
+            watch('AAA', 'BBB');
+            setBars({ SPY: rising(), AAA: dip, BBB: dip });
+            setQuotes({ SPY: lastOf(rising()), AAA: lastOf(dip), BBB: lastOf(dip) });
+            mockExecuteEntry.mockRejectedValueOnce(new Error('timeout'));
+            await run(DECISION_NOW);
+            // 1,000 ÷ 7칸 → 1주(142.8). 결말을 몰라도 다음 신호는 남은 857.2만 본다.
+            expect(actions()).toEqual(['AAA:error', 'BBB:mr_buy']);
+            expect(left()).toEqual([1000, expect.closeTo(857.2)]);
+        });
+
+        it('지수', async () => {
+            config.idx_orders_1x = true;
+            config.alloc_cash_bracket = false;
+            budget(10_000);
+            const weak = series(dip);
+            weak[weak.length - 1] = { ...weak.at(-1)!, high: 148, low: 142.3 };
+            mockFetchDailyBars.mockImplementation(async (sym) =>
+                ['SPY', 'QQQ'].includes(sym) ? weak : series(rising()),
+            );
+            setQuotes({ SPY: 142.8, QQQ: 142.8, IWM: 151.8, SMH: 151.8, AAA: 151.8 });
+            mockExecuteEntry.mockRejectedValueOnce(new Error('timeout'));
+            await run(DECISION_NOW);
+            // 10,000 × 50% ÷ 4칸 = 1,250 → 8주 × 142.8 = 1,142.4
+            expect(actions().slice(0, 2)).toEqual(['SPY:error', 'QQQ:idx_entry']);
+            expect(left().slice(0, 2)).toEqual([10_000, expect.closeTo(8857.6)]);
+        });
     });
 
     it('예산보다 많이 들고 있으면 팔지 않고, 새로 사지만 않는다', async () => {
@@ -2574,20 +2608,12 @@ describe('계좌별 봇 예산', () => {
             expect(actions()).toEqual(['-:skip_bot_budget']);
         });
 
-        it('든 것도 없으면 한도 0을 넘었다는 메일을 보내지 않는다', async () => {
+        it('막을 진입이 없으니 "한도를 넘어 진입을 막는다"는 메일도 없다', async () => {
             q.getTodayRealizedPnl.mockResolvedValue(-120);
             await run(DECISION_NOW);
-            expect(errorMails()).not.toContain('일일 손실 한도');
-            expect(summary().entriesBlockedBy).toBeUndefined();
-            expect(actions()).toEqual(['-:skip_bot_budget']);
-        });
-
-        it('든 것이 있으면 그 평가액으로 손실 한도를 잰다. 한도가 0이 되지 않는다', async () => {
-            q.getOpenPositions.mockResolvedValue([position()]); // 평가액 1,200
-            q.getTodayRealizedPnl.mockResolvedValue(-20);
+            q.getOpenPositions.mockResolvedValue([position()]);
             await run(RISK_NOW);
-            // 1,200 ÷ 8칸 × 16% = 24
-            expect(summary()).toMatchObject({ sizing: { equity: 1200, dailyLossLimit: 24 } });
+            expect(errorMails()).not.toContain('일일 손실 한도');
             expect(summary().entriesBlockedBy).toBeUndefined();
         });
     });
@@ -2602,6 +2628,73 @@ describe('계좌별 봇 예산', () => {
         expect(summary()).toMatchObject({
             entriesBlockedBy: 'daily_loss_limit',
             sizing: { equity: 2000, dailyLossLimit: 40 },
+        });
+    });
+
+    describe('worst: 예산이 강제 청산을 새로 만들지도, 막지도 않는다', () => {
+        // auto에서 손실 한도를 넘고 시세가 세 런째 비면 시장가로 판다. 그 한도는 예산이 없을 때와 같아야 한다.
+        const blindTick = async (usd: number | null, realized: number) => {
+            config.trading_mode = 'auto';
+            if (usd === null) q.getConfigRow.mockResolvedValue(null);
+            else budget(usd);
+            mockCash.mockResolvedValue(24_000);
+            q.getOpenPositions.mockResolvedValue([position()]); // 원가 1,000, 시세 없음
+            setQuotes({ NVDA: null });
+            q.getNoPriceStreak.mockResolvedValue(2);
+            q.getTodayRealizedPnl.mockResolvedValue(realized);
+            await run(RISK_NOW);
+            return actions();
+        };
+        const record = (over: object) =>
+            q.getLatestSizing.mockResolvedValue({
+                at: new Date('2026-01-02T20:47:00Z'),
+                sizing: {
+                    slots: 8,
+                    slotsSource: 'prices',
+                    coverage: 1,
+                    priceCount: 1,
+                    slotBudget: null,
+                    maxPositionSize: null,
+                    maxTotalExposure: null,
+                    dailyLossLimit: 24,
+                    equity: 1200,
+                    ...over,
+                },
+            });
+
+        it.each([0, 1200])('예산 %s: 예산의 한도(24)만 넘었으면 팔지 않는다', async (usd) => {
+            record({ account: { equity: 25_000, slots: 8 } }); // 계좌의 한도는 500
+            expect(await blindTick(usd, -100)).toEqual(['NVDA:skipped_no_price']);
+        });
+
+        it.each([0, 1200])('예산 %s: 계좌의 한도(500)를 넘었으면 판다', async (usd) => {
+            record({ account: { equity: 25_000, slots: 8 } });
+            expect(await blindTick(usd, -501)).toEqual(['NVDA:mr_forced_exit']);
+            expect(summary()).toMatchObject({ exitsForcedFull: true });
+        });
+
+        it('예산을 저장하기 전의 기록에는 계좌의 총자산이 그대로 있다', async () => {
+            record({ equity: 25_000 });
+            expect(await blindTick(0, -100)).toEqual(['NVDA:skipped_no_price']);
+            expect(await blindTick(0, -501)).toEqual(['NVDA:mr_forced_exit']);
+        });
+
+        it('예산을 지운 뒤에는 예산으로 작아진 기록이 아니라 계좌의 것을 이어 쓴다', async () => {
+            record({ account: { equity: 25_000, slots: 8 } });
+            expect(await blindTick(null, -100)).toEqual(['NVDA:skipped_no_price']);
+            expect(await blindTick(null, -501)).toEqual(['NVDA:mr_forced_exit']);
+        });
+
+        it('판단 틱은 계좌의 총자산과 칸 수도 기록한다. 예산이 없으면 적지 않는다', async () => {
+            budget(1000);
+            await run(DECISION_NOW);
+            // 1,000이면 7칸, 25,000이면 8칸.
+            expect(summary()).toMatchObject({
+                sizing: { equity: 1000, slots: 7, account: { equity: 25_000, slots: 8 } },
+            });
+            q.getConfigRow.mockResolvedValue(null);
+            await run(DECISION_NOW);
+            expect((summary().sizing as object | undefined) ?? {}).not.toHaveProperty('account');
         });
     });
 

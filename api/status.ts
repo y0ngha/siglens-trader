@@ -51,11 +51,14 @@ async function handler(req: Request): Promise<Response> {
                     activePositions: held.length,
                     todayTrades: await getTodayTradeCount(db),
                     sizing: sizing ? { ...sizing.sizing, at: sizing.at.toISOString() } : null,
-                    // 봇이 쓰는 돈은 위의 현금이 아니라 이것까지다: 저장한 금액, 손익을 더한 지금 예산, 그중 산 금액(원가).
+                    /** 봇이 든 주식의 원가. */
+                    invested: held.reduce((sum, p) => sum + Number(p.avgPrice) * p.quantity, 0),
+                    // 봇은 위의 현금이 아니라 이 `limit`까지만 쓴다(`invested`를 뺀 만큼이 남은 돈이다). `since`는 이 예산을 저장한 때다:
+                    // 화면이 방금 고친 금액에 앞의 손익을 붙이지 않게 한다.
                     botBudget: budget && {
-                        usd: budget.usd,
                         limit: budgetCash(Infinity, budget, 0),
-                        used: held.reduce((sum, p) => sum + Number(p.avgPrice) * p.quantity, 0),
+                        realized: budget.realized,
+                        since: budget.since.toISOString(),
                     },
                 };
             }),

@@ -105,23 +105,24 @@ function perAccount(data: StatusResponse) {
               name: brokerLabel(a.broker),
               trades: a.todayTrades,
               sizing: a.sizing,
-              budget: a.botBudget,
+              account: a,
           }))
         : [
               {
                   name: '',
                   trades: data.todayTrades,
                   sizing: data.sizing,
-                  budget: accounts[0]?.botBudget,
+                  account: accounts[0],
               },
           ];
 }
 
 /** 이 계좌에서 봇이 산 금액 / 쓸 수 있는 돈. 예산을 줄였으면 앞이 더 클 수 있다. */
-function budgetLabel(budget: AccountStatus['botBudget']): string {
-    if (!budget) return '제한 없음';
-    return budget.limit > 0
-        ? `${formatUsd(budget.used)} / ${formatUsd(budget.limit)}`
+function budgetLabel(account: AccountStatus | undefined): string {
+    if (!account?.botBudget) return '제한 없음';
+    const { limit } = account.botBudget;
+    return limit > 0
+        ? `${formatUsd(account.invested ?? 0)} / ${formatUsd(limit)}`
         : '새로 사지 않음';
 }
 
@@ -545,10 +546,10 @@ export function StatusPage() {
                                         className="text-right font-mono text-xs text-neutral-300"
                                         data-testid="bot-budget"
                                     >
-                                        {perAccount(data).map(({ name, budget }) => (
+                                        {perAccount(data).map(({ name, account }) => (
                                             <span key={name} className="block">
                                                 {name && `${name} `}
-                                                {budgetLabel(budget)}
+                                                {budgetLabel(account)}
                                             </span>
                                         ))}
                                     </span>

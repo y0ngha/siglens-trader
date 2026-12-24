@@ -1360,8 +1360,10 @@ describe('Trades queries', () => {
             expect(sql).not.toContain('date_trunc');
         });
 
-        it('모의투자에서는 모의 체결이 손익이다', async () => {
-            expect((await queryOf('dry_run')).sql).toContain("!= 'skipped'");
+        it('모의투자에서는 모의 체결만 손익이다. 실거래에서 잃은 돈이 모의 예산을 줄이지 않는다', async () => {
+            const { sql } = await queryOf('dry_run');
+            expect(sql).toContain(`"trades"."mode" = 'dry_run'`);
+            expect(sql).not.toContain("!= 'skipped'");
         });
     });
 });
@@ -2391,6 +2393,28 @@ describe('mean-reversion decision/review queries', () => {
         ])('%s → null', async (_label, rows) => {
             const db = createMockDb(rows);
             expect(await getFirstSoftRegimeActiveSince(db as unknown as Db, since)).toBeNull();
+        });
+    });
+
+    describe('getLatestSizing: 봇 예산이 걸린 기록', () => {
+        const read = async (account: unknown) => {
+            const sizing = { equity: 1000, slots: 7, slotsSource: 'prices', account };
+            const db = createMockDb([{ summary: { sizing }, startedAt: new Date() }]);
+            return (await getLatestSizing(db as unknown as Db))?.sizing.account;
+        };
+
+        it('예산이 없을 때의 총자산과 칸 수를 같이 읽는다', async () => {
+            expect(await read({ equity: 25000, slots: 8 })).toEqual({ equity: 25000, slots: 8 });
+        });
+
+        it.each([
+            [undefined],
+            [null],
+            ['x'],
+            [{ equity: 'x', slots: 8 }],
+            [{ equity: 1, slots: 0 }],
+        ])('worst: 없거나 손상됐으면(%j) 없는 것이다', async (account) => {
+            expect(await read(account)).toBeUndefined();
         });
     });
 
