@@ -60,8 +60,11 @@ export function BotBudgets({
 
     const rows = accounts.map((account) => {
         const now = account.limit ?? account.saved;
-        const text = typed[account.broker] ?? textOf(now);
-        const isChanged = !isSame(text, textOf(now));
+        const written = typed[account.broker];
+        const text = written ?? textOf(now);
+        // 손익으로 0이 된 예산에 적은 0은 지금 금액과 뜻이 다르다: 저장해야 봇이 다시 벌어도 사지 않는다.
+        const isOff = written !== undefined && isSame(text, '0');
+        const isChanged = isOff ? account.saved !== 0 : !isSame(text, textOf(now));
         return {
             ...account,
             text,

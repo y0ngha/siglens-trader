@@ -598,7 +598,8 @@ async function handler(req: Request): Promise<Response> {
             const exceeds = (limit: number | null) =>
                 limit !== null &&
                 (todayPnl < -limit || (change !== null && todayPnl + change.total < -limit));
-            const forceFullExit = exceeds(account ? account.lossLimit : maxDailyLoss);
+            const forcedExitLimit = account ? account.lossLimit : maxDailyLoss;
+            const forceFullExit = exceeds(forcedExitLimit);
             let unrealizedToday = 0;
             const lossLimitText = maxDailyLoss === null ? '' : maxDailyLoss.toFixed(2);
             // 차단은 틱마다 다시 재는 그 틱의 판정이고 메일은 하루 1통이다 — "오늘 내내 금지"로 읽히지 않게.
@@ -632,6 +633,16 @@ async function handler(req: Request): Promise<Response> {
                     );
                     entryBlock = { outcome: 'daily_loss_limit' };
                 }
+            }
+
+            // 예산이 0이면 막을 진입이 없어 위의 메일이 가지 않는다. 계좌의 한도를 넘은 것은 그래도 알린다.
+            if (forceFullExit && entryBlock?.outcome !== 'daily_loss_limit') {
+                const loss = Math.abs(Math.min(todayPnl, todayPnl + unrealizedToday));
+                await notifyOncePerDay(
+                    'daily-loss',
+                    '일일 손실 한도 초과',
+                    `오늘 봇의 손실($${loss.toFixed(2)})이 계좌의 한도($${(forcedExitLimit ?? 0).toFixed(2)})를 넘었습니다.\n${exitPolicyNote}`,
+                );
             }
 
             // 보유도 없고 판단 틱도 아니면 차단기는 그냥 건너뜀이다.

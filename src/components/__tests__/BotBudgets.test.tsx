@@ -120,6 +120,23 @@ describe('BotBudgets: 계좌별 봇 예산', () => {
             expect(save()).not.toBeInTheDocument();
         });
 
+        it('worst: 손익으로 0이 된 예산에도 0을 저장할 수 있다. 저장해야 다시 벌어도 사지 않는다', async () => {
+            renderBudgets([account({ saved: 1000, limit: 0, realized: -1050 })]);
+            expect(save()).not.toBeInTheDocument();
+            type('메리츠', '');
+            type('메리츠', '0');
+            fireEvent.blur(field('메리츠'));
+            fireEvent.click(save()!);
+            await waitFor(() => expect(sent()).toEqual([change('meritz', 0)]));
+        });
+
+        it('이미 0으로 저장돼 있으면 다시 적어도 보내지 않는다', () => {
+            renderBudgets([account({ saved: 0, limit: 0 })]);
+            type('메리츠', '');
+            type('메리츠', '0');
+            expect(save()).not.toBeInTheDocument();
+        });
+
         it('줄어든 예산을 처음 금액으로 다시 채울 수 있다', async () => {
             renderBudgets([account({ limit: 4000 })]);
             type('메리츠', '5000');

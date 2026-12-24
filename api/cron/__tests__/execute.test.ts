@@ -2673,6 +2673,23 @@ describe('계좌별 봇 예산', () => {
             expect(summary()).toMatchObject({ exitsForcedFull: true });
         });
 
+        it('예산이 0이어도 계좌의 한도를 넘으면 메일이 간다. 진입 이야기는 하지 않는다', async () => {
+            record({ account: { equity: 25_000, slots: 8 } });
+            await blindTick(0, -500);
+            expect(errorMails()).not.toContain('손실 한도');
+            await blindTick(0, -501);
+            expect(errorMails()).toContain('일일 손실 한도 초과');
+            expect(errorMails()).toContain('오늘 봇의 손실($501.00)이 계좌의 한도($500.00)를');
+            expect(errorMails()).not.toContain('신규 진입');
+            expect(summary().entriesBlockedBy).toBeUndefined();
+        });
+
+        it('예산의 한도로 이미 알렸으면 한 통이다', async () => {
+            record({ account: { equity: 25_000, slots: 8 } });
+            await blindTick(1200, -501);
+            expect(errorMails().match(/손실 한도 초과/g)).toHaveLength(1);
+        });
+
         it('예산을 저장하기 전의 기록에는 계좌의 총자산이 그대로 있다', async () => {
             record({ equity: 25_000 });
             expect(await blindTick(0, -100)).toEqual(['NVDA:skipped_no_price']);

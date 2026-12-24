@@ -580,6 +580,9 @@ function parseSummary(cronType: string, summary: unknown): string {
                 // ⚠는 회로차단기 발동 전용이다. 창 밖 진입 차단은 정상 상태라 붙이지 않는다.
                 const mark = isWindowBlock(s.entriesBlockedBy) ? '' : '⚠ ';
                 parts.push(`${mark}청산전용 (${breakerLabel(s.entriesBlockedBy)})${forced}`);
+            } else if (s.exitsForcedFull === true) {
+                // 봇 예산이 0인 계좌는 막을 진입이 없다. 손실 한도를 넘은 것은 드러나야 한다.
+                parts.push(`⚠ ${breakerLabel('daily_loss_limit')}, 전량청산`);
             }
             // 마감 임박으로 판단이 중간에 잘렸다 — 다음 틱이 이어서 한다(§4.1).
             if (s.closeCutoffHit === true) parts.push('⚠ 마감 임박 중단');
@@ -661,7 +664,10 @@ function summaryHasAlert(cronType: string, summary: unknown): boolean {
             // 청산전용 자체가 경보는 아니다. 리스크 차단기(일일 손실/체결 한도)로 막힌 실행만
             // 빨간 요약으로 남긴다 — 진입 시간 창은 정상 운영 상태이고 기본 창 기준 매 거래일
             // 반복 발생하므로, 그것까지 경보 색으로 칠하면 진짜 한도 트립이 묻힌다.
-            return s.exitOnly === true && !isWindowBlock(s.entriesBlockedBy);
+            return (
+                s.exitsForcedFull === true ||
+                (s.exitOnly === true && !isWindowBlock(s.entriesBlockedBy))
+            );
         }
         if (cronType !== 'reconcile') return false;
         const alerts =

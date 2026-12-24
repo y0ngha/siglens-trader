@@ -90,7 +90,7 @@ Mobile-first PWA dashboard for monitoring and controlling the auto-trading syste
 - 입력칸 글자는 터치 기기에서 16px 이상이다(`index.css`의 `(max-width: 640px), (pointer: coarse)` 규칙) — iOS Safari가 16px 미만 입력칸에 포커스하면 화면을 확대한다. 입력칸에 더 작은 글자 크기를 강제하지 말 것(`!important` 금지).
 - Settings page: 봇 예산(`components/BotBudgets.tsx`)은 계좌마다 한 칸이다. **빈칸(제한 없음)과 0(새로 사지 않음)의 뜻이 정반대**라 `type="number"`를 쓰지 않는다 — 그 칸은 "3,000"처럼 읽지 못하는 글자를
   빈칸으로 돌려준다. 비우면 `null`을 보낸다. 칸에는 저장한 금액이 아니라 손익을 더한 지금 예산이 있다(적는 금액이 곧 지금부터의 예산이다). **값이 달라진 계좌만 저장한다** — 저장하면 손익을 처음부터
-  다시 세므로, 고쳤다가 되돌린 계좌를 함께 보내면 잃은 돈이 되살아난다. 상태가 말하는 손익은 그것이 지금 저장된 행의 것일 때만(`botBudget.since` = 행의 `updatedAt`) 쓴다. 칸 아래에는 봇이 무엇만 사는지 적는데,
+  다시 세므로, 고쳤다가 되돌린 계좌를 함께 보내면 잃은 돈이 되살아난다(손익으로 0이 된 칸에 적은 0만 예외다: 저장해야 봇이 다시 벌어도 사지 않는다). 상태가 말하는 손익은 그것이 지금 저장된 행의 것일 때만(`botBudget.since` = 행의 `updatedAt`) 쓴다. 칸 아래에는 봇이 무엇만 사는지 적는데,
   예산 전체가 아니라 서버의 현금 구간처럼 **남은 돈**(예산 − 산 원가, 계좌의 달러까지)으로 본다.
 - Status page: 맨 위에 내 계좌(`components/MyAccounts.tsx`: 계좌마다 현금 + 모든 주식, 대기와 예약, 지난 24시간에 무엇이 얼마에 나가고 실패하고 만료됐는지(`recentEvents`)), 그 아래가 봇: portfolio overview, position targets table
   (매수가 · 현재가 · 마감 때 매도 · 손절 · 보유 기한), watchlist ON/OFF color badges, skipped trade alerts. `오늘의 판단`은 끝난 계좌의 판단을 모두 더하고, 아직인 계좌가 있으면 그렇게 적는다.

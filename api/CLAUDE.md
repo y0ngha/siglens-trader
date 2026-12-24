@@ -187,7 +187,8 @@ The handler decides; `api/cron/_orders.ts` executes (dry_run ledger tx / semi_au
    `summary.sizing.account = { equity, slots }` also keeps what the account would have without it (the forced-exit threshold, step 5).
 5. **Breakers** — daily trade limit, realized loss, then realized + **today's** unrealized change
    (`lib/strategy/daily-loss.ts`). A tripped loss breaker blocks entries and sets `forceFullExit`. With a bot budget the two part: entries are
-   blocked by the budget's limit, `forceFullExit` by the limit the account would have without it — a budget must not create sells. Breach
+   blocked by the budget's limit, `forceFullExit` by the limit the account would have without it — a budget must not create sells. When only the
+   latter trips (budget 0) the mail and the run record say so without mentioning entries. Breach
    and quote-divergence mails go **once per ET day** (`claimOnce`).
 6. Live modes ask the broker for unscheduled closures (`isUsMarketOpen`). A failed lookup blocks **entries only**
    (`entriesBlockedBy: 'market_status_unavailable'`, one mail per ET day, decision not marked done) — it used to
