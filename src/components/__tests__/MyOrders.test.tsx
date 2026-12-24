@@ -518,6 +518,29 @@ describe('MyOrders', () => {
             );
         });
 
+        it('worst: 앞서 낸 정정이 확정되기 전에는 고칠 수 없다. 그 가격에 걸려 있다고도 하지 않는다', async () => {
+            mocked.getManualOrders.mockResolvedValue([order({ amending: true })]);
+            renderList();
+            expect(await screen.findByText('정정 확인 중')).toBeInTheDocument();
+            expect(
+                screen.queryByRole('button', { name: 'NVDA 매수 5주 정정' }),
+            ).not.toBeInTheDocument();
+            expect(screen.getByRole('button', { name: 'NVDA 매수 5주 취소' })).toBeEnabled();
+        });
+
+        it('worst: 가격을 정정한 주문이면 앞 주문에서 체결된 것까지 알던 수량으로 보낸다', async () => {
+            mocked.getManualOrders.mockResolvedValue([order({ chainFilled: 4 })]);
+            const user = renderList();
+            await user.click(await screen.findByRole('button', { name: 'NVDA 매수 5주 정정' }));
+            field('바꿀 수량', '2');
+            await user.click(screen.getByRole('button', { name: '정정하기' }));
+            expect(mocked.amendOrder).toHaveBeenCalledWith(1, {
+                limitPrice: 190,
+                quantity: 2,
+                filled: 4,
+            });
+        });
+
         it('수량을 늘리면 한 번 더 묻는다. 0을 하나 더 친 것이 그대로 나가지 않는다', async () => {
             mocked.getManualOrders.mockResolvedValue([order()]);
             const user = renderList();

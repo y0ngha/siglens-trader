@@ -4,12 +4,14 @@ import { getDb } from './_lib/db.js';
 import { isAuthenticated } from './_lib/auth.js';
 import { getConditionalOrder } from '../lib/db/conditional-orders.js';
 import {
+    chainFilled,
     getManualOrder,
     getManualOrderByRequest,
     getRecentManualOrders,
     insertManualOrder,
     isLiveManualOrder,
     getLiveManualOrders,
+    originalIdOf,
     replacementKey,
     STILL_BLOCKED,
     updateManualOrder,
@@ -17,6 +19,7 @@ import {
 } from '../lib/db/manual-orders.js';
 import {
     adoptLost,
+    askUntil,
     botShares,
     cancelExitsIfSoldOut,
     cancelManualOrder,
@@ -331,8 +334,13 @@ export async function sendQueued(
             outcome = await resendPastResting(db, order, outcome, why, reservedOnly);
             // 걸어 두기만 한 매수 예약이 현금을 묶고 있다. 예약은 값에 닿은 것이, 그보다 직접 낸 것이 먼저다.
             if (side === 'buy' && isShortOfCash(outcome)) {
+                const had = await getBuyingPower('USD').catch(() => 0);
                 const { cleared, stuck } = await freeReservedCash(db);
                 if (cleared || stuck) {
+                    // 풀린 현금도 늦게 돌아온다. 먼저 내면 또 거절된다. 시장가는 얼마가 들지 몰라 늘어난 것만 본다.
+                    if (cleared) {
+                        await waitForCash(limitPrice ? quantity * limitPrice : had + 2 * CENT);
+                    }
                     const key = crypto.randomUUID();
                     outcome = await executeBuyOrder(symbol, quantity, key, limitPrice);
                 }
@@ -409,11 +417,11 @@ export async function sendQueued(
 
 /** 취소로 풀린 현금이 돌아올 때까지 잠깐 기다린다. 먼저 내면 모자란 것으로 거절되고, 앞 주문만 사라진다. 못 읽으면 기다리지 않는다. */
 async function waitForCash(expected: number): Promise<void> {
-    for (let i = 0; expected > 0 && i < 2 * SETTLE_ATTEMPTS; i++) {
-        if (i > 0) await sleep(SETTLE_INTERVAL_MS);
+    if (!(expected > 0)) return;
+    await askUntil(2 * SETTLE_ATTEMPTS, async () => {
         const cash = await getBuyingPower('USD').catch(() => null);
-        if (cash == null || cash >= expected - CENT) return;
-    }
+        return cash == null || cash >= expected - CENT;
+    });
 }
 
 /** 끝난 주문에 손대려 한 경우의 답 — 무엇으로 끝났는지 말한다. */
@@ -477,8 +485,9 @@ const cancel = (db: Db, id: unknown) =>
  * 받지 않고, 메리츠는 정정 수량의 뜻이 문서에 없다.
  *
  * `quantity`는 화면이 보여준 남은 수량을 몇 주로 바꿀지다. 고치는 사이 체결된 만큼은 뺀다 — 남은 5주를 4주로 바꾸는 동안 2주가
- * 체결됐으면 2주를 더 내야 한다. 4주를 내면 모두 6주를 산다. 그사이의 체결은 그때 화면이 알던 체결 수량(`filled`)에서 센다: 남은 수량이
- * 준 것으로 세면 증권사 앱에서 일부만 취소한 것까지 산 것으로 센다. `filled`가 없으면(옛 화면) 그때 보여준 남은 수량(`remaining`)으로 센다.
+ * 체결됐으면 2주를 더 내야 한다. 4주를 내면 모두 6주를 산다. 그사이의 체결은 그때 화면이 알던 체결 수량(`filled`, 목록의 `chainFilled`)에서
+ * 센다: 남은 수량이 준 것으로 세면 증권사 앱에서 일부만 취소한 것까지 산 것으로 센다. `filled`가 없으면(옛 화면) 그때 보여준 남은
+ * 수량(`remaining`)으로 센다.
  */
 const amend = (db: Db, body: Record<string, unknown>) => {
     const { limitPrice, quantity, remaining: seen, filled } = body;
@@ -496,6 +505,16 @@ const amend = (db: Db, body: Record<string, unknown>) => {
         }
         let order: ManualOrder;
         try {
+            const originalId = originalIdOf(stale);
+            let original = originalId == null ? undefined : await getManualOrder(db, originalId);
+            if (original && isLiveManualOrder(original)) {
+                // 앞서 낸 정정이 확정됐는지부터 본다. 그사이 원주문이 체결된 만큼은 이 주문의 수량에 아직 반영되지 않았다.
+                original = await syncManualOrder(db, original);
+                if (isLiveManualOrder(original)) {
+                    const error = '앞서 낸 정정이 아직 확정되지 않았습니다. 잠시 뒤 다시 하세요.';
+                    return json({ error, order: stale }, 409);
+                }
+            }
             order = await syncManualOrder(db, stale);
         } catch (err) {
             return json(
@@ -507,7 +526,9 @@ const amend = (db: Db, body: Record<string, unknown>) => {
         const remaining = order.quantity - order.filledQuantity;
         const filledSince = Math.max(
             0,
-            filled === undefined ? (seen ?? remaining) - remaining : order.filledQuantity - filled,
+            filled === undefined
+                ? (seen ?? remaining) - remaining
+                : (await chainFilled(db, order)) - filled,
         );
         const target = quantity === undefined ? remaining : quantity - filledSince;
         // 증권사 앱에서 이미 그만큼 줄여 놓았다. 바꿀 것이 없는 정정은 증권사가 거절한다.
@@ -568,8 +589,7 @@ async function modifyPrice(
             const update = { status: 'pending', brokerOrderId: orderId };
             next = (await updateManualOrder(db, row.id, update)) ?? row;
         }
-        for (let i = 0; i < SETTLE_ATTEMPTS; i++) {
-            if (i > 0) await sleep(SETTLE_INTERVAL_MS);
+        await askUntil(SETTLE_ATTEMPTS, async () => {
             if (next.brokerOrderId) next = await syncManualOrder(db, next).catch(() => next);
             original = await syncManualOrder(db, order).catch(() => original);
             if (!next.brokerOrderId && original.status === 'replaced') {
@@ -577,8 +597,8 @@ async function modifyPrice(
             }
             // 정정됐는데 이은 주문이 아직 목록에 없으면 조금 더 찾는다.
             const isMissing = original.status === 'replaced' && !next.brokerOrderId;
-            if (next.status === 'rejected' || (original.resolvedAt != null && !isMissing)) break;
-        }
+            return next.status === 'rejected' || (original.resolvedAt != null && !isMissing);
+        });
     } catch (err) {
         console.error('[orders] 정정 기록 실패', { id: order.id, orderId, error: message(err) });
         const error = `정정은 됐지만 결과를 기록하지 못했습니다. ${CHECK_APP}`;

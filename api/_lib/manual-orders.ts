@@ -276,6 +276,17 @@ export const SETTLE_INTERVAL_MS = 700;
  * 걸리는지는 명세에 없다.
  */
 export const REPLACE_ATTEMPTS = 10;
+/**
+ * `ask`가 true를 줄 때까지 몇 번 묻는다. **횟수와 함께 시간도 잰다**: 증권사가 느릴 때 횟수만 세면 그 종목의 줄을 수십 초씩 잡는다. 예약
+ * 감시는 한 건씩 돌아서, 같은 줄에 선 손절과 그 뒤의 손절이 모두 그만큼 늦는다.
+ */
+export async function askUntil(attempts: number, ask: () => Promise<boolean>): Promise<void> {
+    const end = Date.now() + attempts * SETTLE_INTERVAL_MS + SETTLE_WAIT_MS;
+    for (let i = 0; i < attempts && (i === 0 || Date.now() < end); i++) {
+        if (i > 0) await sleep(SETTLE_INTERVAL_MS);
+        if (await ask()) return;
+    }
+}
 
 /**
  * 취소를 내고 확정까지 잠깐 기다린다. 확정 전이면 살아 있는 주문을 그대로 돌려준다(다음 조회가 맞춘다).
@@ -299,10 +310,10 @@ export async function cancelManualOrder(
         },
     );
     let latest = order;
-    for (let i = 0; i < attempts && isLiveManualOrder(latest); i++) {
-        if (i > 0) await sleep(SETTLE_INTERVAL_MS);
+    await askUntil(attempts, async () => {
         latest = await syncManualOrder(db, order).catch(() => latest);
-    }
+        return !isLiveManualOrder(latest);
+    });
     if (lost && isLiveManualOrder(latest)) throw lost;
     return latest;
 }
@@ -512,8 +523,13 @@ async function findLost(db: Db, order: ManualOrder): Promise<BrokerOrderSummary[
         if ((await getManualOrder(db, originalId))?.status !== 'replaced') return null;
     }
     const from = kstDate(new Date(order.createdAt.getTime() - DAY_MS));
+    // 정정이 이루어졌으니 이은 주문은 거절된 것이 아니다. 앞서 거절된 같은 정정을 함께 세면 둘이 되어 잇지 못한다.
+    const isCandidate = (o: BrokerOrderSummary) =>
+        originalId == null
+            ? !o.amended
+            : o.status !== 'REJECTED' && o.status !== 'REPLACE_REJECTED';
     const near = (await listBrokerOrders(order.symbol, from, kstDate(new Date()))).filter(
-        (o) => (originalId != null || !o.amended) && couldBe(order, o),
+        (o) => isCandidate(o) && couldBe(order, o),
     );
     const ids = near.map((o) => o.orderId);
     const [bot, manual] = await Promise.all([
@@ -551,14 +567,18 @@ export async function adoptLost(db: Db, seen: ManualOrder): Promise<ManualOrder 
     const isOver = nextOpenAfter(order) <= Date.now();
     const isSure = found?.length === 1 || isOver;
     const mine = isSure && found?.sort((a, b) => b.filledQuantity - a.filledQuantity)[0];
+    const originalId = originalIdOf(order);
     if (mine) {
         const update = { status: 'pending', brokerOrderId: mine.orderId, rejectReason: null };
-        return (await updateManualOrder(db, order.id, { ...update, ifNoNumber: true })) ?? null;
+        const adopted = await updateManualOrder(db, order.id, { ...update, ifNoNumber: true });
+        const original = originalId != null && (await getManualOrder(db, originalId));
+        // 이은 주문은 하나다. 원주문을 다시 맞추면 앞서 답을 잃은 다른 정정이 되지 않은 것으로 닫힌다(`settleReplacement`).
+        if (original) await syncManualOrder(db, original).catch(() => undefined);
+        return adopted ?? null;
     }
     // 원주문이 정정됐으면 이은 주문이 어딘가 살아 있을 수 있다. 그날이 끝나기 전에는 못 찾았다고 닫지 않는다.
-    const isAmend = originalIdOf(order) != null;
-    if (found?.length === 0 && (isAmend ? isOver : waited)) {
-        const rejectReason = isAmend ? 'not-amended' : NOT_ACCEPTED;
+    if (found?.length === 0 && (originalId != null ? isOver : waited)) {
+        const rejectReason = originalId != null ? 'not-amended' : NOT_ACCEPTED;
         const update = { status: 'rejected', rejectReason, resolvedAt: new Date() };
         return (await updateManualOrder(db, order.id, { ...update, ifNoNumber: true })) ?? null;
     }

@@ -1,11 +1,11 @@
 import { getDb } from './_lib/db.js';
 import { isAuthenticated } from './_lib/auth.js';
 import {
+    askUntil,
     endedText,
     inOrderQueue,
     manualStatusFromDetail,
     SETTLE_ATTEMPTS,
-    SETTLE_INTERVAL_MS,
     slippedAway,
 } from './_lib/manual-orders.js';
 import { forgetOpenOrders, outsideOrders, withoutOurs } from './_lib/open-orders.js';
@@ -13,7 +13,6 @@ import { nextSession } from './_lib/session.js';
 import type { Db } from '../lib/db/index.js';
 import { configuredBrokers, runWithBroker } from '../lib/broker-context.js';
 import { etDayStart } from '../lib/market-session.js';
-import { sleep } from '../lib/sleep.js';
 import { cancelOrder } from '../lib/trading/account.js';
 import {
     getOrder,
@@ -95,15 +94,15 @@ async function cancel(order: OpenOrder): Promise<Response> {
     } catch (err) {
         return refused(order, '취소', err);
     }
-    let filled = order.filledQuantity;
-    for (let i = 0; i < SETTLE_ATTEMPTS; i++) {
-        if (i > 0) await sleep(SETTLE_INTERVAL_MS);
-        const now = await statusOf(order.orderId).catch(() => null);
-        if (now) filled = now.filledQuantity;
-        if (now && slippedAway(now)) return json({ error: endedText(now.status) }, 409);
-        if (now?.resolvedAt) return json({ quantity: order.quantity - filled, pending: false });
-    }
-    return lost ? unsure('취소', lost) : json({ quantity: order.quantity - filled, pending: true });
+    let now: Awaited<ReturnType<typeof statusOf>> | undefined;
+    await askUntil(SETTLE_ATTEMPTS, async () => {
+        now = await statusOf(order.orderId).catch(() => now);
+        return now?.resolvedAt != null;
+    });
+    if (now && slippedAway(now)) return json({ error: endedText(now.status) }, 409);
+    const pending = now?.resolvedAt == null;
+    if (pending && lost) return unsure('취소', lost);
+    return json({ quantity: order.quantity - (now ?? order).filledQuantity, pending });
 }
 
 /** 접수된 것은 된 것이 아니다(`modifyPrice`, `api/orders.ts`): 원주문이 정정된 것으로 끝나는 것까지 보고 답한다. */
@@ -117,19 +116,20 @@ async function amend(order: OpenOrder, limitPrice: number): Promise<Response> {
     } catch (err) {
         return refused(order, '정정', err);
     }
-    for (let i = 0; i < SETTLE_ATTEMPTS; i++) {
-        if (i > 0) await sleep(SETTLE_INTERVAL_MS);
-        const now = await statusOf(order.orderId).catch(() => null);
-        if (now?.status === 'replaced') return json({ ok: true, pending: false });
-        if (now?.resolvedAt) return json({ error: endedText(now.status) }, 409);
-        const isRefused =
-            'orderId' in next &&
-            next.orderId !== '' &&
-            (await statusOf(next.orderId).catch(() => null))?.status === 'rejected';
-        if (isRefused) {
-            const error = '정정이 거절됐습니다. 기존 주문은 그대로 걸려 있습니다.';
-            return json({ error }, 409);
-        }
+    const nextId = 'orderId' in next ? next.orderId : '';
+    let now: Awaited<ReturnType<typeof statusOf>> | undefined;
+    let isRefused = false;
+    await askUntil(SETTLE_ATTEMPTS, async () => {
+        now = await statusOf(order.orderId).catch(() => now);
+        if (now?.resolvedAt) return true;
+        const latest = nextId ? await statusOf(nextId).catch(() => null) : null;
+        isRefused = latest?.status === 'rejected';
+        return isRefused;
+    });
+    if (now?.status === 'replaced') return json({ ok: true, pending: false });
+    if (now?.resolvedAt) return json({ error: endedText(now.status) }, 409);
+    if (isRefused) {
+        return json({ error: '정정이 거절됐습니다. 기존 주문은 그대로 걸려 있습니다.' }, 409);
     }
     return 'orderId' in next ? json({ ok: true, pending: true }) : unsure('정정', next);
 }

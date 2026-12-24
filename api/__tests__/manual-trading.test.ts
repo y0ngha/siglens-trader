@@ -70,6 +70,7 @@ vi.mock('../../lib/db/queries', () => ({
 vi.mock('../../lib/db/manual-orders', () => ({
     NOT_ACCEPTED: 'not-accepted',
     REPLACEMENT_UNKNOWN: 'replacement-unknown',
+    chainFilled: async (_db: unknown, o: { filledQuantity: number }) => o.filledQuantity,
     originalIdOf: (o: { clientOrderId?: string }) =>
         o.clientOrderId?.startsWith('amend-') ? 7 : null,
     noteCancel: async (...a: unknown[]) =>

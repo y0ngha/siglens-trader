@@ -462,9 +462,11 @@ export function Waiting({
                                         o.limitPrice ? '지정가' : null,
                                         o.filledQuantity > 0
                                             ? `${o.quantity}주 중 ${o.filledQuantity}주 체결`
-                                            : orderStatus(o.status),
+                                            : o.amending
+                                              ? '정정 확인 중'
+                                              : orderStatus(o.status),
                                     ]}
-                                    editLabel={o.limitPrice ? '정정' : null}
+                                    editLabel={o.limitPrice && !o.amending ? '정정' : null}
                                     editing={editing === key}
                                     onEdit={() => setEditing(editing === key ? null : key)}
                                     onCancel={() => !isFresh() && cancel.mutate({ order: o })}
@@ -479,7 +481,7 @@ export function Waiting({
                                         }}
                                         toward={o.side === 'buy' ? 1 : -1}
                                         quantity={rest}
-                                        filled={o.filledQuantity}
+                                        filled={o.chainFilled ?? o.filledQuantity}
                                         submitLabel="정정하기"
                                         busy={busy}
                                         onSubmit={(value, quantity) =>
