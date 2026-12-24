@@ -3,6 +3,9 @@ import { runWithBroker } from '../../lib/broker-context.js';
 import {
     getManualOrdersByBrokerIds,
     getUnresolvedManualOrders,
+    originalIdOf,
+    REPLACEMENT_UNKNOWN,
+    type ManualOrder,
 } from '../../lib/db/manual-orders.js';
 import { getPendingSubmittedOrders, getTrackedTossOrderIds } from '../../lib/db/queries.js';
 import {
@@ -17,7 +20,7 @@ import { couldBe } from './manual-orders.js';
 const CACHE_MS = 5000;
 /** 이만큼만 기다린다. 느린 증권사 하나가 다른 계좌의 주문까지 가리면 안 된다. */
 const WAIT_MS = 6000;
-/** 방금 끝난 우리 주문은 증권사의 목록에 잠깐 그대로 보일 수 있다. */
+/** 방금 끝난 우리 주문은 증권사의 목록에 잠깐 그대로 보일 수 있다. 답을 잃은 정정도 이 안에는 확정된다. */
 const JUST_ENDED_MS = 60_000;
 
 interface Standing {
@@ -89,8 +92,18 @@ export async function withoutOurs(db: Db, open: OpenOrder[]): Promise<OpenOrder[
             .filter((o) => !o.resolvedAt || Date.now() - o.resolvedAt.getTime() < JUST_ENDED_MS)
             .map((o) => o.brokerOrderId),
     );
+    /**
+     * 아무것도 가리지 않는 정정 행: 증권사 앱에서 한 정정은 새 가격을 모르고, 원주문이 그대로 살아 있으면 정정은 되지 않은 것이다. 이것으로
+     * 가리면 똑같은 주문을 증권사 앱에서 냈을 때 그 주문이 보이지 않는다.
+     */
+    const alive = new Set(unresolved.map((o) => o.id));
+    const isMoot = (o: ManualOrder) =>
+        o.rejectReason === REPLACEMENT_UNKNOWN ||
+        (o.status === 'error' &&
+            alive.has(originalIdOf(o) ?? NaN) &&
+            Date.now() - o.createdAt.getTime() > JUST_ENDED_MS);
     const lost = [
-        ...unresolved.filter((o) => !o.brokerOrderId),
+        ...unresolved.filter((o) => !o.brokerOrderId && !isMoot(o)),
         // 봇은 시장가만 낸다.
         ...sending
             .filter((o) => !o.tossOrderId)
