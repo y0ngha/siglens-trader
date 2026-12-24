@@ -53,12 +53,15 @@ vi.mock('../../../lib/db/queries', () => ({
     getTodayInflightOrderCount: (...args: unknown[]) => mockGetTodayInflightOrderCount(...args),
     getLatestSizing: (...args: unknown[]) => mockGetLatestSizing(...args),
     hasUnbookedBotSell: async () => mockUnsure.on,
+    getPendingSubmittedOrders: async () => mockInflight.orders,
 }));
+const { mockInflight } = vi.hoisted(() => ({ mockInflight: { orders: [] as object[] } }));
 const { mockUnsure } = vi.hoisted(() => ({ mockUnsure: { on: false } }));
 vi.mock('../../../lib/db/manual-orders', () => ({
     getManualNetBySymbol: async () => new Map([['AAPL', 2]]),
     getLiveManualOrders: async () => [],
 }));
+vi.mock('../../../lib/sleep', () => ({ sleep: async () => {} }));
 
 // 승인 시점 리스크 차단기 재확인용. 기본값은 "여유 있음".
 const mockGetTodayRealizedPnl = vi.fn().mockResolvedValue(0);
@@ -130,6 +133,8 @@ const fakeSellOrder = {
     status: 'pending',
     expiresAt: '2026-05-25T15:00:00.000Z',
 };
+
+const tenShares = { id: 1, symbol: 'AAPL', quantity: 10, avgPrice: '140', status: 'open' };
 
 function makeApproveRequest(id: number, action: string): Request {
     return new Request(`https://example.com/api/approve/${id}`, {
@@ -826,6 +831,7 @@ describe('approve handler', () => {
             try {
                 mockGetConfigValue.mockResolvedValue('semi_auto');
                 mockGetPendingOrderById.mockResolvedValue(fakeSellOrder);
+                mockGetOpenPositionBySymbol.mockResolvedValue(tenShares);
                 mockGetSellableQuantity.mockResolvedValue(2);
 
                 const res = await handler(makeApproveRequest(2, 'approve'));
@@ -908,10 +914,83 @@ describe('approve handler', () => {
     // No-position sell: record trade + alert
     // -----------------------------------------------------------------------
 
-    describe('no-position sell guard', () => {
-        it('records trade with warning and sends error email when no position exists', async () => {
+    describe('팔 포지션이 없는 매도 승인: 그대로 내면 운영자가 직접 산 주식을 판다', () => {
+        const live = () =>
+            mockGetConfigValue.mockImplementation(async (_db: unknown, key: string) =>
+                key === 'trading_mode' ? 'semi_auto' : null,
+            );
+        beforeEach(() => {
+            live();
             mockGetPendingOrderById.mockResolvedValue(fakeSellOrder);
-            mockGetOpenPositionBySymbol.mockResolvedValue(null); // no position
+            mockGetSellableQuantity.mockResolvedValue(500);
+        });
+        afterEach(() => {
+            mockInflight.orders = [];
+        });
+
+        it.each(['semi_auto', 'dry_run'])(
+            'worst: 승인을 기다리는 사이 직접 청산했다: 내지도 적지도 않고 승인 요청을 닫는다 (%s)',
+            async (mode) => {
+                mockGetConfigValue.mockResolvedValue(mode);
+                mockGetOpenPositionBySymbol.mockResolvedValue(undefined);
+                const res = await handler(makeApproveRequest(2, 'approve'));
+                expect(res.status).toBe(409);
+                expect((await res.json()).error).toBe('Position already closed');
+                expect(mockExecuteSellOrder).not.toHaveBeenCalled();
+                expect(mockInsertTrade).not.toHaveBeenCalled();
+                expect(mockRejectPendingOrder).toHaveBeenCalledWith(fakeDb, 2);
+            },
+        );
+
+        it.each(['submitted', 'pending', 'partial'])(
+            'worst: 청산 주문이 나가 있다(%s): 한 번 더 내지 않고, 승인 요청은 그대로 둔다',
+            async (status) => {
+                mockGetOpenPositionBySymbol.mockResolvedValue(tenShares);
+                mockInflight.orders = [{ symbol: 'AAPL', side: 'sell', status }];
+                const res = await handler(makeApproveRequest(2, 'approve'));
+                expect(res.status).toBe(409);
+                expect((await res.json()).error).toContain('이미 진행 중입니다');
+                expect(mockExecuteSellOrder).not.toHaveBeenCalled();
+                expect(mockApprovePendingOrder).not.toHaveBeenCalled();
+                expect(mockRejectPendingOrder).not.toHaveBeenCalled();
+            },
+        );
+
+        it('다른 종목, 매수, 결말을 모르는 매도는 막지 않는다. 청산을 막는 것은 좁게 한다', async () => {
+            mockGetOpenPositionBySymbol.mockResolvedValue(tenShares);
+            mockInflight.orders = [
+                { symbol: 'NVDA', side: 'sell', status: 'pending' },
+                { symbol: 'AAPL', side: 'buy', status: 'pending' },
+                { symbol: 'AAPL', side: 'sell', status: 'error' },
+            ];
+            mockExecuteSellOrder.mockResolvedValue({
+                orderId: 'o',
+                status: 'filled',
+                avgFilledPrice: 155,
+                filledQuantity: 10,
+            });
+            expect((await handler(makeApproveRequest(2, 'approve'))).status).toBe(200);
+            expect(mockExecuteSellOrder).toHaveBeenCalledWith('AAPL', 10, 'approve-2');
+        });
+
+        it('그사이 일부를 팔았으면 남은 만큼만 판다', async () => {
+            mockGetOpenPositionBySymbol.mockResolvedValue({ ...tenShares, quantity: 4 });
+            mockExecuteSellOrder.mockResolvedValue({
+                orderId: 'o',
+                status: 'filled',
+                avgFilledPrice: 155,
+                filledQuantity: 4,
+            });
+            await handler(makeApproveRequest(2, 'approve'));
+            expect(mockExecuteSellOrder).toHaveBeenCalledWith('AAPL', 4, 'approve-2');
+            expect(mockClosePosition).toHaveBeenCalled();
+        });
+    });
+
+    describe('no-position sell guard', () => {
+        it('records trade with warning and sends error email when the position disappears while the order fills', async () => {
+            mockGetPendingOrderById.mockResolvedValue(fakeSellOrder);
+            mockGetOpenPositionBySymbol.mockResolvedValueOnce(tenShares).mockResolvedValue(null);
 
             const res = await handler(makeApproveRequest(2, 'approve'));
             const body = await res.json();

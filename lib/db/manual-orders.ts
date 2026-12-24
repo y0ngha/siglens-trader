@@ -13,6 +13,7 @@ import {
     or,
     sql,
     sum,
+    type SQL,
 } from 'drizzle-orm';
 import type { Db, DbOrTx } from './index.js';
 import { conditionalOrders, manualOrders, stockSplits } from './schema.js';
@@ -32,8 +33,14 @@ const BY_APP = 'canceled-for-';
 const BY_APP_MS = 5 * 60_000;
 /** 증권사 목록 어디에도 없는 주문의 사유: 접수되지 않았다. */
 export const NOT_ACCEPTED = 'not-accepted';
-/** 초당 호출 한도(메리츠)에 걸려 증권사가 받지 않았다. 나간 적이 없으니 다시 내면 된다. */
-export const isRateLimited = (reason: string | null | undefined) => !!reason?.includes('EGW00200');
+/** 호출 한도에 걸려 증권사가 받지 않았다(메리츠는 `EGW00200`, 토스는 `rate-limited`). */
+const isRateLimited = (reason: string | null | undefined) =>
+    !!reason && /EGW00200|rate-limited/.test(reason);
+/** 걸어 둔 주문이 막고 있는데 그 취소가 아직 확정되지 않아 나가지 못했다. */
+export const STILL_BLOCKED = 'resting-order-canceling';
+/** 증권사가 처리한 적이 없는 주문의 사유: 호출 한도, 또는 내기 전의 조회가 실패해 보내지 못했다(`not-sent`, 뒤에 까닭이 붙는다). */
+export const isUnsent = (reason: string | null | undefined) =>
+    isRateLimited(reason) || !!reason?.startsWith('not-sent');
 
 /**
  * 브로커에 살아 있는 주문인가 — 취소·정정할 수 있는 주문. `error`(결말 미확정)는 뺀다: 주문 번호를 몰라 손댈 수 없다.
@@ -167,7 +174,7 @@ async function updateLive(
             // 취소의 확정은 취소를 낸 쪽이 아니라 다른 조회가 먼저 볼 수 있다. 그때 까닭이 지워지면 사람이 거둔 것으로 읽힌다.
             ...(updates.rejectReason === null &&
                 updates.status !== 'filled' && {
-                    rejectReason: sql`case when ${manualOrders.rejectReason} like ${`${BY_APP}%`} then ${manualOrders.rejectReason} end`,
+                    rejectReason: sql`case when ${manualOrders.rejectReason} like ${`${BY_APP}%`}::text then ${manualOrders.rejectReason} end`,
                 }),
             quantity:
                 quantity == null
@@ -248,21 +255,55 @@ const isCanceledByApp = ({ rejectReason, cancelRequestedAt, resolvedAt }: Manual
 
 /** 증권사가 마감에 거둔 당일 주문의 시각이 마감보다 조금 앞설 수 있다. */
 const CLOSE_STAMP_MS = 60_000;
+/** 정규장이 끝난 뒤 이만큼은 증권사가 당일 주문을 정리하는 때일 수 있다. */
+const AFTER_CLOSE_MS = 30 * 60_000;
 
-/** 장중에 앱 밖에서 거둔 주문이면 예약에 적을 말. 앱이 취소했거나 그날이 끝나 사라진 것이면 null. */
-function takenBack(order: ManualOrder): string | null {
+/**
+ * 앱 밖에서 사람이 거둔 주문이면 예약에 적을 말. 앱이 취소했거나, 증권사가 스스로 거뒀거나, 그날이 끝나 사라진 것이면 null.
+ *
+ * `wasCanceled`는 취소 주문이 있었는지다(메리츠). 말해 주지 않는 증권사면 없다: 그때 정규장이 끝난 뒤의 취소는 당일 주문이 사라진 것과
+ * 가를 수 없다. 취소 주문이 있었다고 해도 마감 무렵의 것은 증권사가 정리한 것일 수 있어 사람의 것으로 보지 않는다.
+ */
+function takenBack(order: ManualOrder, wasCanceled?: boolean): string | null {
     // 새 주문이 무엇인지 모르는 정정이다. 아는 정정이면 예약이 따라간다.
     if (order.status === 'replaced') return '증권사에서 주문이 정정돼 이 예약은 끝냈습니다.';
     const canceled = order.status === 'canceled' || order.status === 'partial';
-    if (!canceled || isCanceledByApp(order)) return null;
-    // 정규장이 끝난 뒤의 취소는 당일 주문이 사라진 것과 가를 수 없다.
-    const inSession =
-        order.resolvedAt!.getTime() < regularSession(order.createdAt).end - CLOSE_STAMP_MS;
-    return inSession ? '증권사에서 주문이 취소돼 이 예약도 끝냈습니다.' : null;
+    if (!canceled || wasCanceled === false || isCanceledByApp(order)) return null;
+    const at = order.resolvedAt!.getTime();
+    const close = regularSession(order.createdAt).end;
+    const isAfterHours =
+        at > close + AFTER_CLOSE_MS && at < tradingDayEnd(order.createdAt) - CLOSE_STAMP_MS;
+    return at < close - CLOSE_STAMP_MS || (wasCanceled && isAfterHours)
+        ? '증권사에서 주문이 취소돼 이 예약도 끝냈습니다.'
+        : null;
 }
 
-/** 호출 한도에 걸려 나가지 못한 예약에 적는 말. */
-export const RATE_LIMITED = '증권사가 바빠 받지 않았습니다. 1분 뒤 다시 냅니다.';
+const RATE_LIMITED = '증권사가 바빠 받지 않았습니다. 1분 뒤 다시 냅니다.';
+const BLOCKED = '걸어 둔 다른 주문의 취소를 기다립니다. 1분 뒤 다시 냅니다.';
+const UNREACHABLE = '증권사에 연결하지 못했습니다. 1분 뒤 다시 냅니다.';
+/** 토스는 같은 종목에 반대 방향의 주문이 걸려 있으면 받지 않는다. 몇 번을 거절돼도 그 주문이 없어지면 나간다. */
+export const isBlockedByOpposite = (reason: string | null | undefined) =>
+    !!reason?.startsWith('opposite-pending-order-exists');
+export const BLOCKED_OUTSIDE =
+    '증권사 앱에서 낸 매수 주문이 막고 있습니다. 그 주문을 취소하면 1분 안에 팝니다.';
+export const PASSING_NOTES: readonly string[] = [
+    RATE_LIMITED,
+    BLOCKED,
+    UNREACHABLE,
+    BLOCKED_OUTSIDE,
+];
+/**
+ * 나가지 못했을 뿐 증권사가 이 주문을 거절한 것은 아니면, 그 예약에 적을 말. 잠시 뒤 다시 내면 된다. 거절로 읽으면 연결이 한 번 끊긴
+ * 것으로 30일짜리 손절이 끝난다.
+ */
+export const passingNote = (reason: string | null | undefined): string | null =>
+    isRateLimited(reason)
+        ? RATE_LIMITED
+        : reason === STILL_BLOCKED
+          ? BLOCKED
+          : isUnsent(reason)
+            ? UNREACHABLE
+            : null;
 
 /**
  * 예약이 낸 주문이 다 체결되지 못하고 끝났다. 예약을 어떻게 할 것인가: `status`가 있으면 예약도 끝나고, 없으면 남은 만큼 계속 살아 있다.
@@ -271,18 +312,24 @@ export const RATE_LIMITED = '증권사가 바빠 받지 않았습니다. 1분 �
  *   때만 사람의 것으로 본다.
  * - 걸어 둔 지정가는 그 밖에는(하루가 지났다, 앱이 취소했다, 거절됐다) 살아 있다. 다시 걸지, 지켜볼지는 `api/_lib/resting.ts`가 정한다.
  * - 값에 닿아 낸 시장가를 증권사가 거절했으면 끝난다. 같은 주문을 매 분 두드리지 않고 사람이 본다. 접수된 적이 없거나 일부만 체결되고
- *   끝난 매도는 살아 있다: 남은 주식을 아무도 지키지 않게 된다.
- * - 매수는 나가지 않은 것이 확실할 때만(호출 한도, 앱이 거뒀다) 다시 낸다. 목록에서 못 찾았을 뿐이면 두 번 산다(매도는 가진 만큼만
- *   나간다).
+ *   끝난(나머지가 거절된 것도) 매도는 살아 있다: 남은 주식을 아무도 지키지 않게 된다.
+ * - 매수는 나가지 않은 것이 확실할 때만(호출 한도, 다른 주문이 막았다, 앱이 거뒀다) 다시 낸다. 목록에서 못 찾았을 뿐이면 두 번 산다(매도는
+ *   가진 만큼만 나간다).
  */
-function afterCut(order: ManualOrder, wasCanceled = false): Partial<ConditionalOrder> {
+function afterCut(order: ManualOrder, wasCanceled?: boolean): Partial<ConditionalOrder> {
     const { rejectReason: why, filledQuantity: filled } = order;
-    if (isRateLimited(why)) return { note: RATE_LIMITED };
-    const isRefused = order.status === 'rejected' && why !== NOT_ACCEPTED;
+    const passing = passingNote(why);
+    if (passing) return { note: passing };
+    const isRefused = order.status === 'rejected' && why !== NOT_ACCEPTED && filled === 0;
     const isMarket = order.limitPrice == null;
     const byHand = !isMarket || wasCanceled || order.status === 'replaced';
-    const note = byHand && takenBack(order);
+    const note = byHand && takenBack(order, wasCanceled);
     if (note) return { status: 'canceled', note };
+    // 막고 있던 이 앱의 주문은 거두고 다시 냈다(`resendPastResting`). 그래도 막혀 있으면 증권사 앱에서 낸 것이고, 사람이 치우면 나갈 수
+    // 있다.
+    if (isRefused && isMarket && order.side === 'sell' && isBlockedByOpposite(why)) {
+        return { note: BLOCKED_OUTSIDE };
+    }
     if (!isMarket) {
         return isRefused
             ? { note: `증권사가 지정가를 받지 않았습니다: ${why ?? '사유 없음'}` }
@@ -314,7 +361,10 @@ function afterCut(order: ManualOrder, wasCanceled = false): Partial<ConditionalO
  * - 체결된 만큼 예약과 짝을 **그때** 줄인다. 주문이 끝날 때 한꺼번에 빼면, 그사이 남은 수량에 맞춰 고친 손절에서 한 번 더 빠져 남은
  *   주식을 다 지키지 못한다.
  * - 다 체결됐으면 예약은 나간 것이다. 그사이 취소됐거나 만료됐어도 체결은 사실이다. 모자라게 냈던 것이면 나머지는 아직 남아 있다.
- * - 증권사 앱에서 일부만 거뒀거나 정정했으면 그 수량과 값을 따라간다. 다 체결되지 못하고 끝난 것은 `afterCut`이 정한다.
+ * - 증권사 앱에서 일부만 거뒀거나 정정했으면 그 수량과 값을 따라간다. 가격만 정정했으면 수량은 그대로다: 모자라게 걸려 있던 것이면
+ *   걸지 못한 나머지도 아직 이 예약의 것이다. 다 체결되지 못하고 끝난 것은 `afterCut`이 정한다.
+ * - 이미 끝난 예약이어도 수량은 맞춘다. 취소하는 사이 알게 된 체결을 빼 두지 않으면, 증권사가 취소를 받지 않아 되살아났을 때 판 것을 또
+ *   판다.
  */
 async function settleReservation(
     tx: DbOrTx,
@@ -339,12 +389,13 @@ async function settleReservation(
     if (left <= 0 || (order.status === 'filled' && !isActive)) {
         changes = { status: 'triggered', note: null };
     } else if (!isActive) {
-        return;
+        changes = { quantity: left };
     } else {
         const follows = next && order.limitPrice != null && c.triggerPrice != null;
         const isCut = order.resolvedAt != null && order.status !== 'filled' && !next;
+        const isFewer = next && next.quantity < order.quantity - order.filledQuantity;
         changes = {
-            quantity: next ? Math.min(left, next.quantity) : left,
+            quantity: isFewer ? Math.min(left, next.quantity) : left,
             ...(follows && { triggerPrice: String(next.limitPrice), setAt: new Date() }),
             ...(isCut && afterCut(order, wasCanceled)),
         };
@@ -419,6 +470,8 @@ async function settleReplacement(
         symbol: order.symbol,
         side: order.side,
         clientOrderId: replacementKey(order.id),
+        // 원주문과 같은 날의 주문이다. 알게 된 시각으로 적으면, 어제 정정한 것을 오늘 알았을 때 이미 끝난 주문이 오늘 것이 된다.
+        createdAt: order.createdAt,
         ...(found
             ? { ...found, conditionId: order.conditionId }
             : {
@@ -430,28 +483,34 @@ async function settleReplacement(
     });
 }
 
-/** 최근 수동 주문(계좌 컨텍스트 안이면 그 계좌만) — 살아 있는 주문이 먼저. */
+/**
+ * 최근 수동 주문(계좌 컨텍스트 안이면 그 계좌만). 살아 있는 주문이 먼저고, **그것은 몇 건이든 다 준다**: 예약이 여럿 걸리면 먼저 직접 건
+ * 주문이 밀려나 보이지도, 취소되지도 않는다. `limit`은 끝난 것의 수다.
+ */
 export async function getRecentManualOrders(db: Db, limit = 30): Promise<ManualOrder[]> {
-    return db
-        .select()
-        .from(manualOrders)
-        .where(
-            and(
-                brokerScope(manualOrders.broker),
-                // 예약이 거는 지정가는 날마다 다시 걸려, 체결 없이 끝난 것이 쌓인다. 그 예약 한 줄이 대신한다.
-                or(
-                    isNull(manualOrders.conditionId),
-                    isNull(manualOrders.limitPrice),
-                    isNull(manualOrders.resolvedAt),
-                    gt(manualOrders.filledQuantity, 0),
-                ),
+    const isLive = sql`(${manualOrders.resolvedAt} is null and ${manualOrders.status} in ('submitted', 'pending', 'partial'))`;
+    const list = (which: SQL) =>
+        db
+            .select()
+            .from(manualOrders)
+            .where(and(brokerScope(manualOrders.broker), which))
+            .orderBy(desc(manualOrders.id));
+    const live = await list(isLive);
+    const ended = await list(
+        and(
+            sql`not ${isLive}`,
+            // 예약이 거는 지정가는 날마다 다시 걸려, 체결 없이 끝난 것이 쌓인다. 그 예약 한 줄이 대신한다.
+            or(
+                isNull(manualOrders.conditionId),
+                isNull(manualOrders.limitPrice),
+                isNull(manualOrders.resolvedAt),
+                gt(manualOrders.filledQuantity, 0),
             ),
-        )
-        .orderBy(
-            sql`(${manualOrders.resolvedAt} is null and ${manualOrders.status} in ('submitted', 'pending', 'partial')) desc`,
-            desc(manualOrders.id),
-        )
-        .limit(limit);
+        )!,
+    ).limit(limit);
+    // 두 번 읽는 사이 끝난 주문은 양쪽에 다 있다. 나중에 읽은 쪽이 맞다.
+    const seen = new Set(ended.map((o) => o.id));
+    return [...live.filter((o) => !seen.has(o.id)), ...ended];
 }
 
 /** 정정으로 생긴 주문의 `client_order_id`. 앞부분이 원주문과 잇는 표시다. 거절된 뒤 다시 정정할 수 있어 끝은 매번 다르다. */
@@ -528,7 +587,10 @@ export async function getReservationFills(
     return new Map(rows.map((r) => [r.id!, Number(r.filled)]));
 }
 
-/** 이 예약의 짝이 낸 시장가의 결말이 아직 나지 않았는가. 나갔는지 모르는 것도 센다. */
+/**
+ * 이 예약의 짝이 낸 주문 가운데 아직 끝나지 않았는데 거둘 수 없는 것이 있는가: 값에 닿아 낸 시장가와, 번호를 모르는 지정가(답을 잃었고
+ * 목록에서도 찾지 못했다). 그것도 살아서 체결될 수 있다.
+ */
 export async function isPartnerSelling(
     db: Db,
     { id, groupId, broker }: Pick<ConditionalOrder, 'id' | 'groupId' | 'broker'>,
@@ -543,7 +605,7 @@ export async function isPartnerSelling(
                 eq(conditionalOrders.groupId, groupId),
                 ne(conditionalOrders.id, id),
                 eq(manualOrders.broker, broker),
-                isNull(manualOrders.limitPrice),
+                or(isNull(manualOrders.limitPrice), isNull(manualOrders.brokerOrderId)),
                 isNull(manualOrders.resolvedAt),
             ),
         )
@@ -686,14 +748,20 @@ export async function getManualNetBySymbol(db: Db): Promise<Map<string, number>>
     return new Map(shares.flatMap(([symbol, { net }]) => (net > 0 ? [[symbol, net]] : [])));
 }
 
-/** 이 브로커 주문 id 중 수동 주문의 것 — reconcile이 id 없는 봇 주문에 수동 주문을 잘못 붙이지 않게 한다. */
-export async function getManualBrokerOrderIds(db: Db, orderIds: string[]): Promise<Set<string>> {
-    if (orderIds.length === 0) return new Set();
-    const rows = await db
-        .select({ id: manualOrders.brokerOrderId })
+/** 이 계좌의 수동 주문 가운데 증권사 주문 번호가 이 안에 있는 것. */
+export async function getManualOrdersByBrokerIds(
+    db: Db,
+    orderIds: string[],
+): Promise<ManualOrder[]> {
+    if (orderIds.length === 0) return [];
+    return db
+        .select()
         .from(manualOrders)
         .where(
             and(inArray(manualOrders.brokerOrderId, orderIds), brokerScope(manualOrders.broker)),
         );
-    return new Set(rows.map((r) => r.id).filter((x): x is string => x != null));
 }
+
+/** 이 브로커 주문 id 중 수동 주문의 것 — reconcile이 id 없는 봇 주문에 수동 주문을 잘못 붙이지 않게 한다. */
+export const getManualBrokerOrderIds = async (db: Db, orderIds: string[]): Promise<Set<string>> =>
+    new Set((await getManualOrdersByBrokerIds(db, orderIds)).map((o) => o.brokerOrderId!));

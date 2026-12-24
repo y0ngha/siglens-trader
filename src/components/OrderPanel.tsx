@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useIsMutating, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
     api,
@@ -80,19 +80,41 @@ const PORTIONS = [10, 25, 50, 100];
 /** 서버가 장 마감 예약을 내는 때(`api/cron/conditions.ts`). */
 const BEFORE_CLOSE_MS = 5 * 60_000;
 
+/** 주문칸에 적은 것 전부. 창을 닫거나 탭을 옮겨 칸이 사라져도 이어 적게 부모가 들고 있는다. */
+export interface OrderForm {
+    side: Side;
+    kind: Kind | null;
+    limitText: string | null;
+    /** 지정가 칸에 저절로 채운 현재가. 직접 적은 가격과 가른다. */
+    autoLimit: string | null;
+    quantityText: string;
+    when: When;
+    triggerText: string;
+    pctText: string;
+    up: boolean;
+    validDays: number | null;
+    splits: number;
+    splitEndText: string;
+    edited: SplitRow[] | null;
+    /** 마지막으로 넣은, 차트나 분석에서 고른 가격. */
+    start: OrderStart | null;
+}
+
 type NewOrder = Omit<Parameters<typeof api.placeOrder>[0], 'requestId'>;
 type NewReservation = Omit<Parameters<typeof api.createCondition>[0], 'requestId'>;
 /**
  * 누른 순간의 주문. 답을 기다리는 동안에도 시세가 오고 칸이 바뀌므로, 보내는 것도 결과의 문장도 화면이 아니라 이것에서 나온다.
  */
 interface Pressed {
-    side: Side;
-    /** 적은 수량의 글자. 거절되면 되돌려 준다. */
-    typed: string;
+    /** 적은 것. 거절되면 되돌려 준다. */
+    form: OrderForm;
     summary: string;
     order?: NewOrder;
-    /** 예약. 나눠 걸면 회차마다 하나다. */
-    parts?: NewReservation[];
+    /**
+     * 예약. 나눠 걸면 회차마다 하나다. `asked`는 사람이 적은 조건이다: 현재가나 평단에서 몇 %인지로 적으면 보내는 가격은 시세를 따라
+     * 바뀌므로, 답을 못 받아 다시 누른 것인지는 이것으로 안다.
+     */
+    parts?: Array<{ asked: object; content: NewReservation }>;
     rows: SplitRow[] | null;
 }
 
@@ -118,6 +140,7 @@ export function OrderPanel({
     holding,
     pendingSell,
     reservedSell = 0,
+    reservedCash = 0,
     quote,
     firstSide = 'buy',
     book = true,
@@ -126,8 +149,8 @@ export function OrderPanel({
     onSetExits,
     levels = [],
     start = null,
-    firstQuantity = '1',
-    onQuantity,
+    saved,
+    onForm,
 }: {
     account: Account;
     symbol: string;
@@ -136,8 +159,10 @@ export function OrderPanel({
     pendingSell: number;
     /** 걸어 둔 매도 예약의 수량 합. */
     reservedSell?: number;
+    /** 이 계좌에서 증권사에 걸어 둔 매수 예약이 묶고 있는 현금. 직접 내는 매수는 이것까지 쓴다(서버가 예약을 거두고 낸다). */
+    reservedCash?: number;
     quote: Quote | undefined;
-    /** 처음에 고른 쪽. */
+    /** 처음에 고른 쪽. 고른 가격(`start`)이 바뀌면 그 가격의 방향이다. */
     firstSide?: Side;
     /** 호가창을 같이 놓는다. */
     book?: boolean;
@@ -151,17 +176,18 @@ export function OrderPanel({
     levels?: ChartData['levels'];
     /** 차트나 분석에서 가격을 골라 들어왔으면 그 가격으로 시작한다. */
     start?: OrderStart | null;
-    /** 앞에서 적다가 닫은 수량. */
-    firstQuantity?: string;
+    /** 앞에서 적다가 사라진 칸의 것. 처음 그릴 때 한 번 읽는다. */
+    saved?: () => Partial<OrderForm>;
     /**
-     * 적은 수량이 바뀌었다. 창을 닫고 분석을 보고 와도 남아 있게 부모가 들고 있는다. 보낸 주문의 수량은 남기지 않는다: 다시 연 창은
-     * 새 주문이라, 같은 수량으로 시작하면 두 번 산다. 거절됐으면 되돌린다.
+     * 적은 것이 바뀌었다. 부모가 들고 있다가 다시 그릴 때 `saved`로 준다. 보낸 주문은 남기지 않는다(null): 다시 연 창은 새 주문이라,
+     * 그대로 채워 두면 두 번 산다. 거절됐으면 되돌린다(`isReturned`): 그사이 새로 적은 것이 있으면 그것이 먼저다.
      */
-    onQuantity?: (side: Side, text: string) => void;
+    onForm?: (form: OrderForm | null, isReturned?: boolean) => void;
 }) {
     const queryClient = useQueryClient();
-    const [side, setSide] = useState(firstSide);
-    const [chosenKind, setKind] = useState<Kind | null>(start?.kind ?? null);
+    const [first] = useState<Partial<OrderForm>>(saved ?? {});
+    const [side, setSide] = useState(first.side ?? firstSide);
+    const [chosenKind, setKind] = useState<Kind | null>(first.kind ?? start?.kind ?? null);
     // 시장가는 정규장에서만 낼 수 있다. 처음 받은 시세로 지금 낼 수 있는 쪽을 골라 두고, 그 뒤로는 저절로 바꾸지 않는다 —
     // 가격을 적는 사이 장이 열려 지정가가 시장가로 바뀌면, 같은 버튼이 다른 주문을 낸다.
     const kind: Kind = chosenKind ?? 'market';
@@ -170,18 +196,66 @@ export function OrderPanel({
     }, [chosenKind, quote]);
     const startText = (kind: OrderStart['kind']) =>
         start?.kind === kind ? priceText(start.price) : null;
-    const [limitText, setLimitText] = useState(() => startText('limit'));
-    const [quantityText, setQuantityText] = useState(firstQuantity);
-    const [chosenWhen, setWhen] = useState<When>('price');
-    const [triggerText, setTriggerText] = useState(() => startText('reserve') ?? '');
-    const [pctText, setPctText] = useState('');
-    const [up, setUp] = useState(false);
-    const [chosenDays, setValidDays] = useState<number | null>(null);
-    const [splits, setSplits] = useState(1);
-    const [splitEndText, setSplitEndText] = useState('');
+    const [limitText, setLimitText] = useState(() => first.limitText ?? startText('limit'));
+    const [autoLimit, setAutoLimit] = useState(first.autoLimit ?? null);
+    const [quantityText, setQuantityText] = useState(first.quantityText ?? '1');
+    const [chosenWhen, setWhen] = useState<When>(first.when ?? 'price');
+    const [triggerText, setTriggerText] = useState(
+        () => first.triggerText ?? startText('reserve') ?? '',
+    );
+    const [pctText, setPctText] = useState(first.pctText ?? '');
+    const [up, setUp] = useState(first.up ?? false);
+    const [chosenDays, setValidDays] = useState(first.validDays ?? null);
+    const [splits, setSplits] = useState(first.splits ?? 1);
+    const [splitEndText, setSplitEndText] = useState(first.splitEndText ?? '');
     // 회차를 직접 고친 것. 첫 가격, 마지막 가격, 횟수, 수량을 바꾸면 다시 고르게 나눈다.
-    const [edited, setEdited] = useState<SplitRow[] | null>(null);
+    const [edited, setEdited] = useState(first.edited ?? null);
+    const [applied, setApplied] = useState(first.start === undefined ? start : first.start);
     const [notice, setNotice] = useState<Notice | null>(null);
+
+    const form = useMemo<OrderForm>(
+        () => ({
+            side,
+            kind: chosenKind,
+            limitText,
+            autoLimit,
+            quantityText,
+            when: chosenWhen,
+            triggerText,
+            pctText,
+            up,
+            validDays: chosenDays,
+            splits,
+            splitEndText,
+            edited,
+            start: applied,
+        }),
+        [
+            side,
+            chosenKind,
+            limitText,
+            autoLimit,
+            quantityText,
+            chosenWhen,
+            triggerText,
+            pctText,
+            up,
+            chosenDays,
+            splits,
+            splitEndText,
+            edited,
+            applied,
+        ],
+    );
+    const report = useRef(onForm);
+    useEffect(() => {
+        report.current = onForm;
+    });
+    /** 사람이 적은 것인가. 열기만 한 칸이나, 주문을 보낸 뒤 저절로 비워진 칸이 적던 것을 덮으면 안 된다. */
+    const isWritten = useRef(first.start !== undefined);
+    useEffect(() => {
+        if (isWritten.current) report.current?.(form);
+    }, [form]);
 
     // 다른 계좌의 현금과 보유로 정한 수량이다. 그대로 두면 "최대"로 고른 수량이 새 계좌의 주문이 된다.
     const typedFor = useRef(account.broker);
@@ -200,26 +274,33 @@ export function OrderPanel({
     // 평단 기준을 고른 뒤 이 종목이 없는 계좌로 바꾸면 기준이 사라진다.
     const when = chosenWhen === 'avg' && avgPrice == null ? 'price' : chosenWhen;
     // 지정가 칸은 처음 한 번만 현재가로 채운다 — 시세를 따라 움직이면 누르는 순간의 가격이 본 가격과 다르다.
-    const filledLimit = useRef<string | null>(null);
     useEffect(() => {
         if (kind === 'limit' && limitText === null && price != null) {
-            filledLimit.current = priceText(price);
-            setLimitText(filledLimit.current);
+            setAutoLimit(priceText(price));
+            setLimitText(priceText(price));
         }
     }, [kind, limitText, price]);
 
-    // 떠 있는 채로 뒤의 차트나 분석에서 다른 가격을 골랐다. 예약으로 바꿔 둔 방식과 기간, 수량은 두고 가격만 바꾼다.
-    const applied = useRef(start);
+    // 떠 있는 채로 뒤의 차트나 분석에서 다른 가격을 골랐다. 예약으로 바꿔 둔 방식과 기간, 수량은 두고 가격만 바꾼다. 방향이 다르면 새
+    // 주문이다: 고른 것은 "이 가격에 매수"인데 매도 칸에 가격만 넣으면 반대로 나간다.
     useEffect(() => {
-        if (!start || applied.current === start) return;
-        applied.current = start;
+        if (!start || applied === start) return;
+        isWritten.current = true;
+        setApplied(start);
         const picked = priceText(start.price);
-        if (kind === 'reserve' && when === 'price') return setTriggerText(picked);
+        if (side === firstSide && kind === 'reserve' && when === 'price') {
+            return setTriggerText(picked);
+        }
+        if (side !== firstSide) {
+            setSide(firstSide);
+            setValidDays(null);
+            setSplits(1);
+        }
         setKind(start.kind);
         if (start.kind === 'limit') return setLimitText(picked);
         setWhen('price');
         setTriggerText(picked);
-    }, [start, kind, when]);
+    }, [start, applied, side, firstSide, kind, when]);
 
     const label = sideLabel(side);
     const splitting = kind === 'reserve' && when === 'price' && splits > 1;
@@ -227,7 +308,14 @@ export function OrderPanel({
     const rows = splitting
         ? (edited ?? splitRows(typedQuantity, Number(triggerText), Number(splitEndText), splits))
         : null;
-    useEffect(() => setEdited(null), [triggerText, splitEndText, splits, when]);
+    const splitBy = [triggerText, splitEndText, splits, when].join('|');
+    const wasSplitBy = useRef(splitBy);
+    useEffect(() => {
+        // 다시 그려진 칸이 직접 고친 회차를 지우지 않는다. 나누는 기준이 바뀔 때만 지운다.
+        if (wasSplitBy.current === splitBy) return;
+        wasSplitBy.current = splitBy;
+        setEdited(null);
+    }, [splitBy]);
     // 나눠 걸면 회차의 합이 보내는 수량이다. 수량 칸을 따로 믿으면 확인한 것보다 많이 나갈 수 있다.
     const quantity = rows ? sharesOf(rows) : typedQuantity;
     const split = rows && readSplits(rows, price);
@@ -236,7 +324,6 @@ export function OrderPanel({
         const next = rows!.map((r, i) => (i === index ? { ...r, ...change } : r));
         setEdited(next);
         setQuantityText(String(sharesOf(next)));
-        onQuantity?.(side, String(sharesOf(next)));
     };
     // 팔려고 거는 것은 남아 있어야 하는 것(손절, 익절)이라 30일로 시작한다.
     const validDays = chosenDays ?? (side === 'sell' ? 30 : 1);
@@ -245,6 +332,9 @@ export function OrderPanel({
 
     // 팔 수 있는 수량은 봇 몫과 대기 중인 매도를 뺀 것이다. 예약은 나갈 때 서버가 다시 보므로 대기 매도를 빼지 않는다.
     const buyPrice = kind === 'limit' && limitOk ? limitPrice : price;
+    // 예약끼리는 서로의 현금을 쓰지 못한다. 먼저 값에 닿은 것이 쓴다.
+    const cash =
+        account.cash == null ? null : account.cash + (kind === 'reserve' ? 0 : reservedCash);
     // 보유를 못 읽었으면 0주가 아니라 모르는 것이다. 막지 않고, 낼 때 서버가 다시 확인한다.
     const holdingsUnknown = side === 'sell' && account.holdings == null;
     const max =
@@ -255,8 +345,8 @@ export function OrderPanel({
                       0,
                       (holding?.manualQuantity ?? 0) - (kind === 'reserve' ? 0 : pendingSell),
                   )
-            : buyPrice && account.cash != null
-              ? Math.floor(account.cash / buyPrice)
+            : buyPrice && cash != null
+              ? Math.floor(cash / buyPrice)
               : null;
     // 예약 매수는 현금으로 막지 않는다. 나갈 때의 가격과 현금은 지금 알 수 없다.
     const overMax = max != null && quantity > max && (kind !== 'reserve' || side === 'sell');
@@ -287,7 +377,7 @@ export function OrderPanel({
                       ? side === 'buy'
                           ? max > 0
                               ? `${max}주까지 살 수 있습니다`
-                              : `현금 ${usd(account.cash!)}로는 1주를 살 수 없습니다`
+                              : `현금 ${usd(cash!)}로는 1주를 살 수 없습니다`
                           : max! > 0
                             ? `${max}주까지 팔 수 있습니다`
                             : pendingSell > 0
@@ -386,7 +476,8 @@ export function OrderPanel({
         orderStart(side, limitPrice, price).kind === 'limit';
 
     /** 끝난 주문의 안내는 다음 주문을 고르기 시작하면 지운다. 시간으로 지우면 누르려던 것이 그 순간 움직인다. */
-    const clearNotice = () => {
+    const startWriting = () => {
+        isWritten.current = true;
         if (notice?.ok) setNotice(null);
     };
 
@@ -408,14 +499,19 @@ export function OrderPanel({
         }
     };
     const mutationKey = sendingKey(account.broker, symbol);
-    const onMutate = (sent: Pressed) => {
+    const onMutate = () => {
         setNotice(null);
-        onQuantity?.(sent.side, '1');
+        isWritten.current = false;
+        report.current?.(null);
     };
-    /** 나가지 않은 것이 확실하면 적은 수량을 되돌린다. 모르면 두지 않는다. */
+    /** 나가지 않은 것이 확실하면 적은 것을 되돌린다. 모르면 두지 않는다. */
+    const giveBack = (form: OrderForm) => {
+        isWritten.current = true;
+        report.current?.(form, true);
+    };
     const onError = (err: Error, sent: Pressed) => {
         if (!isUnknown(err)) {
-            onQuantity?.(sent.side, sent.typed);
+            giveBack(sent.form);
             return tell({ ok: false, text: errorText(err) });
         }
         tell({
@@ -449,8 +545,8 @@ export function OrderPanel({
                 setQuantityText('1');
                 setEdited(null);
             } else {
-                // 거절됐으면 고쳐서 다시 낸다. 적은 수량을 지우지 않는다.
-                onQuantity?.(sent.side, sent.typed);
+                // 거절됐으면 고쳐서 다시 낸다. 적은 것을 지우지 않는다.
+                giveBack(sent.form);
             }
             tell(result, {
                 done: result.ok,
@@ -466,29 +562,37 @@ export function OrderPanel({
         mutationFn: async ({ parts }: Pressed) => {
             // 회차마다 예약 하나. 서로 묶지 않는다(각자 가격에 닿을 때 나간다).
             const created: ConditionalOrder[] = [];
-            for (const part of parts!) {
+            /** 답을 못 받은 앞의 요청이 이미 건 것. */
+            let earlier: ConditionalOrder | null = null;
+            for (const { asked, content } of parts!) {
                 try {
-                    const { order } = await once(part, (requestId) =>
-                        api.createCondition({ ...part, requestId }),
+                    const { order, duplicate } = await once(asked, (requestId) =>
+                        api.createCondition({ ...content, requestId }),
                     );
                     created.push(order);
+                    if (duplicate) earlier = order;
                 } catch (err) {
                     if (created.length === 0) throw err;
-                    return { created, failure: err };
+                    return { created, failure: err, earlier };
                 }
             }
-            return { created, failure: null };
+            return { created, failure: null, earlier };
         },
         onMutate,
-        onSuccess: ({ created, failure }, sent) => {
-            const told = reservedTexts(created);
+        onSuccess: ({ created, failure, earlier }, sent) => {
+            const told = reservedTexts(
+                created,
+                sent.parts!.map(({ content }) => content.quantity),
+            );
             const isWaiting = created.some((o) => o.status === 'active');
             if (failure) {
                 // 걸린 회차는 지우고 남은 것만 둔다. 그대로 두면 다시 누를 때 두 번 걸린다.
                 const left = sent.rows!.slice(created.length);
                 setEdited(left);
                 setQuantityText(String(sharesOf(left)));
-                if (!isUnknown(failure)) onQuantity?.(sent.side, String(sharesOf(left)));
+                if (!isUnknown(failure)) {
+                    giveBack({ ...sent.form, edited: left, quantityText: String(sharesOf(left)) });
+                }
                 const rest = isUnknown(failure)
                     ? '그다음 것은 답을 받지 못해 걸렸을 수 있으니 대기 목록을 확인하세요.'
                     : `나머지는 실패했습니다: ${errorText(failure)}`;
@@ -512,8 +616,12 @@ export function OrderPanel({
                     ok: true,
                     open: isWaiting,
                     ...(!isWaiting &&
-                        sent.side === 'buy' && { bought: { broker: account.broker, symbol } }),
-                    text: `예약했습니다. ${sent.summary}. ${told}`.trim(),
+                        sent.form.side === 'buy' && { bought: { broker: account.broker, symbol } }),
+                    // 앞에서 건 것이면 그때의 가격으로 걸려 있다. 지금 화면의 가격으로 적으면 안 된다.
+                    text: (earlier && created.length === 1
+                        ? `앞에서 이미 건 예약입니다. ${symbol} ${earlier.quantity}주 ${describeReservation(earlier)}. ${told}`
+                        : `예약했습니다. ${sent.summary}. ${told}`
+                    ).trim(),
                 },
                 { done: true, list: isWaiting ? 'open' : 'history' },
             );
@@ -526,23 +634,28 @@ export function OrderPanel({
     const isWaitingForAnother = useIsMutating({ mutationKey }) > (submit.isPending ? 1 : 0);
     const { armed, press, disarm } = useConfirm(() => {
         const base = { broker: account.broker, symbol, side };
-        const pressed = { side, typed: quantityText, summary, rows };
+        const pressed = { form, summary, rows };
         if (kind !== 'reserve') {
             const order = { ...base, quantity, ...(kind === 'limit' ? { limitPrice } : {}) };
             return place.mutate({ ...pressed, order });
         }
         const terms = { ...base, ...(isTimed ? {} : { validDays }) };
+        const contents: NewReservation[] = tranches
+            ? tranches.map((t) => ({
+                  ...terms,
+                  // 방향은 고친 회차에서 읽는다. 첫 가격 칸은 고치기 전의 것일 수 있다.
+                  condition: split!.condition,
+                  quantity: t.quantity,
+                  triggerPrice: t.price,
+              }))
+            : [{ ...terms, quantity, ...reading.reservation! }];
+        const isFromPct = when === 'now' || when === 'avg';
         reserve.mutate({
             ...pressed,
-            parts: tranches
-                ? tranches.map((t) => ({
-                      ...terms,
-                      // 방향은 고친 회차에서 읽는다. 첫 가격 칸은 고치기 전의 것일 수 있다.
-                      condition: split!.condition,
-                      quantity: t.quantity,
-                      triggerPrice: t.price,
-                  }))
-                : [{ ...terms, quantity, ...reading.reservation! }],
+            parts: contents.map((content) => ({
+                content,
+                asked: isFromPct ? { ...terms, quantity, when, pctText, up } : content,
+            })),
         });
     });
     // 확인하는 사이 가격이 조건 가격을 넘나들면 문장의 "이하"가 "이상"으로 바뀐다 — 그때도 다시 확인받는다.
@@ -563,7 +676,7 @@ export function OrderPanel({
     /** 방식을 바꿔도 고르거나 적은 가격은 따라간다. 예약의 가격이 지정가로는 바로 체결될 것이면 두고 간다. */
     const changeKind = (next: Kind) => {
         setKind(next);
-        const typedLimit = limitText !== filledLimit.current ? limitText : null;
+        const typedLimit = limitText !== autoLimit ? limitText : null;
         if (next === 'reserve' && typedLimit && !triggerText) setTriggerText(typedLimit);
         const isTaken = !triggerText || fillsNow(side, Number(triggerText), price);
         if (next === 'limit' && !typedLimit && when === 'price' && !isTaken) {
@@ -579,11 +692,6 @@ export function OrderPanel({
     const changeQuantity = (text: string) => {
         setQuantityText(text);
         setEdited(null);
-        onQuantity?.(side, text);
-    };
-    const changeSide = (next: Side) => {
-        setSide(next);
-        onQuantity?.(next, quantityText);
     };
     const setQuantity = (next: number) =>
         changeQuantity(String(Math.max(1, Math.floor(next) || 1)));
@@ -614,7 +722,7 @@ export function OrderPanel({
                     type="button"
                     role="radio"
                     aria-checked={side === s}
-                    onClick={() => changeSide(s)}
+                    onClick={() => setSide(s)}
                     className={`min-h-11 flex-1 rounded text-sm font-semibold ${
                         side !== s
                             ? 'bg-fill text-neutral-500'
@@ -795,12 +903,7 @@ export function OrderPanel({
         [kind === 'limit' ? '주문 금액' : '예상 금액', amount ? usd(amount) : '-'],
         ...(tranches ? [['평균 가격', usd(amount! / quantity)] as [string, string]] : []),
         ...(side === 'buy'
-            ? [
-                  ['주문 가능 금액', account.cash == null ? '-' : usd(account.cash)] as [
-                      string,
-                      string,
-                  ],
-              ]
+            ? [['주문 가능 금액', cash == null ? '-' : usd(cash)] as [string, string]]
             : []),
         ...(cost > 0 && amount != null
             ? [
@@ -816,7 +919,11 @@ export function OrderPanel({
 
     return (
         <div>
-            <div onPointerDownCapture={clearNotice} onChangeCapture={clearNotice}>
+            <div
+                onPointerDownCapture={startWriting}
+                onClickCapture={startWriting}
+                onChangeCapture={startWriting}
+            >
                 {chips.length > 0 && (
                     <div
                         className="scrollbar-hide mb-2 flex gap-1.5 overflow-x-auto"
@@ -906,20 +1013,14 @@ export function OrderPanel({
                             />
                         </div>
                         {buyAt != null && exits.length > 0 && (
-                            <p className="text-2xs col-span-2 break-keep text-neutral-400">
-                                팔 가격 참고{' '}
-                                {exits.map((l) => (
-                                    <span
-                                        key={`${l.name}:${l.price}`}
-                                        className="ml-2 inline-block"
-                                    >
-                                        {l.name}{' '}
-                                        <span className="font-mono text-neutral-200">
-                                            {exitText(l.price)}
-                                        </span>
-                                    </span>
-                                ))}
-                            </p>
+                            <div className="border-line col-span-2 border-t pt-1.5">
+                                {/* 살 때 같이 걸리는 것이 아니다. */}
+                                <Facts
+                                    items={exits.map(
+                                        (l): Fact => [`팔 가격 참고, ${l.name}`, exitText(l.price)],
+                                    )}
+                                />
+                            </div>
                         )}
                     </div>
                 )}
@@ -945,9 +1046,11 @@ export function OrderPanel({
                         보유 수량을 확인하지 못했습니다.
                     </p>
                 )}
-                {kind === 'reserve' && side === 'buy' && overCash && (
-                    <p className="text-2xs mt-2 text-yellow-500">
-                        지금 현금({usd(account.cash!)})보다 많습니다.
+                {side === 'buy' && overCash && !overMax && (
+                    <p className="text-2xs mt-2 break-keep text-yellow-500">
+                        {kind === 'reserve'
+                            ? `지금 현금(${usd(account.cash!)})보다 많습니다.`
+                            : '매수 예약이 묶은 현금까지 씁니다. 그 예약은 남은 현금으로 다시 겁니다.'}
                     </p>
                 )}
                 {/* 머리의 가격은 시간외 가격인데 지켜보는 예약은 그것을 보지 않는다. */}

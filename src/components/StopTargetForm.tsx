@@ -43,6 +43,8 @@ const VALID_DAYS = 30;
 /** 누른 순간의 내용. 답을 기다리는 동안 시세와 목록이 새로 와도, 보내는 것과 결과의 문장은 확인한 그대로다. */
 interface Pressed {
     plans: Array<{ side: 'stop' | 'target'; at: number; plan: ExitPlan }>;
+    /** 적은 그대로. %로 적었으면 거는 가격은 평단을 따라 바뀐다. */
+    draft: ExitDraft;
     quantity: number;
     known: ConditionalOrder[];
     /** 결과의 첫 문장. */
@@ -96,10 +98,10 @@ export function StopTargetForm({
 }) {
     const queryClient = useQueryClient();
     const { mode } = draft;
-    const [qtyText, setQtyText] = useState(String(maxQuantity));
+    // 적지 않았으면 보유 수량을 따라간다. 적은 것은 보유가 바뀌어도 덮지 않는다.
+    const [typedQty, setQtyText] = useState<string | null>(null);
+    const qtyText = typedQty ?? String(maxQuantity);
     const [failure, setFailure] = useState<string | null>(null);
-
-    useEffect(() => setQtyText(String(maxQuantity)), [maxQuantity]);
 
     const shown = withPlaced(draft, exits ?? [], maxQuantity);
     const { stop, target } = exitPrices(shown, avgPrice);
@@ -157,7 +159,7 @@ export function StopTargetForm({
     }, []);
 
     const submit = useMutation({
-        mutationFn: async ({ plans, quantity, known }: Pressed) => {
+        mutationFn: async ({ plans, draft: typed, quantity, known }: Pressed) => {
             const moving = plans.flatMap(({ plan }) => (plan.kind === 'replace' ? [plan.old] : []));
             // 손절과 익절을 같이 적었으면 그 둘이 짝이다. 하나만 적었으면 걸어 둔 반대쪽과 짝이 될 수 있다.
             const free = unpaired(moving, known);
@@ -165,11 +167,21 @@ export function StopTargetForm({
                 (plans.length === 1
                     ? partnerGroup(plans[0]!.side, known, quantity)
                     : free.find((o) => o.groupId != null)?.groupId) ?? crypto.randomUUID();
-            const done: Array<{ side: 'stop' | 'target'; order: ConditionalOrder }> = [];
+            /** `asked`는 이 예약이 앞서 체결한 것까지 더한, 걸려던 수량이다. 직접 판 것은 이 예약의 체결이 아니다. */
+            const done: Array<{
+                side: 'stop' | 'target';
+                order: ConditionalOrder;
+                asked: number;
+            }> = [];
             try {
                 for (const { side, at, plan } of plans) {
                     let order: ConditionalOrder;
+                    let filled = 0;
                     if (plan.kind === 'replace') {
+                        // 보유는 이미 준 체결을 아는데 예약은 아직 모를 수 있다. 적은 수량은 지금 가진 것에서 센 것이다.
+                        filled =
+                            (plan.old.filledQuantity ?? 0) +
+                            Math.max(0, plan.old.quantity - maxQuantity);
                         const joins =
                             plans.length > 1 &&
                             free.includes(plan.old) &&
@@ -177,10 +189,7 @@ export function StopTargetForm({
                         ({ order } = await api.amendCondition(plan.old.id, {
                             triggerPrice: at,
                             quantity,
-                            // 보유는 이미 준 체결을 아는데 예약은 아직 모를 수 있다. 적은 수량은 지금 가진 것에서 센 것이다.
-                            filled:
-                                (plan.old.filledQuantity ?? 0) +
-                                Math.max(0, plan.old.quantity - maxQuantity),
+                            filled,
                             // 오늘까지였던 예약도 여기서 고치면 새로 건 것과 같은 기간이다.
                             validDays: VALID_DAYS,
                             ...(joins && { groupId }),
@@ -197,13 +206,24 @@ export function StopTargetForm({
                                 : 'price_gte') as OrderCondition,
                             triggerPrice: at,
                         };
-                        ({ order } = await once(content, (requestId) =>
+                        const { condition } = content;
+                        const text = typed[side];
+                        const asked = {
+                            broker,
+                            symbol,
+                            quantity,
+                            condition,
+                            mode: typed.mode,
+                            text,
+                        };
+                        ({ order } = await once(asked, (requestId) =>
                             api.createCondition({ ...content, groupId, requestId }),
                         ));
                         // 답을 받지 못해 다시 누른 것이면 앞에서 건 예약이 온다. 짝은 그것의 묶음에 들어가야 한다.
                         groupId = order.groupId ?? groupId;
                     }
-                    done.push({ side, order });
+                    const sold = Math.min(filled, order.filledQuantity ?? 0);
+                    done.push({ side, order, asked: sold + quantity });
                 }
                 return done;
             } catch (err) {
@@ -215,11 +235,14 @@ export function StopTargetForm({
                             : errorText(err),
                     );
                 }
-                // 하나만 걸린 채 끝났으면 그렇게 말하고, 걸린 쪽의 칸은 비운다. 그대로 두면 다시 누를 때 하나 더 걸린다.
-                onDraft({
-                    ...draft,
-                    ...Object.fromEntries(done.map(({ side }) => [side, null])),
-                });
+                // 하나만 걸린 채 끝났으면 그렇게 말하고, 걸린 쪽의 칸은 비운다. 그대로 두면 다시 누를 때 하나 더 걸린다. 창을 닫았으면
+                // 건드리지 않는다: 그사이 고른 다른 종목 위에 이 창이 다시 뜬다.
+                if (mounted.current) {
+                    onDraft({
+                        ...typed,
+                        ...Object.fromEntries(done.map(({ side }) => [side, null])),
+                    });
+                }
                 const rest = unknown
                     ? '나머지는 답을 받지 못해 걸렸을 수 있으니 대기 목록을 확인하세요.'
                     : `나머지는 실패했습니다: ${errorText(err)}`;
@@ -235,9 +258,13 @@ export function StopTargetForm({
                 const how = endedText(order);
                 return how ? [`${EXIT_NAME[side]}은 ${how}`] : [];
             });
-            const target = done.find(({ side }) => side === 'target')?.order;
+            const target = done.find(({ side }) => side === 'target');
             const told =
-                ended.length > 0 ? ended.join(' ') : target ? `익절은 ${reservedText(target)}` : '';
+                ended.length > 0
+                    ? ended.join(' ')
+                    : target
+                      ? `익절은 ${reservedText(target.order, target.asked)}`
+                      : '';
             onDone({ ok: true, text: `${text} ${told}`.trim() }, mounted.current);
         },
         onError: (err) => {
@@ -256,6 +283,7 @@ export function StopTargetForm({
     const { armed, press, disarm } = useConfirm(() =>
         submit.mutate({
             plans,
+            draft,
             quantity,
             known: exits ?? [],
             text: `${verb === '바꾸기' ? '바꿨습니다' : '걸었습니다'}. ${symbol} ${quantity}주, ${summary}.`,

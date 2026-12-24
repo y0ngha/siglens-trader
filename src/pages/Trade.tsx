@@ -24,12 +24,12 @@ import { Sheet } from '@/components/Sheet';
 import { Toast, type ToastMessage } from '@/components/Toast';
 import { SymbolAnalysis, SymbolChart } from '@/components/SymbolInsight';
 import { SymbolNews } from '@/components/SymbolNews';
-import { OrderPanel } from '@/components/OrderPanel';
+import { OrderPanel, type OrderForm } from '@/components/OrderPanel';
 import { MyOrders, OpenOrders, Waiting, type ListTab } from '@/components/MyOrders';
 import { StopTargetForm } from '@/components/StopTargetForm';
 import { sendingKey } from '@/lib/query-client';
 import { useChart } from '@/lib/useChart';
-import { useConditions, useManualOrders } from '@/lib/useMyOrders';
+import { useConditions, useManualOrders, useOutsideOrders } from '@/lib/useMyOrders';
 import { useWide } from '@/lib/useWide';
 import {
     clockText,
@@ -71,7 +71,6 @@ interface Opened {
 /** 보던 화면 위에 띄운 창. 주문이거나, 손절과 익절이거나, 걸어 둔 주문의 목록이다. */
 type Popup = ({ kind: 'order' } & Opened) | { kind: 'exit'; draft: ExitDraft } | { kind: 'open' };
 const POPUP_NAMES = { order: '주문', exit: '손절, 익절', open: '대기 주문' } as const;
-const NOTHING_TYPED = { of: '', text: '1' };
 const NOT_OPENED: Opened = { id: 0, side: 'buy', start: null };
 
 /**
@@ -116,8 +115,8 @@ export function TradePage() {
     /** 창이 아닌 주문칸(폰의 주문 탭, 넓은 화면의 오른쪽)이 시작하는 방향과 가격. */
     const [docked, setDocked] = useState(NOT_OPENED);
     const lastId = useRef(0);
-    /** 지금 주문칸의 방향. 칸 안에서도 바꾼다. */
-    const panelSide = useRef<Side>('buy');
+    /** 주문칸에 적던 것과, 어느 계좌와 종목의 어느 칸(`Opened.id`)이었는지. 창을 닫거나 탭을 옮겨 칸이 사라져도 남는다. */
+    const written = useRef<{ of: string; id: number; form: OrderForm } | null>(null);
     const queryClient = useQueryClient();
     const [toast, setToast] = useState<ToastMessage | null>(null);
     // 상태 화면의 "주문 내역"은 내역을 펴고 그 자리로 온다.
@@ -160,9 +159,10 @@ export function TradePage() {
     const stale = useStale(quote.dataUpdatedAt, symbol);
     const orders = useManualOrders();
     const conditions = useConditions();
+    const outside = useOutsideOrders();
     const chart = useChart(symbol, timeframe, !regularOnly);
 
-    // 모든 계좌의 대기 주문과 예약. 예약이 증권사에 걸어 둔 주문은 그 예약 한 줄이 대신한다.
+    // 모든 계좌의 대기 주문과 예약(증권사 앱에서 낸 것까지). 예약이 증권사에 걸어 둔 주문은 그 예약 한 줄이 대신한다.
     const allLive = useMemo(
         () => withoutReserved(orders.data ?? [], conditions.data ?? []).filter(isLiveOrder),
         [orders.data, conditions.data],
@@ -171,26 +171,50 @@ export function TradePage() {
         () => (conditions.data ?? []).filter((c) => c.status === 'active'),
         [conditions.data],
     );
-    const waiting = allLive.length + allReserved.length;
+    const waiting =
+        allLive.length +
+        allReserved.length +
+        (outside.data?.orders.length ?? 0) +
+        (outside.data?.reserved.length ?? 0);
     // 이 계좌, 이 종목의 것. 차트에 가격을 긋고, 팔 수 있는 수량에서 뺀다. 예약이 묶은 주식은 빼지 않는다: 직접 내는 주문이 먼저라
     // 서버가 그것을 치우고 낸 뒤 다시 건다.
     const live = useMemo(
         () => allLive.filter((o) => o.symbol === symbol && o.broker === broker),
         [allLive, symbol, broker],
     );
+    const fromBrokerApp = useMemo(() => {
+        const isHere = (o: { symbol: string; broker: string }) =>
+            o.symbol === symbol && o.broker === broker;
+        return {
+            orders: outside.data?.orders.filter(isHere) ?? [],
+            reserved: outside.data?.reserved.filter(isHere) ?? [],
+        };
+    }, [outside.data, symbol, broker]);
     const reserved = useMemo(
         () => allReserved.filter((c) => c.symbol === symbol && c.broker === broker),
         [allReserved, symbol, broker],
     );
     const orderLines = useMemo(
         () => [
-            ...live.flatMap((o) =>
+            ...[...live, ...fromBrokerApp.orders].flatMap((o) =>
                 o.limitPrice
                     ? [
                           {
                               price: Number(o.limitPrice),
                               side: o.side,
                               text: sideLabel(o.side),
+                              quantity: o.quantity - o.filledQuantity,
+                          },
+                      ]
+                    : [],
+            ),
+            ...fromBrokerApp.reserved.flatMap((o) =>
+                o.limitPrice
+                    ? [
+                          {
+                              price: o.limitPrice,
+                              side: o.side,
+                              text: `${sideLabel(o.side)} 예약`,
                               quantity: o.quantity - o.filledQuantity,
                           },
                       ]
@@ -209,27 +233,36 @@ export function TradePage() {
                     : [],
             ),
         ],
-        [live, reserved],
+        [live, reserved, fromBrokerApp],
     );
-    const pendingSell = live
+    const pendingSell = [...live, ...fromBrokerApp.orders]
         .filter((o) => o.side === 'sell')
         .reduce((sum, o) => sum + o.quantity - o.filledQuantity, 0);
     const reservedSell = reservedShares(reserved);
-    // 적던 주문은 그 종목, 그 계좌의 것이다.
+    /** 이 계좌에서 예약이 증권사에 걸어 둔 매수가 묶은 현금. 종목을 가리지 않는다: 직접 내는 매수가 모자라면 서버가 모두 거둔다. */
+    const reservedCash = (orders.data ?? [])
+        .filter((o) => o.broker === broker && o.side === 'buy' && o.conditionId && isLiveOrder(o))
+        .reduce((sum, o) => sum + Number(o.limitPrice ?? 0) * (o.quantity - o.filledQuantity), 0);
+    const place = `${broker}:${symbol}`;
+    // 적던 주문은 그 종목, 그 계좌의 것이다. 주문칸도 새로 만든다: 남아 있으면 앞 종목에서 고른 방향과 가격이 그대로다.
     useEffect(() => {
         setPopup(null);
-        setDocked(NOT_OPENED);
-        panelSide.current = NOT_OPENED.side;
-    }, [symbol, broker]);
-    // 적다 만 수량. 창을 닫고 분석을 다시 보고 와도 남아 있어야 한다. 다른 종목이나 계좌, 반대 방향의 주문에는 쓰지 않는다.
-    const [typed, setTyped] = useState(NOTHING_TYPED);
-    const keepQuantity = useCallback(
-        (side: Side, text: string) => {
-            panelSide.current = side;
-            setTyped({ of: `${broker}:${symbol}:${side}`, text });
-        },
-        [broker, symbol],
-    );
+        setDocked({ ...NOT_OPENED, id: ++lastId.current });
+    }, [place]);
+    /** 주문칸이 알려 온, 적은 것. 거절돼 되돌아온 것이면 그사이 새로 적은 것이 없을 때만 둔다. */
+    const keepForm = (id: number, form: OrderForm | null, isReturned = false) => {
+        if (isReturned && written.current) return;
+        written.current = form && { of: place, id, form };
+        // 낸 주문의 방향과 가격으로 다시 시작하지 않는다. 떠 있는 칸은 그대로고, 다시 그릴 때 처음부터다.
+        if (!form) setDocked((d) => (d.id === id ? { ...NOT_OPENED, id } : d));
+    };
+    /** 주문칸이 시작할 때 채울 것. 같은 칸이면 적던 그대로고, 같은 방향의 새 주문이면 수량만이다. */
+    const readForm = ({ id, side }: Opened): Partial<OrderForm> => {
+        const last = written.current;
+        if (last?.of !== place) return {};
+        if (last.id === id) return last.form;
+        return last.form.side === side ? { quantityText: last.form.quantityText } : {};
+    };
     const share = holding && myShare(holding);
     const avgPrice = share && share.avgPrice > 0 ? share.avgPrice : null;
     /** 차트와 가격표에 "내 평단"이라고 적을 것. 봇의 주식이 섞인 평단이면 적지 않는다. */
@@ -325,13 +358,15 @@ export function TradePage() {
      */
     const startOrder = (side: Side, start: OrderStart | null) => {
         const shownNow = wide ? docked : popup?.kind === 'order' ? popup : null;
+        // 방향은 칸 안에서도 바꾼다.
+        const last = written.current;
+        const sideNow = last && last.id === shownNow?.id ? last.form.side : shownNow?.side;
         const isSending =
             broker != null &&
             symbol != null &&
             queryClient.isMutating({ mutationKey: sendingKey(broker, symbol) }) > 0;
-        const isSame = start != null && panelSide.current === side && !isSending;
+        const isSame = start != null && sideNow === side && !isSending;
         const id = shownNow && isSame ? shownNow.id : ++lastId.current;
-        panelSide.current = side;
         const opened = { id, side, start };
         if (wide) {
             setPopup(null);
@@ -407,14 +442,13 @@ export function TradePage() {
                 holding={holding}
                 pendingSell={pendingSell}
                 reservedSell={reservedSell}
+                reservedCash={reservedCash}
                 quote={quote.data}
                 book={!inSheet}
                 firstSide={opened.side}
                 start={opened.start}
-                firstQuantity={
-                    typed.of === `${broker}:${symbol}:${opened.side}` ? typed.text : undefined
-                }
-                onQuantity={keepQuantity}
+                saved={() => readForm(opened)}
+                onForm={(form, isReturned) => keepForm(opened.id, form, isReturned)}
                 onResult={(result, { seen, done, list }) => {
                     if (list) setListTab(list);
                     // 떠 있는 주문칸은 결과를 스스로 보여준다. 거절됐으면 거기서 고친다.
@@ -443,6 +477,7 @@ export function TradePage() {
                     <Waiting
                         orders={live.filter((o) => o.side === 'sell' && o.conditionId != null)}
                         reservations={exits ?? []}
+                        onLate={setToast}
                     />
                 </div>
                 <StopTargetForm
@@ -481,6 +516,7 @@ export function TradePage() {
                 chosenTab={listTab}
                 onTab={setListTab}
                 onPick={openSymbol}
+                onLate={setToast}
             />
         </div>
     );
@@ -747,7 +783,11 @@ export function TradePage() {
                     {popup.kind === 'order' ? (
                         orderPanel(popup, true)
                     ) : popup.kind === 'open' ? (
-                        <OpenOrders accounts={accounts.data} onPick={openSymbol} />
+                        <OpenOrders
+                            accounts={accounts.data}
+                            onPick={openSymbol}
+                            onLate={setToast}
+                        />
                     ) : (
                         exitForm(popup.draft)
                     )}

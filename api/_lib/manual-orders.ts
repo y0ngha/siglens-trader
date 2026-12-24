@@ -40,6 +40,7 @@ import {
     OrderNotFoundError,
     UnknownOutcomeError,
     type BrokerOrderSummary,
+    type OpenOrder,
     type OrderDetail,
 } from '../../lib/trading/types.js';
 import { nextSession } from './session.js';
@@ -75,6 +76,8 @@ export async function botShares(db: Db, symbol: string): Promise<number> {
 export const isBotSelling = async (db: Db, symbol: string) =>
     (await getPendingSubmittedOrders(db)).some((o) => o.symbol === symbol && o.side === 'sell');
 
+/** 결말을 모르는 봇의 주문이 있어 내 주식을 셀 수 없다. 조회가 실패한 것과 달리 다시 물어도 같다. */
+class UncountableError extends Error {}
 /**
  * 그 가운데 지금 계좌에 실제로 들어와 있는 것: 아직 포지션이 되지 않은 매수는 체결된 만큼만 센다. 미체결까지 빼면 내 주식이
  * 남았는데 없다고 보고, 하나도 빼지 않으면 봇의 주식을 내 것으로 본다. 체결 수량을 알 수 없으면 던진다.
@@ -83,12 +86,12 @@ async function botSharesInAccount(db: Db, symbol: string): Promise<number> {
     if (await isDryRun(db)) return 0;
     // 팔렸는데 장부에 오르지 않은 것이 있으면 봇의 포지션은 이미 없는 주식이다. 그대로 빼면 내 것이 모자라 보인다.
     if (await hasUnbookedBotSell(db, symbol, claimsSince())) {
-        throw new Error('봇의 매도가 장부에 오르지 않았습니다');
+        throw new UncountableError('봇의 매도가 장부에 오르지 않았습니다');
     }
     const ids = await getBotClaimedBuyOrderIds(db, symbol, claimsSince());
     const filled = await Promise.all(
         ids.map(async (id) => {
-            if (!id) throw new Error('주문 번호를 모르는 봇 매수가 있습니다');
+            if (!id) throw new UncountableError('주문 번호를 모르는 봇 매수가 있습니다');
             const { status, filledQuantity } = await getOrder(id);
             if (status === 'FILLED' && !(filledQuantity > 0)) {
                 throw new Error('봇 매수의 체결 수량을 읽지 못했습니다');
@@ -137,33 +140,35 @@ async function lastSoldAt(symbol: string): Promise<Date | null> {
  * 사기 직전에는 `placedBefore`를 준다. 그 전에 건 것만 보고(방금 산 주식이 보유에 아직 안 보이는 사이 방금 건 손절을 지우면 안 된다),
  * 그것을 건 뒤에 판 기록이 있어야 옛것이다: 아직 없는 주식에 미리 건 손절은 두어야 한다.
  *
- * 두 번 물어 두 번 다 없다고 할 때만 한다. 못 읽었으면 그대로 둔다(걸어 둔 보호를 짐작으로 지우지 않는다). 그 계좌의 컨텍스트
- * 안에서 부른다.
+ * 두 번 물어 두 번 다 없다고 할 때만 한다. 못 읽었으면 그대로 두고(걸어 둔 보호를 짐작으로 지우지 않는다) false를 준다. 그 계좌의
+ * 컨텍스트 안에서 부른다.
  */
 export async function cancelExitsIfSoldOut(
     db: Db,
     broker: string,
     symbol: string,
     placedBefore?: Date,
-): Promise<void> {
+): Promise<boolean> {
     try {
         // 걸어 둔 것이 없으면 증권사에 묻지 않는다.
-        if (!(await hasPriceExits(db, broker, symbol, placedBefore))) return;
+        if (!(await hasPriceExits(db, broker, symbol, placedBefore))) return true;
         // 증권사가 아직 분할을 반영하지 않았으면 남은 수량을 장부와 견줄 수 없다.
-        if (await isAwaitingSplit(db, symbol, (await botShares(db, symbol)) > 0)) return;
-        if ((await sharesHeld(db, symbol)).mine > 0) return;
+        if (await isAwaitingSplit(db, symbol, (await botShares(db, symbol)) > 0)) return true;
+        if ((await sharesHeld(db, symbol)).mine > 0) return true;
         const soldAt = placedBefore && (await lastSoldAt(symbol));
-        if (soldAt === null) return;
+        if (soldAt === null) return true;
         await sleep(SOLD_OUT_CONFIRM_MS);
-        if ((await sharesHeld(db, symbol)).mine > 0) return;
+        if ((await sharesHeld(db, symbol)).mine > 0) return true;
         const before = soldAt && placedBefore && (soldAt < placedBefore ? soldAt : placedBefore);
         await cancelPriceExits(db, broker, symbol, '주식을 모두 팔아 취소했습니다.', before);
+        return true;
     } catch (err) {
         console.warn('[manual-orders] 남은 예약을 정리하지 못함', {
             broker,
             symbol,
             error: err instanceof Error ? err.message : String(err),
         });
+        return err instanceof UncountableError;
     }
 }
 
@@ -225,6 +230,16 @@ export function manualStatusFromDetail(detail: OrderDetail) {
             : undefined,
     };
 }
+
+/** 이미 끝난 주문을 취소하거나 정정하려 했을 때: 무엇으로 끝났는지(장부의 상태). */
+export const endedText = (status: string): string =>
+    status === 'filled'
+        ? '이미 체결된 주문입니다.'
+        : status === 'canceled' || status === 'partial'
+          ? '이미 취소된 주문입니다.'
+          : status === 'replaced'
+            ? '이미 정정된 주문입니다.'
+            : '이미 끝난 주문입니다.';
 
 /** 주문 하나를 브로커에 다시 묻고 장부를 맞춘다. 그 주문의 계좌 컨텍스트 안에서 부른다. 조회 실패는 throw. */
 export async function syncManualOrder(db: Db, order: ManualOrder): Promise<ManualOrder> {
@@ -399,16 +414,19 @@ export async function openOrderOf(db: Db, conditionId: number): Promise<ManualOr
  *
  * 예약부터 닫는다. 그래야 취소하는 사이 크론이 다시 걸지 않는다. 늦어서 다 체결됐으면 예약은 `triggered`로 돌아온다
  * (`settleReservation`). 증권사가 취소를 받지 않아 주문이 살아 있으면 예약을 되돌리고 throw한다.
+ *
+ * `isLost`: 걸어 둔 주문이 증권사 앱에서 정정됐는데 이어진 주문의 번호를 모른다. 그것은 취소하지 못했고 살아 있을 수 있다.
  */
 export async function cancelReservation(
     db: Db,
     id: number,
-): Promise<{ reservation: ConditionalOrder; order: ManualOrder | null } | null> {
+): Promise<{ reservation: ConditionalOrder; order: ManualOrder | null; isLost: boolean } | null> {
     const found = await getConditionalOrder(db, id);
     if (!found) return null;
     return inOrderQueue(found.broker, found.symbol, async () => {
         const canceled = await endConditionalOrder(db, id, 'canceled');
         if (!canceled) return null;
+        const known = await getOpenReservationOrder(db, id);
         let order = (await openOrderOf(db, id)) ?? null;
         // 번호를 모르는 주문은 취소할 수 없다. 나중에 찾으면 크론이 취소한다(`_lib/resting.ts`).
         if (order?.brokerOrderId) {
@@ -423,8 +441,31 @@ export async function cancelReservation(
                 }
             }
         }
-        return { reservation: (await getConditionalOrder(db, id)) ?? canceled, order };
+        const last = known && (await getManualOrder(db, known.id));
+        return {
+            reservation: (await getConditionalOrder(db, id)) ?? canceled,
+            order,
+            isLost: last?.status === 'replaced' && (!order || order.id === last.id),
+        };
     });
+}
+
+const priceKey = (price: string | number | null) =>
+    price == null ? null : limitPriceText(Number(price));
+/** 증권사의 이 주문이 번호를 모르는 우리 주문(`lost`)일 수 있는가: 종목, 방향, 수량, 지정가가 같고 그 무렵에 냈다. */
+export function couldBe(
+    lost: Pick<ManualOrder, 'symbol' | 'side' | 'quantity' | 'limitPrice' | 'createdAt'>,
+    o: Pick<OpenOrder, 'symbol' | 'side' | 'quantity' | 'limitPrice' | 'orderedAt'>,
+): boolean {
+    const later = (o.orderedAt?.getTime() ?? NaN) - lost.createdAt.getTime();
+    return (
+        o.symbol === lost.symbol &&
+        o.side === (lost.side === 'buy' ? 'BUY' : 'SELL') &&
+        Math.abs(o.quantity - lost.quantity) < 1e-6 &&
+        priceKey(o.limitPrice) === priceKey(lost.limitPrice) &&
+        later >= -LOST_BEFORE_MS &&
+        later <= LOST_AFTER_MS
+    );
 }
 
 /**
@@ -432,22 +473,10 @@ export async function cancelReservation(
  * 있는 같은 주문이 있으면 그것과 가를 수 없어 null이다.
  */
 async function findLost(db: Db, order: ManualOrder): Promise<BrokerOrderSummary[] | null> {
-    const at = order.createdAt.getTime();
-    const priceOf = (price: string | number | null) =>
-        price == null ? null : limitPriceText(Number(price));
-    const near = (
-        await listBrokerOrders(order.symbol, kstDate(new Date(at - DAY_MS)), kstDate(new Date()))
-    ).filter((o) => {
-        const orderedAt = o.orderedAt.getTime();
-        return (
-            !o.amended &&
-            o.side === (order.side === 'buy' ? 'BUY' : 'SELL') &&
-            Math.abs(o.quantity - order.quantity) < 1e-6 &&
-            priceOf(o.limitPrice) === priceOf(order.limitPrice) &&
-            orderedAt >= at - LOST_BEFORE_MS &&
-            orderedAt <= at + LOST_AFTER_MS
-        );
-    });
+    const from = kstDate(new Date(order.createdAt.getTime() - DAY_MS));
+    const near = (await listBrokerOrders(order.symbol, from, kstDate(new Date()))).filter(
+        (o) => !o.amended && couldBe(order, o),
+    );
     const ids = near.map((o) => o.orderId);
     const [bot, manual] = await Promise.all([
         getTrackedTossOrderIds(db, ids),
@@ -571,6 +600,21 @@ export async function settleResting(db: Db, symbol: string): Promise<void> {
         console.warn('[manual-orders] 걸린 주문을 읽지 못함', { symbol, error: String(err) });
     }
 }
+
+/** `work`를 이 시간까지만 기다린다. 넘으면 undefined이고 `work`는 뒤에서 이어 간다. `work`는 던지지 않아야 한다. */
+export function waitUpTo<T>(work: Promise<T>, ms: number): Promise<T | undefined> {
+    let timer: ReturnType<typeof setTimeout>;
+    return Promise.race([
+        work,
+        new Promise<undefined>((resolve) => {
+            timer = setTimeout(() => resolve(undefined), ms);
+        }),
+    ]).finally(() => clearTimeout(timer));
+}
+/** 앞선 체결을 적느라 기다리는 시간. 증권사가 멈췄다고 손절을 내거나 거는 일이 그 뒤에 서 있으면 안 된다. */
+export const SETTLE_WAIT_MS = 3000;
+export const settleRestingSoon = (db: Db, symbol: string) =>
+    waitUpTo(settleResting(db, symbol), SETTLE_WAIT_MS);
 
 let turn = 0;
 /**

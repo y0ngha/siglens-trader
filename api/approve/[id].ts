@@ -11,6 +11,7 @@ import {
     insertTrade,
     openPosition,
     getOpenPositionBySymbol,
+    getPendingSubmittedOrders,
     closePosition,
     reducePositionQuantity,
     getConfigValue,
@@ -67,6 +68,28 @@ async function approveOrder(
             },
             { status: 409 },
         );
+    }
+
+    // 승인을 기다리는 사이 그 포지션을 직접 청산했을 수 있다. 그대로 내면 계좌에 남은 것, 운영자가 직접 산 주식을 판다.
+    let held = Infinity;
+    if (order.side === 'sell') {
+        const position = await getOpenPositionBySymbol(db, order.symbol);
+        if (!position) {
+            await rejectPendingOrder(db, id);
+            return Response.json({ error: 'Position already closed' }, { status: 409 });
+        }
+        // 청산 주문이 나가 있으면 포지션은 아직 열려 있다. 판정 범위는 수동 청산의 가드와 같다.
+        const isSelling = (await getPendingSubmittedOrders(db)).some(
+            (o) =>
+                o.symbol === order.symbol &&
+                o.side === 'sell' &&
+                ['submitted', 'pending', 'partial'].includes(o.status),
+        );
+        if (isSelling) {
+            const error = `${order.symbol} 매도 주문이 이미 진행 중입니다. 체결이나 취소가 확정된 뒤 다시 시도하세요.`;
+            return Response.json({ error }, { status: 409 });
+        }
+        held = position.quantity;
     }
 
     // Atomic status update — prevents concurrent approvals
@@ -138,7 +161,7 @@ async function approveOrder(
     // dry_run keeps the existing simulated approval behavior; semi_auto and auto both
     // place a real Toss order after explicit user approval.
     let filledPrice = price;
-    let actualQuantity = order.quantity;
+    let actualQuantity = Math.min(order.quantity, held);
     const tradingMode = (await getConfigValue<string>(db, 'trading_mode')) ?? 'dry_run';
     const shouldPlaceLiveOrder = tradingMode === 'semi_auto' || tradingMode === 'auto';
 

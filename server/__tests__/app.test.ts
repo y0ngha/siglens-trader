@@ -99,6 +99,22 @@ describe('app routing', () => {
         expect((await app.request('/api/nope')).status).toBe(404);
     });
 
+    it('worst: api/의 모든 핸들러가 등록돼 있다. 등록을 빠뜨린 파일은 테스트가 다 통과해도 운영에서 404다', async () => {
+        const root = new URL('../../api/', import.meta.url);
+        const files = readdirSync(root, { recursive: true, encoding: 'utf-8' }).filter(
+            (f) => f.endsWith('.ts') && !/(^|\/)(_|__tests__)/.test(f),
+        );
+        expect(files.length).toBeGreaterThan(20);
+        for (const file of files) {
+            const path = `/api/${file.replace(/\.ts$/, '').replace(/\[\w+\]/g, '1')}`;
+            const handlers = (await import(new URL(file, root).href)) as Record<string, unknown>;
+            for (const method of ['GET', 'POST'].filter((m) => typeof handlers[m] === 'function')) {
+                const { status } = await app.request(path, { method });
+                expect(status, `${method} ${path}`).not.toBe(404);
+            }
+        }
+    }, 30_000);
+
     it('routes dynamic segments to their handler (403 auth, not 404)', async () => {
         // Handlers parse the id out of their own request URL, so the path must survive forwarding.
         expect((await app.request('/api/approve/123', { method: 'POST' })).status).toBe(403);

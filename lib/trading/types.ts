@@ -102,6 +102,57 @@ export interface BrokerOrderSummary {
     amended?: boolean;
 }
 
+/**
+ * 주문 방식. 이 앱은 지정가와 시장가만 낸다. 나머지는 증권사 앱에서 낸 것이다: 장 시작(`LOO` 지정가, `MOO` 시장가), 장 마감(`LOC`, `MOC`),
+ * 나눠 내기(`VWAP`, `TWAP`).
+ */
+export type OpenOrderType =
+    | 'limit'
+    | 'market'
+    | 'LOO'
+    | 'LOC'
+    | 'MOO'
+    | 'MOC'
+    | 'VWAP'
+    | 'TWAP'
+    | 'other';
+
+/**
+ * 지금 증권사에 걸려 있는 주문 한 건(`listOpenOrders`). 종목을 가리지 않고, 이 앱이 낸 것과 증권사 앱에서 낸 것이 섞여 있다.
+ */
+export interface OpenOrder {
+    orderId: string;
+    symbol: string;
+    side: OrderSide;
+    type: OpenOrderType;
+    /** 체결된 것 + 걸려 있는 것. */
+    quantity: number;
+    filledQuantity: number;
+    /** 가격을 정하지 않은 주문이면 null. */
+    limitPrice: number | null;
+    /** 못 읽었으면 null. */
+    orderedAt: Date | null;
+    /** 정정으로 생긴 주문이면 그 앞의 주문 번호. 증권사가 말하지 않으면 없다. */
+    amendOf?: string;
+}
+
+/** 증권사에 맡겨 두면 정한 날에 증권사가 주문으로 내는 예약주문. 아직 주문이 아니라 주문 번호가 없다. */
+export interface ReservedOrder {
+    id: string;
+    symbol: string;
+    side: OrderSide;
+    type: OpenOrderType;
+    quantity: number;
+    filledQuantity: number;
+    /** 가격을 정하지 않은 주문이면 null. */
+    limitPrice: number | null;
+    /** 주문이 나가는 첫날과 마지막 날(`YYYY-MM-DD`). */
+    from: string;
+    to: string;
+    /** 그날 언제 나가는가. 모르면 null. */
+    at: 'open' | 'open+30' | 'close-10' | 'close-30' | null;
+}
+
 /** 호가 한 줄. */
 export interface OrderbookLevel {
     price: number;
@@ -150,7 +201,7 @@ export interface Broker {
      * 새 주문의 것이다. 정정은 접수됐는데 새 id를 알 수 없으면 빈 문자열이다(추측하지 않는다). 접수되지 않은 것이
      * 확실하면 throw, 접수됐는지 모르면 `UnknownOutcomeError`를 throw한다.
      */
-    modifyOrder(orderId: string, limitPrice: number): Promise<{ orderId: string }>;
+    modifyOrder(orderId: string, limitPrice: number, side: OrderSide): Promise<{ orderId: string }>;
     /** 호가창. 이 계좌로 볼 수 없으면(가상 계좌, 시세 권한 없음) `null`. */
     getOrderbook(symbol: string): Promise<Orderbook | null>;
     /**
@@ -164,6 +215,10 @@ export interface Broker {
     /** 없는 주문이면 `OrderNotFoundError`, 그 밖의 조회 실패도 throw. */
     getOrder(orderId: string): Promise<OrderDetail>;
     listBrokerOrders(symbol: string, fromKst: string, toKst: string): Promise<BrokerOrderSummary[]>;
+    /** 지금 걸려 있는 미국 주식 주문 모두. 증권사 앱에서 낸 것도 있다. 조회 실패는 throw. */
+    listOpenOrders(): Promise<OpenOrder[]>;
+    /** 증권사에 맡겨 둔, 아직 나가지 않은 예약주문. 그것을 알려 주지 않는 증권사면 빈 목록이다. 조회 실패는 throw. */
+    listReservedOrders(): Promise<ReservedOrder[]>;
     /** 받지 않은 것이 확실하면 throw, 접수됐는지 모르면 `UnknownOutcomeError`를 throw한다. */
     cancelOrder(orderId: string): Promise<void>;
     getHoldings(): Promise<TossHolding[]>;

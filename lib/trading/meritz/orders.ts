@@ -1,6 +1,6 @@
 import { meritzFetch, meritzList, MeritzApiError, RATE_LIMIT } from './client.js';
-import { holdingExchange } from './account.js';
-import type { ExtendedPrice, SessionWindow } from '../../market-session.js';
+import { holdingExchange, US_MARKET } from './account.js';
+import { tradingDayEnd, type ExtendedPrice, type SessionWindow } from '../../market-session.js';
 import { parseDecimal } from '../../validation.js';
 import {
     delay,
@@ -14,11 +14,14 @@ import {
 import { OrderNotFoundError, UnknownOutcomeError } from '../types.js';
 import type {
     BrokerOrderSummary,
+    OpenOrder,
+    OpenOrderType,
     Orderbook,
     OrderbookLevel,
     OrderDetail,
     OrderOutcome,
     OrderSide,
+    ReservedOrder,
     TossOrderStatus,
 } from '../types.js';
 
@@ -27,8 +30,23 @@ const POLL_INTERVAL_MS = 1500;
 /** 주문구분코드. 봇은 시장가만 내고, 지정가는 매매 화면의 수동 주문만 쓴다. */
 const ORDER_CLS_MARKET = '05';
 const ORDER_CLS_LIMIT = '01';
-/** 호가유형코드(주문 목록 행) — 지정가. */
-const ASPR_LIMIT = '2';
+/**
+ * 호가유형코드(주문 목록의 행) → 주문 방식, 취소할 때 그대로 돌려줘야 하는 주문구분코드, 가격을 정한 주문인가. 가격 칸의 값만 보면 안
+ * 된다: 시장가 행에 0이 온다고 스펙이 말하지 않는다. 지정가로 읽으면 번호를 잃은 시장가를 목록에서 찾지 못해 한 번 더 낸다.
+ */
+const ORDER_TYPES: Record<string, { type: OpenOrderType; cls: string; priced?: true }> = {
+    '1': { type: 'market', cls: ORDER_CLS_MARKET },
+    '2': { type: 'limit', cls: ORDER_CLS_LIMIT, priced: true },
+    '4': { type: 'LOO', cls: '31', priced: true },
+    '5': { type: 'LOC', cls: '32', priced: true },
+    '6': { type: 'MOO', cls: '33' },
+    '7': { type: 'MOC', cls: '34' },
+    '8': { type: 'VWAP', cls: '35', priced: true },
+    '9': { type: 'TWAP', cls: '36', priced: true },
+    A: { type: 'VWAP', cls: '37' },
+    B: { type: 'TWAP', cls: '38' },
+};
+const UNKNOWN_TYPE: (typeof ORDER_TYPES)[string] = { type: 'other', cls: ORDER_CLS_MARKET };
 const EXCHANGE_CACHE_TTL_S = 30 * 86_400;
 const DAY_MS = 86_400_000;
 const ymd = (ms: number) => new Date(ms).toISOString().slice(0, 10).replaceAll('-', '');
@@ -41,6 +59,8 @@ const US_EXCHANGES = [
 ] as const;
 
 const exchangeMemo = new Map<string, string>();
+/** 세 거래소 어디에도 그런 종목이 없다. */
+class UnknownSymbolError extends Error {}
 
 /**
  * 종목이 상장된 거래소의 벤더 코드. 주문에 필수인데 종목만으로 알려 주는 조회가 없다.
@@ -93,7 +113,9 @@ async function resolveExchange(symbol: string, side: OrderSide): Promise<string>
         }
         return remember(vendorCode);
     }
-    throw new Error(
+    // 게이트웨이의 오류는 종목이 없다는 답이 아니다. 잠시 뒤에는 될 수 있다.
+    if (lastError && /^(http-|[EI]GW)/.test(lastError.code)) throw lastError;
+    throw new UnknownSymbolError(
         `Meritz: exchange not found for ${sym}${lastError ? ` (${lastError.code}: ${lastError.message})` : ''}`,
     );
 }
@@ -112,14 +134,17 @@ interface OrderRowRaw {
     cntg_dqty?: string; // history
     cntg_crnc_prc?: string;
     cntg_camt?: string;
-    cncl_cnfr_qty?: number | string; // today 전용 — 취소가 확정된 수량
+    cncl_cnfr_qty?: number | string; // today 전용 — 취소가 확정된 수량. 취소 행에만 적힌다(원주문의 행은 0으로 남는다)
+    ncnt_qty?: number | string; // today 전용 — 아직 걸려 있는 수량
     ovrs_stck_oder_prc?: string; // 주문 단가. 시장가는 0
-    aspr_type_code?: string; // "1" 시장가 · "2" 지정가 · …
+    aspr_type_code?: string; // "1" 시장가 · "2" 지정가 · … (`ORDER_TYPES`)
+    oder_cond_cls_code?: string; // "0" 조건 없음. 메리츠 앱에서 데이장에 낸 주문은 "8"이다(실계좌에서 확인)
     ovrs_stck_oder_stat_cls_code?: string; // "0" 정상 · "1" 거부 · "2" 자동거부 · "3" 자동취소(체결후) · "4" 미접수
     oder_rctf_cncl_cls_code?: string; // "0" 원주문 · "1" 정정 · "2" 취소
     oder_exec_ymdh?: string; // "YYYY-MM-DD HH:MM:SS"
     cntg_ymdh?: string; // 체결 시각, 같은 모양. 기간 내역에만 있고 체결이 없으면 빈 글자다
     ovrs_stck_rfus_reas?: string;
+    ovrs_stck_mrkt_tr_cls_code?: string; // "01" 미국 · "02" 홍콩 · …
 }
 
 interface OrderRow {
@@ -140,8 +165,15 @@ interface OrderRow {
     rejectReason?: string;
     /** 정정으로 생긴 주문이면 그 앞의 주문 번호. */
     amendOf: string | null;
-    limit: boolean;
+    type: OpenOrderType;
+    /** 취소와 정정에 원주문 그대로 넣는 것: 주문구분코드와 주문조건코드. */
+    cls: string;
+    cond: string;
+    /** 가격을 정하지 않은 주문이면 null. */
     limitPrice: number | null;
+    /** 아직 걸려 있다고 증권사가 말하는 수량. 말하지 않으면 남은 수량이다. */
+    resting: number;
+    isUs: boolean;
 }
 
 const orderId = (date: string, no: number) => `${date}-${no}`;
@@ -181,10 +213,16 @@ function toOrderRows(raws: OrderRowRaw[]): OrderRow[] {
                 r.ovrs_stck_oder_stat_cls_code === '0' &&
                 r.oder_date,
         );
-    /** 주문마다 취소한 수량과 마지막 취소의 시각. 수량을 못 읽은 취소는 전부 취소한 것으로 본다. */
+    /**
+     * 주문마다 취소한 수량과 마지막 취소의 시각. 당일 목록의 취소 행에는 확정된 수량이 따로 있다: 0이면 아직 접수만 된 것이라 세지
+     * 않는다(그사이 체결될 수 있다). 기간 내역에는 그 칸이 없다. 수량을 못 읽은 취소는 전부 취소한 것으로 본다.
+     */
     const cancels = new Map<string, { quantity: number; at: Date | null }>();
     for (const r of accepted('2')) {
-        const quantity = positiveOrNull(r.odqt ?? r.oder_dqty) ?? Infinity;
+        const quantity =
+            r.cncl_cnfr_qty != null
+                ? parseDecimal(r.cncl_cnfr_qty, 0)
+                : (positiveOrNull(r.oder_dqty ?? r.odqt) ?? Infinity);
         const before = cancels.get(targetOf(r))?.quantity ?? 0;
         cancels.set(targetOf(r), { quantity: before + quantity, at: kstTime(r.oder_exec_ymdh) });
     }
@@ -200,16 +238,19 @@ function toOrderRows(raws: OrderRowRaw[]): OrderRow[] {
         // 수량을 못 읽는 행은 버린다 — 0으로 읽으면 부분 체결 뒤 취소가 "체결 없는 취소"가 돼 체결분이 장부에서
         // 빠진다. 버리면 조회가 "not found"로 실패하고 reconcile이 다음 실행에서 다시 본다.
         if (!(ordered > 0) || !(filled >= 0)) continue;
+        const how = ORDER_TYPES[r.aspr_type_code ?? ''] ?? UNKNOWN_TYPE;
         const amount = parseDecimal(r.cntg_camt, 0);
         const stat = r.ovrs_stck_oder_stat_cls_code;
-        // 당일 목록은 취소가 확정된 수량을 준다. 기간 내역에는 없어서 취소 행으로 센다.
-        const taken =
-            r.cncl_cnfr_qty != null
-                ? parseDecimal(r.cncl_cnfr_qty, 0)
-                : (cancels.get(id)?.quantity ?? 0);
+        // 취소한 수량은 취소 행이 말해 준다. 원주문의 행만 보면 안 된다: 다 취소돼도 그 칸은 0이다(실계좌에서 확인, 2026-12-24).
+        const cancel = cancels.get(id);
+        // 취소 행이 있는데 걸려 있는 수량이 없으면 다 거둔 것이다. 확정 수량이 늦게 차도 그렇다.
+        const isGone = cancel != null && parseDecimal(r.ncnt_qty, NaN) === 0;
+        const taken = isGone
+            ? ordered - filled
+            : Math.max(cancel?.quantity ?? 0, parseDecimal(r.cncl_cnfr_qty, 0));
         // 증권사 앱에서는 일부만 취소할 수 있다. 전부 취소된 것으로 읽으면 살아 있는 나머지가 장부에서 사라진다.
         const canceled = stat === '3' || (taken > 0 && filled + taken >= ordered - 1e-9);
-        const quantity = canceled ? ordered : ordered - Math.max(0, taken);
+        const quantity = canceled ? ordered : ordered - taken;
         // 정정 여부는 정정 행이 가리키는지로만 본다. 당일 목록의 정정확인수량은 원주문과 정정 주문 중 어느 행에
         // 채워지는지 스펙이 말하지 않는다 — 살아 있는 정정 주문을 "대체됨"으로 닫으면 안 된다.
         const replaced = amendTargets.has(id);
@@ -236,13 +277,16 @@ function toOrderRows(raws: OrderRowRaw[]): OrderRow[] {
             status,
             orderedAt: kstTime(r.oder_exec_ymdh) ?? new Date(NaN),
             filledAt: kstTime(r.cntg_ymdh),
-            canceledAt: (canceled && cancels.get(id)?.at) || null,
+            canceledAt: (canceled && cancel?.at) || null,
             wasCanceled: canceled && stat !== '3',
             rejectReason: r.ovrs_stck_rfus_reas || undefined,
             amendOf: kind === '1' ? targetOf(r) : null,
-            limit: r.aspr_type_code === ASPR_LIMIT,
-            limitPrice:
-                r.aspr_type_code === ASPR_LIMIT ? positiveOrNull(r.ovrs_stck_oder_prc) : null,
+            type: how.type,
+            cls: how.cls,
+            cond: r.oder_cond_cls_code || '0',
+            limitPrice: how.priced ? positiveOrNull(r.ovrs_stck_oder_prc) : null,
+            resting: parseDecimal(r.ncnt_qty, quantity - filled),
+            isUs: (r.ovrs_stck_mrkt_tr_cls_code ?? US_MARKET) === US_MARKET,
         });
     }
     return out;
@@ -328,14 +372,14 @@ export async function cancelOrder(id: string): Promise<void> {
         body: {
             oder_date: row.date,
             orgl_oder_no: row.no,
-            oder_cls_code: row.limit ? ORDER_CLS_LIMIT : ORDER_CLS_MARKET,
+            oder_cls_code: row.cls,
             odqt: remaining,
         },
     }).catch(unlessRefused);
-    if (env.data?.warn_cls_code !== '0') {
-        throw new Error(
-            `Meritz: cancel not accepted (${env.data?.warn_msg || env.rsp_msg || '?'})`,
-        );
+    const ack = env.data;
+    // 읽지 못한 답은 거절이 아니다. 거절로 보면 이루어진 취소를 사람이 거둔 것으로 읽는다.
+    if (typeof ack?.warn_cls_code === 'string' && ack.warn_cls_code !== '0') {
+        throw new Error(`Meritz: cancel not accepted (${ack.warn_msg || env.rsp_msg || '?'})`);
     }
 }
 
@@ -381,7 +425,7 @@ export async function modifyOrder(id: string, limitPrice: number): Promise<{ ord
         oder_cls_code: ORDER_CLS_LIMIT,
         odqt: remaining,
         ovrs_stck_oder_prc: limitPriceText(limitPrice),
-        oder_cond_cls_code: '0',
+        oder_cond_cls_code: row.cond,
     };
     const { data: ack, rsp_msg } = await meritzFetch<OrderAck>(
         'POST',
@@ -433,8 +477,11 @@ const EXTENDED_PRICE = {
 } as const;
 
 /**
- * 메리츠는 체결 시각을 주지 않는다(`at: null`). 그 장에서 거래가 있었는지는 누적 거래량으로 본다: 0이면 아직 체결이 없는
+ * 메리츠는 체결 시각을 주지 않는다(`at: null`). 데이장에서 거래가 있었는지는 누적 거래량으로 본다: 0이면 아직 체결이 없는
  * 것이다. 데이장이 아니라고 답하면(`dytm_mkt_yn`) 앞 장의 가격이다.
+ *
+ * 애프터장 조회의 거래량은 **정규장부터의 하루 누적**이다(실계좌에서 확인, 2026-12-24). 애프터장의 거래량이라고 하지 않고, 애프터장에
+ * 거래가 없었으면 정규장 종가가 온다. 어느 쪽인지는 시각을 주는 곳(토스, FMP)이 가른다(`api/_lib/extended-price.ts`).
  */
 export async function getExtendedPrice(
     symbol: string,
@@ -449,7 +496,7 @@ export async function getExtendedPrice(
     const volume = positiveOrNull(data[spec.volume]);
     if (price == null || volume == null) return null;
     if (session.kind === 'day' && ['0', 'N'].includes(String(data.dytm_mkt_yn))) return null;
-    return { price, volume, at: null };
+    return { price, volume: session.kind === 'day' ? volume : null, at: null };
 }
 
 const BOOK_DEPTH = 10;
@@ -487,12 +534,15 @@ async function executeOrder(
         rejectReason,
     });
 
-    // 거래소를 못 찾으면 주문은 나가지 않았다 — 'rejected'가 사실이고, 청산이면 다음 틱이 다시 낸다.
+    // 거래소를 못 찾으면 주문은 나가지 않았다 — 'rejected'가 사실이고, 청산이면 다음 틱이 다시 낸다. 묻지 못한 것(`not-sent`)은 그런
+    // 종목이 없다는 것과 다르다: 잠시 뒤 다시 내면 된다.
     let exchange: string;
     try {
         exchange = await resolveExchange(symbol, side);
     } catch (err) {
-        return rejected(err instanceof Error ? err.message : String(err));
+        const why = err instanceof Error ? err.message : String(err);
+        if (err instanceof UnknownSymbolError) return rejected(why);
+        return rejected(`not-sent: ${err instanceof MeritzApiError ? `${err.code}: ` : ''}${why}`);
     }
 
     let ack: OrderAck | undefined;
@@ -622,4 +672,92 @@ export async function listBrokerOrders(
         filledAt: o.filledAt,
         amended: o.amendOf != null,
     }));
+}
+
+/**
+ * 걸려 있는 주문 전부. 메리츠 앱에서 낸 것도 있다(실계좌에서 확인, 2026-12-24). 당일 주문뿐이라 당일 목록이면 된다. 거래일이 끝났는데 목록에
+ * 그대로 남은 것은 걸려 있는 것이 아니다.
+ */
+export async function listOpenOrders(): Promise<OpenOrder[]> {
+    const isOver = (at: Date) => !Number.isNaN(at.getTime()) && Date.now() >= tradingDayEnd(at);
+    return (await todayOrders())
+        .filter(
+            (o) =>
+                ['PENDING', 'PARTIAL_FILLED'].includes(o.status) &&
+                o.resting > 0 &&
+                o.isUs &&
+                !isOver(o.orderedAt),
+        )
+        .map((o) => ({
+            orderId: orderId(o.date, o.no),
+            symbol: o.symbol,
+            side: o.side,
+            type: o.type,
+            quantity: o.quantity,
+            filledQuantity: o.filled,
+            limitPrice: o.limitPrice,
+            orderedAt: Number.isNaN(o.orderedAt.getTime()) ? null : o.orderedAt,
+            ...(o.amendOf && { amendOf: o.amendOf }),
+        }));
+}
+
+interface ReservedRowRaw {
+    rsev_acpt_date?: string;
+    rsev_acpt_srno?: number | string;
+    ovrs_stck_mrkt_tr_cls_code?: string;
+    ovrs_stck_symb_iscd?: string;
+    seln_byov_clcd?: string;
+    rsev_aspr_tpcd?: string; // "1" 지정가 · "2" 시장가 · …
+    odqt?: number | string;
+    acml_cntg_qty?: number | string;
+    ovrs_stck_oder_prc?: number | string; // 시장가는 0
+    oder_rsev_hour_clcd?: string;
+    oder_sta_date?: string;
+    oder_fin_date?: string;
+}
+/** 주문예약시간구분코드 → 그날 언제 나가는가. */
+const RESERVED_AT: Record<string, ReservedOrder['at']> = {
+    '0': 'open',
+    '1': 'close-10',
+    '2': 'close-30',
+    '3': 'open+30',
+};
+/** 예약호가유형코드. 지정가와 시장가의 번호가 주문 목록과 반대다. */
+const reservedType = (code = '') =>
+    ORDER_TYPES[code === '1' ? '2' : code === '2' ? '1' : code] ?? UNKNOWN_TYPE;
+/** 예약을 접수한 날로 찾는다. 기간 예약도 이보다 오래 걸려 있지 않는다. */
+const RESERVED_LOOKBACK_DAYS = 90;
+
+/** 메리츠 앱의 "해외 예약"에 걸어 둔 것 가운데 아직 나가지 않은 것. 나가고 나면 당일 주문 목록에 오른다. */
+export async function listReservedOrders(): Promise<ReservedOrder[]> {
+    const kstNow = Date.now() + 9 * 3_600_000;
+    const rows = await meritzList<ReservedRowRaw>('/trading/v1/overseas/reserved-orders', {
+        iqry_sta_date: ymd(kstNow - RESERVED_LOOKBACK_DAYS * DAY_MS),
+        iqry_fin_date: ymd(kstNow + DAY_MS),
+        iqry_cls_code: '2', // 예약일
+        iqry_idnt_clcd: '2', // 예약 상태인 건만
+        seln_byov_clcd: '0',
+    });
+    const day = (text = '') => text.replace(/^(\d{4})(\d{2})(\d{2})$/, '$1-$2-$3');
+    return rows
+        .filter(
+            (r) =>
+                (r.ovrs_stck_mrkt_tr_cls_code ?? US_MARKET) === US_MARKET &&
+                r.ovrs_stck_symb_iscd &&
+                parseDecimal(r.odqt, 0) > 0,
+        )
+        .map((r) => ({
+            id: `${r.rsev_acpt_date}-${r.rsev_acpt_srno}`,
+            symbol: r.ovrs_stck_symb_iscd!.toUpperCase(),
+            side: r.seln_byov_clcd === '1' ? 'SELL' : 'BUY',
+            type: reservedType(r.rsev_aspr_tpcd).type,
+            quantity: parseDecimal(r.odqt, 0),
+            filledQuantity: parseDecimal(r.acml_cntg_qty, 0),
+            limitPrice: reservedType(r.rsev_aspr_tpcd).priced
+                ? positiveOrNull(r.ovrs_stck_oder_prc)
+                : null,
+            from: day(r.oder_sta_date),
+            to: day(r.oder_fin_date),
+            at: RESERVED_AT[r.oder_rsev_hour_clcd ?? ''] ?? null,
+        }));
 }

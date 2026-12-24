@@ -3,7 +3,7 @@ import { getDb } from './_lib/db.js';
 import { isAuthenticated } from './_lib/auth.js';
 import { isConditionMet, isTimed } from './_lib/condition-trigger.js';
 import { tradedPrice } from './_lib/extended-price.js';
-import { cancelReservation, inOrderQueue, settleResting } from './_lib/manual-orders.js';
+import { cancelReservation, inOrderQueue, settleRestingSoon } from './_lib/manual-orders.js';
 import {
     amendReservation,
     quoteToRest,
@@ -140,6 +140,13 @@ async function viewsOf(db: Db, rows: ConditionalOrder[], now: Date): Promise<Res
 const viewOf = async (db: Db, o: ConditionalOrder, now: Date, duplicate?: true) =>
     json({ order: (await viewsOf(db, [o], now))[0], duplicate });
 
+/** 답을 못 받은 앞의 요청이 건 예약이 그사이 체결되지 않고 끝났을 때의 답. */
+const ALREADY_ENDED: Record<string, string> = {
+    canceled: '앞에서 건 예약은 취소됐습니다. 새로 걸려면 한 번 더 누르세요.',
+    expired: '앞에서 건 예약은 기간이 끝났습니다. 새로 걸려면 한 번 더 누르세요.',
+    failed: '앞에서 건 예약은 주문을 내지 못하고 끝났습니다. 새로 걸려면 한 번 더 누르세요.',
+};
+
 async function create(body: Record<string, unknown>): Promise<Response> {
     const db = getDb();
     const { broker, side, quantity, condition, triggerPrice, triggerPct } = body;
@@ -192,9 +199,11 @@ async function create(body: Record<string, unknown>): Promise<Response> {
             already.symbol === symbol &&
             already.side === side &&
             already.condition === condition;
-        return isSame
-            ? viewOf(db, already, now, true)
-            : json({ error: '이미 쓴 요청 번호입니다.' }, 409);
+        if (!isSame) return json({ error: '이미 쓴 요청 번호입니다.' }, 409);
+        // 취소되거나 실패한 것을 돌려주면 화면은 걸었다고 말한다. 걸려 있지 않은 손절을 있는 줄 알면 안 된다. 화면은 이 답을 받으면 새
+        // 번호를 쓰므로 한 번 더 누르면 새로 걸린다. 체결된 것은 그대로 돌려준다: 화면이 체결됐다고 말하고, 또 걸면 두 번 산다.
+        const ended = ALREADY_ENDED[already.status];
+        return ended ? json({ error: ended }, 409) : viewOf(db, already, now, true);
     }
     // "당일"은 지금 열려 있는 장이고, 닫혀 있으면 다음에 열리는 장이다. 한국 낮에 오늘 밤 장을 예약할 수 있다.
     const close = nextSession(now, 'close');
@@ -217,7 +226,7 @@ async function create(body: Record<string, unknown>): Promise<Response> {
     const refusal = await runWithBroker(broker, () => splitRefusal(db, symbol, side, now));
     if (refusal) return json({ error: refusal }, 409);
     // 걸려 있는 짝(익절)의 체결을 먼저 적는다. 건 뒤에 알게 되면, 지금 남은 주식에 맞춘 이 손절의 수량에서 빠진다.
-    if (groupId !== null) await inOrderQueue(broker, symbol, () => settleResting(db, symbol));
+    if (groupId !== null) await inOrderQueue(broker, symbol, () => settleRestingSoon(db, symbol));
     const order = await runWithBroker(broker, () =>
         insertConditionalOrder(db, {
             symbol,
@@ -345,7 +354,13 @@ async function cancel(id: number): Promise<Response> {
     }
     // 취소가 늦어 다 체결됐으면 예약은 나간 것이다.
     if (!done || done.reservation.status !== 'canceled') return tooLate();
-    const { reservation, order } = done;
+    const { reservation, order, isLost } = done;
+    if (isLost) {
+        // 증권사 앱에서 정정한 주문이 이어 살아 있는데 그 번호를 모른다. 취소했다고 하면 그것이 체결된다.
+        const error =
+            '예약은 취소했지만 증권사 앱에서 정정한 주문이 남아 있을 수 있습니다. 대기 목록을 확인하세요.';
+        return json({ error }, 409);
+    }
     // 걸려 있었으면 그 주문에서 거둔 수량이다. 그사이 체결된 것까지 취소했다고 하지 않는다.
     const quantity = order ? order.quantity - order.filledQuantity : reservation.quantity;
     return json({

@@ -453,6 +453,54 @@ export interface ConditionalOrder {
 }
 
 /** 매매 화면에서 직접 낸 주문 — 봇의 거래 내역과 별개다. */
+/** 증권사 앱의 주문 방식(서버의 `OpenOrderType`과 같다). */
+export type OutsideOrderType =
+    | 'limit'
+    | 'market'
+    | 'LOO'
+    | 'LOC'
+    | 'MOO'
+    | 'MOC'
+    | 'VWAP'
+    | 'TWAP'
+    | 'other';
+/** 증권사에 걸려 있는데 이 앱이 내지 않은 주문. 증권사 앱에서 낸 것이다. */
+export interface OutsideOrder {
+    broker: string;
+    orderId: string;
+    symbol: string;
+    side: 'buy' | 'sell';
+    type: OutsideOrderType;
+    quantity: number;
+    filledQuantity: number;
+    /** 가격을 정하지 않은 주문이면 null. */
+    limitPrice: number | null;
+    orderedAt: string | null;
+}
+/** 증권사 앱에서 맡겨 둔 예약주문. 정한 날에 증권사가 주문으로 낸다. 여기서는 보기만 한다. */
+export interface BrokerReservation {
+    broker: string;
+    id: string;
+    symbol: string;
+    side: 'buy' | 'sell';
+    type: OutsideOrderType;
+    quantity: number;
+    filledQuantity: number;
+    limitPrice: number | null;
+    /** 주문이 나가는 첫날과 마지막 날(`YYYY-MM-DD`). */
+    from: string;
+    to: string;
+    at: 'open' | 'open+30' | 'close-10' | 'close-30' | null;
+    /** 다음에 나가는 때. 모르면 null. */
+    startsAt: string | null;
+}
+export interface OutsideOrders {
+    orders: OutsideOrder[];
+    reserved: BrokerReservation[];
+    /** 읽지 못한 계좌. 없는 것과 다르다. */
+    failed: string[];
+}
+
 export interface ManualOrder {
     id: number;
     broker: string;
@@ -654,6 +702,22 @@ export const api = {
             method: 'POST',
             body: JSON.stringify({ action: 'amend', id, ...changes }),
         }),
+    getOutsideOrders: (signal?: AbortSignal) =>
+        fetchJson<OutsideOrders>('/open-orders', { signal }),
+    /** `quantity`는 실제로 거둔 수량, `pending`이면 증권사가 요청만 받았다. */
+    cancelOutsideOrder: ({ broker, orderId }: Pick<OutsideOrder, 'broker' | 'orderId'>) =>
+        fetchJson<{ quantity: number; pending: boolean }>('/open-orders', {
+            method: 'POST',
+            body: JSON.stringify({ action: 'cancel', broker, orderId }),
+        }),
+    amendOutsideOrder: (
+        { broker, orderId }: Pick<OutsideOrder, 'broker' | 'orderId'>,
+        limitPrice: number,
+    ) =>
+        fetchJson<{ ok: true }>('/open-orders', {
+            method: 'POST',
+            body: JSON.stringify({ action: 'amend', broker, orderId, limitPrice }),
+        }),
     getConditions: (signal?: AbortSignal) =>
         fetchJson<ConditionalOrder[]>('/conditions', { signal }),
     createCondition: (order: {
@@ -672,7 +736,7 @@ export const api = {
         /** 이 예약의 번호(UUID). 같은 번호로 다시 보내면 하나 더 걸지 않고 앞에서 건 것을 돌려준다. */
         requestId?: string;
     }) =>
-        fetchJson<{ order: ConditionalOrder }>('/conditions', {
+        fetchJson<{ order: ConditionalOrder; duplicate?: boolean }>('/conditions', {
             method: 'POST',
             body: JSON.stringify(order),
         }),

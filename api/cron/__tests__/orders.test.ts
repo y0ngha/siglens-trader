@@ -36,6 +36,7 @@ vi.mock('../../../lib/trading/orders', () => ({
     executeBuyOrder: (...a: unknown[]) => mockBuy(...a),
     executeSellOrder: (...a: unknown[]) => mockSell(...a),
 }));
+vi.mock('../../../lib/sleep', () => ({ sleep: async () => {} }));
 const mockSellable = vi.fn();
 vi.mock('../../../lib/trading/account', () => ({
     getSellableQuantity: (...a: unknown[]) => mockSellable(...a),

@@ -9,7 +9,9 @@ import {
     getRecentManualOrders,
     insertManualOrder,
     isLiveManualOrder,
+    getLiveManualOrders,
     replacementKey,
+    STILL_BLOCKED,
     updateManualOrder,
     type ManualOrder,
 } from '../lib/db/manual-orders.js';
@@ -18,15 +20,18 @@ import {
     cancelExitsIfSoldOut,
     cancelManualOrder,
     cancelResting,
+    endedText,
     freeReservedCash,
     inOrderQueue,
     isBotSelling,
     refreshManualOrders,
     SETTLE_ATTEMPTS,
     SETTLE_INTERVAL_MS,
-    settleResting,
+    SETTLE_WAIT_MS,
+    settleRestingSoon,
     sharesHeld,
     syncManualOrder,
+    waitUpTo,
 } from './_lib/manual-orders.js';
 import { resendPastResting } from './_lib/bot-sell.js';
 import { AWAITING_SPLIT, isAwaitingSplit } from './_lib/stock-splits.js';
@@ -165,21 +170,10 @@ const overSellable = (symbol: string, sellable: { quantity: number; botQuantity:
         409,
     );
 
-/** `work`를 이 시간까지만 기다린다. 넘으면 뒤에서 이어 간다. `work`는 던지지 않아야 한다. */
-function waitUpTo(work: Promise<unknown>, ms: number): Promise<unknown> {
-    let timer: ReturnType<typeof setTimeout>;
-    return Promise.race([
-        work,
-        new Promise((resolve) => {
-            timer = setTimeout(resolve, ms);
-        }),
-    ]).finally(() => clearTimeout(timer));
-}
-
 /** 이보다 나중에 건 손절, 익절은 옛것이 아니다. 산 주식이 보유에 보이기까지의 시간을 넉넉히 둔다. */
 const FRESH_EXIT_MS = 10 * 60 * 1000;
-/** 주문을 내기 전에 걸린 주문을 다시 묻는 데 쓰는 시간. 손절이 느린 조회를 기다리면 안 된다. */
-const SETTLE_WAIT_MS = 3000;
+/** 사기 전에 옛 손절, 익절을 치우는 데 기다리는 시간. 증권사에 여러 번 묻고 1초를 두고 다시 확인한다. */
+const OLD_EXITS_WAIT_MS = 10_000;
 /** 현금이 모자라 거절됐는가. 토스와 가상 계좌는 코드로, 메리츠는 글로 말한다. */
 const isShortOfCash = ({ status, rejectReason = '' }: OrderOutcome) =>
     status === 'rejected' &&
@@ -230,13 +224,17 @@ export async function sendQueued(
     let quantity = wanted;
     // 수동 몫은 체결된 순서로 세므로(`getManualNetBySymbol`) 앞선 체결을 먼저 적는다. 못 물어도 주문은 낸다. 걸어 두기만 하는
     // 주문은 크론이 방금 다 물은 뒤다. 나눠 건 예약마다 서로를 다시 물으면 호출이 제곱으로 는다.
-    if (clears !== 'none') await waitUpTo(settleResting(db, symbol), SETTLE_WAIT_MS);
+    if (clears !== 'none') await settleRestingSoon(db, symbol);
     if (side === 'buy') {
-        // 증권사 앱에서 다 팔았으면 옛 손절, 익절이 남아 있다. 두면 지금 사는 주식을 1분 안에 판다.
-        await waitUpTo(
-            cancelExitsIfSoldOut(db, activeBroker(), symbol, new Date(Date.now() - FRESH_EXIT_MS)),
-            SETTLE_WAIT_MS,
-        );
+        // 증권사 앱에서 다 팔았으면 옛 손절, 익절이 남아 있다. 두면 지금 사는 주식을 1분 안에 판다. 확인이 끝나기 전에 사면, 늦게 온
+        // 답은 방금 산 주식을 보고 옛 손절을 남겨 둔다.
+        const old = new Date(Date.now() - FRESH_EXIT_MS);
+        const checking = cancelExitsIfSoldOut(db, activeBroker(), symbol, old);
+        if (!(await waitUpTo(checking, OLD_EXITS_WAIT_MS))) {
+            const error =
+                '이 종목에 걸어 둔 손절, 익절이 앞서 판 주식의 것인지 확인하지 못해 사지 않았습니다. 다시 시도하거나 그 예약을 먼저 취소하세요.';
+            return json({ error }, 502);
+        }
     }
     if (side === 'sell') {
         let sellable: Awaited<ReturnType<typeof manualSellable>>;
@@ -322,8 +320,16 @@ export async function sendQueued(
             const order = { symbol, side, quantity, limitPrice };
             outcome = await resendPastResting(db, order, outcome, why, reservedOnly);
             // 걸어 두기만 한 매수 예약이 현금을 묶고 있다. 예약은 값에 닿은 것이, 그보다 직접 낸 것이 먼저다.
-            if (side === 'buy' && isShortOfCash(outcome) && (await freeReservedCash(db)).cleared) {
-                outcome = await executeBuyOrder(symbol, quantity, crypto.randomUUID(), limitPrice);
+            if (side === 'buy' && isShortOfCash(outcome)) {
+                const { cleared, stuck } = await freeReservedCash(db);
+                if (cleared || stuck) {
+                    const key = crypto.randomUUID();
+                    outcome = await executeBuyOrder(symbol, quantity, key, limitPrice);
+                }
+                // 취소가 확정되지 않아 현금이 아직 묶여 있다. 모자란 것으로 끝내지 않는다.
+                if (stuck && isShortOfCash(outcome)) {
+                    outcome = { ...outcome, rejectReason: STILL_BLOCKED };
+                }
             }
         }
     } catch (err) {
@@ -392,21 +398,7 @@ export async function sendQueued(
 }
 
 /** 끝난 주문에 손대려 한 경우의 답 — 무엇으로 끝났는지 말한다. */
-const alreadyDone = (order: ManualOrder) =>
-    json(
-        {
-            error:
-                order.status === 'filled'
-                    ? '이미 체결된 주문입니다.'
-                    : order.status === 'canceled' || order.status === 'partial'
-                      ? '이미 취소된 주문입니다.'
-                      : order.status === 'replaced'
-                        ? '이미 정정된 주문입니다.'
-                        : '이미 끝난 주문입니다.',
-            order,
-        },
-        409,
-    );
+const alreadyDone = (order: ManualOrder) => json({ error: endedText(order.status), order }, 409);
 
 /** 취소·정정할 주문을 찾아 그 계좌·종목의 줄에 세운다(같은 종목의 다른 주문과 엇갈리지 않게). */
 async function withLiveOrder(
@@ -451,7 +443,9 @@ async function refused(
 const cancel = (db: Db, id: unknown) =>
     withLiveOrder(db, id, async (order) => {
         try {
-            return json({ order: await cancelManualOrder(db, order) });
+            const latest = await cancelManualOrder(db, order);
+            // 늦어서 다 체결됐다. 0주를 취소했다고 하면 안 된다.
+            return latest.status === 'filled' ? alreadyDone(latest) : json({ order: latest });
         } catch (err) {
             return refused(db, order, '취소', err);
         }
@@ -516,7 +510,8 @@ async function modifyPrice(
     });
     let next: { orderId: string };
     try {
-        next = await modifyOrder(order.brokerOrderId!, limitPrice);
+        const side = order.side === 'sell' ? 'SELL' : 'BUY';
+        next = await modifyOrder(order.brokerOrderId!, limitPrice, side);
     } catch (err) {
         const settle = (update: Parameters<typeof updateManualOrder>[2]) =>
             updateManualOrder(db, row.id, update).catch((e) =>
@@ -604,7 +599,11 @@ async function replaceOrder(
         // 새 주문이 거부될 수량이면 멀쩡한 주문을 취소하기 전에 막는다. 이 주문이 묶은 주식은 취소하면 풀린다.
         try {
             const sellable = await manualSellable(db, order.symbol);
-            const quantityAfterCancel = sellable.quantity + remaining;
+            // 예약이 건 매도가 묶은 주식도 쓸 수 있다: 직접 내는 주문이 먼저라 그것을 취소하고 낸다(`sendQueued`).
+            const reserved = (await getLiveManualOrders(db, order.symbol))
+                .filter((o) => o.side === 'sell' && o.conditionId != null && o.limitPrice != null)
+                .reduce((sum, o) => sum + o.quantity - o.filledQuantity, 0);
+            const quantityAfterCancel = sellable.quantity + remaining + reserved;
             if (quantity > quantityAfterCancel) {
                 return overSellable(order.symbol, { ...sellable, quantity: quantityAfterCancel });
             }

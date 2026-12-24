@@ -23,6 +23,7 @@ vi.mock('@/lib/api', async (orig) => ({
         getChart: vi.fn(),
         getManualOrders: vi.fn(),
         getConditions: vi.fn(),
+        getOutsideOrders: vi.fn(),
         getQuote: vi.fn(),
         getOrderbook: vi.fn(),
         placeOrder: vi.fn(),
@@ -31,6 +32,7 @@ vi.mock('@/lib/api', async (orig) => ({
         getStatus: vi.fn(),
         createCondition: vi.fn(),
         cancelCondition: vi.fn(),
+        cancelOrder: vi.fn(),
     },
 }));
 // 차트, 분석, 뉴스, 손절 칸은 자기 테스트가 본다 — 여기서는 무엇이 넘어가는지만.
@@ -226,6 +228,7 @@ beforeEach(() => {
     mockedApi.getAccounts.mockResolvedValue(accounts);
     mockedApi.getManualOrders.mockResolvedValue([]);
     mockedApi.getConditions.mockResolvedValue([]);
+    mockedApi.getOutsideOrders.mockResolvedValue({ orders: [], reserved: [], failed: [] });
     mockedApi.getChart.mockResolvedValue({
         levels: [
             { price: 95, kind: 'support', note: 'MA20' },
@@ -583,6 +586,42 @@ describe('TradePage: 화면', () => {
         );
     });
 
+    it('증권사 앱에서 낸 주문과 예약주문도 차트에 긋고, 팔 수 있는 수량에서 빼고, 대기에 센다', async () => {
+        const what = {
+            broker: 'toss',
+            symbol: 'AAPL',
+            side: 'sell' as const,
+            type: 'limit' as const,
+            quantity: 4,
+            filledQuantity: 1,
+            limitPrice: 130,
+        };
+        const outside = { ...what, orderId: 'a', orderedAt: null };
+        const day = '2026-12-28';
+        const waits = { ...what, from: day, to: day, at: 'open' as const, startsAt: null };
+        mockedApi.getOutsideOrders.mockResolvedValue({
+            orders: [
+                outside,
+                { ...outside, orderId: 'b', broker: 'paper' },
+                { ...outside, orderId: 'c', limitPrice: null, side: 'buy' },
+            ],
+            reserved: [
+                { ...waits, id: 'r', side: 'buy', limitPrice: 80 },
+                { ...waits, id: 's', limitPrice: null },
+            ],
+            failed: [],
+        });
+        const user = renderPage('/trade?symbol=AAPL');
+        await waitFor(() =>
+            expect(screen.getByTestId('chart')).toHaveTextContent(
+                'AAPL:200:평단 100:매도 130 / 매수 예약 80',
+            ),
+        );
+        expect(screen.getByRole('button', { name: '대기 5' })).toBeInTheDocument();
+        await user.click(screen.getByRole('button', { name: '매도' }));
+        expect(popup().getByText(/대기 중인 매도 3주/)).toBeInTheDocument();
+    });
+
     it.each(['매수', '매도'] as const)(
         '차트 아래의 %s를 누르면 보던 화면 위에 그쪽으로 주문 창이 뜬다. 닫으면 보던 화면이다',
         async (side) => {
@@ -778,6 +817,25 @@ describe('TradePage: 화면', () => {
             expect(screen.getByRole('textbox', { name: '수량' })).toHaveValue('2');
             expect(mockedApi.getOrderbook).toHaveBeenCalled();
         });
+
+        it('worst: 창에서 적던 예약은 주문 탭에서도 그 예약이다. 시장가로 바뀌면 다른 주문이 나간다', async () => {
+            const user = renderPage('/trade?symbol=NVDA&view=chart');
+            await user.click(await screen.findByRole('button', { name: '매수' }));
+            await user.click(popup().getByRole('radio', { name: '예약' }));
+            await user.type(popup().getByRole('textbox', { name: '조건 가격' }), '95');
+            await user.type(quantity(), '3');
+            await user.click(popup().getByRole('radio', { name: '30일' }));
+            const text = 'NVDA 3주 $95.00 지정가 매수';
+            expect(screen.getByTestId('order-summary')).toHaveTextContent(text);
+            await user.click(screen.getByRole('tab', { name: '주문' }));
+            noPopup();
+            expect(screen.getByTestId('order-summary')).toHaveTextContent(text);
+            expect(screen.getByRole('radio', { name: '30일' })).toBeChecked();
+            // 차트를 보고 돌아와도 같다.
+            await user.click(screen.getByRole('tab', { name: '차트' }));
+            await user.click(screen.getByRole('tab', { name: '주문' }));
+            expect(screen.getByTestId('order-summary')).toHaveTextContent(text);
+        });
     });
 
     describe('넓은 화면', () => {
@@ -815,6 +873,67 @@ describe('TradePage: 화면', () => {
             await user.click(screen.getByRole('button', { name: '걸기' }));
             expect(exit()).not.toBeInTheDocument();
             expect(screen.getByText('걸었습니다.')).toBeInTheDocument();
+        });
+
+        describe('worst: 차트에서 고른 것이 매수면 주문칸도 매수다. 반대로 채워지면 두 번 눌러 판다', () => {
+            const summary = () => screen.getByTestId('order-summary');
+            const start = async () => {
+                const user = renderPage('/trade?symbol=AAPL');
+                await waitFor(() => expect(summary()).toHaveTextContent('시장가 매수'));
+                return user;
+            };
+            const closeExit = (user: ReturnType<typeof renderPage>) =>
+                user.click(
+                    within(screen.getByRole('region', { name: '손절, 익절' })).getByRole('button', {
+                        name: '닫기',
+                    }),
+                );
+            const pickBuy = async (user: ReturnType<typeof renderPage>) => {
+                await user.click(screen.getByRole('button', { name: 'buy 90' }));
+                expect(summary()).toHaveTextContent('$90.00 지정가 매수');
+                expect(screen.getByRole('radio', { name: '매수' })).toBeChecked();
+            };
+
+            it('칸을 매도로 바꾸고 계좌를 바꿨다', async () => {
+                const user = await start();
+                await user.click(screen.getByRole('radio', { name: '매도' }));
+                await user.click(screen.getByRole('radio', { name: '지정가' }));
+                await user.click(screen.getByRole('radio', { name: /가상계좌/ }));
+                // 적던 매도는 앞 계좌의 것이다. 주문칸도 처음으로 돌아간다.
+                await waitFor(() => expect(summary()).toHaveTextContent('시장가 매수'));
+                expect(url).toContain('account=paper');
+                await pickBuy(user);
+            });
+
+            it('칸을 매도로 바꾸고 손절 칸을 열었다 닫았다. 적던 매도도 그대로 남아 있다', async () => {
+                const user = await start();
+                await user.click(screen.getByRole('radio', { name: '매도' }));
+                await user.click(screen.getByRole('radio', { name: '지정가' }));
+                await user.click(screen.getByRole('button', { name: 'stop 90' }));
+                await closeExit(user);
+                expect(summary()).toHaveTextContent('$110.00 지정가 매도');
+                await pickBuy(user);
+            });
+
+            it('앞에서 낸 매도가 늦게 거절됐다', async () => {
+                let refuse = (_err: Error) => {};
+                mockedApi.placeOrder.mockReturnValue(new Promise((_, reject) => (refuse = reject)));
+                const user = await start();
+                await user.click(screen.getByRole('radio', { name: '매도' }));
+                await user.click(screen.getByRole('button', { name: '매도' }));
+                await user.click(screen.getByRole('button', { name: /^한 번 더 누르면/ }));
+                await pickBuy(user);
+                await user.type(screen.getByRole('textbox', { name: '수량' }), '4');
+                refuse(new ApiError(409, '{"error":"거부"}'));
+                expect(await screen.findByText('거부')).toBeInTheDocument();
+                // 늦은 거절이 새로 적은 것을 덮지 않는다. 손절 칸을 다녀와도 그대로다.
+                await user.click(screen.getByRole('button', { name: 'stop 90' }));
+                await closeExit(user);
+                expect(summary()).toHaveTextContent('AAPL 4주 $90.00 지정가 매수');
+                await user.click(screen.getByRole('button', { name: 'buy 130' }));
+                expect(summary()).toHaveTextContent('$130.00 이상이 되면 AAPL 4주 시장가 매수');
+                expect(screen.getByRole('radio', { name: '매수' })).toBeChecked();
+            });
         });
 
         it('결과는 옆의 주문칸이 보여준다. 대기 목록은 그 아래 목록에서 연다', async () => {
@@ -882,6 +1001,35 @@ describe('TradePage: 화면', () => {
         noPopup();
         expect(await screen.findByRole('heading', { name: 'NVDA' })).toBeInTheDocument();
         expect(screen.getByRole('radio', { name: /가상계좌/ })).toBeChecked();
+    });
+
+    it('worst: 취소의 답이 오기 전에 목록을 닫았으면, 취소하지 못했다는 말을 위에 띄운다', async () => {
+        let refuse = (_err: Error) => {};
+        mockedApi.cancelOrder.mockReturnValue(new Promise((_, reject) => (refuse = reject)));
+        mockedApi.getManualOrders.mockResolvedValue([order()]);
+        const user = renderPage('/trade?symbol=AAPL&view=analysis');
+        await user.click(await screen.findByRole('button', { name: '대기 1' }));
+        await user.click(popup().getByRole('button', { name: 'AAPL 매도 2주 취소' }));
+        await user.click(popup().getByRole('button', { name: '닫기' }));
+        refuse(new ApiError(502, '{"error":"취소하지 못했습니다: 처리 불가"}'));
+        expect(await screen.findByRole('alert')).toHaveTextContent(
+            'AAPL 취소하지 못했습니다: 처리 불가',
+        );
+    });
+
+    it('예약이 증권사에 걸어 둔 매수가 묶은 현금까지 써서 살 수 있다. 직접 건 주문과 다른 계좌의 것은 아니다', async () => {
+        const buy = { side: 'buy', limitPrice: '100', quantity: 6, filledQuantity: 1 } as const;
+        mockedApi.getManualOrders.mockResolvedValue([
+            order({ ...buy, id: 1, symbol: 'MSFT', conditionId: 7 }),
+            order({ ...buy, id: 2, conditionId: null }),
+            order({ ...buy, id: 3, conditionId: 8, broker: 'paper' }),
+            order({ ...buy, id: 4, conditionId: 9, status: 'canceled', resolvedAt: '2026-12-22' }),
+        ]);
+        const user = renderPage('/trade?symbol=NVDA');
+        await user.click(await screen.findByRole('button', { name: '매수' }));
+        // 현금 $1,000에 묶인 5주 × $100을 더한다.
+        await waitFor(() => expect(popup().getByText('$1,500.00')).toBeInTheDocument());
+        expect(popup().getByText('7주')).toBeInTheDocument();
     });
 
     it('걸어 둔 것이 없으면 대기 버튼도 없다', async () => {
@@ -971,6 +1119,22 @@ describe('TradePage: 화면', () => {
             await waitFor(() => expect(mockedApi.createCondition).toHaveBeenCalledOnce());
             await user.click(screen.getByRole('tab', { name: '차트' }));
             expect(await next(user)).toHaveValue('1');
+        });
+
+        it('창에서 주문 탭으로 옮겨 낸 뒤 돌아오면, 이미 낸 주문의 방향과 가격이 채워져 있지 않다', async () => {
+            mockedApi.placeOrder.mockResolvedValue({ order: order({ symbol: 'AAPL' }) });
+            mockedApi.getQuote.mockResolvedValue(quote({ symbol: 'AAPL', price: 110 }));
+            const user = renderPage('/trade?symbol=AAPL&view=chart');
+            await user.click(await screen.findByRole('button', { name: 'sell 130' }));
+            await user.click(screen.getByRole('tab', { name: '주문' }));
+            const summary = () => screen.getByTestId('order-summary');
+            expect(summary()).toHaveTextContent('$130.00 지정가 매도');
+            await user.click(screen.getByRole('button', { name: '매도' }));
+            await user.click(screen.getByRole('button', { name: /^한 번 더 누르면/ }));
+            expect(await screen.findByRole('status')).toHaveTextContent('주문을 냈습니다');
+            await user.click(screen.getByRole('tab', { name: '차트' }));
+            await user.click(screen.getByRole('tab', { name: '주문' }));
+            expect(summary()).toHaveTextContent('AAPL 1주 시장가 매수');
         });
 
         it('거절됐으면 나가지 않은 것이다. 닫았다 열어도 수량이 남아 있다', async () => {

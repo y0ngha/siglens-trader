@@ -3,7 +3,15 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MyOrders, type ListTab } from '../MyOrders';
-import { api, ApiError, type Account, type ConditionalOrder, type ManualOrder } from '@/lib/api';
+import {
+    api,
+    ApiError,
+    type Account,
+    type BrokerReservation,
+    type ConditionalOrder,
+    type ManualOrder,
+    type OutsideOrder,
+} from '@/lib/api';
 import { humanUser } from '@/test-utils/human-user';
 
 vi.mock('@/lib/api', async (orig) => ({
@@ -11,6 +19,9 @@ vi.mock('@/lib/api', async (orig) => ({
     api: {
         getManualOrders: vi.fn(),
         getConditions: vi.fn(),
+        getOutsideOrders: vi.fn(),
+        cancelOutsideOrder: vi.fn(),
+        amendOutsideOrder: vi.fn(),
         cancelOrder: vi.fn(),
         cancelCondition: vi.fn(),
         amendOrder: vi.fn(),
@@ -56,6 +67,39 @@ const reservation = (over: Partial<ConditionalOrder> = {}): ConditionalOrder => 
     resolvedAt: null,
     ...over,
 });
+/** 메리츠 앱에서 낸 주문. */
+const outside = (over: Partial<OutsideOrder> = {}): OutsideOrder => ({
+    broker: 'meritz',
+    orderId: '20261222-100',
+    symbol: 'KO',
+    side: 'buy',
+    type: 'limit',
+    quantity: 6,
+    filledQuantity: 0,
+    limitPrice: 62.15,
+    orderedAt: '2026-12-22T17:00:00Z',
+    ...over,
+});
+const brokerReservation = (over: Partial<BrokerReservation> = {}): BrokerReservation => ({
+    broker: 'meritz',
+    id: '20261222-7',
+    symbol: 'AAPL',
+    side: 'sell',
+    type: 'limit',
+    quantity: 2,
+    filledQuantity: 0,
+    limitPrice: 181.5,
+    from: '2026-12-31',
+    to: '2026-12-31',
+    at: 'close-10',
+    startsAt: null,
+    ...over,
+});
+const fromBroker = (
+    orders: OutsideOrder[],
+    reserved: BrokerReservation[] = [],
+    failed: string[] = [],
+) => mocked.getOutsideOrders.mockResolvedValue({ orders, reserved, failed });
 const account: Account = {
     broker: 'toss',
     cash: 1000,
@@ -124,6 +168,9 @@ beforeEach(() => {
     vi.setSystemTime(new Date('2026-12-22T18:00:00Z'));
     mocked.getManualOrders.mockResolvedValue([]);
     mocked.getConditions.mockResolvedValue([]);
+    fromBroker([]);
+    mocked.cancelOutsideOrder.mockResolvedValue({ quantity: 6, pending: false });
+    mocked.amendOutsideOrder.mockResolvedValue({ ok: true });
     mocked.cancelOrder.mockImplementation(async (id) => ({
         order: order({ id, status: 'canceled', resolvedAt: '2026-12-22T15:01:00Z' }),
     }));
@@ -536,6 +583,137 @@ describe('MyOrders', () => {
         });
     });
 
+    describe('증권사 앱에서 낸 주문', () => {
+        it('이 앱에서 낸 것과 함께, 어디서 냈는지 붙여 보여준다', async () => {
+            mocked.getManualOrders.mockResolvedValue([order()]);
+            fromBroker([
+                outside(),
+                outside({
+                    orderId: '20261222-101',
+                    side: 'sell',
+                    type: 'market',
+                    limitPrice: null,
+                    filledQuantity: 3,
+                }),
+                outside({ orderId: '20261222-102', type: 'LOC' }),
+            ]);
+            renderList();
+            expect(
+                await screen.findByRole('tab', { name: '대기 4', selected: true }),
+            ).toBeVisible();
+            expect(items()).toEqual([
+                '매수 NVDA 5주$190.00토스, 지정가, 미체결정정취소',
+                '매수 KO 6주$62.15메리츠 앱에서 주문, 지정가, 미체결정정취소',
+                '매도 KO 6주시장가메리츠 앱에서 주문, 6주 중 3주 체결취소',
+                '매수 KO 6주$62.15메리츠 앱에서 주문, 장 마감 지정가(LOC), 미체결취소',
+            ]);
+        });
+
+        it('취소하면 어느 계좌의 몇 번 주문인지 보내고, 거둔 수량을 말한다', async () => {
+            fromBroker([outside({ filledQuantity: 2 })]);
+            mocked.cancelOutsideOrder.mockResolvedValue({ quantity: 4, pending: false });
+            const user = renderList();
+            await user.click(await screen.findByRole('button', { name: 'KO 매수 6주 취소' }));
+            expect(await screen.findByRole('status')).toHaveTextContent(
+                'KO 4주 매수 주문($62.15)을 취소했습니다.',
+            );
+            expect(mocked.cancelOutsideOrder.mock.calls[0]![0]).toMatchObject({
+                broker: 'meritz',
+                orderId: '20261222-100',
+            });
+            expect(mocked.getOutsideOrders.mock.calls.length).toBeGreaterThan(1);
+        });
+
+        it('증권사가 아직 확정하지 않았으면 요청했다고 하고, 받지 않으면 까닭을 말한다', async () => {
+            fromBroker([outside()]);
+            mocked.cancelOutsideOrder.mockResolvedValueOnce({ quantity: 6, pending: true });
+            const user = renderList();
+            await user.click(await screen.findByRole('button', { name: 'KO 매수 6주 취소' }));
+            expect(await screen.findByRole('status')).toHaveTextContent('취소를 요청했습니다.');
+            mocked.cancelOutsideOrder.mockRejectedValueOnce(
+                new ApiError(409, JSON.stringify({ error: '이미 체결된 주문입니다.' })),
+            );
+            await waitFor(
+                () =>
+                    expect(screen.getByRole('button', { name: 'KO 매수 6주 취소' })).toBeEnabled(),
+                { timeout: 2000 },
+            );
+            await user.click(screen.getByRole('button', { name: 'KO 매수 6주 취소' }));
+            expect(await screen.findByRole('alert')).toHaveTextContent('이미 체결된 주문입니다.');
+        });
+
+        it('가격만 정정한다. 수량 칸은 없다', async () => {
+            fromBroker([outside()]);
+            const user = renderList();
+            await user.click(await screen.findByRole('button', { name: 'KO 매수 6주 정정' }));
+            expect(screen.queryByLabelText('바꿀 수량')).not.toBeInTheDocument();
+            const price = screen.getByLabelText('가격');
+            await user.clear(price);
+            await user.type(price, '62.1');
+            await user.click(screen.getByRole('button', { name: '정정하기' }));
+            expect(await screen.findByRole('status')).toHaveTextContent('정정했습니다.');
+            expect(mocked.amendOutsideOrder).toHaveBeenCalledWith(
+                expect.objectContaining({ orderId: '20261222-100' }),
+                62.1,
+            );
+        });
+
+        it('맡겨 둔 예약주문은 언제 나가는지 적고 보기만 한다', async () => {
+            const atMarket = brokerReservation({ id: '8', type: 'market', limitPrice: null });
+            fromBroker([], [brokerReservation(), atMarket]);
+            renderList();
+            expect(await screen.findByRole('tab', { name: '대기 2' })).toBeVisible();
+            expect(items()).toEqual([
+                '매도 AAPL 2주$181.50메리츠 예약주문, 지정가, 12. 31. 장 마감 10분 전에 주문, 취소는 메리츠 앱에서',
+                '매도 AAPL 2주시장가메리츠 예약주문, 12. 31. 장 마감 10분 전에 주문, 취소는 메리츠 앱에서',
+            ]);
+            expect(screen.queryByRole('button', { name: /취소$/ })).not.toBeInTheDocument();
+        });
+
+        it('누르면 그 계좌에서 그 종목을 연다', async () => {
+            fromBroker([outside()], [brokerReservation()]);
+            const user = renderList();
+            await user.click(await screen.findByRole('button', { name: 'KO 열기' }));
+            expect(onPick).toHaveBeenLastCalledWith('KO', 'meritz');
+            await user.click(screen.getByRole('button', { name: 'AAPL 열기' }));
+            expect(onPick).toHaveBeenLastCalledWith('AAPL', 'meritz');
+        });
+
+        it('worst: 한 계좌를 못 읽었으면 어느 증권사인지 말하고 "없습니다"라고 하지 않는다', async () => {
+            fromBroker([], [], ['meritz']);
+            renderList({ tab: 'open' });
+            expect(await screen.findByRole('alert')).toHaveTextContent(
+                '메리츠 앱에서 낸 주문을 불러오지 못했습니다.',
+            );
+            expect(screen.queryByText('대기 중인 주문이 없습니다.')).not.toBeInTheDocument();
+        });
+
+        it('worst: 아예 못 읽었어도 이 앱에서 낸 주문은 그대로 보이고 취소할 수 있다', async () => {
+            mocked.getManualOrders.mockResolvedValue([order()]);
+            mocked.getOutsideOrders.mockRejectedValue(new Error('boom'));
+            renderList({ tab: 'open' });
+            expect(await screen.findByRole('alert')).toHaveTextContent(
+                '증권사 앱에서 낸 주문을 불러오지 못했습니다.',
+            );
+            expect(screen.getByRole('button', { name: 'NVDA 매수 5주 취소' })).toBeEnabled();
+        });
+
+        it('전체 취소는 증권사 앱에서 낸 것까지 취소하고, 누르기 전에 그렇다고 말한다', async () => {
+            mocked.getManualOrders.mockResolvedValue([order()]);
+            fromBroker([outside()], [brokerReservation()]);
+            const user = renderList();
+            const all = await screen.findByRole('button', { name: '전체 취소' });
+            await user.click(all);
+            expect(all).toHaveTextContent(
+                '한 번 더 누르면 2건 모두 취소 (토스, 메리츠, 증권사 앱에서 낸 1건 포함)',
+            );
+            await user.click(all);
+            expect(await screen.findByText('모두 취소했습니다.')).toBeVisible();
+            expect(mocked.cancelOrder).toHaveBeenCalledTimes(1);
+            expect(mocked.cancelOutsideOrder).toHaveBeenCalledTimes(1);
+        });
+    });
+
     describe('전체 취소', () => {
         const all = () => screen.getByRole('button', { name: /전체 취소|모두 취소/ });
         beforeEach(() => {
@@ -578,6 +756,19 @@ describe('MyOrders', () => {
             expect(await screen.findByRole('alert')).toHaveTextContent('1건을 취소하지 못했습니다');
             expect(mocked.cancelOrder).toHaveBeenCalledTimes(2);
             expect(mocked.cancelCondition).toHaveBeenCalledTimes(1);
+        });
+
+        it('worst: 답을 받지 못한 것은 실패했다고 하지 않는다. 취소됐을 수 있다', async () => {
+            mocked.cancelOrder
+                .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+                .mockRejectedValueOnce(new ApiError(502, '{"error":"처리 불가"}'));
+            const user = renderList();
+            await screen.findByRole('tab', { name: '대기 3' });
+            await user.click(all());
+            await user.click(all());
+            expect(await screen.findByRole('alert')).toHaveTextContent(
+                '1건을 취소하지 못했습니다. 1건은 답을 받지 못했습니다. 취소됐을 수 있습니다. 목록을 확인하세요.',
+            );
         });
 
         it('한 건뿐이면 전체 취소가 없다', async () => {

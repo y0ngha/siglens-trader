@@ -10,6 +10,7 @@ const m = vi.hoisted(() => ({
     getOrder: vi.fn(),
     update: vi.fn(),
     sellable: vi.fn(),
+    holdings: vi.fn(),
     net: vi.fn(),
     unbooked: vi.fn(),
 }));
@@ -21,12 +22,14 @@ vi.mock('../../lib/trading/orders', () => ({
 vi.mock('../../lib/trading/account', () => ({
     cancelOrder: (...a: unknown[]) => m.cancel(...a),
     getSellableQuantity: (...a: unknown[]) => m.sellable(...a),
+    getHoldings: () => m.holdings(),
 }));
 vi.mock('../../lib/db/queries', () => ({
     hasUnbookedBotSell: (...a: unknown[]) => m.unbooked(...a),
 }));
 vi.mock('../../lib/sleep', () => ({ sleep: async () => {} }));
 vi.mock('../../lib/db/manual-orders', () => ({
+    STILL_BLOCKED: 'resting-order-canceling',
     getLiveManualOrders: (...a: unknown[]) => m.resting(...a),
     getManualNetBySymbol: () => m.net(),
     isLiveManualOrder: (o: { status: string }) => o.status === 'pending',
@@ -132,6 +135,7 @@ describe('sellForBot', () => {
         ['meritz', 'EGW00200: 초당 거래건수를 초과하였습니다'],
         ['meritz', 'Meritz: exchange not found for NVDA'],
         ['meritz', '3011: 매도 가능 수량이 부족합니다'],
+        ['meritz', '3012: 주문 가능 수량을 초과하였습니다'],
         ['meritz', '3050: 장 종료 후 주문 불가'],
         ['meritz', '3051: 주문 시간이 아닙니다'],
     ])('worst: 무관한 거절이면 운영자의 주문을 취소하지 않는다: %s %j', async (broker, reason) => {
@@ -144,6 +148,14 @@ describe('sellForBot', () => {
     it.each([
         ['걸린 주문이 없다', () => m.resting.mockResolvedValue([])],
         ['걸린 것이 매도다', () => m.resting.mockResolvedValue([{ ...buy, side: 'sell' }])],
+    ])('worst: %s: 처음의 거절을 그대로 돌려준다', async (_name, arrange) => {
+        arrange();
+        m.sell.mockResolvedValue(rejected(OPPOSITE));
+        expect(await sell()).toEqual(rejected(OPPOSITE));
+        expect(m.sell).toHaveBeenCalledTimes(1);
+    });
+
+    describe.each([
         [
             '취소가 실패했고 아직 걸려 있다',
             () => {
@@ -167,11 +179,26 @@ describe('sellForBot', () => {
                 now('PENDING');
             },
         ],
-    ])('worst: %s: 처음의 거절을 그대로 돌려준다', async (_name, arrange) => {
-        arrange();
-        m.sell.mockResolvedValue(rejected(OPPOSITE));
-        expect(await sell()).toMatchObject({ status: 'rejected' });
-        expect(m.sell).toHaveBeenCalledTimes(1);
+    ])('%s', (_name, arrange) => {
+        beforeEach(() => void arrange());
+
+        it('worst: 그래도 한 번 더 낸다. 확인이 늦었을 뿐 이제 막는 것이 없을 수 있다', async () => {
+            m.sell.mockResolvedValueOnce(rejected(OPPOSITE)).mockResolvedValueOnce(filled);
+            expect(await sell()).toBe(filled);
+        });
+
+        it('worst: 여전히 막혀 있으면 거절이 아니라 "취소를 기다린다"다. 손절이 여기서 끝나면 안 된다', async () => {
+            m.sell.mockResolvedValue(rejected(OPPOSITE));
+            expect(await sell()).toEqual(rejected('resting-order-canceling'));
+            expect(m.sell).toHaveBeenCalledTimes(2);
+        });
+
+        it('다른 까닭으로 거절됐으면 그 까닭이다', async () => {
+            m.sell
+                .mockResolvedValueOnce(rejected(OPPOSITE))
+                .mockResolvedValueOnce(rejected('stock-restricted'));
+            expect(await sell()).toEqual(rejected('stock-restricted'));
+        });
     });
 
     it('worst: 거절과 취소 사이에 그 매수가 체결돼 취소가 실패해도, 이제 막는 것이 없으니 다시 낸다', async () => {
@@ -241,6 +268,10 @@ describe('buyForBot', () => {
     });
 });
 
+/** 증권사의 보유 목록. */
+const holds = (quantity: number, symbol = 'NVDA') =>
+    m.holdings.mockResolvedValue([{ symbol, marketCountry: 'US', quantity }]);
+
 describe('botSellable: 봇이 지금 팔 수 있는 수량', () => {
     const read = (needed = 5) => runWithBroker('toss', () => botSellable(db, 'NVDA', needed));
     beforeEach(() => {
@@ -248,6 +279,7 @@ describe('botSellable: 봇이 지금 팔 수 있는 수량', () => {
         m.net.mockResolvedValue(new Map([['NVDA', 2]]));
         m.resting.mockResolvedValue([]);
         m.unbooked.mockResolvedValue(true);
+        holds(10);
     });
 
     it('앞선 매도의 결말을 알면 증권사의 수량 그대로다. 내 주식을 따로 세지 않는다', async () => {
@@ -328,6 +360,53 @@ describe('botSellable: 봇이 지금 팔 수 있는 수량', () => {
         it('취소가 확정되지 않으면 지금 팔 수 있는 만큼만 답한다', async () => {
             m.cancel.mockResolvedValue(undefined);
             expect(await read()).toEqual({ quantity: 0, kept: 0 });
+        });
+    });
+
+    describe('worst: 매도 가능 수량이 한 번 모자라게 왔다', () => {
+        beforeEach(() => {
+            m.unbooked.mockResolvedValue(false);
+            m.resting.mockResolvedValue([{ ...buy, side: 'sell', brokerOrderId: 's-1' }]);
+        });
+
+        it.each([
+            ['다시 물으니 있다', [0, 5], 5],
+            ['다시 물으니 조금 늘었다', [2, 5], 5],
+            ['다시 묻지 못했다. 가드 없이 낸다', [0, null], null],
+        ])(
+            '%s: 직접 건 주문을 취소하지 않는다. 되돌려 놓을 수 없다',
+            async (_name, answers, quantity) => {
+                for (const n of answers) m.sellable.mockResolvedValueOnce(n);
+                expect(await read()).toEqual({ quantity, kept: 0 });
+                expect(m.cancel).not.toHaveBeenCalled();
+            },
+        );
+
+        it.each([
+            ['잔고도 비어 왔다', () => holds(0)],
+            ['다른 종목만 왔다', () => holds(10, 'AAPL')],
+            ['걸린 5주보다 적게 왔다', () => holds(4)],
+        ])(
+            '두 번 다 모자란데 %s: 걸린 매도보다 적을 수는 없다. 가드 없이 내고 직접 건 주문은 둔다',
+            async (_name, answer) => {
+                m.sellable.mockResolvedValue(0);
+                answer();
+                expect(await read()).toEqual({ quantity: null, kept: 0 });
+                expect(m.cancel).not.toHaveBeenCalled();
+            },
+        );
+
+        it('두 번 다 모자라고 잔고를 못 읽었으면 거둔다. 확인 하나의 실패가 봇의 청산을 막으면 안 된다', async () => {
+            m.sellable.mockResolvedValue(0);
+            m.holdings.mockRejectedValue(new Error('down'));
+            await read();
+            expect(m.cancel).toHaveBeenCalledWith('s-1');
+        });
+
+        it('첫 답이 맞고 두 번째가 비어 왔다: 많은 쪽을 믿는다', async () => {
+            m.sellable.mockResolvedValueOnce(4).mockResolvedValue(0);
+            m.resting.mockResolvedValue([]);
+            expect(await read()).toEqual({ quantity: 4, kept: 0 });
         });
     });
 

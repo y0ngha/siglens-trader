@@ -17,6 +17,9 @@ vi.mock('../client', () => ({
 
 vi.stubGlobal('crypto', { randomUUID: () => 'uuid-fixed-0000-0000-000000000000' });
 
+/** 앞서 보낸 같은 요청이 처리됐을 수 있는 채로 받은 답. */
+const again = { mayHaveRun: true };
+
 describe('orders', () => {
     beforeEach(() => {
         vi.resetModules();
@@ -241,12 +244,24 @@ describe('orders', () => {
         await expect(executeBuyOrder('AAPL', 10, 'c1')).rejects.toThrow();
     });
 
-    it('worst: 429 rate-limit → executeBuyOrder는 throw (rejected 아님)', async () => {
+    it('worst: 429 → rejected. 나간 적이 없는 것을 "모른다"고 하면 손절이 몇 분을 기다린다', async () => {
         mockTossFetch.mockRejectedValueOnce(
             new FakeTossApiError('rate-limit-exceeded', 'Too Many Requests', 429),
         );
-        const { executeBuyOrder } = await import('../orders');
-        await expect(executeBuyOrder('AAPL', 10, 'c1')).rejects.toThrow();
+        const { executeSellOrder } = await import('../orders');
+        expect(await executeSellOrder('AAPL', 10, 'c1')).toEqual({
+            orderId: '',
+            clientOrderId: 'c1',
+            status: 'rejected',
+            rejectReason: 'rate-limited',
+        });
+    });
+
+    it('worst: 앞서 보낸 것이 접수됐을 수 있으면 429여도 거절이 아니다. 거절로 닫으면 같은 손절이 한 번 더 나간다', async () => {
+        const answer = new FakeTossApiError('rate-limit-exceeded', 'Too Many Requests', 429);
+        mockTossFetch.mockRejectedValueOnce(Object.assign(answer, again));
+        const { executeSellOrder } = await import('../orders');
+        await expect(executeSellOrder('AAPL', 10, 'c1')).rejects.toThrow('Too Many Requests');
     });
 
     it('worst: 409 idempotency-key-conflict → executeBuyOrder는 throw (rejected 아님)', async () => {
@@ -332,27 +347,46 @@ describe('orders', () => {
         it('가격만 보낸다 (미국 주식은 수량을 보내면 400). 새 주문의 id를 준다', async () => {
             mockTossFetch.mockResolvedValueOnce({ orderId: 'o2' });
             const { modifyOrder } = await import('../orders');
-            expect(await modifyOrder('o1', 0.51239)).toEqual({ orderId: 'o2' });
+            expect(await modifyOrder('o1', 0.51239, 'BUY')).toEqual({ orderId: 'o2' });
             expect(mockTossFetch).toHaveBeenCalledWith('POST', '/api/v1/orders/o1/modify', {
                 account: true,
                 body: { orderType: 'LIMIT', price: '0.5124' },
             });
         });
 
+        it('worst: 매도면 큰 금액임을 확인했다고 싣는다. 없으면 1억 원이 넘는 매도의 정정이 거절된다', async () => {
+            mockTossFetch.mockResolvedValueOnce({ orderId: 'o2' });
+            const { modifyOrder } = await import('../orders');
+            await modifyOrder('o1', 10, 'SELL');
+            expect(mockTossFetch.mock.lastCall![2]).toMatchObject({
+                body: { orderType: 'LIMIT', price: '10.00', confirmHighValueOrder: true },
+            });
+        });
+
         it('worst: 응답에 id가 없으면 빈 문자열, 거절은 throw', async () => {
             const { modifyOrder } = await import('../orders');
             mockTossFetch.mockResolvedValueOnce({});
-            expect(await modifyOrder('o1', 10)).toEqual({ orderId: '' });
+            expect(await modifyOrder('o1', 10, 'BUY')).toEqual({ orderId: '' });
             mockTossFetch.mockRejectedValueOnce(
                 new FakeTossApiError('already-filled', '이미 체결된 주문입니다.', 409),
             );
-            await expect(modifyOrder('o1', 10)).rejects.toThrow('이미 체결된 주문입니다.');
+            await expect(modifyOrder('o1', 10, 'BUY')).rejects.toThrow('이미 체결된 주문입니다.');
         });
 
         it.each([
             ['409 이미 체결', () => new FakeTossApiError('already-filled', 'x', 409), false],
-            // "처리 중"을 다시 보낸 끝의 "이미 정정됨"은 우리의 앞 요청이 정정한 것일 수 있다.
-            ['409 이미 정정됨', () => new FakeTossApiError('already-modified', 'x', 409), true],
+            // 처음 보낸 요청에 바로 온 "이미 정정됨"은 우리가 한 것이 아니다. 다시 보낸 끝의 것은 앞 요청이 한 것일 수 있다.
+            ['409 이미 정정됨', () => new FakeTossApiError('already-modified', 'x', 409), false],
+            [
+                '다시 보낸 뒤의 409 이미 정정됨',
+                () => Object.assign(new FakeTossApiError('already-modified', 'x', 409), again),
+                true,
+            ],
+            [
+                '다시 보낸 뒤의 409 이미 체결',
+                () => Object.assign(new FakeTossApiError('already-filled', 'x', 409), again),
+                false,
+            ],
             ['429 호출 한도', () => new FakeTossApiError('rate-limited', 'x', 429), false],
             ['500', () => new FakeTossApiError('http-500', 'x', 500), true],
             ['408', () => new FakeTossApiError('timeout', 'x', 408), true],
@@ -365,7 +399,7 @@ describe('orders', () => {
                 const { modifyOrder } = await import('../orders');
                 const { UnknownOutcomeError } = await import('../../types');
                 mockTossFetch.mockRejectedValueOnce(error());
-                const thrown = await modifyOrder('o1', 10).catch((e: unknown) => e);
+                const thrown = await modifyOrder('o1', 10, 'BUY').catch((e: unknown) => e);
                 expect(thrown instanceof UnknownOutcomeError).toBe(unknown);
             },
         );
@@ -460,6 +494,79 @@ describe('orders', () => {
             mockTossFetch.mockRejectedValueOnce(new Error('403'));
             const { getExtendedPrice } = await import('../orders');
             await expect(getExtendedPrice('NVDA', session)).rejects.toThrow('403');
+        });
+    });
+
+    describe('listOpenOrders', () => {
+        const raw = (o: Record<string, unknown> = {}) => ({
+            orderId: 'o1',
+            symbol: 'ARM',
+            side: 'SELL',
+            quantity: '2',
+            orderType: 'LIMIT',
+            timeInForce: 'DAY',
+            price: '101.5',
+            currency: 'USD',
+            status: 'PENDING',
+            orderedAt: '2026-12-24T09:19:46.000+09:00',
+            ...o,
+        });
+
+        it('종목을 정하지 않고 걸려 있는 주문을 모두 묻는다. 국내 주식과 몇 주인지 모르는 것은 뺀다', async () => {
+            mockTossFetch.mockResolvedValueOnce({
+                orders: [
+                    raw(),
+                    raw({
+                        orderId: 'o2',
+                        side: 'BUY',
+                        orderType: 'MARKET',
+                        price: null,
+                        quantity: '5',
+                        orderedAt: 'garbage',
+                        execution: { filledQuantity: '2' },
+                    }),
+                    raw({ orderId: 'o3', timeInForce: 'CLS' }),
+                    raw({ orderId: 'kr', symbol: '005930', currency: 'KRW' }),
+                    raw({ orderId: 'amount', quantity: null }),
+                ],
+            });
+            const { listOpenOrders } = await import('../orders');
+            expect(await listOpenOrders()).toEqual([
+                {
+                    orderId: 'o1',
+                    symbol: 'ARM',
+                    side: 'SELL',
+                    type: 'limit',
+                    quantity: 2,
+                    filledQuantity: 0,
+                    limitPrice: 101.5,
+                    orderedAt: new Date('2026-12-24T00:19:46.000Z'),
+                },
+                {
+                    orderId: 'o2',
+                    symbol: 'ARM',
+                    side: 'BUY',
+                    type: 'market',
+                    quantity: 5,
+                    filledQuantity: 2,
+                    limitPrice: null,
+                    orderedAt: null,
+                },
+                expect.objectContaining({ orderId: 'o3', type: 'LOC', limitPrice: 101.5 }),
+            ]);
+            expect(mockTossFetch.mock.calls[0]![2]).toEqual({
+                account: true,
+                query: { status: 'OPEN' },
+            });
+        });
+
+        it('없으면 빈 목록, 조회 실패는 throw. 예약주문은 토스가 주지 않는다', async () => {
+            const { listOpenOrders, listReservedOrders } = await import('../orders');
+            mockTossFetch.mockResolvedValueOnce({});
+            expect(await listOpenOrders()).toEqual([]);
+            mockTossFetch.mockRejectedValueOnce(new Error('timeout'));
+            await expect(listOpenOrders()).rejects.toThrow('timeout');
+            expect(await listReservedOrders()).toEqual([]);
         });
     });
 

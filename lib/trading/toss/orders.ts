@@ -20,10 +20,18 @@ import type {
     OrderSide,
     TossOrderStatus,
     BrokerOrderSummary,
+    OpenOrder,
+    ReservedOrder,
 } from '../types.js';
 
 const POLL_ATTEMPTS = 3;
 const POLL_INTERVAL_MS = 1500;
+
+/**
+ * 1억 원이 넘는 주문은 이 값이 없으면 거절된다(정정도 같다). 큰 포지션의 손절이 확인 하나 때문에 막히면 안 된다. 매수에는 싣지 않는다:
+ * 잘못 넣은 수량이나 가격을 증권사가 한 번 더 막아 준다.
+ */
+const confirmed = (side: OrderSide) => (side === 'SELL' ? { confirmHighValueOrder: true } : {});
 
 export async function issueOrder(req: IssueOrderRequest): Promise<{ orderId: string }> {
     const res = await tossFetch<{ orderId: string }>('POST', '/api/v1/orders', {
@@ -35,9 +43,7 @@ export async function issueOrder(req: IssueOrderRequest): Promise<{ orderId: str
             orderType: req.orderType,
             quantity: String(req.quantity),
             ...(req.price != null ? { price: limitPriceText(req.price) } : {}),
-            // 1억 원이 넘는 주문은 이 값이 없으면 거절된다. 큰 포지션의 손절이 확인 하나 때문에 막히면 안 된다. 매수에는 싣지
-            // 않는다: 잘못 넣은 수량을 증권사가 한 번 더 막아 준다.
-            ...(req.side === 'SELL' ? { confirmHighValueOrder: true } : {}),
+            ...confirmed(req.side),
         },
     });
     return { orderId: res.orderId };
@@ -100,8 +106,14 @@ async function executeOrder(
         }));
     } catch (err) {
         // 진짜 비즈니스 거부(잔고부족/장마감/종목제한/잘못된 주문 등)만 terminal 'rejected'.
-        // 일시적/모호한 코드(rate-limit, timeout, 멱등성 충돌)는 rethrow → order-tracking 'error' 경로로.
+        // 모호한 코드(timeout, 멱등성 충돌)는 rethrow → order-tracking 'error' 경로로.
         if (err instanceof TossApiError) {
+            // 호출 한도에 걸린 요청은 처리되지 않았다. 결말을 모른다고 하면 목록에서 찾느라 손절이 몇 분을 기다린다. 앞서 보낸 것이
+            // 처리됐을 수 있으면(5xx 뒤에 다시 보낸 것이 한도에 걸렸다) 거절이 아니다: 거절로 닫으면 같은 주문이 한 번 더 나간다.
+            if (err.status === 429 && !err.mayHaveRun) {
+                const rejectReason = 'rate-limited';
+                return { orderId: '', clientOrderId: coid, status: 'rejected', rejectReason };
+            }
             const transient =
                 err.status === 408 ||
                 err.status === 429 ||
@@ -175,8 +187,9 @@ export function executeSellOrder(
 export async function modifyOrder(
     orderId: string,
     limitPrice: number,
+    side: OrderSide,
 ): Promise<{ orderId: string }> {
-    const body = { orderType: 'LIMIT', price: limitPriceText(limitPrice) };
+    const body = { orderType: 'LIMIT', price: limitPriceText(limitPrice), ...confirmed(side) };
     try {
         const res = await tossFetch<{ orderId?: string }>(
             'POST',
@@ -236,7 +249,11 @@ interface OrderListRaw {
         quantity: string;
         /** 시장가 주문이면 null. */
         price?: string | null;
+        orderType?: string;
+        /** `DAY`, 장마감지정가면 `CLS`. */
+        timeInForce?: string;
         status: TossOrderStatus;
+        currency?: string;
         orderedAt: string;
         execution?: OrderRaw['execution'];
     }>;
@@ -304,3 +321,28 @@ export async function listBrokerOrders(
     }
     return [...byId.values()];
 }
+
+/**
+ * 걸려 있는 주문 전부. 이 목록은 나뉘어 오지 않는다(스펙). 국내 주식은 뺀다. 금액으로 산 주문처럼 몇 주인지 모르는 것은 싣지 않는다.
+ */
+export async function listOpenOrders(): Promise<OpenOrder[]> {
+    const res = await tossFetch<OrderListRaw>('GET', '/api/v1/orders', {
+        account: true,
+        query: { status: 'OPEN' },
+    });
+    return (res.orders ?? [])
+        .filter((o) => o.currency !== 'KRW' && parseDecimal(o.quantity, 0) > 0)
+        .map((o) => ({
+            orderId: o.orderId,
+            symbol: o.symbol,
+            side: o.side,
+            type: o.orderType === 'MARKET' ? 'market' : o.timeInForce === 'CLS' ? 'LOC' : 'limit',
+            quantity: parseDecimal(o.quantity, 0),
+            filledQuantity: parseDecimal(o.execution?.filledQuantity, 0),
+            limitPrice: positiveOrNull(o.price),
+            orderedAt: dateOrNull(o.orderedAt),
+        }));
+}
+
+/** 토스 앱의 예약주문은 Open API가 주지 않는다. */
+export const listReservedOrders = async (): Promise<ReservedOrder[]> => [];

@@ -9,6 +9,8 @@ const { toss, meritz } = vi.hoisted(() => {
         getOrderbook: vi.fn(async () => `${name}:book`),
         getOrder: vi.fn(async () => `${name}:order`),
         listBrokerOrders: vi.fn(async () => `${name}:list`),
+        listOpenOrders: vi.fn(async () => `${name}:open-orders`),
+        listReservedOrders: vi.fn(async () => `${name}:reserved`),
         cancelOrder: vi.fn(async () => `${name}:cancel`),
         getHoldings: vi.fn(async () => `${name}:holdings`),
         getBuyingPower: vi.fn(async () => `${name}:cash`),
@@ -33,7 +35,7 @@ const callAll = () =>
     Promise.all([
         orders.executeBuyOrder('AAPL', 1, 'c1'),
         orders.executeSellOrder('AAPL', 2, 'c2'),
-        orders.modifyOrder('o1', 10),
+        orders.modifyOrder('o1', 10, 'BUY'),
         orders.getOrderbook('AAPL'),
         orders.getOrder('o1'),
         orders.listBrokerOrders('AAPL', '2026-12-22', '2026-12-23'),

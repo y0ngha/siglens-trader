@@ -3,7 +3,7 @@ import { parseDecimal } from '../../validation.js';
 import type { TossHolding } from '../types.js';
 
 /** 해외주식시장거래구분코드 — 미국. */
-const US_MARKET = '01';
+export const US_MARKET = '01';
 /** 잔고구분코드 — 일반. 소수(`2`)·대출(`3`) 잔고는 정수 주 시장가 주문으로 팔 수 없어 보지 않는다. */
 const BALANCE_NORMAL = '1';
 /** 해외장운영구분코드 — "시장이 닫혀 있는 동안". */

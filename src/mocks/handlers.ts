@@ -869,6 +869,36 @@ const mockAccounts = [
 ];
 const mockConditions: Array<Record<string, unknown> & { id: number; status: string }> = [];
 const mockManualOrders: Array<Record<string, unknown>> = [];
+/** 증권사 앱에서 낸 주문과 맡겨 둔 예약주문. */
+const mockOutside = [
+    {
+        broker: 'meritz',
+        orderId: '20261224-1799027',
+        symbol: 'KO',
+        side: 'buy',
+        type: 'limit',
+        quantity: 40,
+        filledQuantity: 0,
+        limitPrice: 62.15,
+        orderedAt: new Date().toISOString(),
+    },
+];
+const mockBrokerReservations = [
+    {
+        broker: 'meritz',
+        id: '20261224-7',
+        symbol: 'AAPL',
+        side: 'buy',
+        type: 'limit',
+        quantity: 2,
+        filledQuantity: 0,
+        limitPrice: 181.5,
+        from: '2026-12-28',
+        to: '2026-12-28',
+        at: 'open',
+        startsAt: '2026-12-28T14:30:00.000Z',
+    },
+];
 /** 뉴스 분석을 받은 종목. */
 const mockNewsAnalyzed = new Set<string>();
 const mockNewsAnalysis = () => ({
@@ -1544,6 +1574,28 @@ export const handlers = [
         };
         mockConditions.unshift(order);
         return HttpResponse.json({ order });
+    }),
+    http.get('/api/open-orders', () =>
+        HttpResponse.json({ orders: mockOutside, reserved: mockBrokerReservations, failed: [] }),
+    ),
+    http.post('/api/open-orders', async ({ request }) => {
+        const body = (await request.json()) as Record<string, unknown>;
+        const at = mockOutside.findIndex((o) => o.orderId === body.orderId);
+        if (at < 0) {
+            return HttpResponse.json(
+                { error: '이미 체결됐거나 취소된 주문입니다.' },
+                { status: 409 },
+            );
+        }
+        if (body.action === 'cancel') {
+            const [order] = mockOutside.splice(at, 1);
+            return HttpResponse.json({ quantity: order!.quantity, pending: false });
+        }
+        Object.assign(mockOutside[at]!, {
+            orderId: `${body.orderId}1`,
+            limitPrice: body.limitPrice,
+        });
+        return HttpResponse.json({ ok: true });
     }),
     http.get('/api/orders', () => HttpResponse.json(mockManualOrders)),
     http.post('/api/orders', async ({ request }) => {

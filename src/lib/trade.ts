@@ -2,10 +2,12 @@ import {
     ApiError,
     brokerLabel,
     type AccountHolding,
+    type BrokerReservation,
     type ChartData,
     type ConditionalOrder,
     type ManualOrder,
     type OrderCondition,
+    type OutsideOrder,
     type Position,
     type Quote,
     type TriggerBasis,
@@ -203,15 +205,18 @@ export function routeText(
 export const monthText = (quote: Pick<Quote, 'monthUntil'> | undefined) =>
     quote?.monthUntil ? `${shortDateTime(quote.monthUntil)}까지` : '30일 동안';
 
-/** 건 결과를 서버가 말한 대로: 증권사에 주문됐는지, 언제 되는지, 왜 아직인지. */
-export function reservedText(o: ConditionalOrder, now: number = Date.now()): string {
+/** 건 결과를 서버가 말한 대로: 증권사에 주문됐는지, 언제 되는지, 왜 아직인지. `asked`는 걸려던 수량이다. */
+export function reservedText(o: ConditionalOrder, asked: number, now: number = Date.now()): string {
     const name = brokerLabel(o.broker);
     const at = o.startsAt && clockText(o.startsAt, now);
     const why = reasonText(o.note)?.replace(/\.$/, '');
     if (o.status === 'triggered') return `${name}에서 바로 체결됐습니다.`;
     switch (o.state) {
         case 'placed':
-            return `${name}에 주문됐습니다.`;
+            // 다른 주문에 묶인 주식이 있으면 팔 수 있는 만큼만 걸린다.
+            return o.quantity + (o.filledQuantity ?? 0) < asked
+                ? `${o.quantity}주만 ${name}에 주문됐습니다. 나머지는 묶인 주식이 풀리면 주문됩니다.`
+                : `${name}에 주문됐습니다.`;
         case 'checking':
             return `${name}에 주문됐는지 확인하고 있습니다. 대기 목록을 확인하세요.`;
         case 'scheduled':
@@ -226,10 +231,14 @@ export function reservedText(o: ConditionalOrder, now: number = Date.now()): str
 }
 
 /** 나눠 건 것의 결과. 회차마다 다를 수 있다: 둘은 걸리고 하나는 현금이 모자라 못 걸릴 수 있다. */
-export function reservedTexts(orders: ConditionalOrder[], now: number = Date.now()): string {
+export function reservedTexts(
+    orders: ConditionalOrder[],
+    asked: readonly number[],
+    now: number = Date.now(),
+): string {
     const counts = new Map<string, number>();
-    for (const o of orders) {
-        const text = reservedText(o, now);
+    for (const [i, o] of orders.entries()) {
+        const text = reservedText(o, asked[i]!, now);
         counts.set(text, (counts.get(text) ?? 0) + 1);
     }
     return counts.size > 1
@@ -632,6 +641,9 @@ const REASONS: Record<string, string> = {
     'amend-unknown': '정정됐는지 확인하지 못했습니다. 증권사 앱에서 확인하세요',
     'not-amended': '기존 주문이 먼저 끝나 정정되지 않았습니다',
     'not-accepted': '증권사에 접수되지 않았습니다',
+    'resting-order-canceling':
+        '걸어 둔 다른 주문이 막고 있어 취소하는 중입니다. 잠시 뒤 다시 주문하세요',
+    'rate-limited': '증권사가 바빠 받지 않았습니다. 잠시 뒤 다시 주문하세요',
     'canceled-for-bot': '봇의 주문을 내려고 취소했습니다',
     'canceled-for-exit': '예약한 매도를 내려고 취소했습니다',
     'canceled-for-order': '다른 주문을 내려고 취소했습니다',
@@ -665,15 +677,17 @@ const SENTENCES: Record<string, string> = {
 export const reasonText = (reason: string | null) =>
     reason == null
         ? null
-        : (SENTENCES[reason] ??
-          reason.replace(
-              /[a-z]+(?:-[a-z]+)+/g,
-              (code, at: number) =>
-                  REASONS[code] ??
-                  (at + code.length === reason.length
-                      ? `증권사 앱에서 확인하세요 (${code})`
-                      : code),
-          ));
+        : reason.startsWith('not-sent')
+          ? '증권사에 연결하지 못해 주문이 나가지 않았습니다. 잠시 뒤 다시 주문하세요'
+          : (SENTENCES[reason] ??
+            reason.replace(
+                /[a-z]+(?:-[a-z]+)+/g,
+                (code, at: number) =>
+                    REASONS[code] ??
+                    (at + code.length === reason.length
+                        ? `증권사 앱에서 확인하세요 (${code})`
+                        : code),
+            ));
 
 /** 예약의 기준. `now`와 `avg`는 걸 때 가격으로 바꾸고, `open`과 `prev_close`는 서버가 날마다 다시 계산한다. */
 export type When = 'price' | 'now' | 'avg' | TriggerBasis | 'at_open' | 'at_close';
@@ -818,6 +832,41 @@ export const shortDateTime = (at: string | number) =>
     });
 export const shortDate = (at: string | number) =>
     new Date(at).toLocaleDateString('ko-KR', { month: 'numeric', day: 'numeric' });
+const OUTSIDE_TYPES: Record<string, string> = {
+    limit: '지정가',
+    LOO: '장 시작 지정가(LOO)',
+    LOC: '장 마감 지정가(LOC)',
+    MOO: '장 시작 시장가(MOO)',
+    MOC: '장 마감 시장가(MOC)',
+    VWAP: 'VWAP',
+    TWAP: 'TWAP',
+};
+/** 증권사 앱에서 낸 주문의 가격과 방식. 가격을 정하지 않은 것은 시장가다. */
+export const outsideOrderText = (
+    o: Pick<OutsideOrder, 'type' | 'limitPrice'>,
+): { price: string; how: string | null } => ({
+    price: o.limitPrice == null ? '시장가' : usd(o.limitPrice),
+    how: OUTSIDE_TYPES[o.type] ?? null,
+});
+const RESERVED_AT: Record<string, string> = {
+    open: '장 시작',
+    'open+30': '장 시작 30분 뒤',
+    'close-10': '장 마감 10분 전',
+    'close-30': '장 마감 30분 전',
+};
+/** 증권사에 맡겨 둔 예약주문이 언제 나가는가. 시각을 알면 시각으로 적는다. */
+export function brokerReservationText(
+    o: Pick<BrokerReservation, 'startsAt' | 'at' | 'from' | 'to'>,
+    now: number = Date.now(),
+): string {
+    // 날짜만 온다. 한낮으로 읽어야 다른 시간대에서 하루가 밀리지 않는다.
+    const day = (text: string) => (text ? shortDate(`${text}T12:00:00`) : null);
+    const when = o.startsAt
+        ? clockText(o.startsAt, now)
+        : [day(o.from), o.at && RESERVED_AT[o.at]].filter(Boolean).join(' ');
+    const until = o.to !== o.from && day(o.to);
+    return [when && `${when}에 주문`, until && `${until}까지`].filter(Boolean).join(', ');
+}
 /** 하루 안의 일은 시각만, 그보다 멀면 날짜까지. */
 export const clockText = (at: string | number, now: number = Date.now()) =>
     Math.abs(new Date(at).getTime() - now) < DAY_MS

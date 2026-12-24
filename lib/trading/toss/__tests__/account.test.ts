@@ -3,7 +3,15 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 const mockTossFetch = vi.fn();
 vi.mock('../client', () => ({
     tossFetch: (...args: unknown[]) => mockTossFetch(...args),
-    TossApiError: class extends Error {},
+    TossApiError: class extends Error {
+        constructor(
+            public code: string,
+            message: string,
+            public status: number,
+        ) {
+            super(message);
+        }
+    },
 }));
 
 describe('account', () => {
@@ -125,6 +133,36 @@ describe('account', () => {
         expect(mockTossFetch).toHaveBeenCalledWith('POST', '/api/v1/orders/o1/cancel', {
             account: true,
         });
+    });
+
+    it.each([
+        [
+            '처음 보낸 취소에 바로 "이미 취소됐다": 토스 앱에서 거둔 것이다',
+            'already-canceled',
+            409,
+            false,
+        ],
+        [
+            '다시 보낸 끝의 "이미 취소됐다": 앞의 우리 요청이 한 것일 수 있다',
+            'already-canceled',
+            409,
+            true,
+        ],
+        ['호출 한도에만 걸렸다: 취소되지 않았다', 'rate-limit-exceeded', 429, false],
+        [
+            '처리 중이라던 것을 다시 보내다 한도에 걸렸다: 취소됐을 수 있다',
+            'rate-limit-exceeded',
+            429,
+            true,
+        ],
+    ])('worst: 취소의 거절과 모름을 가른다. %s', async (_name, code, status, mayHaveRun) => {
+        const { TossApiError } = await import('../client');
+        const { UnknownOutcomeError } = await import('../../types');
+        const answer = Object.assign(new TossApiError(code, '취소 실패', status), { mayHaveRun });
+        mockTossFetch.mockRejectedValueOnce(answer);
+        const { cancelOrder } = await import('../account');
+        const thrown = await cancelOrder('o1').catch((e: unknown) => e);
+        expect(thrown instanceof UnknownOutcomeError).toBe(mayHaveRun);
     });
 
     it('worst: cancelOrder 에러 전파', async () => {

@@ -7,6 +7,7 @@ import { OrderNotFoundError } from './types.js';
 import type {
     Broker,
     BrokerOrderSummary,
+    OpenOrder,
     OrderDetail,
     OrderOutcome,
     OrderSide,
@@ -130,8 +131,11 @@ function cancel(order: PaperOrder, at: number): void {
     order.canceledAt = new Date(at).toISOString();
 }
 
-/** 장부를 읽고, 대기 중인 지정가 주문을 지금 시세로 체결하거나 그 거래일이 끝났으면 취소한다. */
-async function settle(): Promise<PaperAccount> {
+/**
+ * 장부를 읽고, 대기 중인 지정가 주문을 지금 시세로 체결하거나 그 거래일이 끝났으면 취소한다. 시세는 `asks`가 고른 주문의 종목만 묻는다:
+ * 주문 하나를 볼 때마다 걸린 종목을 다 물으면, 예약이 많을 때 호출이 제곱으로 늘어 다른 계좌의 손절이 볼 시세까지 막힌다.
+ */
+async function settle(asks: (o: PaperOrder) => boolean = () => true): Promise<PaperAccount> {
     const account = await load();
     const open = account.orders.filter(isOpen);
     if (open.length === 0) return account;
@@ -145,7 +149,7 @@ async function settle(): Promise<PaperAccount> {
     }
     if (isEtRegularSessionOpen(new Date(now))) {
         const prices = new Map<string, number | null>();
-        for (const o of open.filter(isOpen)) {
+        for (const o of open.filter((x) => isOpen(x) && asks(x))) {
             if (!prices.has(o.symbol)) {
                 prices.set(o.symbol, await fetchLivePrice(o.symbol).catch(() => null));
             }
@@ -177,7 +181,7 @@ async function execute(
 ): Promise<OrderOutcome> {
     validateOrderInputs(symbol, quantity);
     const limit = limitPrice == null ? undefined : Number(limitPriceText(limitPrice));
-    const account = await settle();
+    const account = await settle((o) => o.symbol === symbol);
     // 같은 멱등키는 같은 주문이다(승인 경로의 `approve-{id}`) — 두 번 체결하지 않는다.
     const seen = account.orders.find((o) => o.clientOrderId === clientOrderId);
     if (seen) return outcomeOf(seen);
@@ -221,7 +225,7 @@ async function execute(
 
 /** 대기 중인 지정가 주문을 찾는다. 이미 끝났으면 throw — 조용히 성공하면 호출부가 취소·정정된 것으로 읽는다. */
 async function openOrder(orderId: string): Promise<{ account: PaperAccount; order: PaperOrder }> {
-    const account = await settle();
+    const account = await settle((o) => o.orderId === orderId);
     const order = account.orders.find((o) => o.orderId === orderId);
     if (!order) throw new Error(`paper: order not found: ${orderId}`);
     if (!isOpen(order))
@@ -238,7 +242,8 @@ export const paperBroker: Broker = {
     // 장부를 읽는 것도 줄을 세운다 — 읽으면서 대기 주문을 체결하고 쓰기 때문이다.
     getOrder: (orderId) =>
         serialized(async (): Promise<OrderDetail> => {
-            const order = (await settle()).orders.find((o) => o.orderId === orderId);
+            const isIt = (o: PaperOrder) => o.orderId === orderId;
+            const order = (await settle(isIt)).orders.find(isIt);
             if (!order) throw new OrderNotFoundError(`paper: order not found: ${orderId}`);
             return {
                 orderId,
@@ -252,7 +257,7 @@ export const paperBroker: Broker = {
     listBrokerOrders: (symbol, fromKst, toKst) =>
         serialized(
             async (): Promise<BrokerOrderSummary[]> =>
-                (await settle()).orders
+                (await settle((o) => o.symbol === symbol)).orders
                     .filter((o) => {
                         const day = kstDate(new Date(o.orderedAt));
                         return o.symbol === symbol && day >= fromKst && day <= toKst;
@@ -270,6 +275,22 @@ export const paperBroker: Broker = {
                         filledAt: null,
                     })),
         ),
+
+    listOpenOrders: () =>
+        serialized(
+            async (): Promise<OpenOrder[]> =>
+                (await settle()).orders.filter(isOpen).map((o) => ({
+                    orderId: o.orderId,
+                    symbol: o.symbol,
+                    side: o.side,
+                    type: 'limit',
+                    quantity: o.quantity,
+                    filledQuantity: filledQuantity(o),
+                    limitPrice: o.limitPrice ?? null,
+                    orderedAt: new Date(o.orderedAt),
+                })),
+        ),
+    listReservedOrders: async () => [],
 
     cancelOrder: (orderId) =>
         serialized(async () => {
@@ -333,7 +354,7 @@ export const paperBroker: Broker = {
 
     getSellableQuantity: (symbol) =>
         serialized(async () => {
-            const account = await settle();
+            const account = await settle((o) => o.symbol === symbol);
             return (account.holdings[symbol]?.quantity ?? 0) - reservedShares(account, symbol);
         }),
 
