@@ -348,6 +348,7 @@ function placeOrder(side: '1' | '2'): Resolver {
             cancelQty: 0,
             time: state.time,
             limit,
+            cond: String(body.oder_cond_cls_code),
         };
         state.onOrder(order);
         state.orders.push(order);

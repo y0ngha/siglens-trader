@@ -5,6 +5,7 @@ import { isAuthenticated } from './_lib/auth.js';
 import { getConditionalOrder } from '../lib/db/conditional-orders.js';
 import {
     chainFilled,
+    getListedOrder,
     getManualOrder,
     getManualOrderByRequest,
     getRecentManualOrders,
@@ -621,7 +622,7 @@ async function modifyPrice(
         if (!isOurs) return alreadyDone(original);
         // 새 주문이 체결됐으면 확정된 것이다.
         const pending = original.resolvedAt == null && next.filledQuantity === 0;
-        return json({ order: await asListed(db, next, original.resolvedAt == null), pending });
+        return json({ order: await asListed(db, next), pending });
     }
     await settle({
         status: 'error',
@@ -635,15 +636,9 @@ async function modifyPrice(
     return json({ error, order: original }, 502);
 }
 
-/**
- * 목록(`getRecentManualOrders`)의 한 줄처럼 답한다. 화면이 목록을 다시 읽기 전에 그 줄에 바로 넣는다. 앞 주문의 체결을 셀 수 없으면 정정
- * 확인 중이라고 한다: 모르는 채로 이어서 고치면 그만큼을 더 사거나 판다.
- */
-const asListed = (db: Db, order: ManualOrder, amending: boolean) =>
-    chainFilled(db, order).then(
-        (filled) => ({ ...order, amending, chainFilled: filled }),
-        () => ({ ...order, amending: true }),
-    );
+/** 이은 주문을 목록의 한 줄처럼. 못 읽었으면 정정 확인 중이라고 한다: 몇 주가 남았는지 모르는 줄을 고치면 그만큼을 더 사거나 판다. */
+const asListed = async (db: Db, next: ManualOrder) =>
+    (await getListedOrder(db, next.id).catch(() => null)) ?? { ...next, amending: true };
 
 /**
  * 매수를 고친 대로 다시 낼 현금이 있는가: 지금 쓸 수 있는 것 + 이 주문이 묶은 것 + 예약이 건 매수가 묶은 것(직접 내는 주문이 먼저라

@@ -6,7 +6,7 @@ import { Badge } from '@/components/Badge';
 import { Holdings } from '@/components/MyOrders';
 import { CARD, Facts } from '@/components/Panel';
 import { refreshMine } from '@/lib/refresh';
-import { useConditions } from '@/lib/useMyOrders';
+import { followAccounts, useConditions } from '@/lib/useMyOrders';
 import { ErrorMessage } from '@/components/ErrorMessage';
 import { LoadingSkeleton } from '@/components/LoadingSkeleton';
 import type { Account, Position } from '@/lib/api';
@@ -72,7 +72,11 @@ export function PositionsPage() {
             });
         },
         onError: (err) => setResult({ ok: false, text: failureText(err, '청산하지 못했습니다') }),
-        onSettled: () => void refreshMine(queryClient, ['positions', 'accounts', 'conditions']),
+        onSettled: () => {
+            void refreshMine(queryClient, ['positions', 'accounts', 'conditions']);
+            // 잔고가 늦게 바뀌면 방금 판 봇의 주식이 "직접 산 주식"으로 보인다.
+            followAccounts(queryClient);
+        },
     });
     const closing = useMutationState({
         filters: { mutationKey: CLOSING, status: 'pending' },

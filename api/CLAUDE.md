@@ -367,7 +367,7 @@ execute는 `skipped_not_sellable`(`order.kept`)이다. 앞선 매도가 있는�
 | `GET /api/accounts` | 계좌별 현금과 **브로커가 실제로 든** 미국 주식. 보유는 `botQuantity`(그 계좌의 열린 봇 포지션, `dry_run`이면 0)와 `manualQuantity`로 가른다. `botUnbooked`는 봇 몫 가운데 아직 포지션에 오르지 않은 것이다: 화면이 따로 읽은 두 목록을 빼서 셈하면, 방금 청산한 포지션이 "결과를 확인하는 중인 봇 매수"로 보인다. 한 계좌의 조회 실패는 그 계좌의 `error`; 봇 포지션을 못 읽으면 보유를 내지 않는다 |
 | `GET /api/orders?limit=` | 최근 수동 주문. 살아 있는 것은 몇 건이든 다 주고(먼저 온다), `limit`(기본 30, 최대 200)은 끝난 것의 수다. 살아 있는 것에는 `chainFilled`(가격 정정으로 이어진 앞 주문까지 모두 체결한 수량)와 `amending`(접수된 정정이 아직 확정되지 않았다)이 붙는다. 그 전에 결말이 안 난 주문을 브로커에 다시 묻는다(`refreshManualOrders`) |
 | `POST /api/orders` `{ broker, symbol, side, quantity, limitPrice?, requestId? }` | 시장가 주문, `limitPrice`가 있으면 지정가. 같은 `requestId`가 다시 오면(답이 화면에 닿지 못해 다시 눌렀다) 또 내지 않고 앞의 주문을 `duplicate: true`와 함께 돌려준다(그 주문의 결말을 모르면 처음처럼 502). 내용이 다르면 409 |
-| `POST /api/orders` `{ action: 'cancel', id }` / `{ action: 'amend', id, limitPrice, quantity?, filled? }` | 대기 주문 취소 / 정정(지정가만; `quantity`는 남은 수량을 몇 주로 바꿀지, `filled`는 그때 화면이 알던 체결 수량 — 목록의 `chainFilled`). 가격 정정의 답에 `pending: true`가 있으면 증권사가 접수만 했다. 답의 주문에도 목록처럼 `chainFilled`와 `amending`이 있다: 화면이 목록을 다시 읽기 전에 그 줄에 바로 넣고, 이어서 고칠 때 돌려보낸다 |
+| `POST /api/orders` `{ action: 'cancel', id }` / `{ action: 'amend', id, limitPrice, quantity?, filled? }` | 대기 주문 취소 / 정정(지정가만; `quantity`는 남은 수량을 몇 주로 바꿀지, `filled`는 그때 화면이 알던 체결 수량 — 목록의 `chainFilled`). 가격 정정의 답에 `pending: true`가 있으면 증권사가 접수만 했다. 답의 주문은 목록의 한 줄과 같다(`getListedOrder` — 수량, `chainFilled`, `amending`을 한 순간의 장부에서 읽는다): 화면이 목록을 다시 읽기 전에 그 줄에 바로 넣고, 이어서 고칠 때 돌려보낸다 |
 | `GET /api/open-orders` | 증권사에 걸려 있는데 이 앱이 내지 않은 것: `orders`(증권사 앱에서 낸 미체결 주문), `reserved`(메리츠의 예약주문과 다음에 나가는 때 `startsAt`), `failed`(읽지 못한 계좌 — 없는 것과 다르다). 아래 §증권사 앱에서 낸 주문 |
 | `POST /api/open-orders` `{ action: 'cancel', broker, orderId }` / `{ action: 'amend', broker, orderId, limitPrice }` | 그 주문의 취소 / 가격 정정 |
 | `GET /api/conditions` | 예약 100건(걸려 있는 것이 먼저). 살아 있는 것에는 `state` · `startsAt` · `filledQuantity`가 붙는다 |
@@ -520,7 +520,7 @@ execute는 `skipped_not_sellable`(`order.kept`)이다. 앞선 매도가 있는�
 
 ### 취소, 수정, 짝
 
-- **취소**(`cancelReservation`): 예약부터 닫고(크론이 다시 걸지 않게) 걸린 주문을 취소한다. 확정되기 전이면 응답에 `pending: true`("요청했습니다"라고 말한다). 응답의 `quantity`는 실제로 거둔 수량이다(일부 체결된 뒤면 예약한 것보다 적다). 증권사가 취소를 받지 않아 주문이 살아 있으면 예약을 되돌리고 502, 늦어서 다 체결됐으면 409다.
+- **취소**(`cancelReservation`): 예약부터 닫고(크론이 다시 걸지 않게) 걸린 주문을 취소한다. 확정되기 전이면 응답에 `pending: true`와 그 주문의 번호 `placedId`가 있다(화면이 그것이 어떻게 끝나는지 보고 말한다). 응답의 `quantity`는 실제로 거둔 수량이다(일부 체결된 뒤면 예약한 것보다 적다). 증권사가 취소를 받지 않아 주문이 살아 있으면 예약을 되돌리고 502, 늦어서 다 체결됐으면 409다.
   걸려 있던 주문이 증권사 앱에서 정정됐는데 이어진 번호를 모르면(토스 — `isLost`) 취소했다고 하지 않고 409로 대기 목록을 보라고 한다.
   예약이 낸 주문을 `POST /api/orders`로 직접 취소 · 정정하면 409다 — 앱이 다시 낸다. 거래정지로 기다리는 손절의 시장가도 예약을 취소하면 함께 취소된다.
 - **수정**(`amend`, `amendReservation`): 수량 · 조건 가격 · %를 바꾼다. 걸려 있으면 취소가 확정된 뒤에 고치고 다시 건다(확정되지 않으면 고치지 않고 409 — 둘 다 체결될 수 있다). `filled`는 고치기 시작할 때 화면이 보여준 `filledQuantity`이고, 그 뒤로 이 예약이 더 체결한 만큼은 바꾸려던 수량에서 뺀다(짝이 판 것은 빼지 않는다 — 고치기 전에 짝의 체결을 먼저 적으므로 적은 수량이 곧 남길 수량이다). 오늘까지인 예약을 장이 끝난 뒤에 고치면 다음 장의 것이 된다.

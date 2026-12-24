@@ -1271,6 +1271,31 @@ describe('토스는 정정을 접수한 뒤에 확정하거나 거부한다', ()
         },
     );
 
+    it('worst: 정정이 확정되는 사이 3주가 체결됐으면 답도 남은 7주다. 10주로 답하면 그 줄을 고친 만큼 더 산다', async () => {
+        const id = await placed();
+        const original = toss.state.orders[0]!;
+        // 새 주문을 먼저 묻고 원주문을 묻는다. 그 사이에 원주문이 체결되고 정정이 확정된다.
+        toss.state.settleAfter = 1;
+        msw.use(
+            http.get(`${toss.BASE}/api/v1/orders/${original.orderId}`, () => {
+                if (original.filled === 0) toss.fill(original, 3);
+                return undefined;
+            }),
+        );
+        const { body } = await amend(id);
+        msw.resetHandlers();
+        expect(body).toMatchObject({
+            pending: false,
+            order: { quantity: 7, filledQuantity: 0, chainFilled: 3, amending: false },
+        });
+        const [row] = await live();
+        expect(row).toMatchObject({ id: body.order.id, quantity: 7, chainFilled: 3 });
+        // 그 답을 보고 바로 8주로 바꾼다. 앞의 3주는 그 뒤의 체결이 아니다.
+        const next = { action: 'amend', id: body.order.id, limitPrice: 96, quantity: 8, filled: 3 };
+        expect((await call(ordersPOST, next)).status).toBe(200);
+        expect(await waiting()).toEqual([['pending', 8, 96]]);
+    });
+
     it('worst: 확정되기 전의 답에는 확인 중이라고 적혀 있다. 화면이 그 줄을 바로 고치게 두지 않는다', async () => {
         const id = await placed();
         toss.state.settleAfter = Infinity;

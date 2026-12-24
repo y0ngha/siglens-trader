@@ -13,7 +13,6 @@ import {
     exitPrices,
     exitsOf,
     failureText,
-    fillsNow,
     integerInput,
     isLiveOrder,
     isNoAnswer,
@@ -185,38 +184,14 @@ describe('isLiveOrder', () => {
 
 describe('readReservation', () => {
     const input = (over: Partial<Parameters<typeof readReservation>[0]> = {}) => ({
-        when: 'price' as const,
-        priceText: '',
+        when: 'open' as const,
         pctText: '',
         up: false,
         price: 200,
-        avgPrice: 180,
         open: 210,
         previousClose: 190,
         marketOpen: true,
         ...over,
-    });
-
-    it('가격: 현재가보다 낮으면 "이하", 높으면 "이상"', () => {
-        expect(readReservation(input({ priceText: '190' }))).toEqual({
-            reservation: { condition: 'price_lte', triggerPrice: 190 },
-            at: 190,
-            problem: null,
-        });
-        expect(readReservation(input({ priceText: '210' })).reservation).toEqual({
-            condition: 'price_gte',
-            triggerPrice: 210,
-        });
-    });
-
-    it('현재가와 평단 기준은 지금 가격으로 바꿔 건다', () => {
-        expect(readReservation(input({ when: 'now', pctText: '5' })).reservation).toEqual({
-            condition: 'price_lte',
-            triggerPrice: 190,
-        });
-        expect(
-            readReservation(input({ when: 'avg', pctText: '20', up: true })).reservation,
-        ).toEqual({ condition: 'price_gte', triggerPrice: 216 });
     });
 
     it('시가와 전일 종가 기준은 %를 그대로 보낸다. 오늘의 가격은 알 수 있을 때만 보여준다', () => {
@@ -249,17 +224,16 @@ describe('readReservation', () => {
     });
 
     it.each([
-        ['가격 없음', {}, '조건 가격을 입력하세요'],
-        ['가격 0', { priceText: '0' }, '조건 가격을 입력하세요'],
-        ['현재가와 같음', { priceText: '200' }, '현재가와 다른'],
-        ['현재가를 모름', { priceText: '190', price: null }, '시세를 읽지 못해'],
-        ['% 없음', { when: 'open' as const }, '비율(%)을'],
+        ['% 없음', {}, '비율(%)을'],
+        ['% 0', { pctText: '0' }, '비율(%)을'],
         ['내리는 % 과대', { when: 'open' as const, pctText: '91' }, '90%까지'],
         ['오르는 % 과대', { when: 'open' as const, pctText: '101', up: true }, '100%까지'],
-        ['이미 지남(평단)', { when: 'avg' as const, pctText: '5', up: true }, '이미 $189.00'],
         ['이미 지남(시가)', { when: 'open' as const, pctText: '4' }, '이미 $201.60'],
-        ['기준 가격을 모름', { when: 'now' as const, pctText: '3', price: null }, '시세를 읽지'],
-        ['평단을 모름', { when: 'avg' as const, pctText: '3', avgPrice: null }, '시세를 읽지'],
+        [
+            '이미 지남(전일 종가)',
+            { when: 'prev_close' as const, pctText: '5', up: true },
+            '이미 $199.50',
+        ],
     ])('worst: %s이면 걸 수 없다', (_name, over, problem) => {
         const result = readReservation(input(over));
         expect(result.reservation).toBeNull();
@@ -422,21 +396,6 @@ describe('내 몫', () => {
         ['봇의 것뿐', held({ botQuantity: 13, manualQuantity: 0 }), [13, 80, false]],
     ])('%s', (_name, h, [quantity, avgPrice, blended]) => {
         expect(myShare(h)).toEqual({ quantity, avgPrice, blended });
-    });
-});
-
-describe('바로 체결될 지정가', () => {
-    it.each([
-        ['buy', 201, 200, true],
-        ['buy', 200, 200, false],
-        // 시세가 한 칸 내려왔다고 말을 바꾸지 않는다.
-        ['buy', 200, 199.95, false],
-        ['buy', 190, 200, false],
-        ['sell', 199, 200, true],
-        ['sell', 210, 200, false],
-        ['sell', 199, null, false],
-    ] as const)('%s %s, 현재가 %s', (side, limit, now, expected) => {
-        expect(fillsNow(side, limit, now)).toBe(expected);
     });
 });
 
@@ -1076,15 +1035,17 @@ describe('분석이 낸 가격', () => {
 describe('orderStart: 고른 가격으로 주문칸을 열 때', () => {
     it.each([
         ['buy', 90, 100, 'limit'],
-        ['buy', 110, 100, 'reserve'],
+        ['buy', 110, 100, 'stop'],
         ['sell', 110, 100, 'limit'],
-        ['sell', 90, 100, 'reserve'],
+        ['sell', 90, 100, 'stop'],
+        // 차트에서 고른 가격은 거기까지 가면 하려는 것이다. 바로 아래여도 그렇다.
+        ['sell', 99.8, 100, 'stop'],
         // 현재가 그대로이거나 현재가를 모르면 지정가다.
         ['buy', 100, 100, 'limit'],
         ['sell', 100, 100, 'limit'],
         ['buy', 110, null, 'limit'],
-    ] as const)('%s %d, 현재가 %s → %s', (side, price, now, kind) => {
-        expect(orderStart(side, price, now)).toEqual({ price, kind });
+    ] as const)('%s %d, 현재가 %s → %s', (side, price, now, reads) => {
+        expect(orderStart(side, price, now)).toEqual({ price, reads });
     });
 });
 

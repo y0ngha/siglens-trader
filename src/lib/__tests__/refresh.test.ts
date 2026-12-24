@@ -51,6 +51,22 @@ describe('putOrder', () => {
         expect(orders()?.map((o) => o.id)).toEqual([4, 3]);
     });
 
+    it('worst: 답이 끊긴 사이 목록이 먼저 안 체결을 되돌리지 않는다. 수량과 체결이 어긋난 줄을 고치면 더 산다', () => {
+        const known = order(1, { quantity: 10, filledQuantity: 3, chainFilled: 3 });
+        seed(known);
+        // 취소의 오류에 실린, 취소하기 전에 읽은 주문.
+        putOrder(client, order(1, { quantity: 10, filledQuantity: 0 }));
+        expect(orders()).toEqual([known]);
+        // 정정의 답도 목록이 더 새것이면 버린다.
+        const amended = order(2, { quantity: 7, chainFilled: 3, amending: false });
+        seed(amended);
+        putOrder(client, order(2, { quantity: 10, chainFilled: 0, amending: true }), 1);
+        expect(orders()).toEqual([amended]);
+        // 더 새것이면 수량과 체결을 함께 받는다.
+        putOrder(client, order(2, { quantity: 5, chainFilled: 5, amending: false }), 1);
+        expect(orders()).toEqual([expect.objectContaining({ quantity: 5, chainFilled: 5 })]);
+    });
+
     it('worst: 늦게 온 답이 이미 끝난 주문을 되살리지 않는다', () => {
         seed(order(1, { status: 'filled', filledQuantity: 5, resolvedAt: ENDED.resolvedAt }));
         putOrder(client, order(1));

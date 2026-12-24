@@ -257,9 +257,11 @@ describe('PositionsPage', () => {
         expect(await screen.findByText('AAPL 포지션을 청산했습니다')).toBeInTheDocument();
     });
 
-    it('주문은 나갔는데 아직 체결 전이면 그렇게 말한다', async () => {
+    it('주문은 나갔는데 아직 체결 전이면 그렇게 말한다. 그 줄은 남는다', async () => {
         const user = userEvent.setup();
-        mockedApi.getPositions.mockResolvedValue(mockPositions);
+        mockedApi.getPositions
+            .mockResolvedValueOnce(mockPositions)
+            .mockReturnValue(new Promise(() => {}));
         mockedApi.closePosition.mockResolvedValue({
             accepted: true,
             message: '지금까지 2주 체결됐습니다.',
@@ -270,6 +272,8 @@ describe('PositionsPage', () => {
         expect(
             await screen.findByText('TSLA 매도 주문을 냈습니다. 지금까지 2주 체결됐습니다.'),
         ).toBeInTheDocument();
+        // 아직 봇의 주식이다.
+        await waitFor(() => expect(screen.getByLabelText('TSLA 포지션 청산')).toBeEnabled());
     });
 
     it('봇이 언제 파는지 적는다. 규칙을 모르면 비운다', async () => {

@@ -42,14 +42,27 @@ function put<T extends { id: number; resolvedAt: string | null }>(
     list: T[],
     next: T,
     replaced: number,
+    merge = (known: T): T => ({ ...known, ...next }),
 ): T[] {
     const known = list.find((o) => o.id === next.id);
     if (known?.resolvedAt && !next.resolvedAt) return list;
     const isHere = (o: T) => o.id === next.id || o.id === replaced;
     const at = Math.max(list.findIndex(isHere), 0);
     const rest = list.filter((o) => !isHere(o));
-    return [...rest.slice(0, at), { ...known, ...next }, ...rest.slice(at)];
+    return [...rest.slice(0, at), known ? merge(known) : next, ...rest.slice(at)];
 }
+
+/**
+ * 목록이 이미 아는 주문이면, 끝났다는 답만 그대로 받는다. 살아 있다는 답은 더 옛것일 수 있다: 답이 끊긴 사이 목록이 먼저 체결을 알았으면
+ * 되돌리면 안 된다. 수량과 앞 주문까지의 체결(`chainFilled`)이 한 순간의 것이고 목록보다 옛것이 아닐 때만 쓴다. 이 둘이 어긋난 줄을 보고
+ * 수량을 고치면 그만큼을 더 사거나 판다.
+ */
+const mergeOrder =
+    (next: ManualOrder) =>
+    (known: ManualOrder): ManualOrder =>
+        next.resolvedAt != null || (next.chainFilled ?? -1) >= (known.chainFilled ?? 0)
+            ? { ...known, ...next }
+            : known;
 
 const changeOrders = (client: QueryClient, change: (list: ManualOrder[]) => ManualOrder[]) =>
     client.setQueriesData<ManualOrder[]>(
@@ -59,7 +72,7 @@ const changeOrders = (client: QueryClient, change: (list: ManualOrder[]) => Manu
 
 /** 새로 냈거나 달라진 주문. 정정해 번호가 바뀌었으면 `replaced`가 앞 주문의 id다. */
 export const putOrder = (client: QueryClient, order: ManualOrder, replaced = order.id) =>
-    changeOrders(client, (list) => put(list, order, replaced));
+    changeOrders(client, (list) => put(list, order, replaced, mergeOrder(order)));
 
 /** 새로 걸었거나 고친 예약. */
 export const putReservation = (client: QueryClient, reservation: ConditionalOrder) =>

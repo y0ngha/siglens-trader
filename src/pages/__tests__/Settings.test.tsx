@@ -1132,19 +1132,31 @@ describe('SettingsPage', () => {
         expect(screen.getByRole('button', { name: '저장' })).toBeEnabled();
     });
 
-    it('worst: 연달아 켜고 끄다 앞의 것이 실패했으면 그렇다고 말한다. 뒤의 "저장되었습니다"가 덮지 않는다', async () => {
+    it('worst: 연달아 켜고 끄다 앞의 것이 실패했으면 그렇다고 말한다. 늦게 온 "저장되었습니다"가 덮지 않는다', async () => {
         liveConfig(['mr_weekend_entry_block']);
+        const save = mockedApi.updateConfig.getMockImplementation()!;
+        let release!: () => void;
+        const later = new Promise<void>((resolve) => (release = resolve));
+        mockedApi.updateConfig.mockImplementation(async (body) => {
+            if ((body as { key: string }).key === 'idx_track_enabled') await later;
+            return save(body);
+        });
         renderWithQuery(<SettingsPage />);
         const first = '휴장 전날 신규 매수 금지';
         fireEvent.click(await screen.findByRole('button', { name: `${first} 비활성화` }));
         fireEvent.click(screen.getByRole('button', { name: '지수 저가 마감 비활성화' }));
-        expect(
-            await screen.findByText('오류: mr_weekend_entry_block 범위를 벗어났습니다'),
-        ).toBeInTheDocument();
-        // 실패한 것은 되돌아오고, 된 것은 그대로다.
+        const failed = '오류: mr_weekend_entry_block 범위를 벗어났습니다';
+        expect(await screen.findByText(failed)).toBeInTheDocument();
+        const reads = mockedApi.getConfig.mock.calls.length;
+        release();
+        // 뒤의 것까지 끝나 다시 읽었다. 실패한 것은 되돌아오고, 된 것은 그대로다.
+        await waitFor(() => expect(mockedApi.getConfig.mock.calls.length).toBeGreaterThan(reads));
         await screen.findByRole('button', { name: `${first} 비활성화` });
         await screen.findByRole('button', { name: '지수 저가 마감 활성화' });
-        expect(screen.getByRole('status')).toHaveTextContent('오류');
+        expect(screen.getByRole('status')).toHaveTextContent(failed);
+        // 다음 것을 누르면 앞의 말은 지운다.
+        fireEvent.click(screen.getByRole('button', { name: '지수 저가 마감 활성화' }));
+        expect(await screen.findByText('저장되었습니다')).toBeInTheDocument();
     });
 
     it('worst: 설정을 바꾸면 상태도 바로 다시 읽는다. 다른 화면은 거기서 자동매매가 꺼졌는지 본다', async () => {

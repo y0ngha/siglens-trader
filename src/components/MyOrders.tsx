@@ -283,28 +283,41 @@ function useCanceling(): Set<string> {
 }
 
 interface Canceled {
-    /** 확정됐는가. 증권사가 요청만 받았으면 false. */
-    done: boolean;
+    /** 어떻게 됐는가. `asked`는 증권사가 요청만 받은 것이다: 아직 체결될 수 있어 취소했다고 하지 않는다. */
+    outcome: 'canceled' | 'asked' | 'filled' | 'replaced';
     /** 거둔 수량. 그사이 체결된 것까지 취소했다고 하지 않는다. */
     quantity: number;
+    /** 취소한 예약과, 증권사에서 아직 끝나지 않은 그 예약의 주문. */
+    left?: { reservation: ConditionalOrder; placedId: number | null | undefined };
 }
+/** 끝난 주문이 어떻게 끝났는가. 정정된 것은 취소된 것이 아니다: 이은 주문이 살아 있다. */
+const endOf = (o: ManualOrder): Canceled => {
+    const quantity = o.quantity - o.filledQuantity;
+    const outcome = o.status === 'replaced' ? 'replaced' : quantity > 0 ? 'canceled' : 'filled';
+    return { outcome, quantity };
+};
 /** 하나를 취소하고, 확정됐으면 목록에서 바로 지운다. */
 async function sendCancel(client: QueryClient, target: CancelTarget): Promise<Canceled> {
     const { order, reservation, outside } = target;
     if (outside) {
         const { quantity, pending } = await api.cancelOutsideOrder(outside);
         if (!pending) dropOutside(client, outside);
-        return { done: !pending, quantity };
+        return { outcome: pending ? 'asked' : 'canceled', quantity };
     }
     if (reservation) {
-        const { order: ended, pending } = await api.cancelCondition(reservation.id);
-        if (!pending) dropReservation(client, ended);
-        return { done: !pending, quantity: ended.quantity };
+        const { order: ended, pending, placedId } = await api.cancelCondition(reservation.id);
+        const { quantity } = ended;
+        if (pending) {
+            return { outcome: 'asked', quantity, left: { reservation: ended, placedId } };
+        }
+        dropReservation(client, ended);
+        return { outcome: 'canceled', quantity };
     }
     try {
         const { order: latest } = await api.cancelOrder(order!.id);
         putOrder(client, latest);
-        return { done: !isLiveOrder(latest), quantity: latest.quantity - latest.filledQuantity };
+        const end = endOf(latest);
+        return isLiveOrder(latest) ? { ...end, outcome: 'asked' } : end;
     } catch (err) {
         // 그사이 체결됐으면 그렇다는 답과 함께 지금의 주문이 온다.
         if (err instanceof ApiError && err.order) putOrder(client, err.order);
@@ -313,46 +326,69 @@ async function sendCancel(client: QueryClient, target: CancelTarget): Promise<Ca
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-/** 목록을 다시 읽되 오래 기다리지 않는다. 연결이 멈추면 버튼이 잠긴 채로 남는다. */
+/** 다시 읽는 것을 이만큼만 기다린다. 연결이 멈추면 버튼이 잠긴 채로 남는다. */
 const READ_MS = 3000;
-const reread = (...args: Parameters<typeof refreshMine>) =>
-    Promise.race([refreshMine(...args), sleep(READ_MS)]);
 /** 증권사가 취소를 받기만 했을 때 확정되기를 지켜보는 간격과 시간. */
 const WATCH_EVERY_MS = 1000;
 const WATCH_MS = 10_000;
-/** 이 취소의 주문이 아직 목록에 살아 있는가. 예약이면 그것이 증권사에 걸어 둔 주문이다. */
-function isStanding(client: QueryClient, { order, reservation, outside }: CancelTarget): boolean {
+/** 지켜볼 때 묻는 끝난 주문의 수. 모자라면 그사이 체결된 것이 밀려나 취소된 것으로 읽힌다. */
+const WATCH_LIMIT = 200;
+/** 못 읽었거나 늦으면 null이다. 사라진 것과 다르다. */
+const readNow = <T,>(isNeeded: boolean, read: () => Promise<T>): Promise<T | null> =>
+    isNeeded
+        ? Promise.race([read(), sleep(READ_MS).then(() => null)]).catch(() => null)
+        : Promise.resolve(null);
+/** 요청만 된 취소가 지금 어떻게 됐는가. 아직 걸려 있거나 알 수 없으면 null. 끝났으면 목록에서도 바로 지운다. */
+function settledNow(
+    client: QueryClient,
+    { order, outside }: CancelTarget,
+    sent: Canceled,
+    orders: ManualOrder[] | null,
+    fromApps: OutsideOrders | null,
+): Canceled | null {
     if (outside) {
-        const now = client.getQueryData<OutsideOrders>(['open-orders']);
-        return !!now?.orders.some((o) => outsideKey(o) === outsideKey(outside));
+        const isGone =
+            fromApps != null &&
+            !fromApps.failed.includes(outside.broker) &&
+            !fromApps.orders.some((o) => outsideKey(o) === outsideKey(outside));
+        if (!isGone) return null;
+        dropOutside(client, outside);
+        // 장부에 없는 주문이라, 사라진 것이 취소인지 체결인지 모른다. 요청했다고만 한다.
+        return sent;
     }
-    return client
-        .getQueriesData<ManualOrder[]>({ queryKey: ['manual-orders'] })
-        .some(([, list]) =>
-            list?.some(
-                (o) =>
-                    isLiveOrder(o) &&
-                    (order ? o.id === order.id : o.conditionId === reservation!.id),
-            ),
-        );
+    const id = order?.id ?? sent.left?.placedId;
+    if (!orders || id == null) return null;
+    const found = orders.find((o) => o.id === id);
+    if (found ? found.resolvedAt == null : order) return null;
+    if (sent.left) dropReservation(client, sent.left.reservation);
+    // 예약이 걸어 둔 지정가는 한 주도 체결되지 않고 끝나면 목록에 없다.
+    if (!found) return { ...sent, outcome: 'canceled' };
+    putOrder(client, found);
+    return endOf(found);
 }
-/** 요청만 된 취소가 목록에서 사라질 때까지 지켜본다. 끝내 남은 것을 돌려준다. */
-async function untilGone(client: QueryClient, asked: CancelTarget[]): Promise<CancelTarget[]> {
-    let left = asked;
+/** 요청만 된 취소가 어떻게 끝나는지 지켜본다. 끝내 모르는 것은 `asked`로 남는다. */
+async function watchCancels(
+    client: QueryClient,
+    sent: ReadonlyArray<readonly [CancelTarget, Canceled]>,
+): Promise<Canceled[]> {
+    const results = sent.map(([, result]) => result);
+    let waiting = [...sent.keys()].filter((i) => results[i]!.outcome === 'asked');
     const end = Date.now() + WATCH_MS;
-    while (left.length > 0 && Date.now() < end) {
+    while (waiting.length > 0 && Date.now() < end) {
         await sleep(WATCH_EVERY_MS);
-        await reread(client, ['manual-orders', 'conditions', 'open-orders']);
-        left = left.filter((target) => isStanding(client, target));
+        const isOutside = (i: number) => sent[i]![0].outside != null;
+        const [orders, fromApps] = await Promise.all([
+            readNow(!waiting.every(isOutside), () => api.getManualOrders(WATCH_LIMIT)),
+            readNow(waiting.some(isOutside), () => api.getOutsideOrders()),
+        ]);
+        waiting = waiting.filter((i) => {
+            const done = settledNow(client, sent[i]![0], results[i]!, orders, fromApps);
+            if (done) results[i] = done;
+            return !done;
+        });
     }
-    return left;
+    return results;
 }
-/** 지켜보는 사이 끝난 주문. 취소되지 않고 다 체결됐을 수도 있다. */
-const lastSeen = (client: QueryClient, id: number): ManualOrder | undefined =>
-    client
-        .getQueriesData<ManualOrder[]>({ queryKey: ['manual-orders'] })
-        .flatMap(([, list]) => list ?? [])
-        .find((o) => o.id === id);
 
 /** 줄 하나가 사라지면 아래 줄이 올라온다. 이어서 닿은 손가락이 그 줄까지 취소하지 않게 잠깐 받지 않는다. */
 const AFTER_GONE_MS = 1000;
@@ -418,34 +454,42 @@ export function Waiting({
     }, []);
     const tell = (result: Notice) => {
         if (!mounted.current) return late.current?.(result);
-        told.current = { at: Date.now(), result };
-        setNotice(result);
+        // 겹쳐 누른 것 가운데 앞의 것이 실패했으면, 뒤의 성공이 그 말을 덮지 않는다. 걸려 있는 주문을 취소된 줄 안다.
+        const before = told.current?.result;
+        const shown = before && !before.ok && result.ok ? before : result;
+        told.current = { at: Date.now(), result: shown };
+        setNotice(shown);
+    };
+    const clearNotice = () => {
+        told.current = null;
+        setNotice(null);
     };
     const [editing, setEditing] = useState<string | null>(null);
     // 취소나 정정이 늦었으면 이미 체결됐다. 그 결과까지 바로 보여야 한다.
     const refresh = () => void refreshMine(queryClient, TRADING);
-    const canceling = useCanceling();
+    const sent = useCanceling();
+    /** 취소하고 있는 줄인가. 예약을 취소하면, 증권사에 걸어 둔 그 예약의 주문이 확정될 때까지 따로 한 줄로 보인다. */
+    const isCanceling = (target: CancelTarget) =>
+        sent.has(keyOf(target)) || sent.has(reservationKey(target.order?.conditionId ?? NaN));
     const startCancel = () => {
-        setNotice(null);
+        clearNotice();
         onCancel?.();
     };
 
     const cancel = useMutation({
         mutationKey: CANCELING,
         mutationFn: async ([target]: CancelTarget[]) => {
-            const sent = await sendCancel(queryClient, target!);
-            if (sent.done || (await untilGone(queryClient, [target!])).length > 0) return sent;
-            const last = target!.order && lastSeen(queryClient, target!.order.id);
-            return {
-                done: true,
-                quantity: last ? last.quantity - last.filledQuantity : sent.quantity,
-            };
+            const result = await sendCancel(queryClient, target!);
+            return (await watchCancels(queryClient, [[target!, result]]))[0]!;
         },
         onMutate: startCancel,
-        onSuccess: ({ done, quantity }, [target]) => {
+        onSuccess: ({ outcome, quantity }, [target]) => {
             const { order: own, reservation, outside: other } = target!;
             const order = own ?? other;
-            if (quantity === 0) return tell({ ok: false, text: '이미 체결된 주문입니다.' });
+            if (outcome === 'filled') return tell({ ok: false, text: '이미 체결된 주문입니다.' });
+            if (outcome === 'replaced') {
+                return tell({ ok: false, text: '이미 정정된 주문입니다. 목록을 확인하세요.' });
+            }
             // 무엇이 지워졌는지 가격까지 말한다. 비슷한 줄이 여럿이다.
             const what = order
                 ? `${order.symbol} ${quantity}주 ${sideLabel(order.side)} 주문(${
@@ -454,7 +498,7 @@ export function Waiting({
                 : `${reservation!.symbol} ${quantity}주 ${reservationName(reservation!)}(${describeReservation(reservation!)})`;
             tell({
                 ok: true,
-                text: `${what}${done ? '을 취소했습니다.' : '의 취소를 요청했습니다.'}`,
+                text: `${what}${outcome === 'canceled' ? '을 취소했습니다.' : '의 취소를 요청했습니다.'}`,
             });
         },
         onError: (err, [target]) => {
@@ -470,18 +514,22 @@ export function Waiting({
         mutationKey: CANCELING,
         mutationFn: async (targets: CancelTarget[]) => {
             // 한 건씩 낸다. 같은 종목의 취소가 겹치지 않고, 하나가 실패해도 나머지는 취소한다.
-            const asked: CancelTarget[] = [];
+            const answered: Array<[CancelTarget, Canceled]> = [];
             let failed = 0;
             let unknown = 0;
             for (const target of targets) {
                 try {
-                    if (!(await sendCancel(queryClient, target)).done) asked.push(target);
+                    answered.push([target, await sendCancel(queryClient, target)]);
                 } catch (err) {
                     if (isNoAnswer(err)) unknown++;
                     else failed++;
                 }
             }
-            return { failed, unknown, asked: (await untilGone(queryClient, asked)).length };
+            const results = await watchCancels(queryClient, answered);
+            const count = (...outcomes: Canceled['outcome'][]) =>
+                results.filter((r) => outcomes.includes(r.outcome)).length;
+            // 그사이 체결됐거나 정정돼 살아 있으면 취소하지 못한 것이다.
+            return { failed: failed + count('filled', 'replaced'), unknown, asked: count('asked') };
         },
         onMutate: startCancel,
         onSuccess: ({ failed, unknown, asked }) => {
@@ -504,7 +552,7 @@ export function Waiting({
         ...orders.map((order) => ({ order })),
         ...outside.map((o) => ({ outside: o })),
         ...reservations.map((reservation) => ({ reservation })),
-    ].filter((target) => !canceling.has(keyOf(target)));
+    ].filter((target) => !isCanceling(target));
     const rows = orders.length + outside.length + reservations.length + brokerReservations.length;
     const [resting, setResting] = useState(false);
     const [rowsBefore, setRowsBefore] = useState(rows);
@@ -559,7 +607,7 @@ export function Waiting({
             if (change.outside) {
                 const { pending } = await api.amendOutsideOrder(change.outside, value!);
                 // 정정하면 주문 번호가 바뀌는데 답에는 없다. 목록에서 새 번호를 읽은 뒤에 됐다고 한다.
-                await reread(queryClient, ['open-orders']);
+                await Promise.race([refreshMine(queryClient, ['open-orders']), sleep(READ_MS)]);
                 return pending ? asked : null;
             }
             const { order: amended } = await api.amendCondition(reservation!.id, {
@@ -573,7 +621,7 @@ export function Waiting({
             putReservation(queryClient, amended);
             return endedText(amended);
         },
-        onMutate: () => setNotice(null),
+        onMutate: clearNotice,
         onSuccess: (ended, change) => {
             setEditing(null);
             const text = change.reservation ? '수정했습니다.' : '정정했습니다.';
@@ -588,7 +636,7 @@ export function Waiting({
         },
         onSettled: refresh,
     });
-    /** 다른 줄은 취소 하나를 기다리는 동안에도 누를 수 있다. 그 줄만 잠근다(`canceling`). */
+    /** 다른 줄은 취소 하나를 기다리는 동안에도 누를 수 있다. 그 줄만 잠근다(`isCanceling`). */
     const busy = resting || cancelAll.isPending || amend.isPending;
 
     return (
@@ -629,11 +677,7 @@ export function Waiting({
                                     editing={editing === key}
                                     onEdit={() => setEditing(editing === key ? null : key)}
                                     onCancel={() => !isFresh() && cancel.mutate([{ order: o }])}
-                                    canceling={
-                                        canceling.has(key) ||
-                                        // 예약을 취소했는데 증권사에 걸어 둔 주문이 아직 확정되지 않았다.
-                                        canceling.has(reservationKey(o.conditionId ?? NaN))
-                                    }
+                                    canceling={isCanceling({ order: o })}
                                     onPick={onPick && (() => onPick(o.symbol, o.broker))}
                                     busy={busy}
                                 />
@@ -677,7 +721,7 @@ export function Waiting({
                                     editing={editing === key}
                                     onEdit={() => setEditing(editing === key ? null : key)}
                                     onCancel={() => !isFresh() && cancel.mutate([{ outside: o }])}
-                                    canceling={canceling.has(key)}
+                                    canceling={isCanceling({ outside: o })}
                                     onPick={onPick && (() => onPick(o.symbol, o.broker))}
                                     busy={busy}
                                 />
@@ -740,7 +784,7 @@ export function Waiting({
                                     onCancel={() =>
                                         !isFresh() && cancel.mutate([{ reservation: r }])
                                     }
-                                    canceling={canceling.has(key)}
+                                    canceling={isCanceling({ reservation: r })}
                                     onPick={onPick && (() => onPick(r.symbol, r.broker))}
                                     busy={busy}
                                 />

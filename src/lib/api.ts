@@ -770,11 +770,15 @@ export const api = {
             body: JSON.stringify(order),
         }),
     /** `pending`이면 증권사에 걸린 주문의 취소가 아직 확정되지 않았다. 답의 `quantity`는 취소된 수량이다. */
+    /** `pending`이면 증권사에 걸어 둔 그 예약의 주문(`placedId`)이 아직 끝나지 않았다. */
     cancelCondition: (id: number) =>
-        fetchJson<{ order: ConditionalOrder; pending?: boolean }>('/conditions', {
-            method: 'POST',
-            body: JSON.stringify({ action: 'cancel', id }),
-        }),
+        fetchJson<{ order: ConditionalOrder; pending?: boolean; placedId?: number | null }>(
+            '/conditions',
+            {
+                method: 'POST',
+                body: JSON.stringify({ action: 'cancel', id }),
+            },
+        ),
     amendCondition: (
         id: number,
         changes: {

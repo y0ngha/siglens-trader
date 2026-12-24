@@ -372,6 +372,8 @@ async function cancel(id: number): Promise<Response> {
         order: { ...reservation, quantity },
         // 확정되기 전이거나 걸렸는지 모르는 주문이 남아 있으면 "취소했다"고 하지 않는다.
         pending: order != null && order.resolvedAt == null,
+        // 그 주문. 화면이 이것이 끝날 때까지 지켜본다.
+        placedId: order?.id ?? null,
     });
 }
 

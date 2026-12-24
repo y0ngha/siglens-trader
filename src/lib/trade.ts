@@ -180,6 +180,10 @@ export const AFTER_OPEN_MS = 60_000;
 /** 시가 · 전일 종가 대비 %는 그날의 기준을 믿을 수 있을 때부터다(`OPEN_SETTLE_MINUTES`). */
 const BASIS_AFTER_OPEN_MS = 5 * 60_000;
 
+/** 앱이 지켜보는 예약은 증권사 앱에 없다. 가상계좌에는 열어 볼 앱이 없다. */
+export const absentText = (broker: string) =>
+    broker === 'paper' ? '' : `${brokerLabel(broker)} 앱에는 보이지 않습니다.`;
+
 /** 지금 걸면 어떻게 되는가. 걸기 전에 적는다: 익절은 증권사에 주문되고 손절은 이 앱에만 있다. */
 export function routeText(
     broker: string,
@@ -189,8 +193,7 @@ export function routeText(
 ): string {
     const name = brokerLabel(broker);
     if (!restsAtBroker(o)) {
-        const absent = broker === 'paper' ? '' : ` ${name} 앱에는 보이지 않습니다.`;
-        return `이 앱이 지켜보다 시장가로 주문합니다.${absent}`;
+        return ['이 앱이 지켜보다 시장가로 주문합니다.', absentText(broker)].join(' ').trim();
     }
     if (quote?.marketOpen) {
         return `${o.triggerBasis ? '1분 안에' : '지금'} ${name}에 지정가로 주문됩니다.`;
@@ -398,18 +401,33 @@ export type LevelAction = 'buy' | 'stop' | 'target';
 /** 차트에서 고른 가격으로 할 수 있는 것. */
 export type PriceAction = LevelAction | 'sell';
 
+/** 적은 가격을 무엇으로 읽는가. `limit`은 그 가격이나 더 나은 가격에 내는 지정가, `stop`은 거기까지 가면 시장가로 내는 것(손절, 돌파 매수)이다. */
+export type PriceReading = 'limit' | 'stop';
+/** 현재가를 지나친 가격인가: 현재가보다 높은 매수, 낮은 매도. 지정가로 내면 기다리지 않고 바로 체결된다. */
+export const isPast = (side: Side, at: number, now: number) =>
+    side === 'buy' ? at > now : at < now;
+/** 현재가를 이만큼 넘게 지나친 가격은 지금 내려는 것이 아니라 거기까지 가면 내려는 것이다. */
+const STOP_GAP = 0.01;
+/** 적은 가격을 지금 시세로 읽는다. 시세나 가격을 모르면 null이다. */
+export const readPrice = (side: Side, at: number, now: number | null): PriceReading | null =>
+    now == null || !(at > 0)
+        ? null
+        : isPast(side, at, now * (side === 'buy' ? 1 + STOP_GAP : 1 - STOP_GAP))
+          ? 'stop'
+          : 'limit';
+
 /** 고른 가격으로 주문칸을 열 때의 시작. */
 export interface OrderStart {
     price: number;
-    kind: 'limit' | 'reserve';
+    reads: PriceReading;
 }
 /**
- * 현재가보다 높은 매수와 낮은 매도는 지정가로 내면 그 가격까지 기다리지 않고 바로 체결된다. 그 가격에 닿으면 나가는 예약으로
- * 시작한다.
+ * 차트에서 고른 가격은 거기까지 가면 하려는 것이다. 현재가에 가까워도, 지나친 쪽이면 손절이나 돌파 매수로 시작한다: 지정가로 내면 그 가격까지
+ * 기다리지 않고 바로 체결된다.
  */
 export const orderStart = (side: Side, price: number, now: number | null): OrderStart => ({
     price,
-    kind: now != null && (side === 'buy' ? price > now : price < now) ? 'reserve' : 'limit',
+    reads: now != null && isPast(side, price, now) ? 'stop' : 'limit',
 });
 /** 그 가격들 가운데 이 일에 쓸 것만: 매수는 지지와 진입, 손절은 지지와 손절, 익절은 저항과 목표. */
 export function levelsFor(
@@ -451,13 +469,6 @@ export const exitHints = (
                       price,
                   })),
           );
-
-/** 이만큼 넘어선 지정가는 기다리지 않는다. 시세가 한 칸 오갈 때마다 말이 바뀌지 않게 조금 넉넉히 본다. */
-const CROSSED = 0.001;
-/** 지금 내면 바로 체결될 지정가인가: 현재가보다 높은 매수, 낮은 매도. */
-export const fillsNow = (side: Side, limitPrice: number, now: number | null) =>
-    now != null &&
-    (side === 'buy' ? limitPrice >= now * (1 + CROSSED) : limitPrice <= now * (1 - CROSSED));
 
 /**
  * 이 종목에서 내 몫의 수량과 평단. 증권사는 계좌 전체의 평단만 주므로 봇의 주식이 섞이면 서버가 따로 센 것을 쓴다. 그것도
@@ -689,8 +700,8 @@ export const reasonText = (reason: string | null) =>
                         : code),
             ));
 
-/** 예약의 기준. `now`와 `avg`는 걸 때 가격으로 바꾸고, `open`과 `prev_close`는 서버가 날마다 다시 계산한다. */
-export type When = 'price' | 'now' | 'avg' | TriggerBasis | 'at_open' | 'at_close';
+/** 가격 하나로 정할 수 없는 예약: 그날의 시가나 전일 종가에서 몇 %(서버가 날마다 다시 계산한다), 장 시작, 장 마감 직전. */
+export type When = TriggerBasis | 'at_open' | 'at_close';
 
 /** 서버에 보낼 조건. */
 export interface Reservation {
@@ -701,16 +712,14 @@ export interface Reservation {
 }
 
 /**
- * 주문칸의 입력을 예약 조건으로 읽는다. `at`은 지금 알 수 있는 발동 가격(모르면 null)이고, `problem`이 있으면 걸 수 없다.
- * 방향은 가격이면 현재가에서 정하고(높으면 "이상이 되면"), %면 고른 대로다. 걸자마자 나갈 조건은 받지 않는다.
+ * 주문칸의 입력을 예약 조건으로 읽는다. `at`은 지금 알 수 있는 발동 가격(모르면 null)이고, `problem`이 있으면 걸 수 없다. 걸자마자 나갈
+ * 조건은 받지 않는다.
  */
 export function readReservation(input: {
     when: When;
-    priceText: string;
     pctText: string;
     up: boolean;
     price: number | null;
-    avgPrice: number | null;
     /** 오늘 장의 시가. 있으면 시세가 오늘 장의 것이다. */
     open: number | null;
     previousClose: number | null;
@@ -721,42 +730,25 @@ export function readReservation(input: {
     if (when === 'at_open' || when === 'at_close') {
         return { reservation: { condition: when }, at: price, problem: null };
     }
-    if (when === 'price') {
-        const at = Number(input.priceText);
-        if (!(at > 0)) return fail('조건 가격을 입력하세요');
-        if (price == null) return fail('시세를 읽지 못해 예약할 수 없습니다');
-        if (at === price) return fail('현재가와 다른 가격을 입력하세요');
-        return {
-            reservation: { condition: at > price ? 'price_gte' : 'price_lte', triggerPrice: at },
-            at,
-            problem: null,
-        };
-    }
     const pct = Number(input.pctText);
     if (!(pct > 0)) return fail('비율(%)을 입력하세요');
     if (pct > (up ? 100 : 90)) return fail(`${up ? 100 : 90}%까지 넣을 수 있습니다`);
     const change = up ? pct : -pct;
-    const condition: OrderCondition = up ? 'price_gte' : 'price_lte';
     const today = input.marketOpen && input.open != null;
-    const base = {
-        now: price,
-        avg: input.avgPrice,
-        open: today ? input.open : null,
-        prev_close: today ? input.previousClose : null,
-    }[when];
+    const base = today ? (when === 'open' ? input.open : input.previousClose) : null;
     const at = base == null ? null : Number(priceText(base * (1 + change / 100)));
     if (at != null && price != null && (up ? price >= at : price <= at)) {
         return fail(`이미 ${usd(at)}를 지났습니다. 바로 주문하려면 시장가를 고르세요`);
     }
-    if (when === 'open' || when === 'prev_close') {
-        return {
-            reservation: { condition, triggerBasis: when, triggerPct: change },
-            at,
-            problem: null,
-        };
-    }
-    if (at == null || price == null) return fail('시세를 읽지 못해 예약할 수 없습니다');
-    return { reservation: { condition, triggerPrice: at }, at, problem: null };
+    return {
+        reservation: {
+            condition: up ? 'price_gte' : 'price_lte',
+            triggerBasis: when,
+            triggerPct: change,
+        },
+        at,
+        problem: null,
+    };
 }
 
 export const MAX_SPLITS = 5;

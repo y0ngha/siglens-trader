@@ -1,0 +1,152 @@
+import { brokerLabel, type Quote } from '@/lib/api';
+import {
+    AFTER_OPEN_MS,
+    clockText,
+    isPast,
+    sessionOf,
+    sideLabel,
+    usd,
+    type PriceReading,
+    type Reservation,
+    type Side,
+} from '@/lib/trade';
+
+/** 현재가에 이만큼 가까운 가격은 걸어 두는 것이 아니라 지금 내는 것이다. 시세가 한 칸 오갈 때마다 말이 바뀌지 않게 넉넉히 본다. */
+const NEAR = 0.001;
+
+/** 시장가나 지정가로 적은 것을 어떻게 낼지. */
+export interface OrderPlan {
+    /** 무엇을 하는가("익절", "지금", "23:31에")와 그다음 말. 말할 것이 없으면 빈 글자다. */
+    name: string;
+    text: string;
+    /** 같은 가격을 다르게 읽는 길. 현재가를 지나친 가격에만 있다. */
+    flip: { to: PriceReading; text: string } | null;
+    /** 언제까지 걸어 둘지 고를 수 있는가. 지금 나가는 것에는 기간이 없다. */
+    hasDays: boolean;
+    /** 예약으로 건다. null이면 지금 내는 주문이다. */
+    reservation: Reservation | null;
+    validDays?: number;
+    problem: string | null;
+    /** 내는 버튼의 글자. */
+    action: string;
+}
+
+/**
+ * 적은 것을 보고 어떻게 낼지 정한다. 주문의 종류를 고르게 하지 않는다: 팔 때 현재가보다 높은 가격은 익절이라 증권사에 걸어 두고, 낮은 가격은
+ * 손절이라 앱이 지켜본다. 장이 닫혀 있으면 다음 개장에 나간다.
+ *
+ * `reads`는 가격을 적은 그때 정한 것이다(`readPrice`). 시세가 움직였다고 바꾸지 않는다: 손절로 적은 가격을 시세가 지나쳤다고 익절로 걸면
+ * 팔아야 할 때 팔리지 않는다.
+ */
+export function planOrder({
+    broker,
+    side,
+    kind,
+    at,
+    reads,
+    days,
+    quote,
+    price,
+    now = Date.now(),
+}: {
+    broker: string;
+    side: Side;
+    kind: 'market' | 'limit';
+    /** 적은 가격. 아직이면 0. */
+    at: number;
+    reads: PriceReading;
+    /** 고른 유효 기간. */
+    days: number;
+    quote: Quote | undefined;
+    /** 지금 거래되는 가격. */
+    price: number | null;
+    now?: number;
+}): OrderPlan {
+    const label = sideLabel(side);
+    const sells = side === 'sell';
+    const does = sells ? '팝니다' : '삽니다';
+    const plan = (over: Partial<OrderPlan>): OrderPlan => ({
+        name: '',
+        text: '',
+        flip: null,
+        hasDays: false,
+        reservation: null,
+        problem: null,
+        action: label,
+        ...over,
+    });
+    const opens = quote?.opensAt
+        ? `${clockText(Date.parse(quote.opensAt) + AFTER_OPEN_MS, now)}에`
+        : '장이 열리면';
+
+    if (kind === 'market') {
+        if (!quote || price == null) {
+            return plan({ problem: '시세를 읽지 못했습니다. 지정가로는 주문할 수 있습니다' });
+        }
+        if (quote.marketOpen) return plan({});
+        return plan({
+            name: opens,
+            text: `시장가로 ${does}`,
+            reservation: { condition: 'at_open' },
+            action: `${label} 예약`,
+        });
+    }
+
+    if (!(at > 0)) return plan({ problem: '가격을 입력하세요' });
+    if (reads === 'stop') {
+        const name = sells ? '손절' : '돌파 매수';
+        const isPassed = price != null && !isPast(side, at, price);
+        return plan({
+            name,
+            text: `${usd(at)}까지 ${sells ? '내리면' : '오르면'} 시장가로 ${does}`,
+            flip: {
+                to: 'limit',
+                text: `${isPassed ? '' : '지금 '}지정가로 ${sells ? '팔기' : '사기'}`,
+            },
+            hasDays: true,
+            reservation: { condition: sells ? 'price_lte' : 'price_gte', triggerPrice: at },
+            validDays: days,
+            problem:
+                price == null
+                    ? '시세를 읽지 못해 걸 수 없습니다'
+                    : isPassed
+                      ? `이미 ${usd(at)}를 지났습니다`
+                      : null,
+            action: `${name} 걸기`,
+        });
+    }
+
+    const resting: Reservation = {
+        condition: sells ? 'price_gte' : 'price_lte',
+        triggerPrice: at,
+    };
+    const isClosed = quote != null && sessionOf(quote) === 'closed';
+    const waits = price != null && (sells ? at >= price * (1 + NEAR) : at <= price * (1 - NEAR));
+    if (!waits) {
+        return plan({
+            name: isClosed ? opens : '지금',
+            // 시세를 모르면 손절인지 알 수 없다. 적은 가격이 그대로 나간다.
+            text: `${price == null ? '시세를 모른 채 ' : ''}지정가로 ${does}`,
+            flip:
+                price != null && isPast(side, at, price)
+                    ? {
+                          to: 'stop',
+                          text: `${usd(at)}까지 ${sells ? '내리면 팔기' : '오르면 사기'}`,
+                      }
+                    : null,
+            ...(isClosed && { reservation: resting, validDays: 1, action: `${label} 예약` }),
+        });
+    }
+    // 하루짜리는 증권사의 당일 주문이다. 닫힌 장에서는 증권사가 받지 않아 앱이 맡아 두었다가 개장에 낸다.
+    const isReserved = isClosed || days > 1;
+    return plan({
+        name: sells ? '익절' : '저가 매수',
+        text: `${isReserved && !quote?.marketOpen ? `${opens} ` : ''}${brokerLabel(broker)}에 지정가로 걸립니다`,
+        hasDays: true,
+        ...(isReserved && {
+            reservation: resting,
+            validDays: days,
+            action: `${sells ? '익절' : label} 걸기`,
+        }),
+    });
+}

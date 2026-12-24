@@ -23,6 +23,7 @@ const m = vi.hoisted(() => ({
     recent: vi.fn(),
     unresolved: vi.fn(),
     getManual: vi.fn(),
+    listed: vi.fn(),
     cancel: vi.fn(),
     modify: vi.fn(),
     resting: vi.fn(),
@@ -71,6 +72,7 @@ vi.mock('../../lib/db/manual-orders', () => ({
     NOT_ACCEPTED: 'not-accepted',
     REPLACEMENT_UNKNOWN: 'replacement-unknown',
     chainFilled: async (_db: unknown, o: { filledQuantity: number }) => o.filledQuantity,
+    getListedOrder: (...a: unknown[]) => m.listed(...a),
     originalIdOf: (o: { clientOrderId?: string }) =>
         o.clientOrderId?.startsWith('amend-') ? 7 : null,
     noteCancel: async (...a: unknown[]) =>
@@ -166,6 +168,7 @@ beforeEach(() => {
     }));
     m.update.mockImplementation(async (_db, id, u) => ({ id, ...u }));
     m.recent.mockResolvedValue([]);
+    m.listed.mockResolvedValue(undefined);
     m.unresolved.mockResolvedValue([]);
     m.resting.mockResolvedValue([]);
     m.cancel.mockResolvedValue(undefined);
