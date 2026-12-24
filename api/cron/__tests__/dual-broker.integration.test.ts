@@ -43,6 +43,15 @@ vi.mock('@y0ngha/siglens-core', async (importOriginal) => ({
     isUsTradingDay: () => true,
     minutesUntilUsMarketClose: () => ctx.minutesLeft,
 }));
+// 정규장의 시작과 끝도 같은 기준이다(마감까지 `minutesLeft`분, 정규장은 390분). 실제 시계로 두면 미국 동부 00:00 ~ 09:30에
+// 돌릴 때 개장이 아직 오지 않은 때가 되어, 감시 크론이 앞 틱에서 본 것을 지난 장의 것으로 센다.
+vi.mock('../../../lib/market-session', async (importOriginal) => ({
+    ...(await importOriginal<object>()),
+    regularSession: (now: Date) => {
+        const end = now.getTime() + ctx.minutesLeft * 60_000;
+        return { kind: 'regular', start: end - 390 * 60_000, end };
+    },
+}));
 // 예약의 유효 기간은 실제 달력으로 정해진다. 마감 직전에 테스트가 돌아도 같은 결과가 나오게 고정한다.
 vi.mock('../../_lib/session', async (importOriginal) => ({
     ...(await importOriginal<object>()),

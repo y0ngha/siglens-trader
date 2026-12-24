@@ -291,10 +291,12 @@ describe('지정가 주문 (가상 계좌)', () => {
     });
 
     it('하루가 지난 미체결은 만료로 닫는다. 일부 체결된 것은 체결분을 남기고 닫는다', async () => {
+        // 거래일로 센다. 25시간 전이면 주말이나 휴장에 돌릴 때 아직 끝나지 않은 날이다.
+        const longAgo = sql`now() - interval '7 days'`;
         const { body } = await limitOrder('meritz');
         await db
             .update(schema.manualOrders)
-            .set({ createdAt: sql`now() - interval '25 hours'` })
+            .set({ createdAt: longAgo })
             .where(eq(schema.manualOrders.id, body.order.id));
         await list();
         expect(await row(body.order.id)).toMatchObject({ status: 'expired' });
@@ -304,7 +306,7 @@ describe('지정가 주문 (가상 계좌)', () => {
         meritz.orders.at(-1)!.fills.push({ qty: 3, price: 95 });
         await db
             .update(schema.manualOrders)
-            .set({ createdAt: sql`now() - interval '25 hours'` })
+            .set({ createdAt: longAgo })
             .where(eq(schema.manualOrders.id, partial.body.order.id));
         await list();
         expect(await row(partial.body.order.id)).toMatchObject({

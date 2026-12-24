@@ -1704,7 +1704,8 @@ describe('GET /api/orders', () => {
     });
 
     it('하루가 지나도록 묻지 못한 주문은 확인 필요로 바꾼다. 이미 확인 필요면 그대로 둔다', async () => {
-        const old = { createdAt: new Date(Date.now() - 25 * 60 * MINUTE) };
+        // 거래일로 센다. 25시간 전이면 주말이나 휴장에 돌릴 때 아직 끝나지 않은 날이다.
+        const old = { createdAt: new Date(Date.now() - 7 * 24 * 60 * MINUTE) };
         m.unresolved.mockResolvedValue([
             open({ id: 1, ...old }),
             open({ id: 2, ...old, status: 'error' }),
