@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { vi, describe, it, expect, beforeEach } from 'vitest';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
 import { PositionsPage } from '../Positions';
-import { api, ApiError } from '@/lib/api';
+import { api, ApiError, type AccountHolding } from '@/lib/api';
 
 vi.mock('@/lib/api', async (orig) => ({
     ...(await orig<typeof import('@/lib/api')>()),
@@ -333,25 +333,38 @@ describe('PositionsPage', () => {
         expect(screen.getByLabelText('AAPL 포지션 청산')).toBeInTheDocument();
     });
 
-    it('optimistically removes the position while the close is pending', async () => {
+    const close = async (symbol: string) => {
         const user = userEvent.setup();
+        await user.click(await screen.findByLabelText(`${symbol} 포지션 청산`));
+        await user.click(screen.getByLabelText(`${symbol} 포지션 청산`));
+    };
+
+    it('worst: 답이 올 때까지 "청산 중"이라고 적는다. 미리 지우면 실패했을 때 되살아난다. 다른 줄은 누를 수 있다', async () => {
         mockedApi.getPositions.mockResolvedValue(mockPositions);
-        // Never resolves: the row must disappear from the optimistic update alone.
         mockedApi.closePosition.mockReturnValue(new Promise(() => {}));
-
         renderWithQuery(<PositionsPage />);
+        await close('AAPL');
+        const button = screen.getByLabelText('AAPL 포지션 청산');
+        await waitFor(() => expect(button).toHaveTextContent('청산 중…'));
+        expect(button).toBeDisabled();
+        await close('TSLA');
+        await waitFor(() => expect(screen.getAllByText('청산 중…')).toHaveLength(2));
+        expect(mockedApi.closePosition.mock.calls).toEqual([[1], [2]]);
+    });
 
-        await waitFor(() => {
-            expect(screen.getByLabelText('AAPL 포지션 청산')).toBeInTheDocument();
-        });
-
-        // Two-step: click 청산, then confirm
-        await user.click(screen.getByLabelText('AAPL 포지션 청산'));
-        await user.click(screen.getByLabelText('AAPL 포지션 청산'));
-
-        await waitFor(() => {
-            expect(screen.queryByLabelText('AAPL 포지션 청산')).not.toBeInTheDocument();
-        });
+    it('worst: 청산했으면 목록을 다시 읽기를 기다리지 않고 바로 지운다. 계좌도 다시 읽는다', async () => {
+        mockedApi.getPositions
+            .mockResolvedValueOnce(mockPositions)
+            .mockReturnValue(new Promise(() => {}));
+        mockedApi.closePosition.mockResolvedValue({});
+        renderWithQuery(<PositionsPage />);
+        await close('AAPL');
+        expect(await screen.findByText('AAPL 포지션을 청산했습니다')).toBeInTheDocument();
+        await waitFor(() =>
+            expect(screen.queryByLabelText('AAPL 포지션 청산')).not.toBeInTheDocument(),
+        );
+        expect(screen.getByLabelText('TSLA 포지션 청산')).toBeEnabled();
+        expect(mockedApi.getAccounts).toHaveBeenCalledTimes(2);
     });
 
     it('restores the position and shows an error when close fails', async () => {
@@ -427,7 +440,7 @@ describe('PositionsPage', () => {
             manual: number,
             botQuantity = 0,
             manualAvgPrice: number | null = 100,
-        ) => ({
+        ): AccountHolding => ({
             symbol,
             quantity: manual + botQuantity,
             avgPrice: 100,
@@ -436,7 +449,7 @@ describe('PositionsPage', () => {
             manualQuantity: Math.floor(manual),
             manualAvgPrice,
         });
-        const account = (broker: string, holdings: ReturnType<typeof held>[] | null) => ({
+        const account = (broker: string, holdings: AccountHolding[] | null) => ({
             broker,
             cash: 0,
             holdings,
@@ -487,7 +500,11 @@ describe('PositionsPage', () => {
                 { ...mockPositions[0]!, broker: 'meritz', quantity: 10 },
             ]);
             mockedApi.getAccounts.mockResolvedValue([
-                account('meritz', [held('AAPL', 5, 14, null), held('MSFT', 0, 7, null)]),
+                account('meritz', [
+                    { ...held('AAPL', 5, 14, null), botUnbooked: 4 },
+                    { ...held('MSFT', 0, 7, null), botUnbooked: 7 },
+                    { ...held('KO', 0, 2, null), botUnbooked: 0 },
+                ]),
             ]);
             renderWithQuery(<PositionsPage />);
             const waiting = await screen.findAllByText('봇 매수의 결과를 확인하는 중입니다.');

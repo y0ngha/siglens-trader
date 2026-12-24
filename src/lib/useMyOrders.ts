@@ -1,5 +1,6 @@
-import { keepPreviousData, useQuery } from '@tanstack/react-query';
-import { api } from '@/lib/api';
+import { useEffect, useRef } from 'react';
+import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
+import { api, type ManualOrder, type OutsideOrders } from '@/lib/api';
 import { isLiveOrder } from '@/lib/trade';
 
 const REFRESH_MS = 10_000;
@@ -36,4 +37,38 @@ export function useConditions() {
                 ? LIVE_REFRESH_MS
                 : REFRESH_MS,
     });
+}
+
+/** 증권사의 잔고는 체결이나 취소보다 조금 늦게 바뀔 수 있다. 몇 초 뒤에 또 읽는다. */
+const FOLLOW_MS = [0, 1500, 4000];
+/**
+ * 주문이 체결되거나 끝난 것을 보면 계좌를 다시 읽는다. 계좌는 주문보다 드물게 읽어, 그러지 않으면 대기에서 사라진 주문이 한동안 보유에도
+ * 없다.
+ */
+export function useAccountsFollowOrders(
+    orders: ManualOrder[] | undefined,
+    outside: OutsideOrders | undefined,
+) {
+    const client = useQueryClient();
+    const now =
+        orders &&
+        outside &&
+        [
+            ...orders.map((o) => `${o.id} ${o.filledQuantity} ${o.resolvedAt != null}`),
+            ...outside.orders.map((o) => `${o.broker} ${o.orderId} ${o.filledQuantity}`),
+        ]
+            .sort()
+            .join();
+    const seen = useRef(now);
+    useEffect(() => {
+        const before = seen.current;
+        if (now === undefined || before === now) return;
+        seen.current = now;
+        // 처음 읽은 것은 바뀐 것이 아니다.
+        if (before === undefined) return;
+        const timers = FOLLOW_MS.map((ms) =>
+            setTimeout(() => void client.invalidateQueries({ queryKey: ['accounts'] }), ms),
+        );
+        return () => timers.forEach(clearTimeout);
+    }, [client, now]);
 }

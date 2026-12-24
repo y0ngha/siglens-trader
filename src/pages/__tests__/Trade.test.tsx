@@ -1408,7 +1408,7 @@ describe('TradePage: 화면', () => {
         expect(mockedApi.cancelCondition).toHaveBeenCalledWith(7);
     });
 
-    it('worst: 익절의 취소가 아직 확정되지 않았으면 그 창에 요청했다는 말과 살아 있는 주문이 남는다', async () => {
+    it('worst: 익절의 취소가 아직 확정되지 않았으면 그 창에 살아 있는 주문이 "취소 중"으로 남는다', async () => {
         const target = reservation({
             side: 'sell',
             condition: 'price_gte',
@@ -1426,10 +1426,34 @@ describe('TradePage: 화면', () => {
         const user = renderPage('/trade?symbol=AAPL');
         await user.click(await screen.findByRole('button', { name: /익절 \$120\.00/ }));
         await user.click(popup().getByRole('button', { name: 'AAPL 익절 3주 취소' }));
-        expect(await popup().findByRole('status')).toHaveTextContent('의 취소를 요청했습니다.');
-        await waitFor(() =>
-            expect(popup().getByRole('listitem')).toHaveTextContent('매도 AAPL 3주$120.00'),
+        await waitFor(
+            () =>
+                expect(popup().getByRole('listitem')).toHaveTextContent(
+                    /매도 AAPL 3주\$120\.00.*취소 중$/,
+                ),
+            { timeout: 3000 },
         );
+    });
+
+    it('worst: 하나뿐인 익절을 취소하면 그 목록이 사라진다. 결과는 화면 위에 이어 적는다', async () => {
+        const target = reservation({ side: 'sell', condition: 'price_gte', triggerPrice: '120' });
+        mockedApi.getConditions.mockResolvedValue([target]);
+        mockedApi.cancelCondition.mockImplementation(async () => {
+            const ended = {
+                ...target,
+                status: 'canceled',
+                state: null,
+                resolvedAt: '2026-12-22T15:01:00Z',
+            };
+            mockedApi.getConditions.mockResolvedValue([ended]);
+            return { order: ended, pending: false };
+        });
+        const user = renderPage('/trade?symbol=AAPL');
+        await user.click(await screen.findByRole('button', { name: /익절 \$120\.00/ }));
+        await user.click(popup().getByRole('button', { name: /^AAPL 익절 \d+주 취소$/ }));
+        expect(await screen.findByText(/익절 예약\(\$120\.00.*\)을 취소했습니다\./)).toBeVisible();
+        await waitFor(() => expect(popup().queryByRole('listitem')).not.toBeInTheDocument());
+        expect(screen.getByText(/을 취소했습니다\./)).toBeVisible();
     });
 
     it('매도는 대기 중인 매도와 봇 몫을 뺀 만큼만 팔 수 있다', async () => {

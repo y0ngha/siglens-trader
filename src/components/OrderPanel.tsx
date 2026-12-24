@@ -13,11 +13,14 @@ import {
 import { OrderBook } from '@/components/OrderBook';
 import { CARD } from '@/components/Panel';
 import { SheetHead } from '@/components/Sheet';
+import { BasisChoice, PercentChips } from '@/components/PercentChips';
 import { LevelChips } from '@/components/PriceLadder';
 import { Chip, ChipRow, Choices, Row, Stepper } from '@/components/Stepper';
 import type { ToastMessage } from '@/components/Toast';
 import { once } from '@/lib/once';
 import { sendingKey } from '@/lib/query-client';
+import { putOrder, putReservation, refreshMine, TRADING } from '@/lib/refresh';
+import { useBasis } from '@/lib/useBasis';
 import { useConfirm } from '@/lib/useConfirm';
 import {
     AFTER_OPEN_MS,
@@ -78,6 +81,11 @@ const WHENS: ReadonlyArray<readonly [When, string]> = [
     ['at_close', '장 마감 직전'],
 ];
 const PORTIONS = [10, 25, 50, 100];
+/** 기준(현재가, 평단)에서 몇 %. 지정가는 기다리는 쪽, 예약은 양쪽이다: 매도는 익절과 손절, 매수는 싸게 사기와 뚫으면 사기. */
+const PERCENTS = {
+    buy: { limit: [-1, -2, -3, -5, -10, -20], reserve: [-1, -3, -5, -10, 3, 5] },
+    sell: { limit: [1, 2, 3, 5, 10, 20], reserve: [1, 3, 5, 10, -3, -5, -10] },
+} as const;
 /** 서버가 장 마감 예약을 내는 때(`api/cron/conditions.ts`). */
 const BEFORE_CLOSE_MS = 5 * 60_000;
 
@@ -498,11 +506,7 @@ export function OrderPanel({
         onResult(result, { seen: mounted.current, done: false, ...info });
     };
     /** 다 팔면 서버가 걸어 둔 손절, 익절도 취소한다. 정규장의 예약은 바로 주문돼 현금을 묶거나 체결된다. */
-    const refresh = () => {
-        for (const key of ['accounts', 'manual-orders', 'conditions']) {
-            void queryClient.invalidateQueries({ queryKey: [key] });
-        }
-    };
+    const refresh = () => void refreshMine(queryClient, TRADING);
     const mutationKey = sendingKey(account.broker, symbol);
     const onMutate = () => {
         setNotice(null);
@@ -536,6 +540,7 @@ export function OrderPanel({
             once(order!, (requestId) => api.placeOrder({ ...order!, requestId })),
         onMutate,
         onSuccess: ({ order, duplicate }, sent) => {
+            putOrder(queryClient, order);
             const result = describeResult(order);
             if (duplicate) {
                 // 답을 못 받은 앞의 주문이다. 이번에 새로 나간 것처럼 말하면 한 번 더 산 줄 안다.
@@ -575,6 +580,7 @@ export function OrderPanel({
                         api.createCondition({ ...content, requestId }),
                     );
                     created.push(order);
+                    putReservation(queryClient, order);
                     if (duplicate) earlier = order;
                 } catch (err) {
                     if (created.length === 0) throw err;
@@ -718,6 +724,12 @@ export function OrderPanel({
                 : null;
 
     const chips = levelsFor(side === 'buy' ? 'buy' : 'target', levels, price);
+    // 얼마에 팔지는 익절과 같은 물음이다. 거기서 고른 기준을 같이 쓴다.
+    const [chosenBasis, setBasis] = useBasis(side === 'sell' ? 'target' : 'buy');
+    const basis = avgPrice == null ? 'now' : chosenBasis;
+    const percentFrom = basis === 'avg' ? avgPrice : price;
+    /** 지금 가격칸에 적혀 있는 것. 시장가면 칸이 없다. */
+    const typedPrice = kind === 'market' ? null : kind === 'limit' ? limitText : triggerText;
     const changePct = (quote?.extended ?? quote)?.changePct;
     /** 적은 가격이 지금 가격에서 얼마나 떨어져 있는가. 잘못 친 가격은 여기서 먼저 보인다. */
     const awayText = (at: number) =>
@@ -861,19 +873,37 @@ export function OrderPanel({
                     </p>
                 </div>
             )}
-            {chips.length > 0 && (kind !== 'reserve' || when === 'price') && (
+            {percentFrom != null && (kind !== 'reserve' || when === 'price') && (
                 <ChipRow
-                    label="분석이 낸 가격"
-                    value={kind === 'market' ? null : kind === 'limit' ? limitText : triggerText}
+                    // 방향이나 방식을 바꾸면 다른 배지들이다. 넘겨 둔 자리를 물려받지 않는다.
+                    key={`${side}:${kind}`}
+                    label="몇 %인 가격"
+                    value={typedPrice}
+                    lead={
+                        <BasisChoice
+                            label="% 기준"
+                            value={basis}
+                            hasAvg={avgPrice != null}
+                            onChange={setBasis}
+                        />
+                    }
                 >
+                    <PercentChips
+                        basis={basis}
+                        from={percentFrom}
+                        // 시장가에서 고르면 그 가격의 지정가가 된다.
+                        percents={PERCENTS[side][kind === 'reserve' ? 'reserve' : 'limit']}
+                        text={typedPrice}
+                        onPick={(to) => pickPrice(Number(to))}
+                    />
+                </ChipRow>
+            )}
+            {chips.length > 0 && (kind !== 'reserve' || when === 'price') && (
+                <ChipRow label="분석이 낸 가격" value={typedPrice}>
                     <LevelChips
                         levels={chips}
                         onPick={pickPrice}
-                        chosen={
-                            kind === 'market'
-                                ? null
-                                : Number(kind === 'limit' ? limitText : triggerText)
-                        }
+                        chosen={typedPrice == null ? null : Number(typedPrice)}
                     />
                 </ChipRow>
             )}

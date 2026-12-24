@@ -1,4 +1,5 @@
-import { useMutation, useQueryClient, type QueryKey } from '@tanstack/react-query';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { refreshMine, type Mine } from '@/lib/refresh';
 
 /**
  * Optimistic mutation helper.
@@ -6,22 +7,26 @@ import { useMutation, useQueryClient, type QueryKey } from '@tanstack/react-quer
  * Applies `updater` to the cached query data immediately (before the request
  * resolves) so the UI reacts instantly, then rolls back on error and
  * re-syncs with the server on settle. This is the shared pattern for every
- * DB-backed action in the dashboard (watchlist, settings, position close,
- * alert dismiss, …) so they all feel instant instead of waiting on a refetch.
+ * setting in the dashboard (watchlist, switches, alert dismiss, …) so they all
+ * feel instant instead of waiting on a refetch. Not for orders: a row that
+ * vanishes before the broker answers has to come back when it is refused.
  *
- * Per-call `onSuccess`/`onError` passed to `.mutate(vars, { ... })` still run
- * (React Query merges hook-level and call-level callbacks), so callers can
- * layer feedback messages on top of the optimistic update.
+ * Say how it went in the `onSuccess`/`onError` given here, not in the ones given
+ * to `.mutate(vars, { ... })`: those run for the latest call only, so a switch
+ * that failed while the next one was being pressed would revert in silence.
  */
 export function useOptimisticMutation<TVars, TCache, TData = unknown>({
     mutationFn,
     queryKey,
+    also = [],
     updater,
     onSuccess,
     onError,
 }: {
     mutationFn: (vars: TVars) => Promise<TData>;
-    queryKey: QueryKey;
+    queryKey: [Mine];
+    /** 같은 화면에서 이것과 함께 바뀌는 조회. */
+    also?: readonly Mine[];
     updater: (previous: TCache | undefined, vars: TVars) => TCache | undefined;
     onSuccess?: (data: TData, vars: TVars) => void;
     onError?: (error: Error, vars: TVars) => void;
@@ -42,6 +47,6 @@ export function useOptimisticMutation<TVars, TCache, TData = unknown>({
             onError?.(error, vars);
         },
         onSuccess,
-        onSettled: () => queryClient.invalidateQueries({ queryKey }),
+        onSettled: () => refreshMine(queryClient, [...queryKey, ...also]),
     });
 }

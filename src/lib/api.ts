@@ -10,6 +10,16 @@ export class ApiError extends Error {
         this.name = 'ApiError';
     }
 
+    /** 서버가 오류에 실어 보낸 지금의 주문("이미 체결된 주문입니다" 같은 답). */
+    get order(): ManualOrder | null {
+        try {
+            const { order } = JSON.parse(this.body) as { order?: ManualOrder | null };
+            return typeof order?.id === 'number' ? order : null;
+        } catch {
+            return null;
+        }
+    }
+
     /** Server-supplied `{ error }` message when present, else the raw body. */
     get displayMessage(): string {
         try {
@@ -406,6 +416,8 @@ export interface AccountHolding {
     avgPrice: number;
     currentPrice: number;
     botQuantity: number;
+    /** 봇 몫 가운데 아직 포지션에 오르지 않은 것: 결과를 확인하는 중인 봇 매수. */
+    botUnbooked?: number;
     /** 수동으로 팔 수 있는 수량(봇 몫 제외). */
     manualQuantity: number;
     /** 내 몫의 평단. 봇과 섞여 셀 수 없으면 null이다. */

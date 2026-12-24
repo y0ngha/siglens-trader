@@ -501,8 +501,10 @@ export const withExitPrice = (draft: ExitDraft, side: ExitSide, price: number): 
     [side]: priceText(price),
 });
 
-/** 손절, 익절을 몇 %로 정할 때 무엇에서 재는가: 현재가, 내 평단. */
+/** 가격을 몇 %로 정할 때 무엇에서 재는가: 현재가, 내 평단. */
 export type ExitBasis = 'now' | 'avg';
+/** 기준을 따로 기억하는 것. 매도 주문은 익절과 같이 쓴다. */
+export type BasisOf = ExitSide | 'buy';
 
 /** `basis`에서 재서 1% 옮긴 가격. 정수 %에 맞춘다: 평단에서 -16.1%면 다음은 -17%나 -16%다. */
 export function stepPercent(from: number, basis: number, direction: 1 | -1): number {
@@ -923,16 +925,16 @@ export function readRegularOnly(): boolean {
 }
 export const rememberRegularOnly = (on: boolean) => store(REGULAR_ONLY_KEY, on ? 'on' : 'off');
 
-/** 손절과 익절의 %를 무엇에서 재는가. 쪽마다 이 기기에 남는다. 고른 적이 없으면 현재가다. */
-export function readExitBasis(side: ExitSide): ExitBasis {
+/** 배지의 %를 무엇에서 재는가. 쪽마다 이 기기에 남는다. 고른 적이 없으면 현재가다. */
+export function readExitBasis(of: BasisOf): ExitBasis {
     try {
-        return localStorage.getItem(`${BASIS_KEY}:${side}`) === 'avg' ? 'avg' : 'now';
+        return localStorage.getItem(`${BASIS_KEY}:${of}`) === 'avg' ? 'avg' : 'now';
     } catch {
         return 'now';
     }
 }
-export const rememberExitBasis = (side: ExitSide, basis: ExitBasis) =>
-    store(`${BASIS_KEY}:${side}`, basis);
+export const rememberExitBasis = (of: BasisOf, basis: ExitBasis) =>
+    store(`${BASIS_KEY}:${of}`, basis);
 
 function store(key: string, value: string): void {
     try {

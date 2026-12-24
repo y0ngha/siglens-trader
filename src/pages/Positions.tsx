@@ -1,11 +1,11 @@
-import { useQuery } from '@tanstack/react-query';
+import { useMutation, useMutationState, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import { useNavigate } from 'react-router';
 import { api, brokerLabel } from '@/lib/api';
 import { Badge } from '@/components/Badge';
 import { Holdings } from '@/components/MyOrders';
 import { CARD, Facts } from '@/components/Panel';
-import { useOptimisticMutation } from '@/lib/useOptimisticMutation';
+import { refreshMine } from '@/lib/refresh';
 import { useConditions } from '@/lib/useMyOrders';
 import { ErrorMessage } from '@/components/ErrorMessage';
 import { LoadingSkeleton } from '@/components/LoadingSkeleton';
@@ -38,6 +38,9 @@ function pnlColorClass(pnl: number | null): string {
     return 'text-neutral-400';
 }
 
+/** 보낸 청산의 `mutationKey`. */
+const CLOSING = ['closing'];
+
 export function PositionsPage() {
     // 결과는 다음 것을 누를 때까지 둔다. 시간으로 지우면 못 보고 지나간다.
     const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null);
@@ -50,23 +53,30 @@ export function PositionsPage() {
         refetchInterval: 30_000,
     });
 
-    // Optimistically drop the position from the list on close; restore on error.
-    const closeMutation = useOptimisticMutation<
-        Position,
-        Position[],
-        Awaited<ReturnType<typeof api.closePosition>>
-    >({
-        mutationFn: (position) => api.closePosition(position.id),
-        queryKey: ['positions'],
-        updater: (old, position) => old?.filter((p) => p.id !== position.id),
-        onSuccess: ({ accepted, message }, { symbol }) =>
+    // 답이 올 때까지 그 줄에 "청산 중"이라고 적어 둔다. 미리 지우면 실패하거나 아직 체결되지 않았을 때 되살아난다.
+    const queryClient = useQueryClient();
+    const closeMutation = useMutation({
+        mutationKey: CLOSING,
+        mutationFn: (position: Position) => api.closePosition(position.id),
+        onSuccess: ({ accepted, message }, { id, symbol }) => {
+            if (!accepted) {
+                queryClient.setQueryData<Position[]>(['positions'], (old) =>
+                    old?.filter((p) => p.id !== id),
+                );
+            }
             setResult({
                 ok: true,
                 text: accepted
                     ? `${symbol} 매도 주문을 냈습니다. ${message ?? '아직 체결 전입니다.'}`
                     : `${symbol} 포지션을 청산했습니다`,
-            }),
+            });
+        },
         onError: (err) => setResult({ ok: false, text: failureText(err, '청산하지 못했습니다') }),
+        onSettled: () => void refreshMine(queryClient, ['positions', 'accounts', 'conditions']),
+    });
+    const closing = useMutationState({
+        filters: { mutationKey: CLOSING, status: 'pending' },
+        select: ({ state }) => (state.variables as Position).id,
     });
 
     const accounts = useQuery({
@@ -87,8 +97,7 @@ export function PositionsPage() {
 
     if (isLoading) return <LoadingSkeleton />;
 
-    // 봇의 목록을 못 읽었으면 무엇이 빠졌는지 알 수 없다.
-    const unbooked = data ? (accounts.data ?? []).flatMap((a) => unbookedOf(a, data)) : [];
+    const unbooked = (accounts.data ?? []).flatMap(unbookedOf);
 
     return (
         <div className="mx-auto max-w-xl space-y-5">
@@ -127,6 +136,7 @@ export function PositionsPage() {
                             position={position}
                             botOff={botOff}
                             confirming={confirmingId === position.id}
+                            closing={closing.includes(position.id)}
                             onAsk={(asking) => setConfirmingId(asking ? position.id : null)}
                             onClose={() => {
                                 setConfirmingId(null);
@@ -202,14 +212,10 @@ const mineOf = (account: Account) =>
         }) ?? null;
 
 /** 봇의 주식인데 아직 포지션에 오르지 않은 것: 결과를 확인하는 중인 봇 매수. */
-const unbookedOf = (account: Account, positions: Position[]) =>
-    (account.holdings ?? []).flatMap((h) => {
-        const booked = positions.find(
-            (p) => p.symbol === h.symbol && p.broker === account.broker,
-        )?.quantity;
-        const rest = h.botQuantity - (booked ?? 0);
-        return rest > 0 ? [{ symbol: h.symbol, broker: account.broker, quantity: rest }] : [];
-    });
+const unbookedOf = ({ broker, holdings }: Account) =>
+    (holdings ?? []).flatMap(({ symbol, botUnbooked: quantity }) =>
+        quantity ? [{ symbol, broker, quantity }] : [],
+    );
 
 function SectionTitle({ name, count }: { name: string; count: number | undefined }) {
     return (
@@ -223,6 +229,7 @@ function BotPosition({
     position,
     botOff,
     confirming,
+    closing,
     onAsk,
     onClose,
     onOpen,
@@ -231,6 +238,8 @@ function BotPosition({
     /** 자동매매가 꺼져 있다. 봇이 언제 파는지 적으면 손절이 살아 있는 줄 안다. */
     botOff: boolean;
     confirming: boolean;
+    /** 청산 주문의 답을 기다리고 있다. */
+    closing: boolean;
     onAsk: (asking: boolean) => void;
     onClose: () => void;
     onOpen: () => void;
@@ -302,11 +311,12 @@ function BotPosition({
             ) : (
                 <button
                     type="button"
+                    disabled={closing}
                     onClick={() => onAsk(true)}
-                    className={`${button} mt-3 w-full border border-red-500/30 text-red-400 transition-colors hover:bg-red-500/10 active:bg-red-500/10`}
+                    className={`${button} mt-3 w-full border border-red-500/30 text-red-400 transition-colors hover:bg-red-500/10 active:bg-red-500/10 disabled:opacity-50`}
                     aria-label={`${position.symbol} 포지션 청산`}
                 >
-                    청산
+                    {closing ? '청산 중…' : '청산'}
                 </button>
             )}
         </li>

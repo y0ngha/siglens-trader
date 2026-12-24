@@ -29,7 +29,12 @@ import { MyOrders, OpenOrders, Waiting, type ListTab } from '@/components/MyOrde
 import { StopTargetForm } from '@/components/StopTargetForm';
 import { sendingKey } from '@/lib/query-client';
 import { useChart } from '@/lib/useChart';
-import { useConditions, useManualOrders, useOutsideOrders } from '@/lib/useMyOrders';
+import {
+    useAccountsFollowOrders,
+    useConditions,
+    useManualOrders,
+    useOutsideOrders,
+} from '@/lib/useMyOrders';
 import { useWide } from '@/lib/useWide';
 import {
     clockText,
@@ -160,6 +165,7 @@ export function TradePage() {
     const orders = useManualOrders();
     const conditions = useConditions();
     const outside = useOutsideOrders();
+    useAccountsFollowOrders(orders.data, outside.data);
     const chart = useChart(symbol, timeframe, !regularOnly);
 
     // 모든 계좌의 대기 주문과 예약(증권사 앱에서 낸 것까지). 예약이 증권사에 걸어 둔 주문은 그 예약 한 줄이 대신한다.

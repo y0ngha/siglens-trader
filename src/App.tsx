@@ -138,8 +138,12 @@ function LogoutButton() {
     const queryClient = useQueryClient();
     const logout = useMutation({
         mutationFn: () => api.logout(),
-        // Clear rather than invalidate — nothing cached should survive a user change.
-        onSettled: () => queryClient.clear(),
+        onSuccess: () => {
+            // 먼저 로그인 화면으로 바꾼다. 캐시를 지우는 것만으로는 이미 그려진 화면이 그대로 남는다.
+            queryClient.setQueryData(['me'], null);
+            // Nothing cached should survive a user change.
+            queryClient.removeQueries({ predicate: ({ queryKey }) => queryKey[0] !== 'me' });
+        },
     });
 
     return (
@@ -149,7 +153,7 @@ function LogoutButton() {
             disabled={logout.isPending}
             className="min-h-11 shrink-0 rounded-md px-2 text-xs whitespace-nowrap text-neutral-400 transition-colors hover:text-neutral-200 disabled:opacity-50"
         >
-            로그아웃
+            {logout.isError ? '로그아웃 실패, 다시 누르기' : '로그아웃'}
         </button>
     );
 }

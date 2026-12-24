@@ -11,7 +11,9 @@ import {
     type ManualOrder,
     type Quote,
 } from '@/lib/api';
+import { memoryStorage } from '@/lib/__tests__/memory-storage';
 import { makeQueryClient } from '@/lib/query-client';
+import { readExitBasis, rememberExitBasis } from '@/lib/trade';
 import { humanUser } from '@/test-utils/human-user';
 
 vi.mock('lightweight-charts', () => ({}));
@@ -675,12 +677,14 @@ describe('OrderPanel: 차트와 분석을 보면서 내는 낮은 모양', () =>
     it('적은 가격이 현재가에서 얼마나 떨어져 있는지 가격 옆에 적는다', () => {
         renderPanel({ book: false });
         fireEvent.click(screen.getByRole('radio', { name: '지정가' }));
+        // 뒤의 것은 배지의 %를 무엇에서 재는지다.
+        const said = () => screen.getAllByText(/^현재가/).map((e) => e.textContent);
         set('가격', '190');
-        expect(screen.getByText('현재가에서 -5.0%')).toBeInTheDocument();
+        expect(said()).toEqual(['현재가에서 -5.0%', '현재가']);
         set('가격', '200');
-        expect(screen.getByText('현재가')).toBeInTheDocument();
+        expect(said()).toEqual(['현재가', '현재가']);
         set('가격', '');
-        expect(screen.queryByText(/^현재가/)).not.toBeInTheDocument();
+        expect(said()).toEqual(['현재가']);
     });
 
     it('호가를 읽지 않는다. 칸과 버튼은 그대로다', async () => {
@@ -701,6 +705,125 @@ describe('OrderPanel: 차트와 분석을 보면서 내는 낮은 모양', () =>
         expect(mocked.createCondition).toHaveBeenCalledWith(
             expect.objectContaining({ triggerBasis: 'open', triggerPct: -10 }),
         );
+    });
+});
+
+describe('OrderPanel: 몇 %인 가격', () => {
+    beforeEach(() => vi.stubGlobal('localStorage', memoryStorage()));
+    afterEach(() => void vi.unstubAllGlobals());
+    const percents = (name = '몇 %인 가격') =>
+        within(screen.getByRole('group', { name }))
+            .getAllByRole('button')
+            .map((b) => b.textContent);
+    const pick = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
+
+    it('매도는 내 평단에서도 잰다. 지정가면 당일 주문이다', async () => {
+        renderPanel({ holding });
+        choose('매도');
+        choose('지정가');
+        choose('평단');
+        expect(percents()).toEqual(['+1%', '+2%', '+3%', '+5%', '+10%', '+20%']);
+        // 평단 $180에서 +20%.
+        pick('평단 +20%');
+        expect(screen.getByLabelText('가격')).toHaveValue('216.00');
+        expect(screen.getByRole('button', { name: '평단 +20%' })).toHaveAttribute(
+            'aria-pressed',
+            'true',
+        );
+        expect(screen.getByTestId('order-notes')).toHaveTextContent('당일 유효');
+        await press();
+        expect(mocked.placeOrder).toHaveBeenCalledWith(
+            expect.objectContaining({ side: 'sell', quantity: 1, limitPrice: 216 }),
+        );
+        expect(mocked.createCondition).not.toHaveBeenCalled();
+    });
+
+    it('예약이면 손절 쪽도 있다. 같은 가격을 기간을 정해 건다', async () => {
+        renderPanel({ holding });
+        choose('매도');
+        choose('예약');
+        choose('평단');
+        expect(percents()).toEqual(['+1%', '+3%', '+5%', '+10%', '-3%', '-5%', '-10%']);
+        pick('평단 -5%');
+        await press();
+        expect(mocked.createCondition).toHaveBeenCalledWith(
+            expect.objectContaining({ condition: 'price_lte', triggerPrice: 171, validDays: 30 }),
+        );
+    });
+
+    it('시장가에서 고르면 그 가격의 지정가가 된다', () => {
+        renderPanel({ holding });
+        choose('매도');
+        pick('현재가 +5%');
+        expect(screen.getByRole('radio', { name: '지정가' })).toBeChecked();
+        expect(screen.getByLabelText('가격')).toHaveValue('210.00');
+    });
+
+    it('고른 기준은 매도와 매수가 따로 기억한다. 매도의 것은 익절과 같이 쓴다', () => {
+        const { unmount } = renderPanel({ holding });
+        choose('매도');
+        choose('평단');
+        choose('매수');
+        expect(screen.getByRole('radio', { name: '현재가' })).toBeChecked();
+        expect(percents()[0]).toBe('-1%');
+        unmount();
+        expect(readExitBasis('target')).toBe('avg');
+        renderPanel({ holding });
+        choose('매도');
+        expect(screen.getByRole('radio', { name: '평단' })).toBeChecked();
+    });
+
+    it('worst: 평단이 없거나 봇의 것과 섞여 모르면 현재가에서만 잰다. 앞에서 평단을 골랐어도 그렇다', () => {
+        rememberExitBasis('target', 'avg');
+        rememberExitBasis('buy', 'avg');
+        const { unmount } = renderPanel();
+        expect(screen.queryByRole('radio', { name: '평단' })).not.toBeInTheDocument();
+        pick('현재가 -10%');
+        expect(screen.getByLabelText('가격')).toHaveValue('180.00');
+        unmount();
+        renderPanel({ holding: { ...holding, manualAvgPrice: null } });
+        choose('매도');
+        expect(screen.queryByRole('radio', { name: '평단' })).not.toBeInTheDocument();
+    });
+
+    it('worst: 시세를 못 읽으면 현재가의 몇 %도 없다. 평단은 안다', () => {
+        renderPanel({ holding, quote: undefined });
+        choose('매도');
+        expect(screen.queryByRole('group', { name: '몇 %인 가격' })).not.toBeInTheDocument();
+    });
+});
+
+describe('OrderPanel: 결과를 목록에 바로 넣는다', () => {
+    const withLists = () => {
+        const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+        client.setQueryData(['manual-orders', 30], []);
+        client.setQueryData(['conditions'], []);
+        return client;
+    };
+
+    it('worst: 낸 주문은 목록을 다시 읽기 전에 들어 있다. 없으면 나가지 않은 줄 알고 또 낸다', async () => {
+        const client = withLists();
+        const live = order({ id: 7, status: 'pending', resolvedAt: null, filledQuantity: 0 });
+        mocked.placeOrder.mockResolvedValue({ order: live });
+        renderPanel({}, client);
+        await press();
+        await waitFor(() => expect(client.getQueryData(['manual-orders', 30])).toEqual([live]));
+    });
+
+    it('worst: 나눠 건 예약은 걸리는 대로 하나씩 넣는다. 뒤의 것이 실패해도 앞의 것은 있다', async () => {
+        const client = withLists();
+        const first = reserved({ id: 1, resolvedAt: null }).order;
+        mocked.createCondition
+            .mockResolvedValueOnce({ order: first })
+            .mockRejectedValueOnce(new ApiError(409, '{"error":"예약은 50개까지"}'));
+        renderPanel({}, client);
+        choose('예약');
+        set('조건 가격', '180');
+        fireEvent.change(screen.getByLabelText('나눠 걸기'), { target: { value: '2' } });
+        set('마지막 가격', '170');
+        set('수량', '2');
+        await press();
+        await waitFor(() => expect(client.getQueryData(['conditions'])).toEqual([first]));
     });
 });
 

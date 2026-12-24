@@ -7,6 +7,7 @@ import {
     type HoldingsSyncItem,
     type HoldingsSyncPreview,
 } from '@/lib/api';
+import { refreshMine } from '@/lib/refresh';
 
 /**
  * Toss 보유 → DB 포지션 동기화 카드 (설정 페이지).
@@ -61,8 +62,7 @@ export function HoldingsSync({ broker }: { broker?: string } = {}) {
         onSuccess: (data) => {
             setPreview(null);
             setResult(`${data.applied}건 동기화했습니다.`);
-            void queryClient.invalidateQueries({ queryKey: ['positions'] });
-            void queryClient.invalidateQueries({ queryKey: ['status'] });
+            void refreshMine(queryClient, ['positions', 'status', 'accounts']);
         },
         onError: (err) => {
             setError(errorText(err));

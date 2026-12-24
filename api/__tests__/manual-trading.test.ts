@@ -466,6 +466,8 @@ describe('GET /api/accounts', () => {
                         avgPrice: 100,
                         currentPrice: 110,
                         botQuantity: 10,
+                        // 그 가운데 아직 포지션에 오르지 않은 것.
+                        botUnbooked: 2,
                         manualQuantity: 3,
                         // 결과를 모르는 봇 매수가 섞여 있어 내 몫의 평단을 셀 수 없다.
                         manualAvgPrice: null,
@@ -477,7 +479,12 @@ describe('GET /api/accounts', () => {
                 cash: 2000,
                 error: null,
                 holdings: [
-                    expect.objectContaining({ symbol: 'NVDA', botQuantity: 0, manualQuantity: 2 }),
+                    expect.objectContaining({
+                        symbol: 'NVDA',
+                        botQuantity: 0,
+                        botUnbooked: 0,
+                        manualQuantity: 2,
+                    }),
                 ],
             },
         ]);
@@ -498,6 +505,20 @@ describe('GET /api/accounts', () => {
         const [{ holdings }] = await (await accountsGET(get('/api/accounts'))).json();
         const mine = holdings[0].manualAvgPrice;
         expect(mine == null ? null : Number(mine.toFixed(6))).toBe(expected);
+    });
+
+    it.each([
+        ['보유가 봇의 매수보다 늦게 따라온다', 3, 8, 2, 0],
+        ['산 것만 있고 아직 포지션이 없다', 2, 0, 2, 2],
+        ['모두 포지션에 올랐다', 8, 8, 0, 0],
+    ])('결과를 확인하는 중인 봇 매수: %s', async (_name, quantity, booked, claimed, expected) => {
+        m.holdings.mockResolvedValue([us('AAPL', quantity)]);
+        m.openPositions.mockResolvedValue(
+            booked ? [{ symbol: 'AAPL', quantity: booked, avgPrice: '100' }] : [],
+        );
+        m.claimed.mockResolvedValue(new Map(claimed ? [['AAPL', claimed]] : []));
+        const [{ holdings }] = await (await accountsGET(get('/api/accounts'))).json();
+        expect(holdings[0].botUnbooked).toBe(expected);
     });
 
     it('dry_run에서는 봇 포지션이 모의라 봇 몫이 0이다', async () => {
