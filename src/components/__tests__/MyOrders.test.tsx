@@ -250,14 +250,27 @@ describe('MyOrders', () => {
         it('가격과 수량을 한 줄에, 이미 아는 것은 뺀다. 고치고 취소하는 버튼은 그대로다', () => {
             renderBrief(pair);
             const [stop, target] = items();
-            expect(stop).toMatch(/^손절 \$150\.00 3주감시 중, [\d. :]+까지수정취소$/);
+            expect(stop).toMatch(
+                /^손절 \$150\.00 시장가 3주감시 중, 메리츠 앱에는 없음, [\d. :]+까지, 세트수정취소$/,
+            );
             expect(target).toMatch(
-                /^익절 \$170\.00 3주메리츠에 주문됨, 1주 체결됨, [\d. :]+까지수정취소$/,
+                /^익절 \$170\.00 3주메리츠에 주문됨, 1주 체결됨, [\d. :]+까지, 세트수정취소$/,
             );
             // 어느 종목의 무엇을 취소하는지는 버튼의 이름에 남는다.
             expect(screen.getByRole('button', { name: 'AAPL 손절 3주 취소' })).toBeInTheDocument();
             // 바로 아래가 고치는 칸이다. 전체 취소는 대기 목록에 있다.
             expect(screen.queryByRole('button', { name: '전체 취소' })).not.toBeInTheDocument();
+        });
+
+        it('worst: 지정가로 걸려 있지 않은 익절은 시장가라고 적는다. 증권사가 받지 않아 앱이 지켜보거나, 이미 시장가로 나갔다', () => {
+            const target = { condition: 'price_gte', triggerPrice: '170' } as const;
+            renderBrief([
+                reservation({ id: 1, ...target, state: 'watching', note: 'order-refused' }),
+                reservation({ id: 2, ...target, state: 'placed', atMarket: true }),
+            ]);
+            const [watched, sold] = items();
+            expect(watched).toMatch(/^익절 \$170\.00 시장가 3주감시 중, 메리츠 앱에는 없음, /);
+            expect(sold).toMatch(/^익절 \$170\.00 시장가 3주메리츠에 주문됨, /);
         });
 
         it('worst: 걸지 못한 까닭과, 가격이 아닌 예약의 조건은 줄이지 않는다', () => {

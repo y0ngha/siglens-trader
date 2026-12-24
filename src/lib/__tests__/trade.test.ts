@@ -1141,6 +1141,12 @@ describe('손절, 익절칸', () => {
             }
         });
 
+        it('1달러 미만은 소수 넷째 자리까지, 그 위는 센트까지다', () => {
+            expect(stepPercent(0.5123, 0.5123, -1)).toBe(0.5072);
+            expect(stepPercent(1.0123, 1.0123, -1)).toBe(1);
+            expect(stepPercent(1.37, 1.37, 1)).toBe(1.38);
+        });
+
         it('worst: 0 이하로 내려가지 않는다', () => {
             expect(stepPercent(1, 100, -1)).toBeGreaterThan(0);
         });

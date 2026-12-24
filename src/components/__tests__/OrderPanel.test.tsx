@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { OrderPanel, type OrderForm } from '../OrderPanel';
+import { SheetFrame } from '../Sheet';
 import {
     api,
     ApiError,
@@ -63,8 +64,8 @@ function renderPanel(
     over: Props = {},
     client = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
 ) {
-    const wrap = (props: Props) => (
-        <QueryClientProvider client={client}>
+    const wrap = (props: Props) => {
+        const panel = (
             <OrderPanel
                 account={account}
                 symbol="NVDA"
@@ -74,8 +75,14 @@ function renderPanel(
                 onResult={onResult}
                 {...props}
             />
-        </QueryClientProvider>
-    );
+        );
+        return (
+            <QueryClientProvider client={client}>
+                {/* 호가창이 없으면 창 안이다. */}
+                {props.book === false ? <SheetFrame onClose={vi.fn()}>{panel}</SheetFrame> : panel}
+            </QueryClientProvider>
+        );
+    };
     const view = render(wrap(over));
     return { ...view, rerender: (next: Props) => view.rerender(wrap({ ...over, ...next })) };
 }
@@ -561,15 +568,16 @@ describe('OrderPanel: 보낸 뒤', () => {
         it('직접 사는 주문은 그것까지 쓴다. 서버가 예약을 거두고 낸다', async () => {
             renderPanel({ reservedCash: 5000, account: { ...account, cash: 100 } });
             set('수량', '20');
-            expect(screen.getByText('현금 $5,100.00')).toBeInTheDocument();
-            expect(screen.getByText(/^매수 예약이 묶은 현금까지 씁니다\./)).toBeInTheDocument();
+            // 예약이 묶은 것까지다. 계좌의 현금($100)과 같은 이름으로 적지 않는다.
+            expect(screen.getByText('주문 가능 $5,100.00')).toBeInTheDocument();
+            expect(screen.getByText(/^매수 예약이 묶은 현금까지 쓰고,/)).toBeInTheDocument();
             await press();
             expect(mocked.placeOrder).toHaveBeenCalledTimes(1);
         });
 
         it('예약은 다른 예약이 묶은 현금을 쓰지 못한다', () => {
             renderPanel({ reservedCash: 5000, account: { ...account, cash: 400 } });
-            expect(screen.getByText('현금 $5,400.00')).toBeInTheDocument();
+            expect(screen.getByText('주문 가능 $5,400.00')).toBeInTheDocument();
             choose('예약');
             expect(screen.getByText('현금 $400.00')).toBeInTheDocument();
         });
@@ -628,13 +636,38 @@ describe('OrderPanel: 보낸 뒤', () => {
 describe('OrderPanel: 차트와 분석을 보면서 내는 낮은 모양', () => {
     it('머리에 방향과 어느 계좌의 무엇인지가 있다. 확인하는 사이 방향을 바꾸면 확인이 풀린다', async () => {
         renderPanel({ book: false, holding });
-        expect(screen.getByText('토스 NVDA')).toBeInTheDocument();
+        const head = screen.getByRole('button', { name: '닫기' }).parentElement!;
+        expect(head).toHaveTextContent('토스 NVDA$200.00 +5.26%');
         await press(1);
         expect(submitButton()).toHaveTextContent('한 번 더');
-        fireEvent.click(screen.getByRole('radio', { name: '매도' }));
+        fireEvent.click(within(head).getByRole('radio', { name: '매도' }));
         expect(submitButton()).toHaveTextContent(/^매도$/);
         expect(summary()).toBe('토스에서 NVDA 1주 시장가 매도');
         expect(mocked.placeOrder).not.toHaveBeenCalled();
+    });
+
+    it('현금을 못 읽었으면 그렇다고 말한다. 비율 버튼이 왜 눌리지 않는지 알아야 한다', () => {
+        renderPanel({ book: false, account: { ...account, cash: null } });
+        expect(screen.getByText('현금 조회 실패')).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: '최대' })).toBeDisabled();
+    });
+
+    it('worst: 연달아 누르는 동안 생기고 사라지는 말은 버튼 위의 한 자리다. 칸 옆에 생기면 다음 누름이 "최대"에 닿는다', () => {
+        renderPanel({ book: false, reservedCash: 5000, account: { ...account, cash: 400 } });
+        const place = screen.getByTestId('order-summary').nextElementSibling;
+        expect(place).toBeEmptyDOMElement();
+        set('수량', '3');
+        expect(place).toHaveTextContent(/^매수 예약이 묶은 현금까지 쓰고,/);
+        set('수량', '99');
+        expect(summary()).toBe('27주까지 살 수 있습니다');
+        expect(place).toBeEmptyDOMElement();
+        expect(screen.getByTestId('order-summary').nextElementSibling).toBe(place);
+        fireEvent.click(screen.getByRole('radio', { name: '예약' }));
+        set('조건 가격', '190');
+        set('수량', '3');
+        expect(place).toHaveTextContent(
+            '당일 유효, 지금 토스에 지정가로 주문됩니다. 지금 현금($400.00)보다 많습니다.',
+        );
     });
 
     it('적은 가격이 현재가에서 얼마나 떨어져 있는지 가격 옆에 적는다', () => {
@@ -806,7 +839,10 @@ describe('OrderPanel: 지정가', () => {
             expect(keep()).not.toBeInTheDocument();
             set('가격', '210');
             expect(keep()).not.toBeInTheDocument();
+            expect(atOpen()).toBeInTheDocument();
             set('가격', '190');
+            // 둘을 나란히 놓으면 적은 가격을 버리는 쪽을 누르기 쉽다.
+            expect(atOpen()).not.toBeInTheDocument();
             fireEvent.click(screen.getByRole('button', { name: '$190.00에 예약' }));
             expect(summary()).toBe('토스에서 NVDA 1주 $190.00 지정가 매수');
             // 지금 나가지 않는다. 장이 열리는 때에 증권사로 간다.
@@ -982,7 +1018,7 @@ describe('OrderPanel: 예약', () => {
     });
 
     it('정규장 밖이면 지켜보는 예약은 정규장 가격으로 본다고 말한다. 머리의 가격과 다르다', () => {
-        const note = () => screen.queryByText('정규장 가격으로 지켜봅니다.');
+        const note = () => screen.queryByText(/정규장 가격으로 지켜봅니다\.$/);
         const extended = { price: 160, change: -40, changePct: -20, volume: null, source: 'fmp' };
         const { rerender } = renderPanel({
             quote: { ...quote, marketOpen: false, session: 'pre', extended },

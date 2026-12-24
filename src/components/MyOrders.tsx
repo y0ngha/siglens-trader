@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { Fragment, useEffect, useRef, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import {
     api,
@@ -14,6 +14,7 @@ import { Stepper } from '@/components/Stepper';
 import { APPEAR_MS, useConfirm } from '@/lib/useConfirm';
 import { FIRST_PAGE, useConditions, useManualOrders, useOutsideOrders } from '@/lib/useMyOrders';
 import {
+    briefReservation,
     brokerReservationText,
     describeExits,
     describeReservation,
@@ -41,7 +42,6 @@ import {
     signedUsd,
     stopFallsShort,
     tone,
-    triggerText,
     untilText,
     usd,
     whereText,
@@ -283,7 +283,7 @@ export function Waiting({
     onLate?: LateNotice;
     /** 걸어 둔 것이 없을 때의 말. */
     empty?: string | null;
-    /** 한 종목의 손절, 익절 창 안이다. 이미 아는 것(종목, 세트)을 빼고 한 줄에 줄여 적는다: 바로 아래가 고치는 칸이다. */
+    /** 한 종목의 손절, 익절 창 안이다. 종목을 빼고 가격을 이름 옆에 적어 짧게 한다: 바로 아래가 고치는 칸이다. */
     brief?: boolean;
 }) {
     const queryClient = useQueryClient();
@@ -539,26 +539,27 @@ export function Waiting({
                                     symbol={r.symbol}
                                     side={r.side}
                                     what={reservedAction(r)}
-                                    quantity={r.quantity}
-                                    brief={brief && r.triggerPrice != null}
-                                    main={
-                                        brief && r.triggerPrice != null
-                                            ? triggerText(r)
-                                            : describeReservation(r)
+                                    // 바로 아래 칸의 익절과 같은 색이다.
+                                    whatTone={
+                                        brief && restsAtBroker(r) ? 'text-green-400' : undefined
                                     }
+                                    quantity={r.quantity}
+                                    brief={brief}
+                                    main={brief ? briefReservation(r) : describeReservation(r)}
                                     sub={[
-                                        whereText(r, undefined, brief),
+                                        whereText(r),
                                         r.filledQuantity ? `${r.filledQuantity}주 체결됨` : null,
                                         untilText(r),
                                         // 짝이 같이 걸려 있을 때만 세트다. 혼자 걸린 것도 묶음 번호는 있다.
-                                        !brief &&
                                         reservations.some(
                                             (o) =>
                                                 o.id !== r.id &&
                                                 r.groupId &&
                                                 o.groupId === r.groupId,
                                         )
-                                            ? '손절, 익절 세트'
+                                            ? brief
+                                                ? '세트'
+                                                : '손절, 익절 세트'
                                             : null,
                                     ]}
                                     note={
@@ -658,6 +659,7 @@ function WaitingRow({
     symbol,
     side,
     what = sideLabel(side),
+    whatTone = sideTone(side),
     quantity,
     main,
     sub,
@@ -676,6 +678,7 @@ function WaitingRow({
     brief?: boolean;
     /** 매수, 매도, 손절, 익절. */
     what?: string;
+    whatTone?: string;
     quantity: number;
     main: string;
     sub: Array<string | null>;
@@ -693,13 +696,22 @@ function WaitingRow({
     const facts = (
         <>
             <span className="block text-sm">
-                <span className={sideTone(side)}>{what}</span>{' '}
+                <span className={whatTone}>{what}</span>{' '}
                 <span className="font-medium tabular-nums">{brief ? main : symbol}</span> {quantity}
                 주
             </span>
             {!brief && <span className="block text-neutral-200 tabular-nums">{main}</span>}
             <span className="text-2xs block text-neutral-400">
-                {sub.filter(Boolean).join(', ')}
+                {/* 줄은 사정과 사정 사이에서만 바뀐다. 날짜와 시각이 갈라지면 읽기 어렵다. */}
+                {sub.filter(Boolean).map((part, i, all) => (
+                    <Fragment key={i}>
+                        {i > 0 && ' '}
+                        <span className="inline-block">
+                            {part}
+                            {i < all.length - 1 && ','}
+                        </span>
+                    </Fragment>
+                ))}
             </span>
             {note && <span className="text-2xs block text-yellow-500">{note}</span>}
         </>
@@ -832,14 +844,17 @@ function EditForm({
                     />
                 </div>
             )}
-            {valid && ask && (
-                <p className="col-span-2 text-xs text-yellow-500">
-                    {far &&
-                        `지금 걸린 가격보다 ${Math.round(Math.abs(change) * 100)}% ${change > 0 ? '높습니다' : '낮습니다'}. `}
-                    {more && `수량을 ${from}주에서 ${nextQuantity}주로 늘립니다. `}
-                    {sooner && '현재가를 지나면 바로 체결됩니다.'}
-                </p>
-            )}
+            {/* 자리는 늘 둔다. +를 누르는 순간 생기면 버튼이 손가락 밑에서 밀려난다. */}
+            <p className="col-span-2 min-h-5 text-xs text-yellow-500">
+                {valid && ask && (
+                    <>
+                        {far &&
+                            `지금 걸린 가격보다 ${Math.round(Math.abs(change) * 100)}% ${change > 0 ? '높습니다' : '낮습니다'}. `}
+                        {more && `수량을 ${from}주에서 ${nextQuantity}주로 늘립니다. `}
+                        {sooner && '현재가를 지나면 바로 체결됩니다.'}
+                    </>
+                )}
+            </p>
             <button
                 type="button"
                 disabled={!valid || busy}

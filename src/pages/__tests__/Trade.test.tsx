@@ -803,6 +803,15 @@ describe('TradePage: 화면', () => {
             }
         });
 
+        it('worst: 창의 머리에서 방향만 바꿔도 부모가 안다. 주문 탭에서 반대로 돌아가 있으면 팔려다 산다', async () => {
+            const user = renderPage('/trade?symbol=AAPL');
+            await user.click(await screen.findByRole('button', { name: '매수' }));
+            await user.click(popup().getByRole('radio', { name: '매도' }));
+            await user.click(screen.getByRole('tab', { name: '주문' }));
+            noPopup();
+            expect(await screen.findByRole('radio', { name: '매도' })).toBeChecked();
+        });
+
         it('호가를 보려고 주문 탭으로 옮기면 적던 방향, 가격, 수량으로 이어 간다', async () => {
             mockedApi.getQuote.mockResolvedValue(quote({ symbol: 'AAPL', price: 110 }));
             const user = renderPage('/trade?symbol=AAPL&view=chart');
@@ -1027,7 +1036,7 @@ describe('TradePage: 화면', () => {
         const user = renderPage('/trade?symbol=NVDA');
         await user.click(await screen.findByRole('button', { name: '매수' }));
         // 현금 $1,000에 묶인 5주 × $100을 더한다.
-        await waitFor(() => expect(popup().getByText('현금 $1,500.00')).toBeInTheDocument());
+        await waitFor(() => expect(popup().getByText('주문 가능 $1,500.00')).toBeInTheDocument());
         expect(popup().getByRole('button', { name: '최대 7주' })).toBeInTheDocument();
     });
 
@@ -1394,7 +1403,7 @@ describe('TradePage: 화면', () => {
         expect(popup().getByTestId('stop-target')).toHaveTextContent(/분석 \d:\//);
         // 매수 예약은 이 창의 것이 아니다.
         const row = popup().getByRole('listitem');
-        expect(row).toHaveTextContent('손절 $90.00 3주');
+        expect(row).toHaveTextContent('손절 $90.00 시장가 3주');
         await user.click(within(row).getByRole('button', { name: /취소$/ }));
         expect(mockedApi.cancelCondition).toHaveBeenCalledWith(7);
     });
@@ -1541,6 +1550,8 @@ describe('TradePage: 화면', () => {
             };
             await read(null, 'toss 503');
             expect(await popup().findByText('보유 수량을 확인하지 못했습니다.')).toBeVisible();
+            // 칸이 없는 동안에도 무슨 창인지는 적혀 있다.
+            expect(screen.getByRole('dialog')).toHaveTextContent(/^손절, 익절/);
             await read(accounts[0]!.holdings);
             // 적던 가격은 그대로다.
             expect(await popup().findByTestId('stop-target')).toHaveTextContent('105.00/');

@@ -156,8 +156,6 @@ export function describeReservation(
 export function whereText(
     o: Pick<ConditionalOrder, 'broker' | 'state' | 'startsAt'>,
     now: number = Date.now(),
-    /** 증권사 앱에 없다는 것은 바로 옆에 적혀 있다. */
-    brief = false,
 ): string {
     const broker = brokerLabel(o.broker);
     const at = o.startsAt && clockText(o.startsAt, now);
@@ -170,7 +168,6 @@ export function whereText(
         case 'scheduled':
             return at ? `${at}에 ${broker}로 주문` : `${broker}에 주문 대기`;
         case 'watching':
-            if (brief) return watch;
             // 가상계좌에는 열어 볼 앱이 없다.
             return o.broker === 'paper' ? `${broker}, ${watch}` : `${watch}, ${broker} 앱에는 없음`;
         default:
@@ -300,10 +297,18 @@ const DAY_MS = 86_400_000;
 /** 이보다 일찍 끝나는 예약은 언제까지인지 적는다. 오늘 밤 사라질 손절이 30일짜리와 똑같이 보이면 안 된다. */
 const ENDS_SOON_MS = 7 * DAY_MS;
 /** 걸어 둔 가격 예약이 나가는 가격: "$2.37", "시가 -3.0%". */
-export const triggerText = (o: ConditionalOrder) =>
+const triggerText = (o: ConditionalOrder) =>
     o.triggerBasis
         ? `${o.triggerBasis === 'open' ? '시가' : '전일 종가'} ${signed(Number(o.triggerPct), 1)}%`
         : usd(Number(o.triggerPrice));
+/**
+ * 종목과 손절 / 익절을 이미 아는 자리의 짧은 모양: "$97.40", "$80.00 시장가". 가격이 아닌 예약은 줄이지 않는다. 시장가로 나가는 것은
+ * 여기서도 그렇게 적는다: 증권사가 받지 않아 앱이 지켜보는 익절을 지정가로 걸려 있는 줄 알면 안 된다.
+ */
+export const briefReservation = (o: ConditionalOrder) =>
+    o.triggerPrice == null && o.triggerBasis == null
+        ? describeReservation(o)
+        : `${triggerText(o)}${goesAsLimit(o) ? '' : ' 시장가'}`;
 /** 걸어 둔 매도 예약 하나: "손절 $2.37". */
 function describeExit(o: ConditionalOrder): string {
     if (o.condition === 'at_open') return '장 시작에 매도';

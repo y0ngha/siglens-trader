@@ -436,6 +436,17 @@ export function OrderPanel({
                   : quote?.closesAt && !resting
                     ? `${shortDateTime(quote.closesAt)}까지`
                     : '당일 유효';
+    const cashNote =
+        side !== 'buy' || !overCash || overMax
+            ? null
+            : kind === 'reserve'
+              ? `지금 현금(${usd(account.cash!)})보다 많습니다.`
+              : '매수 예약이 묶은 현금까지 쓰고, 그 예약은 남은 현금으로 다시 겁니다.';
+    /** 버튼 위의 둘째 줄: 언제까지, 어디로 어떻게, 현금 사정. */
+    const notes = [lasts, planned && routeText(account.broker, planned, quote), cashNote]
+        .filter(Boolean)
+        .join(', ')
+        .replaceAll('., ', '. ');
     const reserved = reading.reservation && {
         side,
         condition: reading.reservation.condition,
@@ -756,14 +767,16 @@ export function OrderPanel({
         />
     );
     const pctInput = (
-        <div className="flex items-center gap-1">
-            <SmallInput
-                label="퍼센트"
-                value={pctText}
-                placeholder="3"
-                onChange={(text) => setPctText(decimalInput(text))}
-            />
-            <span className="text-xs text-neutral-400">%</span>
+        <div className="flex flex-wrap items-center gap-1">
+            <div className="flex min-w-16 flex-1 items-center gap-1">
+                <SmallInput
+                    label="퍼센트"
+                    value={pctText}
+                    placeholder="3"
+                    onChange={(text) => setPctText(decimalInput(text))}
+                />
+                <span className="text-xs text-neutral-400">%</span>
+            </div>
             <Choices
                 label="방향"
                 options={[
@@ -772,7 +785,7 @@ export function OrderPanel({
                 ]}
                 value={up ? 'up' : 'down'}
                 onChange={(d) => setUp(d === 'up')}
-                className="shrink-0"
+                className="grow"
             />
         </div>
     );
@@ -831,17 +844,26 @@ export function OrderPanel({
                             </div>
                         )}
                     </div>
-                    <p className="text-2xs mt-1 text-right text-neutral-500 tabular-nums empty:hidden">
-                        {when === 'price'
-                            ? [splitting && '첫 가격', awayText(Number(triggerText))]
-                                  .filter(Boolean)
-                                  .join(', ')
-                            : basisHint}
+                    {/* 자리는 늘 둔다. 가격을 적는 순간 생기면 버튼이 손가락 밑에서 밀려난다. */}
+                    <p className="text-2xs mt-1 min-h-4.5 text-right break-keep text-neutral-500 tabular-nums">
+                        {[
+                            when !== 'price'
+                                ? basisHint
+                                : awayText(Number(triggerText)) &&
+                                  `${splitting ? '첫 가격, ' : ''}${awayText(Number(triggerText))}`,
+                            // 머리의 가격은 시간외 가격인데 지켜보는 예약은 그것을 보지 않는다.
+                            planned && !resting && quote?.extended && '정규장 가격으로 지켜봅니다.',
+                        ]
+                            .filter(Boolean)
+                            .join(', ')}
                     </p>
                 </div>
             )}
             {chips.length > 0 && (kind !== 'reserve' || when === 'price') && (
-                <ChipRow label="분석이 낸 가격">
+                <ChipRow
+                    label="분석이 낸 가격"
+                    value={kind === 'market' ? null : kind === 'limit' ? limitText : triggerText}
+                >
                     <LevelChips
                         levels={chips}
                         onPick={pickPrice}
@@ -862,7 +884,10 @@ export function OrderPanel({
                 name="수량"
                 hint={
                     side === 'buy'
-                        ? cash != null && `현금 ${usd(cash)}`
+                        ? cash == null
+                            ? '현금 조회 실패'
+                            : // 예약이 묶은 돈까지 넣으면 계좌의 현금보다 많다. 같은 이름으로 다른 금액을 적지 않는다.
+                              `${cash === account.cash ? '현금' : '주문 가능'} ${usd(cash)}`
                         : avgPrice != null && `평단 ${usd(avgPrice)}`
                 }
             >
@@ -904,19 +929,13 @@ export function OrderPanel({
                 {holdingsUnknown && (
                     <p className="text-yellow-500">보유 수량을 확인하지 못했습니다.</p>
                 )}
-                {side === 'buy' && overCash && !overMax && (
-                    <p className="text-yellow-500">
-                        {kind === 'reserve'
-                            ? `지금 현금(${usd(account.cash!)})보다 많습니다.`
-                            : '매수 예약이 묶은 현금까지 씁니다. 그 예약은 남은 현금으로 다시 겁니다.'}
-                    </p>
-                )}
             </div>
         </section>
     );
     const reserveArea = kind === 'reserve' && !isTimed && (
         <section className={area}>
-            <div className="grid grid-cols-2 gap-x-3 gap-y-2">
+            {/* 둘이 나란히 들어가지 않는 폭이면 위아래로 놓는다. */}
+            <div className="flex flex-wrap gap-x-3 gap-y-2">
                 <Field name="유효 기간">
                     <Choices
                         label="유효 기간"
@@ -999,10 +1018,6 @@ export function OrderPanel({
                         </span>
                     ))}
                 </div>
-            )}
-            {/* 머리의 가격은 시간외 가격인데 지켜보는 예약은 그것을 보지 않는다. */}
-            {planned && !resting && quote?.extended && (
-                <p className="text-2xs px-1 text-neutral-500">정규장 가격으로 지켜봅니다.</p>
             )}
         </>
     );
@@ -1103,15 +1118,12 @@ export function OrderPanel({
                         <p className="text-xs text-neutral-200" data-testid="order-summary">
                             {problem ?? `${brokerLabel(account.broker)}에서 ${summary}`}
                         </p>
-                        {!problem && (
-                            <p
-                                className={`text-2xs ${immediate ? 'text-yellow-500' : 'text-neutral-500'}`}
-                            >
-                                {[lasts, planned && routeText(account.broker, planned, quote)]
-                                    .filter(Boolean)
-                                    .join(', ')}
-                            </p>
-                        )}
+                        {/* 수량이나 가격을 연달아 누르는 동안 생기고 사라지는 말은 모두 이 자리다. 칸 옆에 생기면 버튼이 손가락 밑에서 밀려난다. */}
+                        <p
+                            className={`text-2xs min-h-4.5 ${immediate || cashNote ? 'text-yellow-500' : 'text-neutral-500'}`}
+                        >
+                            {!problem && notes}
+                        </p>
                     </div>
                     {/* 수량을 잘못 넣은 것은 금액에서 가장 먼저 보인다. */}
                     {!problem && amount != null && (
@@ -1150,17 +1162,9 @@ export function OrderPanel({
 
 const sharesOf = (rows: SplitRow[]) => rows.reduce((sum, r) => sum + (Number(r.quantity) || 0), 0);
 
-function Field({
-    name,
-    className,
-    children,
-}: {
-    name: string;
-    className?: string;
-    children: React.ReactNode;
-}) {
+function Field({ name, children }: { name: string; children: React.ReactNode }) {
     return (
-        <div className={className}>
+        <div className="min-w-22 flex-1">
             <p className="text-2xs mb-0.5 text-neutral-500">{name}</p>
             {children}
         </div>

@@ -11,7 +11,6 @@ export function Stepper({
     onStep,
     decimal = false,
     placeholder,
-    inputLabel = label,
 }: {
     label: string;
     value: string;
@@ -19,8 +18,6 @@ export function Stepper({
     onStep: (direction: 1 | -1) => void;
     decimal?: boolean;
     placeholder?: string;
-    /** 입력칸의 이름이 버튼과 다를 때. */
-    inputLabel?: string;
 }) {
     return (
         <div className="border-line-strong bg-card focus-within:border-ink flex min-w-0 items-stretch overflow-hidden rounded-lg border">
@@ -33,7 +30,7 @@ export function Stepper({
                 −
             </button>
             <input
-                aria-label={inputLabel}
+                aria-label={label}
                 inputMode={decimal ? 'decimal' : 'numeric'}
                 value={value}
                 placeholder={placeholder}
@@ -148,28 +145,47 @@ export function Chip({
 /** `px-3`. */
 const ROW_PAD_PX = 12;
 /** 옆으로 넘기는 추천들. 상자의 끝까지 닿아, 잘린 것이 아니라 더 있는 것으로 보인다. */
-export function ChipRow({ label, children }: { label: string; children: ReactNode }) {
+export function ChipRow({
+    label,
+    lead,
+    value,
+    children,
+}: {
+    label: string;
+    /** 배지를 정하는 것(무엇에서 재는가). 넘겨도 왼쪽에 남는다. */
+    lead?: ReactNode;
+    /** 지금 적혀 있는 값. 바뀔 때마다 그 배지가 보이게 넘긴다. */
+    value: string | null;
+    children: ReactNode;
+}) {
     const ref = useRef<HTMLDivElement>(null);
-    const chosen = useRef<string | null>(null);
-    // 고른 것이 가려져 있으면 보이는 데까지 넘긴다. 고른 것이 바뀔 때만 한다: 시세가 올 때마다 하면 넘겨 보던 것이 되돌아간다.
+    const leadRef = useRef<HTMLDivElement>(null);
+    // 적힌 값이 바뀔 때만 넘긴다. "현재가 -3%"는 시세가 오갈 때마다 고른 것이 됐다가 아니게 된다: 그때마다 넘기면 누르려던 배지가 손가락
+    // 밑에서 바뀐다.
     useEffect(() => {
         const row = ref.current!;
         const chip = row.querySelector<HTMLElement>('[aria-pressed="true"]');
-        const name = chip?.textContent ?? null;
-        if (name === chosen.current) return;
-        chosen.current = name;
         if (!chip) return;
-        const most = chip.offsetLeft - ROW_PAD_PX;
+        const most = chip.offsetLeft - (leadRef.current?.offsetWidth ?? ROW_PAD_PX);
         const least = chip.offsetLeft + chip.offsetWidth + ROW_PAD_PX - row.clientWidth;
         row.scrollLeft = Math.max(least, Math.min(most, row.scrollLeft));
-    });
+    }, [value]);
     return (
         <div
             ref={ref}
             role="group"
             aria-label={label}
-            className="scrollbar-hide relative -mx-3 -my-1.5 flex items-center gap-1.5 overflow-x-auto px-3"
+            // 왼쪽에 남는 것이 있으면 왼쪽 여백은 그것이 갖는다. 줄에 두면 브라우저가 그만큼 안쪽에 붙인다.
+            className={`scrollbar-hide relative -mx-3 -my-1.5 flex items-center gap-1.5 overflow-x-auto pr-3 ${lead ? '' : 'pl-3'}`}
         >
+            {lead && (
+                <div
+                    ref={leadRef}
+                    className="bg-card sticky left-0 z-10 -mr-1.5 shrink-0 pr-1.5 pl-3"
+                >
+                    {lead}
+                </div>
+            )}
             {children}
         </div>
     );
@@ -182,19 +198,26 @@ export function ChipRow({ label, children }: { label: string; children: ReactNod
 export function Row({
     name,
     hint,
+    tall = false,
     aside,
     children,
 }: {
     name: ReactNode;
     hint?: ReactNode;
+    /** 값을 적으면 사정이 두 줄로 생긴다. 그 자리를 미리 비워 두어, 연달아 누르는 버튼이 손가락 밑에서 움직이지 않게 한다. */
+    tall?: boolean;
     /** 이름과 조작하는 것 사이의 버튼. 세로 가운데에 맞춘다. */
     aside?: ReactNode;
     children: ReactNode;
 }) {
     return (
         <div className="@container">
-            <div className="flex flex-col gap-1 @2xs:flex-row @2xs:items-center @2xs:gap-3">
-                <div className="flex min-w-0 flex-1 items-baseline justify-between gap-2 @2xs:block">
+            <div
+                className={`flex flex-col gap-1 @2xs:flex-row @2xs:items-center @2xs:gap-3 ${tall ? '@2xs:min-h-15' : ''}`}
+            >
+                <div
+                    className={`flex min-w-0 flex-1 items-baseline justify-between gap-2 @2xs:block ${tall ? 'min-h-10 @2xs:min-h-0' : ''}`}
+                >
                     <div className="text-ink text-sm font-medium">{name}</div>
                     {hint && <div className="text-2xs text-neutral-500 tabular-nums">{hint}</div>}
                 </div>

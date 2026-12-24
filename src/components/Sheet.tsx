@@ -158,7 +158,8 @@ export function Sheet({
             <SheetFrame
                 head={head}
                 onClose={onClose}
-                className="min-h-0 overflow-y-auto overscroll-contain"
+                // 적는 칸으로 옮겨 가면 아래 붙은 버튼 위로 보이게 넘긴다.
+                className="min-h-0 scroll-pb-32 overflow-y-auto overscroll-contain"
             >
                 {children}
             </SheetFrame>

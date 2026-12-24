@@ -1,4 +1,5 @@
 import { fireEvent, render, screen } from '@testing-library/react';
+import type { ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Chip, ChipRow, Choices, Row, Stepper } from '../Stepper';
 
@@ -69,26 +70,27 @@ describe('ChipRow: 옆으로 넘기는 배지들', () => {
             .mockImplementation(typeof value === 'number' ? () => value : value);
     afterEach(() => vi.restoreAllMocks());
     const names = ['가', '나', '다', '라', '마'];
-    const row = (chosen: string | null) => (
-        <ChipRow label="가격">
+    /** `active`를 따로 주지 않으면 적힌 값이 곧 고른 배지다. */
+    const row = (value: string | null, active = value, lead?: ReactNode) => (
+        <ChipRow label="가격" value={value} lead={lead}>
             {names.map((name) => (
-                <Chip key={name} active={name === chosen} onClick={vi.fn()}>
+                <Chip key={name} active={name === active} onClick={vi.fn()}>
                     {name}
                 </Chip>
             ))}
         </ChipRow>
     );
-    const setup = (chosen: string | null) => {
+    const setup = (value: string | null, lead?: ReactNode) => {
         vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(300);
         place('offsetWidth', 100);
         place('offsetLeft', function () {
             return names.indexOf(this.textContent ?? '') * 100;
         });
-        const view = render(row(chosen));
+        const view = render(row(value, value, lead));
         return { ...view, group: screen.getByRole('group', { name: '가격' }) };
     };
 
-    it('고른 것이 가려져 있으면 보이는 데까지 넘긴다. 이미 보이면 그대로 둔다', () => {
+    it('적힌 값이 바뀌어 고른 것이 가려지면 보이는 데까지 넘긴다. 이미 보이면 그대로 둔다', () => {
         const { group, rerender } = setup('마');
         // 끝(500)과 여백 12까지 보이려면 212를 넘긴다.
         expect(group.scrollLeft).toBe(212);
@@ -98,12 +100,22 @@ describe('ChipRow: 옆으로 넘기는 배지들', () => {
         expect(group.scrollLeft).toBeLessThanOrEqual(0);
     });
 
-    it('worst: 시세가 와서 다시 그려져도 손으로 넘겨 둔 자리는 그대로다', () => {
+    it('왼쪽에 남는 것이 있으면 그 밑으로 들어간 것도 가려진 것이다', () => {
+        const lead = <span>기준</span>;
+        const { group, rerender } = setup('마', lead);
+        expect(group.scrollLeft).toBe(212);
+        rerender(row('다', '다', lead));
+        // 200에 있는 것이 폭 100인 기준의 오른쪽에서 시작한다.
+        expect(group.scrollLeft).toBe(100);
+    });
+
+    it('worst: 시세가 오가며 고른 것이 됐다가 아니게 돼도, 손으로 넘겨 둔 자리는 그대로다', () => {
         const { group, rerender } = setup('마');
         group.scrollLeft = 40;
-        rerender(row('마'));
+        // 적힌 가격은 그대로인데 "현재가 -3%"의 가격이 움직였다가 돌아온다.
+        rerender(row('마', null));
         expect(group.scrollLeft).toBe(40);
-        rerender(row(null));
+        rerender(row('마', '마'));
         expect(group.scrollLeft).toBe(40);
     });
 });

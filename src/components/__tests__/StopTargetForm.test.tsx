@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { SheetFrame } from '../Sheet';
 import { StopTargetForm } from '../StopTargetForm';
 import { api, ApiError, type ConditionalOrder } from '@/lib/api';
 import { EMPTY_EXIT, rememberExitBasis, withExitPrice, type ExitDraft } from '@/lib/trade';
@@ -37,17 +38,16 @@ function renderForm(over: Partial<Props> & { first?: ExitDraft } = {}) {
         levels: [],
         ...over,
     };
-    const view = render(
+    // 화면에서처럼 창의 틀 안에 놓는다.
+    const wrap = (next: Partial<Props> = {}) => (
         <QueryClientProvider client={client}>
-            <Harness {...props} />
-        </QueryClientProvider>,
-    );
-    const rerender = (next: Partial<Props>) =>
-        view.rerender(
-            <QueryClientProvider client={client}>
+            <SheetFrame onClose={vi.fn()}>
                 <Harness {...props} {...next} />
-            </QueryClientProvider>,
-        );
+            </SheetFrame>
+        </QueryClientProvider>
+    );
+    const view = render(wrap());
+    const rerender = (next: Partial<Props>) => view.rerender(wrap(next));
     return { invalidate, rerender, unmount: view.unmount };
 }
 const submitButton = () =>
@@ -69,10 +69,8 @@ beforeEach(() => {
 describe('StopTargetForm', () => {
     it('어느 계좌의 무엇에 거는지 머리에 적혀 있다', () => {
         renderForm({ broker: 'meritz' });
-        expect(screen.getByText('메리츠').parentElement).toHaveTextContent(
-            '메리츠 AAPL 손절, 익절',
-        );
-        expect(screen.getByText('평단 $100.00, 현재가 $104.00')).toBeInTheDocument();
+        const head = screen.getByRole('button', { name: '닫기' }).parentElement;
+        expect(head).toHaveTextContent('메리츠 AAPL 손절, 익절평단 $100.00, 현재가 $104.00');
     });
 
     it('배지로 고르면 가격이 채워지고, 두 번 눌러 손절과 익절을 한 짝으로 건다', async () => {
@@ -166,14 +164,18 @@ describe('StopTargetForm', () => {
             broker: 'meritz',
             quote: { marketOpen: true, monthUntil },
         });
-        const alone = '이 앱이 지켜보다 시장가로 주문합니다. 메리츠 앱에는 보이지 않습니다.';
-        // 거는 쪽의 칸에만 적는다. 비어 있는 칸에 적으면 걸려 있는 줄 안다.
-        expect(screen.queryByText(alone)).not.toBeInTheDocument();
+        const stop = screen.getByText(
+            '이 앱이 지켜보다 시장가로 주문합니다. 메리츠 앱에는 보이지 않습니다.',
+        );
+        const target = screen.getByText('지금 메리츠에 지정가로 주문됩니다.');
+        // 거는 쪽에만 보인다. 비어 있는 칸에 보이면 걸려 있는 줄 안다. 자리는 늘 있다: 가격을 적는 순간 창이 커지면 연달아 누르던
+        // 손가락이 다른 배지에 닿는다.
+        for (const text of [stop, target]) expect(text).toHaveClass('invisible');
         fireEvent.click(screen.getByRole('button', { name: '평단 -5%' }));
-        expect(screen.getByText(alone)).toBeInTheDocument();
-        expect(screen.queryByText(/지정가로 주문됩니다/)).not.toBeInTheDocument();
+        expect(stop).not.toHaveClass('invisible');
+        expect(target).toHaveClass('invisible');
         fireEvent.click(screen.getByRole('button', { name: '평단 +10%' }));
-        expect(screen.getByText('지금 메리츠에 지정가로 주문됩니다.')).toBeInTheDocument();
+        expect(target).not.toHaveClass('invisible');
         expect(
             screen.getByText('1. 23. 06:00까지, 손절은 정규장에서만 나갑니다.'),
         ).toBeInTheDocument();
@@ -566,6 +568,29 @@ describe('StopTargetForm', () => {
         fireEvent.change(quantity, { target: { value: '1' } });
         press('손절, 익절 수량 줄이기');
         expect(quantity).toHaveValue('1');
+    });
+
+    it('worst: "전부"는 보유를 따라간다. 사이에 더 사면 그 주식에도 손절이 걸린다', () => {
+        const { rerender } = renderForm({ maxQuantity: 40 });
+        const quantity = screen.getByRole('textbox', { name: '손절, 익절 수량' });
+        fireEvent.click(screen.getByRole('button', { name: '절반' }));
+        rerender({ maxQuantity: 50 });
+        // 고른 절반은 그때의 절반이다.
+        expect(quantity).toHaveValue('20');
+        fireEvent.click(screen.getByRole('button', { name: '절반' }));
+        expect(quantity).toHaveValue('25');
+        fireEvent.click(screen.getByRole('button', { name: '전부' }));
+        rerender({ maxQuantity: 60 });
+        expect(quantity).toHaveValue('60');
+    });
+
+    it('1달러 미만은 배지와 +, - 모두 소수 넷째 자리까지다. 센트로 자르면 손절이 몇 %씩 어긋난다', () => {
+        renderForm({ avgPrice: 0.5123, price: 0.52 });
+        const stop = screen.getByRole('textbox', { name: '손절 가격' });
+        fireEvent.click(screen.getByRole('button', { name: '평단 -5%' }));
+        expect(stop).toHaveValue('0.4867');
+        fireEvent.click(screen.getByRole('button', { name: '손절 가격 줄이기' }));
+        expect(stop).toHaveValue('0.4816');
     });
 
     it('한 주뿐이면 절반이 없다', () => {
@@ -995,6 +1020,15 @@ describe('StopTargetForm', () => {
                 expect(box('손절')).toHaveValue('');
                 expect(box('손절')).toHaveAttribute('placeholder', '그대로');
                 expect(submitButton()).toHaveTextContent('바꾼 것이 없습니다');
+            });
+
+            it('worst: 손대지 않은 쪽에는 어떻게 걸리는지 적지 않는다. 증권사가 거절해 앱이 지켜보는 익절에 "주문됩니다"라고 하면 안 된다', () => {
+                renderForm({ exits: pair, quote: { marketOpen: true } });
+                const target = screen.getByText('지금 토스에 지정가로 주문됩니다.');
+                expect(target).toHaveClass('invisible');
+                // 고치면 그 가격으로 다시 낸다.
+                fireEvent.click(screen.getByRole('button', { name: '익절 가격 늘리기' }));
+                expect(target).not.toHaveClass('invisible');
             });
 
             it('기준을 바꿔도 걸어 둔 가격은 그대로다. +, -는 거기서부터 움직인다', () => {

@@ -317,6 +317,7 @@ export function StopTargetForm({
                                 ? (sameSide(side, exits ?? [])[0]?.quantity ?? quantity)
                                 : quantity
                         }
+                        goes={plans.some((p) => p.side === side)}
                         placeholder={
                             !exits
                                 ? '확인 중'
@@ -332,15 +333,16 @@ export function StopTargetForm({
                         onText={(text) => onDraft({ ...draft, [side]: text })}
                     />
                 ))}
-                <section className={CARD}>
+                <section className={`${CARD} py-2.5`}>
                     <Row
                         name="수량"
                         hint={`최대 ${maxQuantity}주`}
                         aside={
                             maxQuantity > 1 && (
                                 <Chip
+                                    // "전부"는 적지 않은 것과 같다. 더 사거나 팔리면 보유를 따라간다.
                                     onClick={() =>
-                                        setQtyText(String(quantity === half ? maxQuantity : half))
+                                        setQtyText(quantity === half ? null : String(half))
                                     }
                                 >
                                     {quantity === half ? '전부' : '절반'}
@@ -424,6 +426,7 @@ function ExitArea({
     text,
     at,
     shares,
+    goes,
     placeholder,
     broker,
     avgPrice,
@@ -438,6 +441,8 @@ function ExitArea({
     at: number | null;
     /** 그 가격에 팔릴 수량. */
     shares: number;
+    /** 누르면 이쪽이 새로 걸리거나 바뀐다. 손대지 않은 쪽이 지금 어디에 걸려 있는지는 위 목록이 말한다. */
+    goes: boolean;
     placeholder: string;
     broker: string;
     avgPrice: number;
@@ -453,8 +458,9 @@ function ExitArea({
     const isSet = at != null && at > 0;
     const gain = isSet && signed((at / avgPrice - 1) * 100, 1);
     return (
-        <section className={`${CARD} flex flex-col gap-2`}>
+        <section className={`${CARD} flex flex-col gap-1.5 py-2.5`}>
             <Row
+                tall
                 name={
                     <span className={side === 'stop' ? 'text-red-400' : 'text-green-400'}>
                         {label}
@@ -486,21 +492,26 @@ function ExitArea({
                     }}
                 />
             </Row>
-            <ChipRow label={`${label} 가격 고르기`}>
-                {/* 배지와 +, - 버튼의 %를 무엇에서 재는가. */}
-                <Choices
-                    small
-                    label={`${label} 기준`}
-                    options={[
-                        ['now', '현재가'],
-                        ['avg', '평단'],
-                    ]}
-                    value={basis}
-                    onChange={(next) => {
-                        rememberExitBasis(side, next);
-                        setBasis(next);
-                    }}
-                />
+            <ChipRow
+                label={`${label} 가격 고르기`}
+                value={text}
+                // 배지와 +, - 버튼의 %를 무엇에서 재는가.
+                lead={
+                    <Choices
+                        small
+                        label={`${label} 기준`}
+                        options={[
+                            ['now', '현재가'],
+                            ['avg', '평단'],
+                        ]}
+                        value={basis}
+                        onChange={(next) => {
+                            rememberExitBasis(side, next);
+                            setBasis(next);
+                        }}
+                    />
+                }
+            >
                 {from != null &&
                     PRESETS[side].map((pct) => {
                         const to = priceText(from * (1 + pct / 100));
@@ -526,15 +537,16 @@ function ExitArea({
                     onPick={(picked) => onText(priceText(picked))}
                 />
             </ChipRow>
-            {isSet && (
-                <p className="text-2xs break-keep text-neutral-500">
-                    {routeText(
-                        broker,
-                        { side: 'sell', condition: side === 'stop' ? 'price_lte' : 'price_gte' },
-                        quote,
-                    )}
-                </p>
-            )}
+            {/* 걸 것이 없을 때는 자리만 둔다: 적으면 걸려 있는 줄 알고, 빼면 가격을 적는 순간 창이 커지며 버튼이 밀려 올라간다. */}
+            <p
+                className={`text-2xs break-keep text-neutral-500 ${isSet && goes ? '' : 'invisible'}`}
+            >
+                {routeText(
+                    broker,
+                    { side: 'sell', condition: side === 'stop' ? 'price_lte' : 'price_gte' },
+                    quote,
+                )}
+            </p>
         </section>
     );
 }
