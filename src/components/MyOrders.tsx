@@ -21,8 +21,8 @@ import {
     errorText,
     exitsOf,
     hasNoStop,
-    isNoAnswer,
     isLiveOrder,
+    isNoAnswer,
     myShare,
     orderStatus,
     outsideOrderText,
@@ -41,6 +41,7 @@ import {
     signedUsd,
     stopFallsShort,
     tone,
+    triggerText,
     untilText,
     usd,
     whereText,
@@ -268,6 +269,7 @@ export function Waiting({
     onPick,
     onLate,
     empty = null,
+    brief = false,
 }: {
     orders: ManualOrder[];
     reservations: ConditionalOrder[];
@@ -281,6 +283,8 @@ export function Waiting({
     onLate?: LateNotice;
     /** 걸어 둔 것이 없을 때의 말. */
     empty?: string | null;
+    /** 한 종목의 손절, 익절 창 안이다. 이미 아는 것(종목, 세트)을 빼고 한 줄에 줄여 적는다: 바로 아래가 고치는 칸이다. */
+    brief?: boolean;
 }) {
     const queryClient = useQueryClient();
     const [appearedAt] = useState(Date.now);
@@ -536,12 +540,18 @@ export function Waiting({
                                     side={r.side}
                                     what={reservedAction(r)}
                                     quantity={r.quantity}
-                                    main={describeReservation(r)}
+                                    brief={brief && r.triggerPrice != null}
+                                    main={
+                                        brief && r.triggerPrice != null
+                                            ? triggerText(r)
+                                            : describeReservation(r)
+                                    }
                                     sub={[
-                                        whereText(r),
+                                        whereText(r, undefined, brief),
                                         r.filledQuantity ? `${r.filledQuantity}주 체결됨` : null,
                                         untilText(r),
                                         // 짝이 같이 걸려 있을 때만 세트다. 혼자 걸린 것도 묶음 번호는 있다.
+                                        !brief &&
                                         reservations.some(
                                             (o) =>
                                                 o.id !== r.id &&
@@ -622,7 +632,7 @@ export function Waiting({
                     ))}
                 </ul>
             )}
-            {cancelable > 1 && (
+            {cancelable > 1 && !brief && (
                 <button
                     type="button"
                     disabled={busy}
@@ -658,9 +668,12 @@ function WaitingRow({
     onCancel,
     onPick,
     busy,
+    brief = false,
 }: {
     symbol: string;
     side: string;
+    /** 가격까지 한 줄에 적는다. */
+    brief?: boolean;
     /** 매수, 매도, 손절, 익절. */
     what?: string;
     quantity: number;
@@ -681,9 +694,10 @@ function WaitingRow({
         <>
             <span className="block text-sm">
                 <span className={sideTone(side)}>{what}</span>{' '}
-                <span className="font-medium">{symbol}</span> {quantity}주
+                <span className="font-medium tabular-nums">{brief ? main : symbol}</span> {quantity}
+                주
             </span>
-            <span className="block text-neutral-200 tabular-nums">{main}</span>
+            {!brief && <span className="block text-neutral-200 tabular-nums">{main}</span>}
             <span className="text-2xs block text-neutral-400">
                 {sub.filter(Boolean).join(', ')}
             </span>

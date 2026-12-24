@@ -128,6 +128,8 @@ function ThemeChoice() {
             ]}
             value={useTheme()}
             onChange={setTheme}
+            // 바탕과 띠의 색이 같다.
+            className="border-line border"
         />
     );
 }

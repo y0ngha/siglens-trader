@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { MyOrders, type ListTab } from '../MyOrders';
+import { MyOrders, Waiting, type ListTab } from '../MyOrders';
 import {
     api,
     ApiError,
@@ -226,6 +226,49 @@ describe('MyOrders', () => {
         // 다른 날이면 날짜도 적는다(시험을 도는 곳의 시간대에 따라 오늘일 수도, 내일일 수도 있다).
         expect(rows[3]).toMatch(/장이 열리면 시장가(12\. 23\. )?23:31에 메리츠로 주문, .*까지/);
         expect(rows[4]).toMatch(/익절 AAPL 3주\$170\.00 지정가메리츠에 주문됨, .*까지/);
+    });
+
+    describe('한 종목의 손절, 익절 창 안에서는 짧게', () => {
+        const pair = [
+            reservation({ id: 1, groupId: 'g1' }),
+            reservation({
+                id: 4,
+                condition: 'price_gte',
+                triggerPrice: '170',
+                groupId: 'g1',
+                state: 'placed',
+                filledQuantity: 1,
+            }),
+        ];
+        const renderBrief = (reservations: ConditionalOrder[]) =>
+            render(
+                <QueryClientProvider client={new QueryClient()}>
+                    <Waiting brief orders={[]} reservations={reservations} />
+                </QueryClientProvider>,
+            );
+
+        it('가격과 수량을 한 줄에, 이미 아는 것은 뺀다. 고치고 취소하는 버튼은 그대로다', () => {
+            renderBrief(pair);
+            const [stop, target] = items();
+            expect(stop).toMatch(/^손절 \$150\.00 3주감시 중, [\d. :]+까지수정취소$/);
+            expect(target).toMatch(
+                /^익절 \$170\.00 3주메리츠에 주문됨, 1주 체결됨, [\d. :]+까지수정취소$/,
+            );
+            // 어느 종목의 무엇을 취소하는지는 버튼의 이름에 남는다.
+            expect(screen.getByRole('button', { name: 'AAPL 손절 3주 취소' })).toBeInTheDocument();
+            // 바로 아래가 고치는 칸이다. 전체 취소는 대기 목록에 있다.
+            expect(screen.queryByRole('button', { name: '전체 취소' })).not.toBeInTheDocument();
+        });
+
+        it('worst: 걸지 못한 까닭과, 가격이 아닌 예약의 조건은 줄이지 않는다', () => {
+            renderBrief([
+                reservation({ id: 1, note: '주문 거절: insufficient-cash' }),
+                reservation({ id: 2, condition: 'at_open', triggerPrice: null }),
+            ]);
+            const [refused, timed] = items();
+            expect(refused).toContain('주문 거절: 주문 가능 금액이 부족합니다');
+            expect(timed).toContain('장이 열리면 시장가');
+        });
     });
 
     it('증권사에 걸린 예약의 주문은 예약 한 줄로만 보인다. 일부 체결은 거기에 적는다', async () => {

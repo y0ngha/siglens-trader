@@ -20,7 +20,7 @@ import {
 import { TickerSearch } from '@/components/TickerSearch';
 import { MyPosition } from '@/components/MyPosition';
 import { CARD, Facts, type Fact } from '@/components/Panel';
-import { Sheet } from '@/components/Sheet';
+import { Sheet, SheetFrame } from '@/components/Sheet';
 import { Toast, type ToastMessage } from '@/components/Toast';
 import { SymbolAnalysis, SymbolChart } from '@/components/SymbolInsight';
 import { SymbolNews } from '@/components/SymbolNews';
@@ -390,7 +390,6 @@ export function TradePage() {
                     open?.kind === 'exit' ? open.draft : EMPTY_EXIT,
                     action,
                     picked,
-                    avgPrice,
                 ),
             }));
         }
@@ -472,9 +471,10 @@ export function TradePage() {
             </p>
         ) : (
             <>
-                <div className="border-line mb-3 border-b pb-3 empty:hidden">
+                <div className={`${CARD} mb-2 empty:hidden`}>
                     {/* 취소를 요청했는데 아직 확정되지 않은 주문도 여기 남는다. */}
                     <Waiting
+                        brief
                         orders={live.filter((o) => o.side === 'sell' && o.conditionId != null)}
                         reservations={exits ?? []}
                         onLate={setToast}
@@ -499,6 +499,8 @@ export function TradePage() {
                 />
             </>
         );
+    /** 보유를 다시 읽는 동안에는 칸이 없어 머리도 비어 있다. */
+    const exitHead = avgPrice == null && <p className="font-semibold">{POPUP_NAMES.exit}</p>;
     const position = holding && (
         <MyPosition
             broker={account.broker}
@@ -706,19 +708,14 @@ export function TradePage() {
                     <div className="scrollbar-hide sticky top-(--top) flex max-h-[calc(100dvh-var(--top))] flex-col gap-3 overflow-y-auto pt-2 pb-4">
                         {position}
                         {popup?.kind === 'exit' ? (
-                            <section aria-label={POPUP_NAMES.exit} className={CARD}>
-                                <div className="mb-1 flex items-center justify-between">
-                                    <h3 className="text-sm font-semibold">{POPUP_NAMES.exit}</h3>
-                                    <button
-                                        type="button"
-                                        aria-label="닫기"
-                                        onClick={() => setPopup(null)}
-                                        className="-my-2 -mr-2 min-h-11 min-w-11 text-neutral-400"
-                                    >
-                                        ✕
-                                    </button>
-                                </div>
-                                {exitForm(popup.draft)}
+                            // 자르되(clip) 스크롤하는 칸으로 만들지 않는다. 그러면 거는 버튼이 화면 아래에 붙지 않는다.
+                            <section
+                                aria-label={POPUP_NAMES.exit}
+                                className="border-line bg-card overflow-clip rounded-lg border"
+                            >
+                                <SheetFrame head={exitHead} onClose={() => setPopup(null)}>
+                                    {exitForm(popup.draft)}
+                                </SheetFrame>
                             </section>
                         ) : (
                             symbol && (
@@ -764,12 +761,7 @@ export function TradePage() {
                         popup.kind === 'open' ? (
                             <p className="font-semibold">{POPUP_NAMES.open}</p>
                         ) : (
-                            <SheetHead
-                                broker={account.broker}
-                                symbol={symbol}
-                                quote={quote.data}
-                                price={price}
-                            />
+                            popup.kind === 'exit' && exitHead
                         )
                     }
                     onClose={() => setPopup(null)}
@@ -783,11 +775,13 @@ export function TradePage() {
                     {popup.kind === 'order' ? (
                         orderPanel(popup, true)
                     ) : popup.kind === 'open' ? (
-                        <OpenOrders
-                            accounts={accounts.data}
-                            onPick={openSymbol}
-                            onLate={setToast}
-                        />
+                        <div className={CARD}>
+                            <OpenOrders
+                                accounts={accounts.data}
+                                onPick={openSymbol}
+                                onLate={setToast}
+                            />
+                        </div>
                     ) : (
                         exitForm(popup.draft)
                     )}
@@ -836,32 +830,6 @@ function QuoteWarning({
             {stale
                 ? `${new Date(updatedAt).toLocaleTimeString('ko-KR')} 시세입니다. 새 시세를 받지 못하고 있습니다.`
                 : '아직 오늘 체결을 받지 못했습니다. 어제 종가입니다.'}
-        </p>
-    );
-}
-
-/** 창의 머리: 어느 계좌에서 무엇을 지금 얼마에. */
-function SheetHead({
-    broker,
-    symbol,
-    quote,
-    price,
-}: {
-    broker: string;
-    symbol: string;
-    quote: Quote | undefined;
-    price: number | null;
-}) {
-    const changePct = (quote?.extended ?? quote)?.changePct;
-    return (
-        <p className="truncate font-semibold tabular-nums">
-            <span className="text-sm font-normal text-neutral-400">{brokerLabel(broker)}</span>{' '}
-            {symbol} {price != null && usd(price)}{' '}
-            {changePct != null && (
-                <span className={`text-sm font-normal ${tone(changePct)}`}>
-                    {signed(changePct)}%
-                </span>
-            )}
         </p>
     );
 }

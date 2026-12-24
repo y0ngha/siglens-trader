@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { Sheet } from '../Sheet';
+import { Sheet, SheetFrame, SheetHead } from '../Sheet';
 
 const viewport = (over: Partial<VisualViewport>) => {
     const target = Object.assign(new EventTarget(), {
@@ -160,5 +160,34 @@ describe('Sheet', () => {
         expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
         expect(connected).toEqual([true]);
         close.mockRestore();
+    });
+});
+
+describe('SheetHead: 안의 칸이 창의 머리에 놓는 것', () => {
+    const inside = (
+        <div data-testid="body">
+            <SheetHead>
+                <button type="button">매도</button>
+            </SheetHead>
+            <p>가격</p>
+        </div>
+    );
+    const head = () => screen.getByRole('button', { name: '닫기' }).parentElement!;
+
+    it.each([
+        ['창', <Sheet key="s" label="주문" onClose={vi.fn()} children={inside} />],
+        ['넓은 화면의 틀', <SheetFrame key="f" onClose={vi.fn()} children={inside} />],
+    ])('%s에서는 닫기 옆에 있다', (_name, view) => {
+        render(view);
+        const button = screen.getByRole('button', { name: '매도' });
+        expect(head()).toContainElement(button);
+        expect(screen.getByTestId('body')).not.toContainElement(button);
+    });
+
+    it('창이 아니면 그 자리에 그대로 있다', () => {
+        render(inside);
+        expect(screen.getByTestId('body')).toContainElement(
+            screen.getByRole('button', { name: '매도' }),
+        );
     });
 });

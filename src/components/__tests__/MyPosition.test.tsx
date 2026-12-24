@@ -74,8 +74,7 @@ describe('MyPosition', () => {
         expect(box).toHaveTextContent('메리츠 100주, 평단 $2.90-$28.00 (-9.66%)');
         expect(within(box).getByText('-$28.00').parentElement).toHaveClass('text-red-400');
         await userEvent.click(within(box).getByRole('button', { name: '손절, 익절 없음 걸기' }));
-        // 이미 평단 대비 손절이 지난 가격이라, 가격으로 정하는 칸이 열린다.
-        expect(onExit).toHaveBeenCalledWith({ ...EMPTY_EXIT, mode: 'price' });
+        expect(onExit).toHaveBeenCalledWith(EMPTY_EXIT);
     });
 
     it('걸어 둔 손절, 익절은 한 줄로 보이고 고칠 수 있다', () => {
@@ -153,16 +152,6 @@ describe('MyPosition', () => {
             expect(await within(box).findByText(/자동매매가 꺼져 있어/)).toBeInTheDocument();
             expect(box).not.toHaveTextContent('마감 때 매도');
         });
-    });
-
-    it('평단에서 멀지 않으면 평단 대비 %로 정하는 칸이 열린다. 걸어 둔 것이 있으면 그 가격이 보이게 연다', async () => {
-        const box = renderPosition({ price: 2.88 });
-        await userEvent.click(within(box).getByRole('button'));
-        expect(onExit).toHaveBeenCalledWith(EMPTY_EXIT);
-        cleanup();
-        const placed = renderPosition({ price: 2.88, exits: [exit()] });
-        await userEvent.click(within(placed).getByRole('button', { name: /수정$/ }));
-        expect(onExit).toHaveBeenLastCalledWith({ ...EMPTY_EXIT, mode: 'price' });
     });
 
     it('손절이 내 주식보다 적게 걸려 있으면 수량을 적고 눈에 띄게 한다', () => {
