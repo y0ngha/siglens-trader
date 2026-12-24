@@ -167,11 +167,21 @@ export function StopTargetForm({
                 (plans.length === 1
                     ? partnerGroup(plans[0]!.side, known, quantity)
                     : free.find((o) => o.groupId != null)?.groupId) ?? crypto.randomUUID();
-            const done: Array<{ side: 'stop' | 'target'; order: ConditionalOrder }> = [];
+            /** `asked`는 이 예약이 앞서 체결한 것까지 더한, 걸려던 수량이다. */
+            const done: Array<{
+                side: 'stop' | 'target';
+                order: ConditionalOrder;
+                asked: number;
+            }> = [];
             try {
                 for (const { side, at, plan } of plans) {
                     let order: ConditionalOrder;
+                    let filled = 0;
                     if (plan.kind === 'replace') {
+                        // 보유는 이미 준 체결을 아는데 예약은 아직 모를 수 있다. 적은 수량은 지금 가진 것에서 센 것이다.
+                        filled =
+                            (plan.old.filledQuantity ?? 0) +
+                            Math.max(0, plan.old.quantity - maxQuantity);
                         const joins =
                             plans.length > 1 &&
                             free.includes(plan.old) &&
@@ -179,10 +189,7 @@ export function StopTargetForm({
                         ({ order } = await api.amendCondition(plan.old.id, {
                             triggerPrice: at,
                             quantity,
-                            // 보유는 이미 준 체결을 아는데 예약은 아직 모를 수 있다. 적은 수량은 지금 가진 것에서 센 것이다.
-                            filled:
-                                (plan.old.filledQuantity ?? 0) +
-                                Math.max(0, plan.old.quantity - maxQuantity),
+                            filled,
                             // 오늘까지였던 예약도 여기서 고치면 새로 건 것과 같은 기간이다.
                             validDays: VALID_DAYS,
                             ...(joins && { groupId }),
@@ -215,7 +222,7 @@ export function StopTargetForm({
                         // 답을 받지 못해 다시 누른 것이면 앞에서 건 예약이 온다. 짝은 그것의 묶음에 들어가야 한다.
                         groupId = order.groupId ?? groupId;
                     }
-                    done.push({ side, order });
+                    done.push({ side, order, asked: filled + quantity });
                 }
                 return done;
             } catch (err) {
@@ -244,18 +251,18 @@ export function StopTargetForm({
             }
         },
         onMutate: () => setFailure(null),
-        onSuccess: (done, { text, quantity }) => {
+        onSuccess: (done, { text }) => {
             // 고치는 사이 체결돼 예약이 끝났으면 바꿨다고 하지 않는다.
             const ended = done.flatMap(({ side, order }) => {
                 const how = endedText(order);
                 return how ? [`${EXIT_NAME[side]}은 ${how}`] : [];
             });
-            const target = done.find(({ side }) => side === 'target')?.order;
+            const target = done.find(({ side }) => side === 'target');
             const told =
                 ended.length > 0
                     ? ended.join(' ')
                     : target
-                      ? `익절은 ${reservedText(target, quantity)}`
+                      ? `익절은 ${reservedText(target.order, target.asked)}`
                       : '';
             onDone({ ok: true, text: `${text} ${told}`.trim() }, mounted.current);
         },

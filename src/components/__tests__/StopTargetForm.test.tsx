@@ -581,6 +581,30 @@ describe('StopTargetForm', () => {
             expect(onDone.mock.calls[0]![0].text).toContain(text);
         });
 
+        it.each([
+            ['일부만 걸렸다', 3, '익절은 3주만 메리츠에 주문됐습니다.'],
+            ['다 걸렸다', 6, '익절은 메리츠에 주문됐습니다.'],
+        ])(
+            'worst: 앞서 4주가 체결된 익절을 옮겼다. 그 4주를 이번에 걸린 것으로 세지 않는다. %s',
+            async (_name, quantity, text) => {
+                const target = placed({
+                    broker: 'meritz',
+                    condition: 'price_gte',
+                    triggerPrice: '120',
+                    quantity: 6,
+                    filledQuantity: 4,
+                    state: 'placed',
+                });
+                mockedApi.amendCondition.mockResolvedValue({ order: { ...target, quantity } });
+                renderForm({ broker: 'meritz', maxQuantity: 6, exits: [target] });
+                const user = await put('익절', '125');
+                await user.click(submitButton());
+                await user.click(submitButton());
+                await waitFor(() => expect(onDone).toHaveBeenCalled());
+                expect(onDone.mock.calls[0]![0].text).toContain(text);
+            },
+        );
+
         it('worst: 예약은 아직 10주인데 보유는 체결을 먼저 알아 7주면, 7주에서 센 것이라고 보낸다', async () => {
             const target = placed({ condition: 'price_gte', triggerPrice: '120', quantity: 10 });
             renderForm({ maxQuantity: 7, exits: [target] });

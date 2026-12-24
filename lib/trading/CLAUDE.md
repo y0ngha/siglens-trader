@@ -131,7 +131,7 @@ Toss error envelope: `{error: {code, message, data?}}` → `TossApiError(code, m
 In the orders facade, business 4xx errors (e.g. insufficient funds, market closed) are caught and returned as `OrderOutcome{status: 'rejected', rejectReason: err.code}`. A 429 that survives the retries is `rejected` with `rate-limited`: the request was never processed, and calling it unknown would
 make a stop wait minutes for the order list — **unless an earlier try may have been processed** (a 5xx or `request-in-progress` before it, `TossApiError.mayHaveRun`): then the outcome is unknown and closing it as rejected would send the order twice. Ambiguous errors (408, `idempotency-key-conflict`, `request-in-progress`) are rethrown so `order_tracking` records an `error` status.
 
-`already-canceled` / `already-modified` on the **first** try of a cancel or amend is a refusal — somebody else did it (the Toss app). When an earlier try may have been processed (`mayHaveRun`) it may be our own request, so the outcome is unknown.
+`already-canceled` / `already-modified` on the **first** try of a cancel or amend is a refusal — somebody else did it (the Toss app). When an earlier try may have been processed (`mayHaveRun`) it may be our own request, so the outcome is unknown; a 429 after such a try is unknown too.
 
 ## Meritz
 
