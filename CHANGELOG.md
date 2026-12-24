@@ -1,5 +1,12 @@
 # Changelog
 
+# [0.54.0](https://github.com/y0ngha/siglens-trader/compare/v0.53.0...v0.54.0) (2026-12-24)
+
+
+### Features
+
+* 증권사 앱에서 낸 주문을 대기 목록에 보이고, 예약과 매매 화면의 결함을 고친다 ([#130](https://github.com/y0ngha/siglens-trader/issues/130)) ([ba86584](https://github.com/y0ngha/siglens-trader/commit/ba865842b8c3e4dca597437755383bf13842ed53))
+
 # [0.53.0](https://github.com/y0ngha/siglens-trader/compare/v0.52.1...v0.53.0) (2026-12-23)
 
 
