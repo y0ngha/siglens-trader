@@ -1,5 +1,12 @@
 # Changelog
 
+# [0.56.0](https://github.com/y0ngha/siglens-trader/compare/v0.55.0...v0.56.0) (2026-12-24)
+
+
+### Features
+
+* 주문 창을 영역별로 나누고, 증권사의 답이 끊겨도 정정한 주문이 사라지지 않게 한다 ([#133](https://github.com/y0ngha/siglens-trader/issues/133)) ([541efb3](https://github.com/y0ngha/siglens-trader/commit/541efb3eeda32edff0fe20f14c6648179d9a177d))
+
 # [0.55.0](https://github.com/y0ngha/siglens-trader/compare/v0.54.0...v0.55.0) (2026-12-24)
 
 
