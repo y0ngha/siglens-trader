@@ -326,6 +326,17 @@ describe('tossFetch', () => {
         expect(mockFetch).toHaveBeenCalledTimes(2);
     });
 
+    it('parseError: 문구가 빈 글자면 코드를 말한다. 까닭 없이 "정정하지 못했습니다: "로 끝나면 안 된다', async () => {
+        mockFetch.mockResolvedValue(
+            res({ error: { code: 'already-processing-order', message: '' } }, 409),
+        );
+        const { tossFetch } = await import('../client');
+        await expect(tossFetch('POST', '/api/v1/test', { body: {} })).rejects.toMatchObject({
+            code: 'already-processing-order',
+            message: 'already-processing-order',
+        });
+    });
+
     it('parseError: error 객체에 code 없고 message도 없으면 fallback 사용', async () => {
         // error is an object but has neither code, message — test fallback branches
         mockFetch.mockResolvedValueOnce(res({ error: { requestId: 'r1' } }, 400));

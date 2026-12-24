@@ -6,6 +6,7 @@
  * - 단가만 바꾸면: 증권사에 정정 요청 하나. 원주문이 닫히고 새 번호의 주문이 남은 수량을 잇는다.
  * - 수량을 바꾸면: 취소 → **취소 확정** → 같은 단가의 새 주문. 두 증권사 모두 미국 주식의 수량 정정이 안 된다(토스는 400, 메리츠는
  *   명세가 정정 수량의 뜻을 말하지 않는다). 확정 전에 새 주문을 내면 둘 다 체결될 수 있다.
+ * - 답이 끊기거나, 확정이 늦거나, 풀린 주식과 현금이 늦게 돌아와도 주문이 사라지거나 화면이 틀린 말을 하면 안 된다.
  *
  * 2026-12-22(화) 11:00 ET, 정규장이다.
  */
@@ -16,13 +17,14 @@ import { Pool } from 'pg';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { migrate } from 'drizzle-orm/node-postgres/migrator';
 import { asc } from 'drizzle-orm';
-import { http, HttpResponse } from 'msw';
+import { getResponse, http, HttpResponse } from 'msw';
 import { setupServer } from 'msw/node';
 import * as schema from '../../lib/db/schema';
 import type { Db } from '../../lib/db';
 import type { ConditionalOrder } from '../../lib/db/conditional-orders';
 import type { ManualOrder } from '../../lib/db/manual-orders';
 import { runWithBroker } from '../../lib/broker-context';
+import { getBuyingPower } from '../../lib/trading/account';
 import { listOpenOrders } from '../../lib/trading/orders';
 import * as toss from '../../lib/trading/toss/__tests__/mock-server';
 import * as meritz from '../../lib/trading/meritz/__tests__/mock-server';
@@ -72,6 +74,10 @@ interface Fake {
     onCancel: (then: () => void) => void;
     /** 취소가 접수만 되고 확정되지 않는다. */
     stallCancel: () => void;
+    /** 취소의 답이 오지 않는다. 접수는 됐을 수도, 안 됐을 수도 있다. */
+    loseCancel: (accepted: boolean) => void;
+    /** 취소한 뒤 풀린 주식과 현금이 이만큼 물어볼 때까지 돌아오지 않는다. */
+    releaseLate: (reads: number) => void;
     /** 정정 요청에 이렇게 답한다: 그 자리에서 거절, 또는 답이 오지 않음(접수는 됐을 수도, 안 됐을 수도 있다). */
     answerAmend: (how: 'refuse' | 'lost' | 'lost-after-accept') => void;
     refusal: string;
@@ -83,9 +89,33 @@ interface Fake {
 
 const reply = (status: number, body?: object) =>
     body ? HttpResponse.json(body, { status }) : new HttpResponse('Bad Gateway', { status });
-const passOn = async (request: Request, handlers: typeof toss.handlers) => {
-    const { getResponse } = await import('msw');
-    await getResponse(handlers, request);
+const passOn = async (request: Request, handlers: typeof toss.handlers) =>
+    (await getResponse(handlers, request))!;
+/** 취소가 온 뒤 `reads`번은 풀린 것이 아직 돌아오지 않은 답을 준다. */
+const lateBy = (
+    reads: number,
+    handlers: typeof toss.handlers,
+    cancelUrl: string,
+    readUrls: string[],
+    notYet: (body: string) => string,
+) => {
+    let left = 0;
+    msw.use(
+        http.post(cancelUrl, ({ request }) => {
+            left = reads;
+            return passOn(request.clone(), handlers);
+        }),
+        ...readUrls.map((url) =>
+            http.get(url, async ({ request }) => {
+                const res = await passOn(request.clone(), handlers);
+                if (left === 0) return res;
+                left--;
+                return new HttpResponse(notYet(await res.text()), {
+                    headers: { 'content-type': 'application/json' },
+                });
+            }),
+        ),
+    );
 };
 
 const TOSS_MODIFY = `${toss.BASE}/api/v1/orders/:id/modify`;
@@ -119,6 +149,21 @@ const fakes: Fake[] = [
                 }),
             ),
         stallCancel: () => (toss.state.settleAfter = Infinity),
+        loseCancel: (accepted) =>
+            msw.use(
+                http.post(TOSS_CANCEL, async ({ request }) => {
+                    if (accepted) await passOn(request.clone(), toss.handlers);
+                    return reply(502);
+                }),
+            ),
+        releaseLate: (reads) =>
+            lateBy(
+                reads,
+                toss.handlers,
+                TOSS_CANCEL,
+                [`${toss.BASE}/api/v1/sellable-quantity`, `${toss.BASE}/api/v1/buying-power`],
+                (body) => body.replace(/"([\d.]+)"/, '"0"'),
+            ),
         answerAmend: (how) =>
             msw.use(
                 http.post(TOSS_MODIFY, async ({ request }) => {
@@ -211,6 +256,28 @@ const fakes: Fake[] = [
                     });
                 }),
             ),
+        loseCancel: (accepted) =>
+            msw.use(
+                http.post(`${meritz.BASE}${MERITZ}/cancel`, async ({ request }) => {
+                    if (accepted) await passOn(request.clone(), meritz.handlers);
+                    return reply(502);
+                }),
+            ),
+        releaseLate: (reads) =>
+            lateBy(
+                reads,
+                meritz.handlers,
+                `${meritz.BASE}${MERITZ}/cancel`,
+                [
+                    `${meritz.BASE}/accounts/v1/me/overseas/holdings`,
+                    `${meritz.BASE}${MERITZ}/estimate`,
+                ],
+                (body) =>
+                    body.replace(
+                        /"(seln_able_dqty|oder_crnc_oder_able_camt)":"[\d.]+"/g,
+                        '"$1":"0"',
+                    ),
+            ),
         answerAmend: (how) =>
             msw.use(
                 http.post(`${meritz.BASE}${MERITZ}/modify`, async ({ request }) => {
@@ -245,6 +312,70 @@ const fakes: Fake[] = [
         },
     },
 ];
+
+/** 메리츠의 취소가 접수된 뒤 이만큼 물어봐야 확정된다. */
+const confirmAfter = (reads: number) => {
+    let left = Infinity;
+    let taken: meritz.FakeOrder | undefined;
+    msw.use(
+        http.post(`${meritz.BASE}${MERITZ}/cancel`, async ({ request }) => {
+            const body = (await request.json()) as Record<string, unknown>;
+            taken = meritz.state.orders.find((o) => o.no === body.orgl_oder_no)!;
+            taken.cancelNo = 991;
+            left = reads;
+            return reply(200, {
+                data: { oder_no: 991, warn_cls_code: '0', warn_msg: '' },
+                rsp_cd: '0001',
+            });
+        }),
+        http.get(`${meritz.BASE}${MERITZ}/today`, () => {
+            if (--left === 0) taken!.cancelQty = taken!.qty;
+        }),
+    );
+};
+/** 답을 잃었던 정정 요청이 이제야 증권사에 닿았다. */
+const amendAtBroker = async (broker: string, price: number) => {
+    if (broker === 'toss') {
+        const o = toss.state.orders[0]!;
+        o.status = 'REPLACED';
+        toss.placeInApp({ symbol: o.symbol, side: o.side, quantity: o.quantity, price });
+        return;
+    }
+    const o = meritz.state.orders[0]!;
+    o.amendedQty = o.qty;
+    const no = meritz.state.nextNo++;
+    meritz.state.orders.push({ ...o, no, fills: [], amendedQty: 0, amendOf: o.no, limit: price });
+};
+/** 그 요청이 증권사에 닿기 직전에 사람이 증권사 앱에서 97달러로 정정했고, 요청의 답은 오지 않는다. */
+const amendedInAppDuring = (broker: string, what: 'cancel' | 'modify') =>
+    msw.use(
+        http.post(
+            broker === 'toss'
+                ? `${toss.BASE}/api/v1/orders/:id/${what}`
+                : `${meritz.BASE}${MERITZ}/${what}`,
+            async () => {
+                await amendAtBroker(broker, 97);
+                return reply(502);
+            },
+        ),
+    );
+/** 두 증권사가 새 매수를 받을 때 현금이 아직 돌아오지 않았는가. 가짜 메리츠는 현금을 주문과 잇지 않는다. */
+const refuseWhenShort = () => {
+    let short = false;
+    const watch = (url: string, read: () => Promise<number>) =>
+        http.post(url, async () => {
+            short ||= (await read()) < 9 * 95;
+        });
+    msw.use(
+        watch(`${toss.BASE}/api/v1/orders`, () =>
+            runWithBroker('toss', () => getBuyingPower('USD')),
+        ),
+        watch(`${meritz.BASE}${MERITZ}/buy`, () =>
+            runWithBroker('meritz', () => getBuyingPower('USD')),
+        ),
+    );
+    return () => short;
+};
 
 /** 새 주문이 접수되는 순간 앞 주문이 아직 살아 있었는가. 있었다면 둘 다 체결될 수 있었다. */
 let overlapped = false;
@@ -350,13 +481,13 @@ describe.each(fakes)('$broker: 대기 중인 지정가의 정정', (fake) => {
         });
         return body.order;
     };
-    /** 화면이 보내는 그대로: 단가는 늘 싣고, 수량은 바꿨을 때만 보고 있던 남은 수량과 함께 싣는다. */
-    const amend = (id: number, change: { limitPrice: number; to?: number; from?: number }) =>
-        call<Order>(ordersPOST, {
+    /** 화면이 보내는 그대로: 단가는 늘 싣고, 수량은 바꿨을 때만 그때 알던 체결 수량과 함께 싣는다. */
+    const amend = (id: number, change: { limitPrice: number; to?: number; filled?: number }) =>
+        call<Order & { pending?: boolean }>(ordersPOST, {
             action: 'amend',
             id,
             limitPrice: change.limitPrice,
-            ...(change.to != null && { quantity: change.to, remaining: change.from ?? 10 }),
+            ...(change.to != null && { quantity: change.to, filled: change.filled ?? 0 }),
         });
 
     it('단가만 바꾸면 증권사에 정정 요청 하나만 간다. 취소도 새 주문도 없다', async () => {
@@ -464,13 +595,26 @@ describe.each(fakes)('$broker: 대기 중인 지정가의 정정', (fake) => {
     it('worst: 고치는 사이 체결된 만큼은 새 주문에서 뺀다. 10주를 7주로 바꾸는 동안 3주가 체결됐으면 4주다', async () => {
         const { id } = await place();
         fake.fill(1, 3);
-        await amend(id, { limitPrice: 95, to: 7, from: 10 });
+        await amend(id, { limitPrice: 95, to: 7 });
         expect(fake.sent().at(-1)).toEqual(['매수', 4, 95]);
         // 산 3주와 걸린 4주를 더해 바꾸려던 7주다.
         expect(await ledger()).toEqual([
             ['partial', 10, 3, 95],
             ['pending', 4, 0, 95],
         ]);
+    });
+
+    it('이미 체결된 3주를 보고 남은 7주를 5주로 바꾼 것이면 5주다. 옛 화면은 남은 수량을 보낸다', async () => {
+        for (const seen of [{ filled: 3 }, { remaining: 7 }]) {
+            const { id } = await place();
+            fake.fill(fake.sent().length, 3);
+            await waiting();
+            const body = { action: 'amend', id, limitPrice: 95, quantity: 5, ...seen };
+            expect((await call<Order>(ordersPOST, body)).body.order.quantity).toBe(5);
+            await db.delete(schema.manualOrders);
+            toss.resetState();
+            Object.assign(meritz.state, { orders: [], calls: [] });
+        }
     });
 
     it('worst: 취소하는 바로 그때 체결된 것도 뺀다', async () => {
@@ -495,17 +639,136 @@ describe.each(fakes)('$broker: 대기 중인 지정가의 정정', (fake) => {
         expect(await waiting()).toEqual([['pending', 10, 95]]);
     });
 
+    it('worst: 취소가 두세 번 늦게 확정돼도 기다렸다가 새로 낸다. 그만두면 앞 주문만 사라진다', async () => {
+        const { id } = await place();
+        if (broker === 'toss') toss.state.settleAfter = 7;
+        else confirmAfter(7);
+        const { status } = await amend(id, { limitPrice: 95, to: 7 });
+        expect(status).toBe(200);
+        expect(overlapped).toBe(false);
+        expect(fake.resting()).toEqual([['매수', 7, 95]]);
+    });
+
+    it('worst: 취소의 답을 잃어도, 취소됐으면 새 주문까지 낸다. 주문이 사라진 채 끝나지 않는다', async () => {
+        const { id } = await place();
+        fake.loseCancel(true);
+        const { status, body } = await amend(id, { limitPrice: 95, to: 7 });
+        expect([status, body.order.quantity]).toEqual([200, 7]);
+        expect(overlapped).toBe(false);
+        expect(fake.resting()).toEqual([['매수', 7, 95]]);
+        expect(await waiting()).toEqual([['pending', 7, 95]]);
+    });
+
+    it('worst: 취소의 답을 잃었고 아직 살아 있으면 "정정하지 못했다"고 하지 않는다. 곧 취소될 수 있다', async () => {
+        const { id } = await place();
+        fake.loseCancel(false);
+        const { status, body } = await amend(id, { limitPrice: 95, to: 7 });
+        expect(status).toBe(502);
+        expect(body.error).toMatch(
+            /^취소됐는지 확인하지 못해 새 주문을 내지 않았습니다\. 기존 주문이 곧 취소될 수 있으니/,
+        );
+        expect(fake.resting()).toEqual([['매수', 10, 95]]);
+        expect(await waiting()).toEqual([['pending', 10, 95]]);
+    });
+
+    it.each([
+        ['수량을 바꾸는', { action: 'amend', limitPrice: 95, quantity: 7, filled: 0 }],
+        ['취소하는', { action: 'cancel' }],
+    ])(
+        'worst: %s 요청의 답을 잃은 사이 증권사 앱에서 정정됐으면 취소된 것이 아니다. 새로 내면 이은 주문과 둘 다 체결된다',
+        async (_name, change) => {
+            const { id } = await place();
+            amendedInAppDuring(broker, 'cancel');
+            const { status, body } = await call<Order>(ordersPOST, { id, ...change });
+            expect([status, body.error]).toEqual([409, '이미 정정된 주문입니다.']);
+            expect(fake.resting()).toEqual([['매수', 10, 97]]);
+        },
+    );
+
+    it('worst: 정정의 답을 잃은 사이 증권사 앱에서 다른 가격으로 정정했으면, 우리 가격으로 정정했다고 하지 않는다', async () => {
+        const { id } = await place();
+        amendedInAppDuring(broker, 'modify');
+        const { status, body } = await amend(id, { limitPrice: 96 });
+        // 메리츠는 이은 주문을 말해 주고, 토스는 말해 주지 않는다.
+        expect([status, body.error]).toEqual(
+            broker === 'meritz'
+                ? [409, '이미 정정된 주문입니다.']
+                : [502, expect.stringMatching(/^정정됐는지 확인하지 못했습니다/)],
+        );
+        // 어느 쪽이든 살아 있는 주문은 화면에 보인다. 5분이 지나도 우리 정정을 "접수되지 않았다"고 닫지 않는다.
+        vi.setSystemTime(new Date(NOW.getTime() + 6 * 60_000));
+        await waiting();
+        forgetOpenOrders(broker);
+        const outside = await call<{ orders: Array<{ limitPrice: number }> }>(openGET);
+        const shown = [
+            ...(await waiting()).filter(([state]) => state === 'pending').map(([, , at]) => at),
+            ...outside.body.orders.map((o) => o.limitPrice),
+        ];
+        expect(shown).toEqual([97]);
+        // 당일 주문은 다음 장까지 살아 있을 수 없다. 끝내 못 찾은 것은 그때 닫는다.
+        if (broker === 'meritz') return;
+        expect((await ledger()).at(-1)![0]).toBe('error');
+        vi.setSystemTime(new Date(NOW.getTime() + 24 * 60 * 60_000));
+        await waiting();
+        expect((await ledger()).at(-1)![0]).toBe('rejected');
+    });
+
+    it('취소 버튼도 같다: 답을 잃어도 취소됐으면 취소했다고, 모르면 모른다고 한다', async () => {
+        const first = await place();
+        fake.loseCancel(true);
+        const done = await call<Order>(ordersPOST, { action: 'cancel', id: first.id });
+        expect([done.status, done.body.order.status]).toEqual([200, 'canceled']);
+        const second = await place();
+        fake.loseCancel(false);
+        const unsure = await call<Order>(ordersPOST, { action: 'cancel', id: second.id });
+        expect(unsure.status).toBe(502);
+        expect(unsure.body.error).toMatch(/^취소됐는지 확인하지 못했습니다: .*다시 취소하세요\.$/);
+        expect(await waiting()).toEqual([['pending', 10, 95]]);
+    });
+
+    it('worst: 취소로 풀린 주식이 늦게 돌아와도 매도가 사라지지 않는다', async () => {
+        fake.hold(20);
+        const { id } = await place({ side: 'sell', quantity: 20, limitPrice: 110 });
+        fake.releaseLate(3);
+        const { status, body } = await amend(id, { limitPrice: 110, to: 15 });
+        expect([status, body.error]).toEqual([200, undefined]);
+        expect(fake.resting()).toEqual([['매도', 15, 110]]);
+    });
+
+    it('worst: 취소로 풀린 현금이 늦게 돌아와도 매수가 사라지지 않는다. 먼저 내면 모자란 것으로 거절된다', async () => {
+        fake.cash(960);
+        const { id } = await place();
+        const wasShort = refuseWhenShort();
+        fake.releaseLate(3);
+        const { status } = await amend(id, { limitPrice: 95, to: 9 });
+        expect(status).toBe(200);
+        expect(wasShort()).toBe(false);
+        expect(fake.resting()).toEqual([['매수', 9, 95]]);
+    });
+
+    it('worst: 현금이 모자란 수량으로는 멀쩡한 주문을 취소하지 않는다. 몇 주까지 되는지 말한다', async () => {
+        const { id } = await place();
+        fake.cash(broker === 'toss' ? 1910 : 960);
+        const { status, body } = await amend(id, { limitPrice: 95, to: 50 });
+        expect(status).toBe(409);
+        // 남은 현금 $960과 이 주문이 묶은 $950.
+        expect(body.error).toBe('현금이 모자라 바꾸지 않았습니다. 20주까지 살 수 있습니다.');
+        expect(fake.sent()).toHaveLength(1);
+        expect(await waiting()).toEqual([['pending', 10, 95]]);
+        expect((await amend(id, { limitPrice: 95, to: 20 })).status).toBe(200);
+    });
+
     it('worst: 취소한 뒤 새 주문이 거절되면 기존 주문은 취소됐다고 말한다', async () => {
         const { id } = await place();
-        if (broker === 'meritz') {
-            msw.use(
-                http.post(`${meritz.BASE}${MERITZ}/buy`, () =>
-                    reply(500, { rsp_cd: '3170', rsp_msg: '주문 가능 금액 부족' }),
-                ),
-            );
-        }
-        fake.cash(960);
-        const { status, body } = await amend(id, { limitPrice: 95, to: 50 });
+        msw.use(
+            http.post(`${toss.BASE}/api/v1/orders`, () =>
+                reply(422, { error: { code: 'stock-restricted', message: '제한된 종목' } }),
+            ),
+            http.post(`${meritz.BASE}${MERITZ}/buy`, () =>
+                reply(500, { rsp_cd: '3170', rsp_msg: '제한된 종목' }),
+            ),
+        );
+        const { status, body } = await amend(id, { limitPrice: 95, to: 7 });
         expect(status).toBe(409);
         expect(body.error).toMatch(/^기존 주문은 취소됐고 새 주문은 실패했습니다: /);
         expect(fake.resting()).toEqual([]);
@@ -522,17 +785,71 @@ describe.each(fakes)('$broker: 대기 중인 지정가의 정정', (fake) => {
         expect(await waiting()).toEqual([['pending', 10, 95]]);
     });
 
-    it('worst: 정정의 답이 오지 않으면 실패했다고 하지 않는다. 확인이 필요한 한 줄이 남는다', async () => {
-        for (const how of ['lost', 'lost-after-accept'] as const) {
-            const { id } = await place();
-            fake.answerAmend(how);
-            const { status, body } = await amend(id, { limitPrice: 96 });
-            msw.resetHandlers();
-            expect(status).toBe(502);
-            expect(body.error).toMatch(/^정정됐는지 확인하지 못했습니다/);
-            expect((await ledger()).at(-1)).toEqual(['error', 10, 0, 96]);
-            await db.delete(schema.manualOrders);
+    it('worst: 정정의 답을 잃어도, 정정됐으면 이은 주문을 찾아 정정했다고 한다. 살아 있는 주문이 보이지 않으면 안 된다', async () => {
+        const { id } = await place();
+        fake.answerAmend('lost-after-accept');
+        const { status, body } = await amend(id, { limitPrice: 96 });
+        expect([status, body.order.status]).toEqual([200, 'pending']);
+        expect(await waiting()).toEqual([['pending', 10, 96]]);
+        // 이어서 취소도 된다.
+        msw.resetHandlers();
+        await call<Order>(ordersPOST, { action: 'cancel', id: body.order.id });
+        expect(fake.resting()).toEqual([]);
+    });
+
+    it('worst: 답을 잃은 정정이 뒤늦게 이루어져도 목록이 이은 주문을 찾는다. 체결도 장부에 오른다', async () => {
+        const { id } = await place();
+        fake.answerAmend('lost');
+        const { status, body } = await amend(id, { limitPrice: 96 });
+        expect(status).toBe(502);
+        expect(body.error).toMatch(/^정정됐는지 확인하지 못했습니다/);
+        expect((await ledger()).at(-1)).toEqual(['error', 10, 0, 96]);
+        expect(await waiting()).toEqual([
+            ['pending', 10, 95],
+            ['error', 10, 96],
+        ]);
+        // 그 요청이 이제야 증권사에 닿았다.
+        msw.resetHandlers();
+        await amendAtBroker(broker, 96);
+        await waiting();
+        expect(await waiting()).toEqual([['pending', 10, 96]]);
+        fake.fill(2, 10);
+        await waiting();
+        expect(await ledger()).toEqual([
+            ['replaced', 10, 0, 95],
+            ['filled', 10, 10, 96],
+        ]);
+    });
+
+    it('worst: 증권사 앱에서 일부만 취소한 것을 산 것으로 세지 않는다. 10주 가운데 3주를 거둔 뒤 5주로 바꾸면 5주다', async () => {
+        const { id } = await place();
+        // 토스는 일부만 취소할 수 없다.
+        if (broker === 'toss') return;
+        Object.assign(meritz.state.orders[0]!, { cancelQty: 3, cancelNo: 990 });
+        const before = fake.sent().length;
+        // 이미 7주다. 같은 가격의 정정을 내면 증권사가 거절한다.
+        expect((await amend(id, { limitPrice: 95, to: 7 })).status).toBe(200);
+        expect(fake.sent()).toHaveLength(before);
+        await amend(id, { limitPrice: 95, to: 5 });
+        expect(fake.resting()).toEqual([['매수', 5, 95]]);
+    });
+
+    it('정정이 증권사에 가 있는 동안에도 목록에는 한 줄이다. 두 줄이면 두 번 산 줄 안다', async () => {
+        const { id } = await place();
+        const seen: unknown[] = [];
+        for (const url of [
+            `${toss.BASE}/api/v1/orders/:id/modify`,
+            `${meritz.BASE}${MERITZ}/modify`,
+        ]) {
+            msw.use(
+                http.post(url, async () => {
+                    seen.push(await waiting());
+                }),
+            );
         }
+        await amend(id, { limitPrice: 96 });
+        expect(seen).toEqual([[['pending', 10, 95]]]);
+        expect(await waiting()).toEqual([['pending', 10, 96]]);
     });
 
     it('이미 체결된 주문은 고칠 수 없다. 증권사에 아무것도 보내지 않는다', async () => {
@@ -612,6 +929,38 @@ describe.each(fakes)('$broker: 예약(익절, 손절)의 수정', (fake) => {
         expect(await states()).toMatchObject([['active', 'placed', 10, 110]]);
     });
 
+    it('worst: 취소로 풀린 주식이 늦게 돌아와도 바로 다시 걸린다', async () => {
+        const { id } = await reserve('price_gte', 110);
+        fake.releaseLate(3);
+        const { body } = await amend(id, { triggerPrice: 112 });
+        expect(body.order).toMatchObject({ state: 'placed', note: null });
+        expect(fake.resting()).toEqual([['매도', 10, 112]]);
+    });
+
+    it('worst: 예약 취소의 답을 잃어도, 취소됐으면 취소했다고 하고 모르면 모른다고 한다', async () => {
+        const cancel = (id: number) =>
+            call<{ order: { status: string } }>(conditionsPOST, { action: 'cancel', id });
+        const kept = await reserve('price_gte', 110);
+        fake.loseCancel(false);
+        const { status, body } = await cancel(kept.id);
+        expect(status).toBe(502);
+        expect(body.error).toMatch(/^취소됐는지 확인하지 못했습니다: /);
+        // 걸려 있는 주문을 아무도 지키지 않게 되면 안 된다. 예약도 그대로 살아 있다.
+        expect(fake.resting()).toEqual([['매도', 10, 110]]);
+        fake.loseCancel(true);
+        const done = await cancel(kept.id);
+        expect([done.status, done.body.order.status]).toEqual([200, 'canceled']);
+        expect(fake.resting()).toEqual([]);
+    });
+
+    it('worst: 취소의 답을 잃어도, 취소됐으면 새 값으로 건다', async () => {
+        const { id } = await reserve('price_gte', 110);
+        fake.loseCancel(true);
+        expect((await amend(id, { triggerPrice: 112 })).status).toBe(200);
+        expect(fake.resting()).toEqual([['매도', 10, 112]]);
+        expect(overlapped).toBe(false);
+    });
+
     it('worst: 고치는 사이 체결된 만큼은 뺀다', async () => {
         const { id } = await reserve('price_gte', 110);
         fake.fill(1, 3);
@@ -640,6 +989,43 @@ describe.each(fakes)('$broker: 증권사 앱에서 낸 주문의 정정', (fake)
         expect(body.orders).toMatchObject([{ broker, quantity: 6, limitPrice: 91 }]);
     });
 
+    it('worst: 답을 잃어도 이루어졌으면 그렇다고, 모르면 모른다고 한다', async () => {
+        const answer = (change: object) =>
+            call<{ ok?: boolean; quantity?: number }>(openPOST, { broker, ...change });
+        const amended = fake.placeInApp('매수', 6, 90);
+        fake.answerAmend('lost-after-accept');
+        const change = { action: 'amend', limitPrice: 91 };
+        expect((await answer({ ...change, orderId: amended })).status).toBe(200);
+        msw.resetHandlers();
+        const canceled = fake.placeInApp('매수', 5, 80);
+        fake.loseCancel(true);
+        expect((await answer({ action: 'cancel', orderId: canceled })).body).toEqual({
+            quantity: 5,
+            pending: false,
+        });
+        msw.resetHandlers();
+        const kept = fake.placeInApp('매수', 4, 70);
+        fake.loseCancel(false);
+        fake.answerAmend('lost');
+        for (const [body, what] of [
+            [{ action: 'cancel' }, '취소'],
+            [change, '정정'],
+        ] as const) {
+            const { status, body: told } = await answer({ ...body, orderId: kept });
+            expect(status).toBe(502);
+            expect(told.error).toMatch(new RegExp(`^${what}됐는지 확인하지 못했습니다`));
+        }
+        expect(fake.resting().at(-1)).toEqual(['매수', 4, 70]);
+    });
+
+    it('worst: 취소의 답을 잃은 사이 증권사 앱에서 정정됐으면 취소했다고 하지 않는다', async () => {
+        const orderId = fake.placeInApp('매수', 6, 90);
+        amendedInAppDuring(broker, 'cancel');
+        const { status, body } = await call(openPOST, { action: 'cancel', broker, orderId });
+        expect([status, body.error]).toEqual([409, '이미 정정된 주문입니다.']);
+        expect(fake.resting()).toEqual([['매수', 6, 97]]);
+    });
+
     it('증권사가 거절하면 사유를 말한다', async () => {
         const orderId = fake.placeInApp('매수', 6, 90);
         fake.answerAmend('refuse');
@@ -654,28 +1040,111 @@ describe.each(fakes)('$broker: 증권사 앱에서 낸 주문의 정정', (fake)
     });
 });
 
-describe('토스에만 있는 일', () => {
-    it('worst: 정정이 접수된 뒤 거부되면 원주문이 원래 단가로 살아 있다. 정정했다고 하지 않는다', async () => {
-        const { body: placed } = await call<Order>(ordersPOST, {
-            broker: 'toss',
-            symbol: SYMBOL,
-            side: 'buy',
-            quantity: 10,
-            limitPrice: 95,
-        });
-        toss.state.rejectReplace = true;
-        const { status, body } = await call<Order>(ordersPOST, {
-            action: 'amend',
-            id: placed.order.id,
-            limitPrice: 96,
-        });
-        expect([status, body.error]).toEqual([
-            409,
-            '정정이 거절됐습니다. 기존 주문은 그대로 걸려 있습니다.',
-        ]);
+describe('토스는 정정을 접수한 뒤에 확정하거나 거부한다', () => {
+    const placed = async () =>
+        (
+            await call<Order>(ordersPOST, {
+                broker: 'toss',
+                symbol: SYMBOL,
+                side: 'buy',
+                quantity: 10,
+                limitPrice: 95,
+            })
+        ).body.order.id;
+    const amend = (id: number, limitPrice = 96) =>
+        call<Order & { pending?: boolean }>(ordersPOST, { action: 'amend', id, limitPrice });
+
+    // 0은 바로, 3은 두 번째 물음에서 정해진다(정정마다 새 주문과 원주문을 하나씩 묻는다).
+    it.each([0, 3])(
+        'worst: 거부되면 정정했다고 하지 않는다. 원주문이 원래 단가로 남는다(%i)',
+        async (after) => {
+            const id = await placed();
+            Object.assign(toss.state, { rejectReplace: true, settleAfter: after });
+            const { status, body } = await amend(id);
+            expect([status, body.error]).toEqual([
+                409,
+                '정정이 거절됐습니다. 기존 주문은 그대로 걸려 있습니다.',
+            ]);
+            expect(await waiting()).toEqual([['pending', 10, 95]]);
+        },
+    );
+
+    it('확정이 늦으면 기다렸다가 정정했다고 한다', async () => {
+        const id = await placed();
+        toss.state.settleAfter = 3;
+        const { status, body } = await amend(id);
+        expect([status, body.pending]).toEqual([200, false]);
+        expect(await waiting()).toEqual([['pending', 10, 96]]);
+    });
+
+    it('worst: 끝내 확정되지 않으면 요청했다고만 한다. 그동안 주문 하나가 두 줄로 보이지 않고, 거부되면 원래 줄이 돌아온다', async () => {
+        const id = await placed();
+        Object.assign(toss.state, { rejectReplace: true, settleAfter: Infinity });
+        const { status, body } = await amend(id);
+        expect([status, body.pending]).toEqual([200, true]);
+        expect(await waiting()).toEqual([['pending', 10, 96]]);
+        toss.state.settleAfter = 0;
+        await waiting();
         expect(await waiting()).toEqual([['pending', 10, 95]]);
     });
 
+    it('worst: 확정되기 전에 다 체결되면 정정했다고 하지 않는다. 체결은 한 번만 장부에 오른다', async () => {
+        const id = await placed();
+        toss.state.settleAfter = Infinity;
+        const original = toss.state.orders[0]!;
+        msw.use(
+            http.get(`${toss.BASE}/api/v1/orders/:id`, () => {
+                if (original.status === 'PENDING_REPLACE') toss.fill(original, 10);
+            }),
+        );
+        const { status, body } = await amend(id);
+        expect([status, body.error]).toEqual([409, '이미 체결된 주문입니다.']);
+        toss.state.settleAfter = 0;
+        await waiting();
+        expect(await waiting()).toEqual([]);
+        expect((await ledger()).map(([state, , filled]) => [state, filled])).toEqual([
+            ['filled', 10],
+            ['rejected', 0],
+        ]);
+    });
+
+    it('worst: 확정되기 전에 토스 앱에서 취소했으면 정정했다고 하지 않는다', async () => {
+        const id = await placed();
+        toss.state.settleAfter = Infinity;
+        const original = toss.state.orders[0]!;
+        msw.use(
+            http.get(`${toss.BASE}/api/v1/orders/:id`, () => {
+                if (original.status !== 'PENDING_REPLACE') return;
+                Object.assign(original, {
+                    status: 'CANCELED',
+                    canceledAt: new Date().toISOString(),
+                });
+            }),
+        );
+        const { status, body } = await amend(id);
+        expect([status, body.error]).toEqual([409, '이미 취소된 주문입니다.']);
+    });
+
+    it('토스 앱에서 낸 주문도 같다: 거부되면 그렇다고, 확정되지 않으면 요청했다고 한다', async () => {
+        const orderId = toss.placeInApp({
+            symbol: SYMBOL,
+            side: 'BUY',
+            quantity: 6,
+            price: 90,
+        }).orderId;
+        const change = { action: 'amend', broker: 'toss', orderId, limitPrice: 91 };
+        Object.assign(toss.state, { rejectReplace: true, settleAfter: 3 });
+        const refused = await call(openPOST, change);
+        expect([refused.status, refused.body.error]).toEqual([
+            409,
+            '정정이 거절됐습니다. 기존 주문은 그대로 걸려 있습니다.',
+        ]);
+        Object.assign(toss.state, { rejectReplace: false, settleAfter: Infinity });
+        expect((await call<{ pending: boolean }>(openPOST, change)).body.pending).toBe(true);
+    });
+});
+
+describe('토스에만 있는 일', () => {
     it('미국 주식의 정정에는 수량을 싣지 않는다. 실으면 토스가 400으로 거절한다', async () => {
         const { body } = await call<Order>(ordersPOST, {
             broker: 'toss',

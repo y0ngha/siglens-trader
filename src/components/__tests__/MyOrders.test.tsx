@@ -500,6 +500,24 @@ describe('MyOrders', () => {
             expect(mocked.amendCondition).toHaveBeenCalledWith(1, { triggerPrice: 145 });
         });
 
+        it('worst: 증권사가 접수만 했으면 정정했다고 하지 않는다. 아직 거절될 수 있다', async () => {
+            mocked.getManualOrders.mockResolvedValue([order({ filledQuantity: 2 })]);
+            mocked.amendOrder.mockResolvedValue({ order: order(), pending: true });
+            const user = renderList();
+            await user.click(await screen.findByRole('button', { name: 'NVDA 매수 5주 정정' }));
+            field('바꿀 수량', '2');
+            await user.click(screen.getByRole('button', { name: '정정하기' }));
+            // 남은 3주를 2주로. 그때까지 체결된 것이 2주인 것을 알고 정했다.
+            expect(mocked.amendOrder).toHaveBeenCalledWith(1, {
+                limitPrice: 190,
+                quantity: 2,
+                filled: 2,
+            });
+            expect(await screen.findByRole('status')).toHaveTextContent(
+                '정정을 요청했습니다. 목록에서 확인하세요.',
+            );
+        });
+
         it('수량을 늘리면 한 번 더 묻는다. 0을 하나 더 친 것이 그대로 나가지 않는다', async () => {
             mocked.getManualOrders.mockResolvedValue([order()]);
             const user = renderList();
@@ -512,7 +530,7 @@ describe('MyOrders', () => {
             expect(mocked.amendOrder).toHaveBeenCalledWith(1, {
                 limitPrice: 190,
                 quantity: 50,
-                remaining: 5,
+                filled: 0,
             });
         });
 
@@ -526,7 +544,7 @@ describe('MyOrders', () => {
             expect(mocked.amendOrder).toHaveBeenCalledWith(1, {
                 limitPrice: 188,
                 quantity: 4,
-                remaining: 5,
+                filled: 0,
             });
             await screen.findByRole('status');
             await user.click(screen.getByRole('button', { name: 'NVDA 매수 5주 정정' }));
@@ -608,7 +626,7 @@ describe('MyOrders', () => {
             expect(mocked.amendOrder).toHaveBeenCalledWith(1, {
                 limitPrice: 190,
                 quantity: 2,
-                remaining: 5,
+                filled: 0,
             });
         });
 

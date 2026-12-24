@@ -67,7 +67,8 @@ function parseError(status: number, text: string): TossApiError {
             return new TossApiError(e, json.error_description ?? text, status);
         }
         const code = e.code ?? `http-${status}`;
-        const message = e.message ?? json.error_description ?? text;
+        // 명세는 문구가 빈 글자일 수 있다고 한다. 그러면 코드라도 말한다.
+        const message = e.message || json.error_description || e.code || text;
         return new TossApiError(code, message, status, e.data);
     } catch {
         return new TossApiError(`http-${status}`, text, status);

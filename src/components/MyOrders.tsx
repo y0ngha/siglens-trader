@@ -251,7 +251,7 @@ const cancelOne = async ({ order, reservation, outside }: CancelTarget) => {
 /** 취소하면 아래 줄이 올라온다. 이어서 닿은 손가락이 그 줄까지 취소하지 않게 잠깐 받지 않는다. */
 const AFTER_CANCEL_MS = 1000;
 interface QuantityChange {
-    /** 고치기 시작할 때 보여준 남은 수량과, 그때까지 체결된 수량(예약). */
+    /** 고치기 시작할 때 보여준 남은 수량과, 그때까지 체결된 수량. */
     from: number;
     filled: number;
     to: number;
@@ -400,16 +400,15 @@ export function Waiting({
             quantity: QuantityChange | null;
         }) => {
             const { order, reservation, value, quantity } = change;
-            if (change.outside) {
-                await api.amendOutsideOrder(change.outside, value!);
-                return null;
-            }
-            if (order) {
-                await api.amendOrder(order.id, {
-                    limitPrice: value ?? Number(order.limitPrice),
-                    ...(quantity && { quantity: quantity.to, remaining: quantity.from }),
-                });
-                return null;
+            if (change.outside || order) {
+                const { pending } = order
+                    ? await api.amendOrder(order.id, {
+                          limitPrice: value ?? Number(order.limitPrice),
+                          ...(quantity && { quantity: quantity.to, filled: quantity.filled }),
+                      })
+                    : await api.amendOutsideOrder(change.outside!, value!);
+                // 증권사가 접수만 했으면 아직 거절될 수 있다. 됐다고 하지 않는다.
+                return pending ? '정정을 요청했습니다. 목록에서 확인하세요.' : null;
             }
             const { order: amended } = await api.amendCondition(reservation!.id, {
                 ...(quantity && { quantity: quantity.to, filled: quantity.filled }),
@@ -480,6 +479,7 @@ export function Waiting({
                                         }}
                                         toward={o.side === 'buy' ? 1 : -1}
                                         quantity={rest}
+                                        filled={o.filledQuantity}
                                         submitLabel="정정하기"
                                         busy={busy}
                                         onSubmit={(value, quantity) =>
@@ -781,7 +781,7 @@ function EditForm({
     /** 지정가가 어느 쪽으로 움직이면 바로 체결될 수 있나: 매수는 위(1), 매도는 아래(-1). 예약은 서버가 막아 준다. */
     toward?: 1 | -1;
     quantity: number;
-    /** 이 예약이 지금까지 체결한 수량. */
+    /** 이 주문이나 예약이 지금까지 체결한 수량. */
     filled?: number;
     /** 수량은 고칠 수 없다. */
     priceOnly?: boolean;

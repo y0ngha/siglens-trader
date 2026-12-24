@@ -478,7 +478,7 @@ async function settleReplacement(
                   quantity: rest,
                   limitPrice: order.limitPrice,
                   status: 'error',
-                  rejectReason: 'replacement-unknown',
+                  rejectReason: REPLACEMENT_UNKNOWN,
               }),
     });
 }
@@ -510,15 +510,24 @@ export async function getRecentManualOrders(db: Db, limit = 30): Promise<ManualO
     ).limit(limit);
     // 두 번 읽는 사이 끝난 주문은 양쪽에 다 있다. 나중에 읽은 쪽이 맞다.
     const seen = new Set(ended.map((o) => o.id));
-    return [...live.filter((o) => !seen.has(o.id)), ...ended];
+    // 정정이 확정되기 전에는 원주문과 새 주문이 둘 다 살아 있다. 주문 하나가 두 줄로 보이면 두 번 산 줄 안다. 접수되기 전이면 원주문만,
+    // 접수됐으면 새 주문만 준다.
+    const originals = new Set(live.map((o) => o.id));
+    const amended = new Set(live.filter((o) => o.brokerOrderId).map(originalIdOf));
+    const isShown = (o: ManualOrder) =>
+        !amended.has(o.id) && (o.brokerOrderId != null || !originals.has(originalIdOf(o) ?? NaN));
+    return [...live.filter((o) => !seen.has(o.id) && isShown(o)), ...ended];
 }
 
 /** 정정으로 생긴 주문의 `client_order_id`. 앞부분이 원주문과 잇는 표시다. 거절된 뒤 다시 정정할 수 있어 끝은 매번 다르다. */
 const replacementPrefix = (originalId: number) => `amend-${originalId}-`;
 export const replacementKey = (originalId: number) =>
     `${replacementPrefix(originalId)}${crypto.randomUUID()}`;
-export const isReplacement = (o: Pick<ManualOrder, 'clientOrderId'>) =>
-    o.clientOrderId.startsWith('amend-');
+/** 정정으로 생긴 행이면 원주문의 id. 아니면 null. */
+export const originalIdOf = (o: Pick<ManualOrder, 'clientOrderId'>): number | null =>
+    Number(/^amend-(\d+)-/.exec(o.clientOrderId)?.[1]) || null;
+/** 증권사 앱에서 정정했는데 새 주문이 무엇인지 모른다. 그 행의 가격은 옛 가격이라 새 주문을 찾는 데 쓸 수 없다. */
+export const REPLACEMENT_UNKNOWN = 'replacement-unknown';
 
 /** 예약마다, 그것이 낸 주문 가운데 아직 끝나지 않은 것(하나뿐이다)과 `since` 뒤에 낸 것. 낸 순서대로다. */
 export async function getReservationOrders(

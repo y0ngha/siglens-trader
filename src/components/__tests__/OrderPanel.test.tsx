@@ -654,14 +654,16 @@ describe('OrderPanel: 차트와 분석을 보면서 내는 낮은 모양', () =>
 
     it('worst: 연달아 누르는 동안 생기고 사라지는 말은 버튼 위의 한 자리다. 칸 옆에 생기면 다음 누름이 "최대"에 닿는다', () => {
         renderPanel({ book: false, reservedCash: 5000, account: { ...account, cash: 400 } });
-        const place = screen.getByTestId('order-summary').nextElementSibling;
+        const place = screen.getByTestId('order-notes');
         expect(place).toBeEmptyDOMElement();
+        // 두 줄이 될 수 있으면 두 줄 자리를 처음부터 비워 둔다.
+        expect(place.parentElement).toHaveClass('min-h-9');
         set('수량', '3');
         expect(place).toHaveTextContent(/^매수 예약이 묶은 현금까지 쓰고,/);
         set('수량', '99');
         expect(summary()).toBe('27주까지 살 수 있습니다');
         expect(place).toBeEmptyDOMElement();
-        expect(screen.getByTestId('order-summary').nextElementSibling).toBe(place);
+        expect(screen.getByTestId('order-notes')).toBe(place);
         fireEvent.click(screen.getByRole('radio', { name: '예약' }));
         set('조건 가격', '190');
         set('수량', '3');
@@ -743,15 +745,16 @@ describe('OrderPanel: 지정가', () => {
         expect(submitButton()).toBeEnabled();
     });
 
-    it('현재가와 많이 다른 가격은 알려 준다. 막지는 않는다', () => {
+    it('현재가와 많이 다른 가격은 눈에 띄게 적는다. 막지는 않는다', () => {
         renderPanel();
         limit();
         set('가격', '20');
-        expect(screen.getByText('현재가보다 90% 낮은 가격입니다.')).toBeInTheDocument();
+        expect(screen.getByText('현재가에서 -90.0%')).toHaveClass('text-yellow-500');
+        expect(submitButton()).toBeEnabled();
         set('가격', '240');
-        expect(screen.getByText('현재가보다 20% 높은 가격입니다.')).toBeInTheDocument();
+        expect(screen.getByText('현재가에서 +20.0%')).toHaveClass('text-yellow-500');
         set('가격', '195');
-        expect(screen.queryByText(/가격입니다/)).not.toBeInTheDocument();
+        expect(screen.getByText('현재가에서 -2.5%')).not.toHaveClass('text-yellow-500');
         set('가격', '');
         expect(summary()).toBe('가격을 입력하세요');
     });
@@ -802,8 +805,7 @@ describe('OrderPanel: 지정가', () => {
         expect(screen.getByLabelText('가격')).toHaveValue('160.00');
         expect(screen.getByRole('button', { name: '현재가 $160.00' })).toBeInTheDocument();
         set('가격', '200');
-        expect(screen.getByText('현재가보다 25% 높은 가격입니다.')).toBeInTheDocument();
-        expect(screen.getByText('현재가에서 +25.0%')).toBeInTheDocument();
+        expect(screen.getByText('현재가에서 +25.0%')).toHaveClass('text-yellow-500');
         cleanup();
         renderPanel({ book: false, quote: pre });
         expect(screen.getByText('프리장이라 거절될 수 있습니다.')).toBeVisible();

@@ -15,9 +15,10 @@ import {
     getPartnerOrders,
     getUnresolvedManualOrders,
     isLiveManualOrder,
-    isReplacement,
     NOT_ACCEPTED,
     noteCancel,
+    originalIdOf,
+    REPLACEMENT_UNKNOWN,
     updateManualOrder,
     type ManualOrder,
 } from '../../lib/db/manual-orders.js';
@@ -231,6 +232,13 @@ export function manualStatusFromDetail(detail: OrderDetail) {
     };
 }
 
+/**
+ * 취소하려던 주문이 취소되지 않고 끝났는가: 늦어서 다 체결됐거나, 그사이 증권사 앱에서 정정됐다(또는 앞서 낸 정정이 이제 확정됐다).
+ * 정정됐으면 **이은 주문이 살아 있다.** 취소된 것으로 읽고 새 주문을 내면 둘 다 체결될 수 있다.
+ */
+export const slippedAway = ({ status }: Pick<ManualOrder, 'status'>): boolean =>
+    status === 'filled' || status === 'replaced';
+
 /** 이미 끝난 주문을 취소하거나 정정하려 했을 때: 무엇으로 끝났는지(장부의 상태). */
 export const endedText = (status: string): string =>
     status === 'filled'
@@ -263,23 +271,39 @@ export async function syncManualOrder(db: Db, order: ManualOrder): Promise<Manua
 /** 취소가 확정되고 묶인 주식이 풀릴 때까지 잠깐 기다려 보는 횟수와 간격. */
 export const SETTLE_ATTEMPTS = 3;
 export const SETTLE_INTERVAL_MS = 700;
+/**
+ * 취소한 뒤 이어서 새 주문을 내야 할 때는 더 기다린다(약 6초). 그만두면 앞 주문만 사라지고 끝난다. 증권사가 취소를 확정하는 데 얼마나
+ * 걸리는지는 명세에 없다.
+ */
+export const REPLACE_ATTEMPTS = 10;
 
 /**
  * 취소를 내고 확정까지 잠깐 기다린다. 확정 전이면 살아 있는 주문을 그대로 돌려준다(다음 조회가 맞춘다).
  * 그 주문의 계좌 컨텍스트 안에서 부른다. 브로커가 취소를 받지 않으면 throw.
  * `cancelReason`은 앱이 무엇을 위해 취소하는지다. 사람이 시킨 취소면 없다.
+ *
+ * 취소의 답만 잃은 것은 거절이 아니다. 똑같이 확정을 기다려 보고, 그래도 살아 있을 때만 `UnknownOutcomeError`를 던진다: 거절로 읽으면
+ * 이루어진 취소를 두고 "하지 못했다"고 답하고, 그 주문은 곧 목록에서 사라진다.
  */
 export async function cancelManualOrder(
     db: Db,
     order: ManualOrder,
     cancelReason?: string,
+    attempts = SETTLE_ATTEMPTS,
 ): Promise<ManualOrder> {
-    await requestCancel(db, order, cancelReason);
+    const lost = await requestCancel(db, order, cancelReason).then(
+        () => null,
+        (err: unknown) => {
+            if (err instanceof UnknownOutcomeError) return err;
+            throw err;
+        },
+    );
     let latest = order;
-    for (let i = 0; i < SETTLE_ATTEMPTS && isLiveManualOrder(latest); i++) {
+    for (let i = 0; i < attempts && isLiveManualOrder(latest); i++) {
         if (i > 0) await sleep(SETTLE_INTERVAL_MS);
         latest = await syncManualOrder(db, order).catch(() => latest);
     }
+    if (lost && isLiveManualOrder(latest)) throw lost;
     return latest;
 }
 
@@ -366,6 +390,8 @@ async function cancelAll(
 ): Promise<Cleared> {
     let cleared = false;
     let freed = 0;
+    /** 증권사 앱에서 정정돼, 이은 주문이 살아 있다. 다음에 부를 때 그것을 취소한다. */
+    let moved = false;
     try {
         let live = await pick();
         for (const order of live) {
@@ -383,12 +409,16 @@ async function cancelAll(
                     still.push(latest);
                     continue;
                 }
+                if (latest.status === 'replaced') {
+                    moved = true;
+                    continue;
+                }
                 cleared = true;
                 freed += latest.quantity - latest.filledQuantity;
             }
             live = still;
         }
-        return { cleared, freed, stuck: live.length > 0 };
+        return { cleared, freed, stuck: moved || live.length > 0 };
     } catch (err) {
         console.error('[manual-orders] 걸린 주문 취소 실패', { reason, error: String(err) });
         return { cleared, freed, stuck: true };
@@ -471,11 +501,19 @@ export function couldBe(
 /**
  * 번호를 모르는 이 주문일 수 있는 것을 증권사의 목록에서 찾는다. 장부에 이미 있는 것은 뺀다. 조회 실패는 throw. 봇이 지금 내고
  * 있는 같은 주문이 있으면 그것과 가를 수 없어 null이다.
+ *
+ * 정정으로 생긴 행은 **원주문이 정정된 것으로 끝난 뒤에만** 찾는다. 그 전에는 정정이 됐는지부터 모른다. 토스는 새 번호를 말해 주지 않아,
+ * 답을 잃으면 여기서 찾지 않는 한 살아 있는 주문이 어디에도 보이지 않는다(메리츠는 원주문이 끝날 때 잇는다 — `settleReplacement`).
  */
 async function findLost(db: Db, order: ManualOrder): Promise<BrokerOrderSummary[] | null> {
+    const originalId = originalIdOf(order);
+    if (originalId != null) {
+        if (order.rejectReason === REPLACEMENT_UNKNOWN) return null;
+        if ((await getManualOrder(db, originalId))?.status !== 'replaced') return null;
+    }
     const from = kstDate(new Date(order.createdAt.getTime() - DAY_MS));
     const near = (await listBrokerOrders(order.symbol, from, kstDate(new Date()))).filter(
-        (o) => !o.amended && couldBe(order, o),
+        (o) => (originalId != null || !o.amended) && couldBe(order, o),
     );
     const ids = near.map((o) => o.orderId);
     const [bot, manual] = await Promise.all([
@@ -502,28 +540,26 @@ async function findLost(db: Db, order: ManualOrder): Promise<BrokerOrderSummary[
  * 이미 `inOrderQueue` 안에서 부른다. 지금 나가고 있는 같은 주문을 제 것으로 잇거나, 조회 둘이 겹쳐 한쪽이 방금 이은 것을 다른 쪽이
  * "접수되지 않았다"고 닫으면 안 된다.
  */
-async function adoptLost(db: Db, seen: ManualOrder): Promise<ManualOrder | null> {
+export async function adoptLost(db: Db, seen: ManualOrder): Promise<ManualOrder | null> {
     const order = await getManualOrder(db, seen.id);
     if (!order || order.brokerOrderId || order.resolvedAt) return order ?? null;
     const waited = Date.now() - order.createdAt.getTime() > LOST_SUBMIT_MS;
-    // 정정으로 생긴 행은 원주문이 끝날 때 맞춘다(`settleReplacement`).
-    const found = isReplacement(order)
-        ? null
-        : await findLost(db, order).catch((err) => {
-              console.warn('[manual-orders] 주문을 찾지 못함', {
-                  id: order.id,
-                  error: String(err),
-              });
-              return null;
-          });
-    const isSure = found?.length === 1 || nextOpenAfter(order) <= Date.now();
+    const found = await findLost(db, order).catch((err) => {
+        console.warn('[manual-orders] 주문을 찾지 못함', { id: order.id, error: String(err) });
+        return null;
+    });
+    const isOver = nextOpenAfter(order) <= Date.now();
+    const isSure = found?.length === 1 || isOver;
     const mine = isSure && found?.sort((a, b) => b.filledQuantity - a.filledQuantity)[0];
     if (mine) {
         const update = { status: 'pending', brokerOrderId: mine.orderId, rejectReason: null };
         return (await updateManualOrder(db, order.id, { ...update, ifNoNumber: true })) ?? null;
     }
-    if (found?.length === 0 && waited) {
-        const update = { status: 'rejected', rejectReason: NOT_ACCEPTED, resolvedAt: new Date() };
+    // 원주문이 정정됐으면 이은 주문이 어딘가 살아 있을 수 있다. 그날이 끝나기 전에는 못 찾았다고 닫지 않는다.
+    const isAmend = originalIdOf(order) != null;
+    if (found?.length === 0 && (isAmend ? isOver : waited)) {
+        const rejectReason = isAmend ? 'not-amended' : NOT_ACCEPTED;
+        const update = { status: 'rejected', rejectReason, resolvedAt: new Date() };
         return (await updateManualOrder(db, order.id, { ...update, ifNoNumber: true })) ?? null;
     }
     if (order.status === 'submitted' && waited) {

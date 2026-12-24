@@ -1,9 +1,11 @@
 /**
  * 토스증권 Open API의 인메모리 가짜 서버(MSW). 명세(`docs/toss-openapi-spec.json`)의 규칙을 따른다:
  * - 미국 주식의 정정은 **가격만** 된다. 수량을 실으면 400 `us-modify-quantity-not-supported`다.
- * - 정정하면 원주문은 `REPLACED`로 닫히고, 새 번호의 주문이 남은 수량을 잇는다. 어느 주문을 정정한 것인지는 어디에도 없다.
+ * - 정정하면 원주문은 `REPLACED`로 닫히고 새 번호의 주문이 잇는다. 어느 주문을 정정한 것인지는 어디에도 없다.
  * - 증권사가 정정을 거부하면 새 번호의 주문이 `REPLACE_REJECTED`로 남고 원주문은 이전 상태로 돌아간다.
  * - 취소와 정정은 접수된 뒤에 확정된다(`PENDING_CANCEL`, `PENDING_REPLACE`).
+ *
+ * 명세가 말하지 않아 짐작한 것: 새 주문의 수량은 원주문에 남은 수량이다. 확정되기 전에 원주문이 다 체결되면 정정은 거부된다.
  */
 import { http, HttpResponse } from 'msw';
 
@@ -266,6 +268,7 @@ export const handlers = [
         if (side === 'BUY' && quantity * (price ?? state.prices[symbol!]!) > buyingPower()) {
             return fail(422, 'insufficient-buying-power', '주문 가능 금액이 부족합니다.');
         }
+        // 이때의 코드는 명세에 없다.
         if (side === 'SELL' && quantity > sellable(symbol!)) {
             return fail(422, 'insufficient-sellable-quantity', '매도 가능 수량이 부족합니다.');
         }
@@ -291,7 +294,6 @@ export const handlers = [
         const price = body.orderType === 'LIMIT' ? readPrice(body.price) : null;
         if (price == null) return fail(400, 'invalid-request', '지정가가 필요합니다.');
         if (!['PENDING', 'PARTIAL_FILLED'].includes(o.status)) return ended(o);
-        const before = o.status;
         const next = newOrder({ symbol: o.symbol, side: o.side, quantity: o.quantity - o.filled });
         next.price = price;
         next.status = 'PENDING_REPLACE';
@@ -299,9 +301,11 @@ export const handlers = [
         const settle = () => {
             delete o.settle;
             delete next.settle;
-            if (state.rejectReplace) {
+            if (state.rejectReplace || o.status === 'FILLED') {
                 next.status = 'REPLACE_REJECTED';
-                if (o.status === 'PENDING_REPLACE') o.status = before;
+                if (o.status === 'PENDING_REPLACE') {
+                    o.status = o.filled > 0 ? 'PARTIAL_FILLED' : 'PENDING';
+                }
                 return;
             }
             next.quantity = o.quantity - o.filled;

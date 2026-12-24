@@ -59,7 +59,7 @@ import {
     type When,
 } from '@/lib/trade';
 
-/** 지정가가 현재가에서 이만큼 떨어져 있으면 잘못 친 가격일 수 있다고 알린다. */
+/** 지정가가 현재가에서 이만큼 떨어져 있으면 잘못 친 가격일 수 있어 노란색으로 적는다. */
 const FAR_PRICE = 0.1;
 
 type Kind = 'limit' | 'market' | 'reserve';
@@ -442,7 +442,10 @@ export function OrderPanel({
             : kind === 'reserve'
               ? `지금 현금(${usd(account.cash!)})보다 많습니다.`
               : '매수 예약이 묶은 현금까지 쓰고, 그 예약은 남은 현금으로 다시 겁니다.';
-    /** 버튼 위의 둘째 줄: 언제까지, 어디로 어떻게, 현금 사정. */
+    /** 가격이나 수량을 누르는 동안 버튼 위의 말이 두 줄까지 늘 수 있는가. 그러면 그 자리를 미리 비운다. */
+    const isWordy =
+        kind === 'reserve' ? !isTimed : side === 'buy' && account.cash != null && reservedCash > 0;
+    /** 버튼 위의 아랫줄: 언제까지, 어디로 어떻게, 현금 사정. */
     const notes = [lasts, planned && routeText(account.broker, planned, quote), cashNote]
         .filter(Boolean)
         .join(', ')
@@ -469,16 +472,6 @@ export function OrderPanel({
                   : resting
                     ? `${what} ${describeReservation(reserved)} ${label}`
                     : `${describeCondition(reserved)} ${what} 시장가 ${label}`;
-    const farPrice =
-        kind === 'limit' &&
-        limitOk &&
-        price != null &&
-        Math.abs(limitPrice / price - 1) >= FAR_PRICE
-            ? `현재가보다 ${Math.round(Math.abs(limitPrice / price - 1) * 100)}% ${
-                  limitPrice > price ? '높은' : '낮은'
-              } 가격입니다.`
-            : null;
-
     /** 그 가격까지 기다리려고 적은 지정가인가. 장이 닫혀 있으면 같은 가격의 예약으로 바꿀 수 있다. */
     const waits =
         kind === 'limit' &&
@@ -824,7 +817,16 @@ export function OrderPanel({
         <section className={book ? 'flex flex-col gap-2' : area}>
             <Choices label="주문 방식" options={KINDS} value={kind} onChange={changeKind} />
             {kind === 'limit' && (
-                <Row name="가격" hint={awayText(limitPrice)}>
+                <Row
+                    name="가격"
+                    hint={
+                        price != null && Math.abs(limitPrice / price - 1) >= FAR_PRICE ? (
+                            <span className="text-yellow-500">{awayText(limitPrice)}</span>
+                        ) : (
+                            awayText(limitPrice)
+                        )
+                    }
+                >
                     <Stepper
                         label="가격"
                         decimal
@@ -1112,33 +1114,36 @@ export function OrderPanel({
                         )}
                     </div>
                 )}
-                {farPrice && <p className="text-xs text-yellow-500">{farPrice}</p>}
-                <div className="flex items-start justify-between gap-3">
-                    <div className="min-w-0 break-keep">
-                        <p className="text-xs text-neutral-200" data-testid="order-summary">
-                            {problem ?? `${brokerLabel(account.broker)}에서 ${summary}`}
-                        </p>
-                        {/* 수량이나 가격을 연달아 누르는 동안 생기고 사라지는 말은 모두 이 자리다. 칸 옆에 생기면 버튼이 손가락 밑에서 밀려난다. */}
-                        <p
-                            className={`text-2xs min-h-4.5 ${immediate || cashNote ? 'text-yellow-500' : 'text-neutral-500'}`}
-                        >
-                            {!problem && notes}
-                        </p>
-                    </div>
+                {/* 폭이 아주 좁으면 주문이 늘 두 줄이라 그 자리를 비워 둔다. */}
+                <div className="flex min-h-5.75 items-start justify-between gap-3 max-[22rem]:min-h-9.75">
+                    <p
+                        className="min-w-0 text-xs break-keep text-neutral-200"
+                        data-testid="order-summary"
+                    >
+                        {problem ?? `${brokerLabel(account.broker)}에서 ${summary}`}
+                    </p>
                     {/* 수량을 잘못 넣은 것은 금액에서 가장 먼저 보인다. */}
                     {!problem && amount != null && (
-                        <div className="shrink-0 text-right tabular-nums">
-                            <p className="text-ink text-sm font-semibold">
-                                {kind === 'limit' ? '' : '약 '}
-                                {usd(amount)}
-                            </p>
-                            {cost > 0 && (
-                                <p className={`text-2xs ${tone(amount - cost)}`}>
-                                    {signedUsd(amount - cost)} (
-                                    {signed((amount / cost - 1) * 100, 1)}%)
-                                </p>
-                            )}
-                        </div>
+                        <p className="text-ink shrink-0 text-sm font-semibold tabular-nums">
+                            {kind === 'limit' ? '' : '약 '}
+                            {usd(amount)}
+                        </p>
+                    )}
+                </div>
+                {/* 수량이나 가격을 연달아 누르는 동안 생기고 사라지는 말은 모두 이 자리다. 칸 옆에 생기면 버튼이 손가락 밑에서 밀려난다. */}
+                <div
+                    className={`text-2xs flex items-start justify-between gap-3 ${isWordy ? 'min-h-9' : 'min-h-4.5'}`}
+                >
+                    <p
+                        className={`min-w-0 break-keep ${immediate || cashNote ? 'text-yellow-500' : 'text-neutral-500'}`}
+                        data-testid="order-notes"
+                    >
+                        {!problem && notes}
+                    </p>
+                    {!problem && amount != null && cost > 0 && (
+                        <p className={`shrink-0 tabular-nums ${tone(amount - cost)}`}>
+                            {signedUsd(amount - cost)} ({signed((amount / cost - 1) * 100, 1)}%)
+                        </p>
                     )}
                 </div>
                 <button
