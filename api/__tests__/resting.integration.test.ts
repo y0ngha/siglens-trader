@@ -821,6 +821,35 @@ describe('증권사 앱에서 손댄 주문', () => {
             expect(atMeritz()).toEqual([['매도', 53, HELD]]);
         });
 
+        it('worst: 손절이 익절을 거두는 바로 그때 정정됐으면, 이은 주문이 살아 있는 채로 팔지 않는다. 다음 분에 그것까지 거두고 판다', async () => {
+            // 800주 가운데 400주의 짝이다. 풀리지 않은 주식이 남아 있어도 둘 다 나가면 800주가 팔린다.
+            const pair = { groupId: crypto.randomUUID(), quantity: 400 };
+            await target(pair);
+            const { body: sl } = await stop(pair);
+            price(49.8);
+            msw.use(
+                http.post(
+                    `${BASE}/trading/v1/overseas/orders/cancel`,
+                    () => {
+                        amendAtMeritz(53, 400);
+                        return HttpResponse.json(
+                            { rsp_cd: '3175', rsp_msg: '취소 가능 수량 없음' },
+                            { status: 500 },
+                        );
+                    },
+                    { once: true },
+                ),
+            );
+            await watch();
+            expect(await held()).toBe(HELD);
+            await clock(22, '11:01');
+            price(49.8);
+            await watch();
+            expect(await held()).toBe(HELD - 400);
+            expect(atMeritz()).toEqual([]);
+            expect((await reservation(sl.order.id)).status).toBe('triggered');
+        });
+
         it('worst: 정정한 주문이 주식을 다 묶고 있어도 손절이 그것을 거두고 다 판다', async () => {
             await target();
             const { body: sl } = await stop();

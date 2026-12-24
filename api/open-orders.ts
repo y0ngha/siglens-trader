@@ -1,18 +1,18 @@
 import { getDb } from './_lib/db.js';
 import { isAuthenticated } from './_lib/auth.js';
 import {
+    askUntil,
     endedText,
     inOrderQueue,
     manualStatusFromDetail,
     SETTLE_ATTEMPTS,
-    SETTLE_INTERVAL_MS,
+    slippedAway,
 } from './_lib/manual-orders.js';
 import { forgetOpenOrders, outsideOrders, withoutOurs } from './_lib/open-orders.js';
 import { nextSession } from './_lib/session.js';
 import type { Db } from '../lib/db/index.js';
 import { configuredBrokers, runWithBroker } from '../lib/broker-context.js';
 import { etDayStart } from '../lib/market-session.js';
-import { sleep } from '../lib/sleep.js';
 import { cancelOrder } from '../lib/trading/account.js';
 import {
     getOrder,
@@ -72,42 +72,66 @@ async function list(db: Db): Promise<Response> {
 
 /** 증권사가 받지 않았다. 대부분 그사이 끝난 것이라 지금 상태를 다시 읽어 사실대로 답한다. */
 async function refused(order: OpenOrder, what: '취소' | '정정', err: unknown): Promise<Response> {
-    const now = await statusOf(order).catch(() => null);
+    const now = await statusOf(order.orderId).catch(() => null);
     return now?.resolvedAt
         ? json({ error: endedText(now.status) }, 409)
         : json({ error: `${what}하지 못했습니다: ${message(err)}` }, 502);
 }
-const statusOf = async (order: OpenOrder) => manualStatusFromDetail(await getOrder(order.orderId));
+const statusOf = async (orderId: string) => manualStatusFromDetail(await getOrder(orderId));
+
+/** 답만 잃었는가. 그러면 거절로 읽지 않고 지금 상태를 물어 답한다. 거절이면 그대로 던진다. */
+const lostAnswer = (err: unknown): UnknownOutcomeError => {
+    if (err instanceof UnknownOutcomeError) return err;
+    throw err;
+};
+const unsure = (what: '취소' | '정정', err: UnknownOutcomeError) =>
+    json({ error: `${what}됐는지 확인하지 못했습니다: ${message(err)}. 목록을 확인하세요.` }, 502);
 
 async function cancel(order: OpenOrder): Promise<Response> {
+    let lost: UnknownOutcomeError | null;
     try {
-        await cancelOrder(order.orderId);
+        lost = await cancelOrder(order.orderId).then(() => null, lostAnswer);
     } catch (err) {
         return refused(order, '취소', err);
     }
-    let filled = order.filledQuantity;
-    for (let i = 0; i < SETTLE_ATTEMPTS; i++) {
-        if (i > 0) await sleep(SETTLE_INTERVAL_MS);
-        const now = await statusOf(order).catch(() => null);
-        if (now) filled = now.filledQuantity;
-        if (now?.status === 'filled') return json({ error: endedText('filled') }, 409);
-        if (now?.resolvedAt) return json({ quantity: order.quantity - filled, pending: false });
-    }
-    return json({ quantity: order.quantity - filled, pending: true });
+    let now: Awaited<ReturnType<typeof statusOf>> | undefined;
+    await askUntil(SETTLE_ATTEMPTS, async () => {
+        now = await statusOf(order.orderId).catch(() => now);
+        return now?.resolvedAt != null;
+    });
+    if (now && slippedAway(now)) return json({ error: endedText(now.status) }, 409);
+    const pending = now?.resolvedAt == null;
+    if (pending && lost) return unsure('취소', lost);
+    return json({ quantity: order.quantity - (now ?? order).filledQuantity, pending });
 }
 
+/** 접수된 것은 된 것이 아니다(`modifyPrice`, `api/orders.ts`): 원주문이 정정된 것으로 끝나는 것까지 보고 답한다. */
 async function amend(order: OpenOrder, limitPrice: number): Promise<Response> {
     if (order.type !== 'limit') {
         return json({ error: '지정가 주문만 정정할 수 있습니다.' }, 409);
     }
+    let next: { orderId: string } | UnknownOutcomeError;
     try {
-        await modifyOrder(order.orderId, limitPrice, order.side);
-        return json({ ok: true });
+        next = await modifyOrder(order.orderId, limitPrice, order.side).catch(lostAnswer);
     } catch (err) {
-        if (!(err instanceof UnknownOutcomeError)) return refused(order, '정정', err);
-        const error = `정정됐는지 확인하지 못했습니다: ${message(err)}. 목록을 확인하세요.`;
-        return json({ error }, 502);
+        return refused(order, '정정', err);
     }
+    const nextId = 'orderId' in next ? next.orderId : '';
+    let now: Awaited<ReturnType<typeof statusOf>> | undefined;
+    let isRefused = false;
+    await askUntil(SETTLE_ATTEMPTS, async () => {
+        now = await statusOf(order.orderId).catch(() => now);
+        if (now?.resolvedAt) return true;
+        const latest = nextId ? await statusOf(nextId).catch(() => null) : null;
+        isRefused = latest?.status === 'rejected';
+        return isRefused;
+    });
+    if (now?.status === 'replaced') return json({ ok: true, pending: false });
+    if (now?.resolvedAt) return json({ error: endedText(now.status) }, 409);
+    if (isRefused) {
+        return json({ error: '정정이 거절됐습니다. 기존 주문은 그대로 걸려 있습니다.' }, 409);
+    }
+    return 'orderId' in next ? json({ ok: true, pending: true }) : unsure('정정', next);
 }
 
 async function change(db: Db, body: Record<string, unknown> | null): Promise<Response> {

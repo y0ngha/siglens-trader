@@ -239,7 +239,9 @@ holdings comparison and manual close all work, which `dry_run` (that never calls
 
 ## Testing
 
-Toss: mocked `fetch` / mocked client in `toss/__tests__/`. Meritz: an in-memory fake of the Meritz API on MSW
-(`meritz/__tests__/mock-server.ts`) — the tests run the real client, token manager and order flow against it.
+Toss: mocked `fetch` / mocked client in `toss/__tests__/`. Each broker also has an in-memory fake of its API on MSW
+(`meritz/__tests__/mock-server.ts`, `toss/__tests__/mock-server.ts` — the latter follows `docs/toss-openapi-spec.json`): the tests run the
+real client, token manager and order flow against it. `api/__tests__/amend.integration.test.ts` runs one table of amendments against both and
+compares the requests in order (price → one amend; quantity → cancel, confirmed, new order at the same price).
 Dispatch: `__tests__/broker.test.ts`. Paper: `__tests__/paper.test.ts`. Both accounts end to end against a real
 Postgres: `api/cron/__tests__/dual-broker.integration.test.ts`.

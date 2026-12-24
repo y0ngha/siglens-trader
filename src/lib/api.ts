@@ -525,6 +525,10 @@ export interface ManualOrder {
     rejectReason: string | null;
     /** 이 주문을 낸 예약. 직접 낸 주문이면 null. */
     conditionId?: number | null;
+    /** 접수된 가격 정정이 아직 확정되지 않았다. 거절되면 앞 주문이 원래 가격으로 돌아온다. */
+    amending?: boolean;
+    /** 가격 정정으로 이어진 앞 주문까지 모두 체결한 수량. 수량을 고칠 때 그대로 돌려보낸다. */
+    chainFilled?: number;
     createdAt: string;
     /** 끝난 시각. null이면 아직 살아 있다. */
     resolvedAt: string | null;
@@ -697,14 +701,21 @@ export const api = {
             body: JSON.stringify({ action: 'cancel', id }),
         }),
     /**
-     * 정정. `quantity`는 남은 수량 `remaining`(화면이 보여준 값)을 몇 주로 바꿀지다. 수량을 바꾸지 않았으면 둘 다 뺀다 —
+     * 정정. `quantity`는 남은 수량을 몇 주로 바꿀지다. 수량을 바꾸지 않았으면 `filled`와 함께 뺀다 —
      * 고치는 사이 체결됐을 수 있어, 서버가 지금 남은 수량으로 가격만 바꾼다.
      */
     amendOrder: (
         id: number,
-        changes: { limitPrice: number; quantity?: number; remaining?: number },
+        changes: {
+            limitPrice: number;
+            /** 남은 수량을 몇 주로 바꿀지. */
+            quantity?: number;
+            /** 그 수량을 정할 때 화면이 알던 체결 수량(`chainFilled`). 그 뒤로 더 체결된 만큼은 서버가 뺀다. */
+            filled?: number;
+        },
     ) =>
-        fetchJson<{ order: ManualOrder }>('/orders', {
+        // `pending`이면 증권사가 접수만 했다. 아직 거절될 수 있다.
+        fetchJson<{ order: ManualOrder; pending?: boolean }>('/orders', {
             method: 'POST',
             body: JSON.stringify({ action: 'amend', id, ...changes }),
         }),
@@ -720,7 +731,7 @@ export const api = {
         { broker, orderId }: Pick<OutsideOrder, 'broker' | 'orderId'>,
         limitPrice: number,
     ) =>
-        fetchJson<{ ok: true }>('/open-orders', {
+        fetchJson<{ ok: true; pending?: boolean }>('/open-orders', {
             method: 'POST',
             body: JSON.stringify({ action: 'amend', broker, orderId, limitPrice }),
         }),

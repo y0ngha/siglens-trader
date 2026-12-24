@@ -1,6 +1,8 @@
 import type { ChartData } from '@/lib/api';
+import { Chip } from '@/components/Stepper';
 import { usePalette } from '@/lib/theme';
 import {
+    priceText,
     signed,
     splitLevels,
     usd,
@@ -191,20 +193,22 @@ export function PriceLadder({
 export function LevelChips({
     levels,
     onPick,
+    chosen,
 }: {
     levels: PriceLevel[];
     onPick: (price: number) => void;
+    /** 지금 적혀 있는 가격. 같은 것이 진하게 보인다. */
+    chosen?: number | null;
 }) {
     const colors = usePalette();
     return levels.map((l, i) => (
-        <button
+        <Chip
             key={`${l.kind}:${l.price}:${i}`}
-            type="button"
+            active={chosen != null && priceText(chosen) === priceText(l.price)}
             onClick={() => onPick(l.price)}
-            className="bg-fill-strong min-h-11 shrink-0 rounded px-3 text-xs text-neutral-200"
         >
             <span style={{ color: colors.level[l.kind] }}>{l.name}</span>{' '}
             <span className="tabular-nums">{usd(l.price)}</span>
-        </button>
+        </Chip>
     ));
 }

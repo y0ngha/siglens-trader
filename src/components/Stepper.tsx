@@ -1,9 +1,9 @@
+import { useEffect, useRef, type ReactNode } from 'react';
 import { decimalInput, integerInput } from '@/lib/trade';
 
-const BUTTON =
-    'min-h-11 min-w-11 shrink-0 rounded bg-fill text-lg text-neutral-200 active:bg-fill-strong';
+const STEP = 'min-h-11 w-11 shrink-0 text-lg text-neutral-400 active:bg-fill disabled:opacity-40';
 
-/** 줄이기, 입력칸, 늘리기 한 줄. 입력칸을 누르면 글자가 모두 선택돼 바로 새 값을 칠 수 있다. */
+/** 줄이기, 입력칸, 늘리기를 한 상자로. 입력칸을 누르면 글자가 모두 선택돼 바로 새 값을 칠 수 있다. */
 export function Stepper({
     label,
     value,
@@ -20,12 +20,12 @@ export function Stepper({
     placeholder?: string;
 }) {
     return (
-        <div className="flex items-center gap-1">
+        <div className="border-line-strong bg-card focus-within:border-ink flex min-w-0 items-stretch overflow-hidden rounded-lg border">
             <button
                 type="button"
                 aria-label={`${label} 줄이기`}
                 onClick={() => onStep(-1)}
-                className={BUTTON}
+                className={STEP}
             >
                 −
             </button>
@@ -36,13 +36,13 @@ export function Stepper({
                 placeholder={placeholder}
                 onFocus={(e) => e.target.select()}
                 onChange={(e) => onChange((decimal ? decimalInput : integerInput)(e.target.value))}
-                className="border-line bg-page min-h-11 w-full min-w-0 rounded border px-1 text-center font-mono"
+                className="text-ink min-h-11 w-full min-w-0 bg-transparent text-center font-mono font-medium outline-none"
             />
             <button
                 type="button"
                 aria-label={`${label} 늘리기`}
                 onClick={() => onStep(1)}
-                className={BUTTON}
+                className={STEP}
             >
                 +
             </button>
@@ -50,38 +50,180 @@ export function Stepper({
     );
 }
 
-/** 하나만 고르는 버튼 묶음. */
+/** 하나만 고르는 것: 회색 띠 하나에서 고른 칸만 떠 보인다. 누르면 무엇이 일어나는 버튼과 모양이 다르다. */
 export function Choices<T extends string | number>({
     label,
     options,
     value,
     onChange,
+    small = false,
     className = '',
 }: {
     label: string;
-    options: ReadonlyArray<readonly [T, string]>;
+    /** 색을 주면 골랐을 때 그 색이다(매수, 매도). */
+    options: ReadonlyArray<readonly [value: T, text: string, tone?: string]>;
     value: T;
     onChange: (value: T) => void;
+    /** 배지와 한 줄에 놓는 높이. 누르는 자리는 그대로 44px이다. */
+    small?: boolean;
     className?: string;
 }) {
     return (
-        <div className={`flex gap-1 ${className}`} role="radiogroup" aria-label={label}>
-            {options.map(([option, text]) => (
+        <div
+            className={`flex ${
+                small
+                    ? 'before:bg-fill relative shrink-0 before:absolute before:inset-x-0 before:inset-y-1.5 before:rounded-full'
+                    : 'bg-fill rounded-lg'
+            } ${className}`}
+            role="radiogroup"
+            aria-label={label}
+        >
+            {options.map(([option, text, tone]) => (
                 <button
                     key={option}
                     type="button"
                     role="radio"
                     aria-checked={value === option}
                     onClick={() => onChange(option)}
-                    className={`min-h-11 flex-1 rounded px-1 text-xs ${
-                        value === option
-                            ? 'bg-fill-strong text-neutral-100'
-                            : 'bg-fill text-neutral-500'
-                    }`}
+                    className={`relative min-h-11 min-w-0 flex-1 ${small ? 'text-2xs px-0.5' : 'p-1 text-xs'}`}
                 >
-                    {text}
+                    <span
+                        className={`flex items-center justify-center whitespace-nowrap ${
+                            small ? 'h-7 rounded-full px-2.5' : 'h-9 rounded-md px-1.5'
+                        } ${
+                            value === option
+                                ? (tone ?? 'bg-thumb text-ink font-medium shadow-sm')
+                                : 'text-neutral-400'
+                        }`}
+                    >
+                        {text}
+                    </span>
                 </button>
             ))}
+        </div>
+    );
+}
+
+/** 대신 적어 주는 값(분석이 낸 가격, 몇 %). 테두리만 있어 고르는 띠나 주문 버튼과 섞이지 않는다. 지금 적힌 값이면 진하다. */
+export function Chip({
+    children,
+    label,
+    active,
+    disabled = false,
+    onClick,
+    className = '',
+}: {
+    children: ReactNode;
+    /** 눈에 보이는 글자만으로 무엇인지 모를 때의 이름. */
+    label?: string;
+    /** 지금 적혀 있는 값인가. 눌러도 상태가 남지 않는 것(절반, 10%)이면 주지 않는다. */
+    active?: boolean;
+    disabled?: boolean;
+    onClick: () => void;
+    className?: string;
+}) {
+    return (
+        <button
+            type="button"
+            aria-label={label}
+            aria-pressed={active}
+            disabled={disabled}
+            onClick={onClick}
+            className={`min-h-11 shrink-0 text-xs text-neutral-200 disabled:opacity-30 ${className}`}
+        >
+            <span
+                className={`flex h-8 items-center justify-center gap-1 rounded-full border px-3 whitespace-nowrap ${
+                    active ? 'border-ink bg-fill font-medium' : 'border-line-strong'
+                }`}
+            >
+                {children}
+            </span>
+        </button>
+    );
+}
+
+/** `px-3`. */
+const ROW_PAD_PX = 12;
+/** 옆으로 넘기는 추천들. 상자의 끝까지 닿아, 잘린 것이 아니라 더 있는 것으로 보인다. */
+export function ChipRow({
+    label,
+    lead,
+    value,
+    children,
+}: {
+    label: string;
+    /** 배지를 정하는 것(무엇에서 재는가). 넘겨도 왼쪽에 남는다. */
+    lead?: ReactNode;
+    /** 지금 적혀 있는 값. 바뀔 때마다 그 배지가 보이게 넘긴다. */
+    value: string | null;
+    children: ReactNode;
+}) {
+    const ref = useRef<HTMLDivElement>(null);
+    const leadRef = useRef<HTMLDivElement>(null);
+    // 적힌 값이 바뀔 때만 넘긴다. "현재가 -3%"는 시세가 오갈 때마다 고른 것이 됐다가 아니게 된다: 그때마다 넘기면 누르려던 배지가 손가락
+    // 밑에서 바뀐다.
+    useEffect(() => {
+        const row = ref.current!;
+        const chip = row.querySelector<HTMLElement>('[aria-pressed="true"]');
+        if (!chip) return;
+        const most = chip.offsetLeft - (leadRef.current?.offsetWidth ?? ROW_PAD_PX);
+        const least = chip.offsetLeft + chip.offsetWidth + ROW_PAD_PX - row.clientWidth;
+        row.scrollLeft = Math.max(least, Math.min(most, row.scrollLeft));
+    }, [value]);
+    return (
+        <div
+            ref={ref}
+            role="group"
+            aria-label={label}
+            // 왼쪽에 남는 것이 있으면 왼쪽 여백은 그것이 갖는다. 줄에 두면 브라우저가 그만큼 안쪽에 붙인다.
+            className={`scrollbar-hide relative -mx-3 -my-1.5 flex items-center gap-1.5 overflow-x-auto pr-3 ${lead ? '' : 'pl-3'}`}
+        >
+            {lead && (
+                <div
+                    ref={leadRef}
+                    className="bg-card sticky left-0 z-10 -mr-1.5 shrink-0 pr-1.5 pl-3"
+                >
+                    {lead}
+                </div>
+            )}
+            {children}
+        </div>
+    );
+}
+
+/**
+ * 한 줄: 왼쪽에 이름과 그 아래 짧은 사정, 오른쪽에 조작하는 것. 줄마다 같은 자리라 훑기 쉽다. 좁은 칸(호가창 옆)에서는 이름과 사정이
+ * 윗줄, 조작하는 것이 아랫줄이다.
+ */
+export function Row({
+    name,
+    hint,
+    tall = false,
+    aside,
+    children,
+}: {
+    name: ReactNode;
+    hint?: ReactNode;
+    /** 값을 적으면 사정이 두 줄로 생긴다. 그 자리를 미리 비워 두어, 연달아 누르는 버튼이 손가락 밑에서 움직이지 않게 한다. */
+    tall?: boolean;
+    /** 이름과 조작하는 것 사이의 버튼. 세로 가운데에 맞춘다. */
+    aside?: ReactNode;
+    children: ReactNode;
+}) {
+    return (
+        <div className="@container">
+            <div
+                className={`flex flex-col gap-1 @2xs:flex-row @2xs:items-center @2xs:gap-3 ${tall ? '@2xs:min-h-15' : ''}`}
+            >
+                <div
+                    className={`flex min-w-0 flex-1 items-baseline justify-between gap-2 @2xs:block ${tall ? 'min-h-10 @2xs:min-h-0' : ''}`}
+                >
+                    <div className="text-ink text-sm font-medium">{name}</div>
+                    {hint && <div className="text-2xs text-neutral-500 tabular-nums">{hint}</div>}
+                </div>
+                {aside}
+                <div className="@2xs:w-48 @2xs:shrink-0">{children}</div>
+            </div>
         </div>
     );
 }

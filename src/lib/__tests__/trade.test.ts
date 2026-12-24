@@ -49,6 +49,9 @@ import {
     untilText,
     usd,
     whereText,
+    readExitBasis,
+    rememberExitBasis,
+    stepPercent,
     withExitPrice,
     withoutReserved,
 } from '../trade';
@@ -1088,44 +1091,79 @@ describe('orderStart: 고른 가격으로 주문칸을 열 때', () => {
 describe('손절, 익절칸', () => {
     const draft = (over = {}) => ({ ...EMPTY_EXIT, ...over });
 
-    it('%는 평단에서, 가격은 적은 그대로 읽는다. 빈칸은 걸지 않는 것이다', () => {
-        expect(exitPrices(draft({ stop: '5', target: '10' }), 100)).toEqual({
-            stop: 95,
-            target: 110,
-        });
-        expect(exitPrices(draft({ mode: 'price', stop: '94.5' }), 100)).toEqual({
-            stop: 94.5,
-            target: null,
-        });
-        expect(exitPrices(draft(), 100)).toEqual({ stop: null, target: null });
-    });
-
-    it('edge: 1달러 미만은 소수 넷째 자리까지 살린다', () => {
-        expect(exitPrices(draft({ stop: '3' }), 0.5).stop).toBe(0.485);
+    it('적은 그대로 읽는다. 빈칸은 걸지 않는 것이다', () => {
+        expect(exitPrices(draft({ stop: '94.5' }))).toEqual({ stop: 94.5, target: null });
+        expect(exitPrices(draft({ stop: ' ' }))).toEqual({ stop: null, target: null });
+        expect(exitPrices(draft())).toEqual({ stop: null, target: null });
     });
 
     it('worst: 숫자가 아니거나 0 이하면 NaN이다', () => {
         for (const text of ['.', '0', '-1', 'x']) {
-            expect(exitPrices(draft({ stop: text }), 100).stop).toBeNaN();
+            expect(exitPrices(draft({ stop: text })).stop).toBeNaN();
         }
     });
 
-    it('분석의 가격을 넣으면 가격 입력이 된다. 다른 쪽에 %로 적은 것은 가격으로 남고, 손대지 않은 것은 그대로다', () => {
-        expect(withExitPrice(EMPTY_EXIT, 'stop', 2.37, 2.9)).toEqual({
-            mode: 'price',
-            stop: '2.37',
-            target: null,
+    it('고른 가격은 그쪽에만 들어간다', () => {
+        expect(withExitPrice(EMPTY_EXIT, 'stop', 2.37)).toEqual({ stop: '2.37', target: null });
+        expect(withExitPrice(draft({ stop: '2.3', target: '3' }), 'target', 2.95)).toEqual({
+            stop: '2.3',
+            target: '2.95',
         });
-        expect(withExitPrice(draft({ target: '10' }), 'stop', 2.37, 2.9)).toEqual({
-            mode: 'price',
-            stop: '2.37',
-            target: '3.19',
+    });
+
+    describe('stepPercent: 기준에서 1%씩', () => {
+        it.each([
+            // 지금 가격, 기준, 방향, 다음 가격
+            [100, 100, -1, 99],
+            [100, 100, 1, 101],
+            [95, 100, -1, 94],
+            [95, 100, 1, 96],
+            // 정수 %가 아니면 가까운 정수로 맞춘다: -16.1%에서 -17%와 -16%.
+            [83.9, 100, -1, 83],
+            [83.9, 100, 1, 84],
+            // 기준 위에서도 같다.
+            [110, 100, -1, 109],
+        ] as const)('%s, 기준 %s, 방향 %s → %s', (from, basis, direction, next) => {
+            expect(stepPercent(from, basis, direction)).toBe(next);
         });
-        // 읽을 수 없던 글자는 옮기지 않는다.
-        expect(withExitPrice(draft({ target: '.' }), 'stop', 2.37, 2.9).target).toBe('');
-        expect(
-            withExitPrice(draft({ mode: 'price', stop: '2.3', target: '3' }), 'target', 2.95, 2.9),
-        ).toEqual({ mode: 'price', stop: '2.30', target: '2.95' });
+
+        it('worst: 싼 종목은 센트로 반올림돼도 누를 때마다 움직이고, 되돌아온다', () => {
+            for (const basis of [1.37, 3.33, 7.77, 0.5123, 42.17, 923.4]) {
+                let price = basis;
+                for (let i = 1; i <= 30; i++) {
+                    const next = stepPercent(price, basis, -1);
+                    expect(next).toBeLessThan(price);
+                    expect(next).toBeCloseTo(basis * (1 - i / 100), basis < 1 ? 4 : 2);
+                    price = next;
+                }
+                for (let i = 29; i >= 0; i--) price = stepPercent(price, basis, 1);
+                expect(price).toBeCloseTo(basis, basis < 1 ? 4 : 2);
+            }
+        });
+
+        it('1달러 미만은 소수 넷째 자리까지, 그 위는 센트까지다', () => {
+            expect(stepPercent(0.5123, 0.5123, -1)).toBe(0.5072);
+            expect(stepPercent(1.0123, 1.0123, -1)).toBe(1);
+            expect(stepPercent(1.37, 1.37, 1)).toBe(1.38);
+        });
+
+        it('worst: 0 이하로 내려가지 않는다', () => {
+            expect(stepPercent(1, 100, -1)).toBeGreaterThan(0);
+        });
+    });
+
+    it('고른 기준은 쪽마다 남는다. 고른 적이 없거나 저장소를 못 쓰면 현재가다', () => {
+        vi.stubGlobal('localStorage', memoryStorage());
+        expect(readExitBasis('stop')).toBe('now');
+        rememberExitBasis('stop', 'avg');
+        expect([readExitBasis('stop'), readExitBasis('target')]).toEqual(['avg', 'now']);
+        const denied = () => {
+            throw new Error('denied');
+        };
+        vi.stubGlobal('localStorage', { getItem: denied, setItem: denied });
+        rememberExitBasis('stop', 'avg');
+        expect(readExitBasis('stop')).toBe('now');
+        vi.unstubAllGlobals();
     });
 });
 

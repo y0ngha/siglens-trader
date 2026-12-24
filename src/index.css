@@ -29,6 +29,8 @@
     --color-fill: #f2f4f6;
     --color-fill-strong: #e5e8ec;
     --color-fill-press: #d3d7dd;
+    /* 여럿 가운데 고른 것. 회색 띠 위에 떠 보인다. */
+    --color-thumb: #ffffff;
     --color-line: #e5e8ec;
     --color-line-strong: #c8cdd5;
     --color-ink: #191b1f;
@@ -69,6 +71,7 @@
     --color-fill: #25282d;
     --color-fill-strong: #30343a;
     --color-fill-press: #41464e;
+    --color-thumb: #474c55;
     --color-line: #2b2e34;
     --color-line-strong: #474c55;
     --color-ink: #eceef1;

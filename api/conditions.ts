@@ -36,6 +36,7 @@ import {
 import { configuredBrokers, runWithBroker } from '../lib/broker-context.js';
 import { fetchLivePriceDetail } from '../lib/data/live-price.js';
 import { regularSession } from '../lib/market-session.js';
+import { UnknownOutcomeError } from '../lib/trading/types.js';
 
 /**
  * 예약 주문(조건 주문) — 앱을 닫아도 유효한 **수동 주문**의 예약.
@@ -350,7 +351,11 @@ async function cancel(id: number): Promise<Response> {
         done = await cancelReservation(db, id);
     } catch (err) {
         const why = err instanceof Error ? err.message : String(err);
-        return json({ error: `증권사에 걸린 주문을 취소하지 못했습니다: ${why}` }, 502);
+        const error =
+            err instanceof UnknownOutcomeError
+                ? `취소됐는지 확인하지 못했습니다: ${why}. 목록에 남아 있으면 다시 취소하세요.`
+                : `증권사에 걸린 주문을 취소하지 못했습니다: ${why}`;
+        return json({ error }, 502);
     }
     // 취소가 늦어 다 체결됐으면 예약은 나간 것이다.
     if (!done || done.reservation.status !== 'canceled') return tooLate();

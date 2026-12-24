@@ -23,6 +23,7 @@ import {
 import type { LivePriceDetail } from '../../lib/data/live-price.js';
 import { regularSession } from '../../lib/market-session.js';
 import { limitPriceText } from '../../lib/trading/_util.js';
+import { getBuyingPower } from '../../lib/trading/account.js';
 import { sendQueued } from '../orders.js';
 import { isConditionMet, isTimed, triggerPriceOf } from './condition-trigger.js';
 import {
@@ -30,6 +31,7 @@ import {
     cancelManualOrder,
     inOrderQueue,
     openOrderOf,
+    REPLACE_ATTEMPTS,
     settleRestingSoon,
     sharesHeld,
     syncManualOrder,
@@ -106,6 +108,8 @@ async function restQueued(
     o: ConditionalOrder,
     quote: LivePriceDetail,
     now: Date,
+    /** 고치느라 방금 취소한 주문에서 풀린 것. */
+    released: { freed?: number; expectedCash?: number } = {},
 ): Promise<void> {
     const at = triggerPriceOf(o, quote, now);
     if (at == null || !(at > 0)) return;
@@ -135,6 +139,7 @@ async function restQueued(
         upTo: true,
         clears: touched ? undefined : 'none',
         conditionId: o.id,
+        ...released,
     });
     const { error, order } = (await res.json()) as { error?: string; order?: ManualOrder };
     // 증권사가 받지 않은 까닭은 주문을 닫을 때 적혔다(`settleReservation`).
@@ -182,13 +187,20 @@ export function amendReservation(
         // 짝(익절)의 체결을 먼저 적는다. 고친 뒤에 알게 되면 고친 수량에서 빠진다.
         if (!restsAtBroker(o)) await settleRestingSoon(db, o.symbol);
         const live = await openOrderOf(db, o.id);
+        /** 취소로 풀린 주식과, 취소한 뒤에 돼 있어야 할 현금. 둘 다 조금 늦게 돌아온다. */
+        let freed = 0;
+        let cash = 0;
         if (live) {
             if (!live.brokerOrderId) return 'busy';
-            const latest = await cancelManualOrder(db, live, 'canceled-for-change')
+            if (o.side === 'buy') cash = await getBuyingPower('USD').catch(() => 0);
+            const why = 'canceled-for-change';
+            const latest = await cancelManualOrder(db, live, why, REPLACE_ATTEMPTS)
                 // 취소를 받지 않았으면 그사이 체결됐거나 끝난 것일 수 있다. 지금 상태로 판단한다.
                 .catch(() => syncManualOrder(db, live))
                 .catch(() => live);
             if (isLiveManualOrder(latest)) return 'busy';
+            freed = latest.quantity - latest.filledQuantity;
+            cash += freed * Number(live.limitPrice ?? 0);
         }
         // 체결된 만큼은 예약에서 이미 빠졌다(`settleReservation`).
         const left = await getConditionalOrder(db, o.id);
@@ -201,7 +213,12 @@ export function amendReservation(
         const amended = await amendConditionalOrder(db, o.id, { ...changes, quantity });
         if (!amended) return 'gone';
         const usable = quoteToRest(amended, quote, now);
-        if (usable) await restQueued(db, amended, usable, now);
+        if (usable) {
+            const cost = amended.quantity * Number(amended.triggerPrice ?? 0);
+            const released =
+                o.side === 'sell' ? { freed } : { expectedCash: Math.min(cost, live ? cash : 0) };
+            await restQueued(db, amended, usable, now, released);
+        }
         return (await getConditionalOrder(db, o.id)) ?? amended;
     });
 }

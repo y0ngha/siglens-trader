@@ -273,13 +273,13 @@ describe('api', () => {
             expect(bodyOf()).toEqual({ ...order, requestId: 'r' });
             await api.cancelOrder(3);
             expect(bodyOf()).toEqual({ action: 'cancel', id: 3 });
-            await api.amendOrder(3, { limitPrice: 9, quantity: 2, remaining: 5 });
+            await api.amendOrder(3, { limitPrice: 9, quantity: 2, filled: 5 });
             expect(bodyOf()).toEqual({
                 action: 'amend',
                 id: 3,
                 limitPrice: 9,
                 quantity: 2,
-                remaining: 5,
+                filled: 5,
             });
             expect(await urlOf(api.createCondition({ ...order, condition: 'at_open' }))).toBe(
                 '/api/conditions',

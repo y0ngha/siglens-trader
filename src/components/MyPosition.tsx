@@ -1,7 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { api, brokerLabel, type AccountHolding, type ConditionalOrder } from '@/lib/api';
 import { CARD, Facts } from '@/components/Panel';
-import { STOP_PRESETS } from '@/components/StopTargetForm';
 import {
     botExitFacts,
     describeExits,
@@ -40,8 +39,6 @@ export function MyPosition({
     const pnl = price != null && avgPrice > 0 ? (price - avgPrice) * quantity : null;
     const canSell = h.manualQuantity > 0 && avgPrice > 0;
     const placed = exits?.length ? exits : null;
-    // 걸어 둔 것은 가격으로 보여준다. 이미 손실이 커서 평단 대비 손절이 지난 가격일 때도 현재가를 기준으로 시작한다.
-    const passed = price != null && price <= avgPrice * (1 - STOP_PRESETS[0] / 100);
     const row = 'border-t border-line';
     return (
         <section aria-label="내 보유" className={CARD}>
@@ -66,9 +63,7 @@ export function MyPosition({
             {canSell && (
                 <button
                     type="button"
-                    onClick={() =>
-                        onExit({ ...EMPTY_EXIT, mode: placed || passed ? 'price' : 'pct' })
-                    }
+                    onClick={() => onExit(EMPTY_EXIT)}
                     className={`${row} mt-2 flex min-h-11 w-full items-center justify-between gap-2 text-left text-xs ${h.botQuantity > 0 ? '' : '-mb-3'}`}
                 >
                     <span

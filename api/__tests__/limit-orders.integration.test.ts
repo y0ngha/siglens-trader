@@ -248,7 +248,7 @@ describe('지정가 주문 (가상 계좌)', () => {
         expect(all.body.order).toMatchObject({ status: 'pending', quantity: 10 });
     });
 
-    it('worst: 새 주문이 거절되면 기존 주문은 취소됐다고 말한다', async () => {
+    it('worst: 현금이 모자란 수량이면 기존 주문을 취소하지 않는다', async () => {
         const { body } = await limitOrder('paper');
         const res = await post({
             action: 'amend',
@@ -257,12 +257,10 @@ describe('지정가 주문 (가상 계좌)', () => {
             quantity: 5000,
         });
         expect(res.status).toBe(409);
-        expect(res.body.error).toContain('기존 주문은 취소됐고 새 주문은 실패했습니다');
-        expect(res.body.order).toMatchObject({
-            status: 'rejected',
-            rejectReason: 'insufficient-cash',
-        });
-        expect((await row(body.order.id)).status).toBe('canceled');
+        expect(res.body.error).toMatch(
+            /^현금이 모자라 바꾸지 않았습니다\. \d+주까지 살 수 있습니다\.$/,
+        );
+        expect((await row(body.order.id)).status).toBe('pending');
     });
 
     it('시장가 주문은 정정할 수 없다. 없는 주문은 404, 잘못된 id와 값은 400', async () => {

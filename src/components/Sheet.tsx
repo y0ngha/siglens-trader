@@ -1,4 +1,60 @@
-import { useEffect, useLayoutEffect, useRef, type ReactNode } from 'react';
+import {
+    createContext,
+    useContext,
+    useEffect,
+    useLayoutEffect,
+    useRef,
+    useState,
+    type ReactNode,
+} from 'react';
+import { createPortal } from 'react-dom';
+
+const HeadSlot = createContext<HTMLElement | null>(null);
+/** 안의 칸이 창의 머리에 놓는 것(방향, 단위). 창이 아니면 그 자리에 그대로 그린다. */
+export function SheetHead({ children }: { children: ReactNode }) {
+    const slot = useContext(HeadSlot);
+    return slot ? createPortal(children, slot) : children;
+}
+
+/** 창의 안쪽: 머리와, 바탕 위에 놓는 상자들. 넓은 화면에서는 창 없이 오른쪽에 그대로 놓는다. */
+export function SheetFrame({
+    head,
+    onClose,
+    className = '',
+    children,
+}: {
+    /** 머리에 적는 것. 안의 칸이 `SheetHead`로 채우면 비워 둔다. */
+    head?: ReactNode;
+    onClose: () => void;
+    className?: string;
+    children: ReactNode;
+}) {
+    const [slot, setSlot] = useState<HTMLElement | null>(null);
+    return (
+        <>
+            <div className="flex min-h-14 items-center justify-between gap-2 pl-4">
+                <div ref={setSlot} className="min-w-0 flex-1">
+                    {head}
+                </div>
+                <button
+                    type="button"
+                    aria-label="닫기"
+                    onClick={onClose}
+                    className="min-h-12 min-w-12 shrink-0 text-neutral-400"
+                >
+                    ✕
+                </button>
+            </div>
+            {/* 창에서는 높이를 내용이 정하고, 넘치면 줄여서 스크롤한다. flex-1(기준 높이 0%)은 아이폰에서 내용의 높이를 0으로 만든다. */}
+            <div className={`border-line bg-page border-t ${className}`}>
+                {/* 여백은 안쪽에 둔다. 스크롤하는 칸에 두면 붙어 있는 버튼이 그만큼 떠서 아래로 글자가 샌다. */}
+                <div className="px-3 pt-2.5 pb-3">
+                    <HeadSlot.Provider value={slot}>{children}</HeadSlot.Provider>
+                </div>
+            </div>
+        </>
+    );
+}
 
 /** 화면 가장자리에 붙지 않고 뒤 화면이 조금 보이게 남기는 비율. */
 const HEIGHT_RATIO = 0.92;
@@ -22,7 +78,7 @@ export function Sheet({
     children,
 }: {
     label: string;
-    head: ReactNode;
+    head?: ReactNode;
     onClose: () => void;
     beside?: boolean;
     /** 뒤 화면의 아래를 덮은 높이. `beside`인 창이 뜰 때와 높이가 바뀔 때 부른다. */
@@ -99,22 +155,14 @@ export function Sheet({
                 beside ? 'shadow-[0_-6px_24px_rgb(0_0_0/0.22)]' : ''
             }`}
         >
-            <div className="border-line flex items-center justify-between gap-2 border-b pl-4">
-                <div className="min-w-0">{head}</div>
-                <button
-                    type="button"
-                    aria-label="닫기"
-                    onClick={onClose}
-                    className="min-h-12 min-w-12 shrink-0 text-neutral-400"
-                >
-                    ✕
-                </button>
-            </div>
-            {/* 높이는 내용이 정하고, 넘치면 줄여서 스크롤한다. flex-1(기준 높이 0%)은 아이폰에서 내용의 높이를 0으로 만든다. */}
-            <div className="min-h-0 overflow-y-auto overscroll-contain">
-                {/* 여백은 안쪽에 둔다. 스크롤하는 칸에 두면 붙어 있는 버튼이 그만큼 떠서 아래로 글자가 샌다. */}
-                <div className="p-3">{children}</div>
-            </div>
+            <SheetFrame
+                head={head}
+                onClose={onClose}
+                // 적는 칸으로 옮겨 가면 아래 붙은 버튼 위로 보이게 넘긴다.
+                className="min-h-0 scroll-pb-32 overflow-y-auto overscroll-contain"
+            >
+                {children}
+            </SheetFrame>
             <div className="h-[env(safe-area-inset-bottom)] shrink-0" />
         </dialog>
     );

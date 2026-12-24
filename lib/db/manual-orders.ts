@@ -478,19 +478,49 @@ async function settleReplacement(
                   quantity: rest,
                   limitPrice: order.limitPrice,
                   status: 'error',
-                  rejectReason: 'replacement-unknown',
+                  rejectReason: REPLACEMENT_UNKNOWN,
               }),
     });
+}
+
+/** 접수된 정정은 이 안에 확정되거나 거절된다. */
+const AMEND_SETTLES_MS = 60_000;
+export type RecentManualOrder = ManualOrder & {
+    /** 접수된 정정이 확정된 것을 아직 보지 못했다. 이 가격에 이 수량이 걸려 있다고 할 수 없다. */
+    amending?: boolean;
+    /** 가격 정정으로 이어진 앞 주문까지 모두 체결한 수량(`chainFilled`). 살아 있는 주문에만 있다. */
+    chainFilled?: number;
+};
+/**
+ * 이 주문과, 가격 정정으로 이어진 앞 주문들이 체결한 수량. 정정이 확정되기 전에 원주문이 체결되면 이 주문의 **수량이 줄 뿐** 이 주문의 체결
+ * 수량은 그대로다. 화면이 수량을 고치는 사이 얼마나 체결됐는지는 이것으로 견준다: 이 주문의 것만 보면 그만큼을 더 사거나 판다.
+ */
+export async function chainFilled(db: DbOrTx, order: ManualOrder): Promise<number> {
+    let filled = order.filledQuantity;
+    for (let id = originalIdOf(order); id != null; ) {
+        const before = await getManualOrder(db, id);
+        if (!before) break;
+        filled += before.filledQuantity;
+        id = originalIdOf(before);
+    }
+    return filled;
 }
 
 /**
  * 최근 수동 주문(계좌 컨텍스트 안이면 그 계좌만). 살아 있는 주문이 먼저고, **그것은 몇 건이든 다 준다**: 예약이 여럿 걸리면 먼저 직접 건
  * 주문이 밀려나 보이지도, 취소되지도 않는다. `limit`은 끝난 것의 수다.
  */
-export async function getRecentManualOrders(db: Db, limit = 30): Promise<ManualOrder[]> {
+export function getRecentManualOrders(db: Db, limit = 30): Promise<RecentManualOrder[]> {
+    // 한 순간의 장부로 읽는다. 주문의 수량과 앞 주문의 체결(`chainFilled`)이 다른 때의 것이면 고칠 수량이 틀어진다.
+    return db.transaction((tx) => recentManualOrders(tx, limit), {
+        isolationLevel: 'repeatable read',
+    });
+}
+
+async function recentManualOrders(tx: DbOrTx, limit: number): Promise<RecentManualOrder[]> {
     const isLive = sql`(${manualOrders.resolvedAt} is null and ${manualOrders.status} in ('submitted', 'pending', 'partial'))`;
     const list = (which: SQL) =>
-        db
+        tx
             .select()
             .from(manualOrders)
             .where(and(brokerScope(manualOrders.broker), which))
@@ -508,17 +538,34 @@ export async function getRecentManualOrders(db: Db, limit = 30): Promise<ManualO
             ),
         )!,
     ).limit(limit);
-    // 두 번 읽는 사이 끝난 주문은 양쪽에 다 있다. 나중에 읽은 쪽이 맞다.
-    const seen = new Set(ended.map((o) => o.id));
-    return [...live.filter((o) => !seen.has(o.id)), ...ended];
+    const byId = new Map(live.map((o) => [o.id, o]));
+    const hidden = new Set<number>();
+    const shown: RecentManualOrder[] = [];
+    for (const order of live) {
+        const original = byId.get(originalIdOf(order) ?? NaN);
+        // 정정이 확정되기 전에는 원주문과 새 주문이 둘 다 살아 있다. 주문 하나가 두 줄로 보이면 두 번 산 줄 안다. 접수되기 전이면 원주문만,
+        // 접수됐으면 새 주문만 준다. 오래도록 확정되지 않으면 어느 쪽이 걸려 있는지 모르므로 둘 다 준다.
+        if (original && !order.brokerOrderId) hidden.add(order.id);
+        else if (original && Date.now() - order.createdAt.getTime() < AMEND_SETTLES_MS) {
+            hidden.add(original.id);
+        }
+        // 새 주문이 일부 체결됐어도 원주문이 끝난 것을 보기 전이면 확정 전이다. 원주문의 체결이 이 주문의 수량에서 아직 빠지지 않아, 이
+        // 줄을 보고 고치면 그만큼을 더 사거나 판다.
+        const amending = original != null;
+        shown.push({ ...order, amending, chainFilled: await chainFilled(tx, order) });
+    }
+    return [...shown.filter((o) => !hidden.has(o.id)), ...ended];
 }
 
 /** 정정으로 생긴 주문의 `client_order_id`. 앞부분이 원주문과 잇는 표시다. 거절된 뒤 다시 정정할 수 있어 끝은 매번 다르다. */
 const replacementPrefix = (originalId: number) => `amend-${originalId}-`;
 export const replacementKey = (originalId: number) =>
     `${replacementPrefix(originalId)}${crypto.randomUUID()}`;
-export const isReplacement = (o: Pick<ManualOrder, 'clientOrderId'>) =>
-    o.clientOrderId.startsWith('amend-');
+/** 정정으로 생긴 행이면 원주문의 id. 아니면 null. */
+export const originalIdOf = (o: Pick<ManualOrder, 'clientOrderId'>): number | null =>
+    Number(/^amend-(\d+)-/.exec(o.clientOrderId)?.[1]) || null;
+/** 증권사 앱에서 정정했는데 새 주문이 무엇인지 모른다. 그 행의 가격은 옛 가격이라 새 주문을 찾는 데 쓸 수 없다. */
+export const REPLACEMENT_UNKNOWN = 'replacement-unknown';
 
 /** 예약마다, 그것이 낸 주문 가운데 아직 끝나지 않은 것(하나뿐이다)과 `since` 뒤에 낸 것. 낸 순서대로다. */
 export async function getReservationOrders(

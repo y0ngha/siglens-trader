@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { Fragment, useEffect, useRef, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import {
     api,
@@ -14,6 +14,7 @@ import { Stepper } from '@/components/Stepper';
 import { APPEAR_MS, useConfirm } from '@/lib/useConfirm';
 import { FIRST_PAGE, useConditions, useManualOrders, useOutsideOrders } from '@/lib/useMyOrders';
 import {
+    briefReservation,
     brokerReservationText,
     describeExits,
     describeReservation,
@@ -21,8 +22,8 @@ import {
     errorText,
     exitsOf,
     hasNoStop,
-    isNoAnswer,
     isLiveOrder,
+    isNoAnswer,
     myShare,
     orderStatus,
     outsideOrderText,
@@ -250,7 +251,7 @@ const cancelOne = async ({ order, reservation, outside }: CancelTarget) => {
 /** 취소하면 아래 줄이 올라온다. 이어서 닿은 손가락이 그 줄까지 취소하지 않게 잠깐 받지 않는다. */
 const AFTER_CANCEL_MS = 1000;
 interface QuantityChange {
-    /** 고치기 시작할 때 보여준 남은 수량과, 그때까지 체결된 수량(예약). */
+    /** 고치기 시작할 때 보여준 남은 수량과, 그때까지 체결된 수량. */
     from: number;
     filled: number;
     to: number;
@@ -268,6 +269,7 @@ export function Waiting({
     onPick,
     onLate,
     empty = null,
+    brief = false,
 }: {
     orders: ManualOrder[];
     reservations: ConditionalOrder[];
@@ -281,6 +283,8 @@ export function Waiting({
     onLate?: LateNotice;
     /** 걸어 둔 것이 없을 때의 말. */
     empty?: string | null;
+    /** 한 종목의 손절, 익절 창 안이다. 종목을 빼고 가격을 이름 옆에 적어 짧게 한다: 바로 아래가 고치는 칸이다. */
+    brief?: boolean;
 }) {
     const queryClient = useQueryClient();
     const [appearedAt] = useState(Date.now);
@@ -396,16 +400,15 @@ export function Waiting({
             quantity: QuantityChange | null;
         }) => {
             const { order, reservation, value, quantity } = change;
-            if (change.outside) {
-                await api.amendOutsideOrder(change.outside, value!);
-                return null;
-            }
-            if (order) {
-                await api.amendOrder(order.id, {
-                    limitPrice: value ?? Number(order.limitPrice),
-                    ...(quantity && { quantity: quantity.to, remaining: quantity.from }),
-                });
-                return null;
+            if (change.outside || order) {
+                const { pending } = order
+                    ? await api.amendOrder(order.id, {
+                          limitPrice: value ?? Number(order.limitPrice),
+                          ...(quantity && { quantity: quantity.to, filled: quantity.filled }),
+                      })
+                    : await api.amendOutsideOrder(change.outside!, value!);
+                // 증권사가 접수만 했으면 아직 거절될 수 있다. 됐다고 하지 않는다.
+                return pending ? '정정을 요청했습니다. 목록에서 확인하세요.' : null;
             }
             const { order: amended } = await api.amendCondition(reservation!.id, {
                 ...(quantity && { quantity: quantity.to, filled: quantity.filled }),
@@ -459,9 +462,11 @@ export function Waiting({
                                         o.limitPrice ? '지정가' : null,
                                         o.filledQuantity > 0
                                             ? `${o.quantity}주 중 ${o.filledQuantity}주 체결`
-                                            : orderStatus(o.status),
+                                            : o.amending
+                                              ? '정정 확인 중'
+                                              : orderStatus(o.status),
                                     ]}
-                                    editLabel={o.limitPrice ? '정정' : null}
+                                    editLabel={o.limitPrice && !o.amending ? '정정' : null}
                                     editing={editing === key}
                                     onEdit={() => setEditing(editing === key ? null : key)}
                                     onCancel={() => !isFresh() && cancel.mutate({ order: o })}
@@ -476,6 +481,7 @@ export function Waiting({
                                         }}
                                         toward={o.side === 'buy' ? 1 : -1}
                                         quantity={rest}
+                                        filled={o.chainFilled ?? o.filledQuantity}
                                         submitLabel="정정하기"
                                         busy={busy}
                                         onSubmit={(value, quantity) =>
@@ -535,8 +541,13 @@ export function Waiting({
                                     symbol={r.symbol}
                                     side={r.side}
                                     what={reservedAction(r)}
+                                    // 바로 아래 칸의 익절과 같은 색이다.
+                                    whatTone={
+                                        brief && restsAtBroker(r) ? 'text-green-400' : undefined
+                                    }
                                     quantity={r.quantity}
-                                    main={describeReservation(r)}
+                                    brief={brief}
+                                    main={brief ? briefReservation(r) : describeReservation(r)}
                                     sub={[
                                         whereText(r),
                                         r.filledQuantity ? `${r.filledQuantity}주 체결됨` : null,
@@ -548,7 +559,9 @@ export function Waiting({
                                                 r.groupId &&
                                                 o.groupId === r.groupId,
                                         )
-                                            ? '손절, 익절 세트'
+                                            ? brief
+                                                ? '세트'
+                                                : '손절, 익절 세트'
                                             : null,
                                     ]}
                                     note={
@@ -622,7 +635,7 @@ export function Waiting({
                     ))}
                 </ul>
             )}
-            {cancelable > 1 && (
+            {cancelable > 1 && !brief && (
                 <button
                     type="button"
                     disabled={busy}
@@ -648,6 +661,7 @@ function WaitingRow({
     symbol,
     side,
     what = sideLabel(side),
+    whatTone = sideTone(side),
     quantity,
     main,
     sub,
@@ -658,11 +672,15 @@ function WaitingRow({
     onCancel,
     onPick,
     busy,
+    brief = false,
 }: {
     symbol: string;
     side: string;
+    /** 가격까지 한 줄에 적는다. */
+    brief?: boolean;
     /** 매수, 매도, 손절, 익절. */
     what?: string;
+    whatTone?: string;
     quantity: number;
     main: string;
     sub: Array<string | null>;
@@ -680,12 +698,22 @@ function WaitingRow({
     const facts = (
         <>
             <span className="block text-sm">
-                <span className={sideTone(side)}>{what}</span>{' '}
-                <span className="font-medium">{symbol}</span> {quantity}주
+                <span className={whatTone}>{what}</span>{' '}
+                <span className="font-medium tabular-nums">{brief ? main : symbol}</span> {quantity}
+                주
             </span>
-            <span className="block text-neutral-200 tabular-nums">{main}</span>
+            {!brief && <span className="block text-neutral-200 tabular-nums">{main}</span>}
             <span className="text-2xs block text-neutral-400">
-                {sub.filter(Boolean).join(', ')}
+                {/* 줄은 사정과 사정 사이에서만 바뀐다. 날짜와 시각이 갈라지면 읽기 어렵다. */}
+                {sub.filter(Boolean).map((part, i, all) => (
+                    <Fragment key={i}>
+                        {i > 0 && ' '}
+                        <span className="inline-block">
+                            {part}
+                            {i < all.length - 1 && ','}
+                        </span>
+                    </Fragment>
+                ))}
             </span>
             {note && <span className="text-2xs block text-yellow-500">{note}</span>}
         </>
@@ -755,7 +783,7 @@ function EditForm({
     /** 지정가가 어느 쪽으로 움직이면 바로 체결될 수 있나: 매수는 위(1), 매도는 아래(-1). 예약은 서버가 막아 준다. */
     toward?: 1 | -1;
     quantity: number;
-    /** 이 예약이 지금까지 체결한 수량. */
+    /** 이 주문이나 예약이 지금까지 체결한 수량. */
     filled?: number;
     /** 수량은 고칠 수 없다. */
     priceOnly?: boolean;
@@ -818,14 +846,17 @@ function EditForm({
                     />
                 </div>
             )}
-            {valid && ask && (
-                <p className="col-span-2 text-xs text-yellow-500">
-                    {far &&
-                        `지금 걸린 가격보다 ${Math.round(Math.abs(change) * 100)}% ${change > 0 ? '높습니다' : '낮습니다'}. `}
-                    {more && `수량을 ${from}주에서 ${nextQuantity}주로 늘립니다. `}
-                    {sooner && '현재가를 지나면 바로 체결됩니다.'}
-                </p>
-            )}
+            {/* 자리는 늘 둔다. +를 누르는 순간 생기면 버튼이 손가락 밑에서 밀려난다. */}
+            <p className="col-span-2 min-h-5 text-xs text-yellow-500">
+                {valid && ask && (
+                    <>
+                        {far &&
+                            `지금 걸린 가격보다 ${Math.round(Math.abs(change) * 100)}% ${change > 0 ? '높습니다' : '낮습니다'}. `}
+                        {more && `수량을 ${from}주에서 ${nextQuantity}주로 늘립니다. `}
+                        {sooner && '현재가를 지나면 바로 체결됩니다.'}
+                    </>
+                )}
+            </p>
             <button
                 type="button"
                 disabled={!valid || busy}

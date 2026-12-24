@@ -430,6 +430,10 @@ export const handlers = [
             no: state.nextNo++,
             qty: remaining,
             fills: [],
+            // 앞 주문의 일부 취소를 물려받지 않는다.
+            cancelQty: 0,
+            cancelNo: undefined,
+            cancelTime: undefined,
             amendedQty: 0,
             amendOf: o.no,
             limit,

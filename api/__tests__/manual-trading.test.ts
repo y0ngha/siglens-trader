@@ -69,7 +69,10 @@ vi.mock('../../lib/db/queries', () => ({
 }));
 vi.mock('../../lib/db/manual-orders', () => ({
     NOT_ACCEPTED: 'not-accepted',
-    isReplacement: (o: { clientOrderId?: string }) => !!o.clientOrderId?.startsWith('amend-'),
+    REPLACEMENT_UNKNOWN: 'replacement-unknown',
+    chainFilled: async (_db: unknown, o: { filledQuantity: number }) => o.filledQuantity,
+    originalIdOf: (o: { clientOrderId?: string }) =>
+        o.clientOrderId?.startsWith('amend-') ? 7 : null,
     noteCancel: async (...a: unknown[]) =>
         (await m.note(...a)) ?? { rejectReason: null, cancelRequestedAt: null },
     getManualBrokerOrderIds: (...a: unknown[]) => m.knownIds(...a),
@@ -1768,14 +1771,24 @@ describe('지정가 주문의 취소와 정정 (브로커가 던지는 경우)',
         canceledAt: null,
     });
     beforeEach(() => {
-        m.getManual.mockResolvedValue(live());
-        // 7번이 원주문, 8번이 정정으로 적는 새 행(아직 번호가 없다).
-        m.update.mockImplementation(async (_db, id, u) => ({
-            ...live({ id, brokerOrderId: id === 8 ? null : 't-1' }),
-            ...u,
-        }));
+        // 7번이 원주문, 8번이 정정으로 적는 새 행(번호를 받기 전에는 비어 있다).
+        const amended = {
+            id: 8,
+            limitPrice: '96',
+            status: 'submitted',
+            clientOrderId: 'amend-7-x',
+        };
+        let number: string | null = null;
+        m.getManual.mockImplementation(async (_db, id) =>
+            id === 8 ? live({ ...amended, brokerOrderId: number }) : live(),
+        );
+        m.update.mockImplementation(async (_db, id, u) => {
+            if (id === 8) number = u.brokerOrderId ?? number;
+            const row = id === 8 ? { ...amended, brokerOrderId: number } : { id };
+            return { ...live(row), ...u };
+        });
         m.insert.mockImplementation(async (_db, p) => ({
-            ...live({ id: 8, brokerOrderId: null, status: 'submitted' }),
+            ...live({ ...amended, brokerOrderId: null }),
             ...p,
         }));
         m.getOrder.mockResolvedValue(detail('PENDING'));
@@ -1875,7 +1888,7 @@ describe('지정가 주문의 취소와 정정 (브로커가 던지는 경우)',
         const res = await order({ action: 'amend', id: 7, limitPrice: 96 });
         expect(res.status).toBe(502);
         expect((await res.json()).error).toContain('새 주문 번호를 받지 못했습니다');
-        expect(newRow()).toEqual({ status: 'error', rejectReason: 'no-order-id' });
+        expect(newRow()).toMatchObject({ status: 'error', rejectReason: 'no-order-id' });
     });
 
     it.each([
@@ -1893,7 +1906,7 @@ describe('지정가 주문의 취소와 정정 (브로커가 던지는 경우)',
             const { error } = await res.json();
             expect(error).toContain('정정됐는지 확인하지 못했습니다');
             expect(error).toContain('증권사 앱에서');
-            expect(newRow()).toEqual({ status: 'error', rejectReason: 'amend-unknown' });
+            expect(newRow()).toMatchObject({ status: 'error', rejectReason: 'amend-unknown' });
         },
     );
 
@@ -1956,11 +1969,11 @@ describe('지정가 주문의 취소와 정정 (브로커가 던지는 경우)',
         m.getOrder
             .mockResolvedValueOnce(detail('PENDING'))
             .mockResolvedValue(detail('CANCELED', 0));
-        m.buy.mockResolvedValue({ status: 'rejected', rejectReason: 'insufficient-buying-power' });
-        const res = await order({ action: 'amend', id: 7, limitPrice: 96, quantity: 50 });
+        m.buy.mockResolvedValue({ status: 'rejected', rejectReason: 'stock-restricted' });
+        const res = await order({ action: 'amend', id: 7, limitPrice: 96, quantity: 12 });
         expect(res.status).toBe(409);
         expect((await res.json()).error).toBe(
-            '기존 주문은 취소됐고 새 주문은 실패했습니다: insufficient-buying-power',
+            '기존 주문은 취소됐고 새 주문은 실패했습니다: stock-restricted',
         );
     });
 
@@ -2067,6 +2080,22 @@ describe('지정가 주문의 취소와 정정 (브로커가 던지는 경우)',
         expect(res.status).toBe(502);
         expect((await res.json()).error).toBe('정정하지 못했습니다: 거절');
         expect(m.buy).not.toHaveBeenCalled();
+    });
+
+    it('worst: 매수 수량을 늘릴 때 현금을 못 읽으면 취소하지 않는다. 줄이는 것은 묻지 않고 한다', async () => {
+        m.cash.mockRejectedValue(new Error('toss 503'));
+        const res = await order({ action: 'amend', id: 7, limitPrice: 95, quantity: 12 });
+        expect(res.status).toBe(502);
+        expect((await res.json()).error).toBe(
+            '주문 가능 금액을 확인하지 못해 바꾸지 않았습니다: toss 503',
+        );
+        expect(m.cancel).not.toHaveBeenCalled();
+        m.getOrder
+            .mockResolvedValueOnce(detail('PENDING'))
+            .mockResolvedValue(detail('CANCELED', 0));
+        m.buy.mockResolvedValue({ status: 'pending', orderId: 't-2' });
+        const fewer = await order({ action: 'amend', id: 7, limitPrice: 95, quantity: 8 });
+        expect(fewer.status).toBe(200);
     });
 
     it('worst: 매도 수량을 늘릴 때 팔 수 있는 수량을 못 읽으면 취소하지 않는다', async () => {

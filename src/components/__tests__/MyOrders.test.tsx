@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { MyOrders, type ListTab } from '../MyOrders';
+import { MyOrders, Waiting, type ListTab } from '../MyOrders';
 import {
     api,
     ApiError,
@@ -228,6 +228,62 @@ describe('MyOrders', () => {
         expect(rows[4]).toMatch(/익절 AAPL 3주\$170\.00 지정가메리츠에 주문됨, .*까지/);
     });
 
+    describe('한 종목의 손절, 익절 창 안에서는 짧게', () => {
+        const pair = [
+            reservation({ id: 1, groupId: 'g1' }),
+            reservation({
+                id: 4,
+                condition: 'price_gte',
+                triggerPrice: '170',
+                groupId: 'g1',
+                state: 'placed',
+                filledQuantity: 1,
+            }),
+        ];
+        const renderBrief = (reservations: ConditionalOrder[]) =>
+            render(
+                <QueryClientProvider client={new QueryClient()}>
+                    <Waiting brief orders={[]} reservations={reservations} />
+                </QueryClientProvider>,
+            );
+
+        it('가격과 수량을 한 줄에, 이미 아는 것은 뺀다. 고치고 취소하는 버튼은 그대로다', () => {
+            renderBrief(pair);
+            const [stop, target] = items();
+            expect(stop).toMatch(
+                /^손절 \$150\.00 시장가 3주감시 중, 메리츠 앱에는 없음, [\d. :]+까지, 세트수정취소$/,
+            );
+            expect(target).toMatch(
+                /^익절 \$170\.00 3주메리츠에 주문됨, 1주 체결됨, [\d. :]+까지, 세트수정취소$/,
+            );
+            // 어느 종목의 무엇을 취소하는지는 버튼의 이름에 남는다.
+            expect(screen.getByRole('button', { name: 'AAPL 손절 3주 취소' })).toBeInTheDocument();
+            // 바로 아래가 고치는 칸이다. 전체 취소는 대기 목록에 있다.
+            expect(screen.queryByRole('button', { name: '전체 취소' })).not.toBeInTheDocument();
+        });
+
+        it('worst: 지정가로 걸려 있지 않은 익절은 시장가라고 적는다. 증권사가 받지 않아 앱이 지켜보거나, 이미 시장가로 나갔다', () => {
+            const target = { condition: 'price_gte', triggerPrice: '170' } as const;
+            renderBrief([
+                reservation({ id: 1, ...target, state: 'watching', note: 'order-refused' }),
+                reservation({ id: 2, ...target, state: 'placed', atMarket: true }),
+            ]);
+            const [watched, sold] = items();
+            expect(watched).toMatch(/^익절 \$170\.00 시장가 3주감시 중, 메리츠 앱에는 없음, /);
+            expect(sold).toMatch(/^익절 \$170\.00 시장가 3주메리츠에 주문됨, /);
+        });
+
+        it('worst: 걸지 못한 까닭과, 가격이 아닌 예약의 조건은 줄이지 않는다', () => {
+            renderBrief([
+                reservation({ id: 1, note: '주문 거절: insufficient-cash' }),
+                reservation({ id: 2, condition: 'at_open', triggerPrice: null }),
+            ]);
+            const [refused, timed] = items();
+            expect(refused).toContain('주문 거절: 주문 가능 금액이 부족합니다');
+            expect(timed).toContain('장이 열리면 시장가');
+        });
+    });
+
     it('증권사에 걸린 예약의 주문은 예약 한 줄로만 보인다. 일부 체결은 거기에 적는다', async () => {
         mocked.getManualOrders.mockResolvedValue([
             order({ broker: 'meritz', symbol: 'AAPL', side: 'sell', conditionId: 1 }),
@@ -444,6 +500,47 @@ describe('MyOrders', () => {
             expect(mocked.amendCondition).toHaveBeenCalledWith(1, { triggerPrice: 145 });
         });
 
+        it('worst: 증권사가 접수만 했으면 정정했다고 하지 않는다. 아직 거절될 수 있다', async () => {
+            mocked.getManualOrders.mockResolvedValue([order({ filledQuantity: 2 })]);
+            mocked.amendOrder.mockResolvedValue({ order: order(), pending: true });
+            const user = renderList();
+            await user.click(await screen.findByRole('button', { name: 'NVDA 매수 5주 정정' }));
+            field('바꿀 수량', '2');
+            await user.click(screen.getByRole('button', { name: '정정하기' }));
+            // 남은 3주를 2주로. 그때까지 체결된 것이 2주인 것을 알고 정했다.
+            expect(mocked.amendOrder).toHaveBeenCalledWith(1, {
+                limitPrice: 190,
+                quantity: 2,
+                filled: 2,
+            });
+            expect(await screen.findByRole('status')).toHaveTextContent(
+                '정정을 요청했습니다. 목록에서 확인하세요.',
+            );
+        });
+
+        it('worst: 앞서 낸 정정이 확정되기 전에는 고칠 수 없다. 그 가격에 걸려 있다고도 하지 않는다', async () => {
+            mocked.getManualOrders.mockResolvedValue([order({ amending: true })]);
+            renderList();
+            expect(await screen.findByText('정정 확인 중')).toBeInTheDocument();
+            expect(
+                screen.queryByRole('button', { name: 'NVDA 매수 5주 정정' }),
+            ).not.toBeInTheDocument();
+            expect(screen.getByRole('button', { name: 'NVDA 매수 5주 취소' })).toBeEnabled();
+        });
+
+        it('worst: 가격을 정정한 주문이면 앞 주문에서 체결된 것까지 알던 수량으로 보낸다', async () => {
+            mocked.getManualOrders.mockResolvedValue([order({ chainFilled: 4 })]);
+            const user = renderList();
+            await user.click(await screen.findByRole('button', { name: 'NVDA 매수 5주 정정' }));
+            field('바꿀 수량', '2');
+            await user.click(screen.getByRole('button', { name: '정정하기' }));
+            expect(mocked.amendOrder).toHaveBeenCalledWith(1, {
+                limitPrice: 190,
+                quantity: 2,
+                filled: 4,
+            });
+        });
+
         it('수량을 늘리면 한 번 더 묻는다. 0을 하나 더 친 것이 그대로 나가지 않는다', async () => {
             mocked.getManualOrders.mockResolvedValue([order()]);
             const user = renderList();
@@ -456,7 +553,7 @@ describe('MyOrders', () => {
             expect(mocked.amendOrder).toHaveBeenCalledWith(1, {
                 limitPrice: 190,
                 quantity: 50,
-                remaining: 5,
+                filled: 0,
             });
         });
 
@@ -470,7 +567,7 @@ describe('MyOrders', () => {
             expect(mocked.amendOrder).toHaveBeenCalledWith(1, {
                 limitPrice: 188,
                 quantity: 4,
-                remaining: 5,
+                filled: 0,
             });
             await screen.findByRole('status');
             await user.click(screen.getByRole('button', { name: 'NVDA 매수 5주 정정' }));
@@ -552,7 +649,7 @@ describe('MyOrders', () => {
             expect(mocked.amendOrder).toHaveBeenCalledWith(1, {
                 limitPrice: 190,
                 quantity: 2,
-                remaining: 5,
+                filled: 0,
             });
         });
 

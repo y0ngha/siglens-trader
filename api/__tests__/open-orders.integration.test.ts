@@ -480,7 +480,7 @@ describe('가격 정정', () => {
         const { order, orderId } = inTheApp();
         expect(await change('amend', orderId, { limitPrice: 96.5 })).toEqual({
             status: 200,
-            body: { ok: true },
+            body: { ok: true, pending: false },
         });
         expect(alive()).toEqual([[order.no + 1, 96.5]]);
         expect((await list()).orders).toMatchObject([

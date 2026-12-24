@@ -2,59 +2,60 @@ import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import {
     api,
+    brokerLabel,
     type ChartData,
     type ConditionalOrder,
     type OrderCondition,
     type Quote,
 } from '@/lib/api';
 import { LevelChips } from '@/components/PriceLadder';
-import { Choices } from '@/components/Stepper';
+import { CARD } from '@/components/Panel';
+import { SheetHead } from '@/components/Sheet';
+import { Chip, ChipRow, Choices, Row, Stepper } from '@/components/Stepper';
 import { once } from '@/lib/once';
 import { useConfirm } from '@/lib/useConfirm';
 import {
-    decimalInput,
-    EMPTY_EXIT,
     endedText,
     errorText,
     exitPrices,
-    integerInput,
     isUnknown,
     levelsFor,
     monthText,
     partnerGroup,
     planExit,
     priceText,
+    readExitBasis,
+    rememberExitBasis,
     reservedText,
     routeText,
     sameSide,
     signed,
     signedUsd,
+    stepPercent,
     tone,
     unpaired,
     usd,
-    withExitPrice,
     withPlaced,
     type ExitDraft,
     type ExitPlan,
+    type ExitSide,
 } from '@/lib/trade';
 
 const EXIT_NAME = { stop: '손절', target: '익절' } as const;
 const VALID_DAYS = 30;
 /** 누른 순간의 내용. 답을 기다리는 동안 시세와 목록이 새로 와도, 보내는 것과 결과의 문장은 확인한 그대로다. */
 interface Pressed {
-    plans: Array<{ side: 'stop' | 'target'; at: number; plan: ExitPlan }>;
-    /** 적은 그대로. %로 적었으면 거는 가격은 평단을 따라 바뀐다. */
+    plans: Array<{ side: ExitSide; at: number; plan: ExitPlan }>;
     draft: ExitDraft;
     quantity: number;
     known: ConditionalOrder[];
     /** 결과의 첫 문장. */
     text: string;
 }
-export const STOP_PRESETS = [3, 5, 10] as const;
-const TARGET_PRESETS = [5, 10, 20] as const;
+const PRESETS = { stop: [-3, -5, -10], target: [5, 10, 20] } as const;
 
 /**
- * 보유 종목에 손절, 익절을 한 번에 건다: 내 평단에서 몇 %, 분석이 낸 가격, 또는 가격을 직접 정한다.
+ * 보유 종목에 손절, 익절을 한 번에 건다: 현재가나 내 평단에서 몇 %, 분석이 낸 가격, 또는 가격을 직접 정한다. 적는 것은 늘 가격이다.
  *
  * 새 주문 종류가 아니라 매도 예약 둘이다(가격이 손절가 이하가 되면, 익절가 이상이 되면). 익절은 증권사에 지정가로 걸리고, 손절은
  * 증권사에 그런 주문이 없어 서버가 지켜보다 시장가로 낸다(체결가가 정한 가격과 다를 수 있다). 같은 수량의 둘은 따로 걸어도 한 짝으로
@@ -97,14 +98,13 @@ export function StopTargetForm({
     onDone: (result: { ok: boolean; text: string }, seen: boolean) => void;
 }) {
     const queryClient = useQueryClient();
-    const { mode } = draft;
     // 적지 않았으면 보유 수량을 따라간다. 적은 것은 보유가 바뀌어도 덮지 않는다.
     const [typedQty, setQtyText] = useState<string | null>(null);
     const qtyText = typedQty ?? String(maxQuantity);
     const [failure, setFailure] = useState<string | null>(null);
 
     const shown = withPlaced(draft, exits ?? [], maxQuantity);
-    const { stop, target } = exitPrices(shown, avgPrice);
+    const { stop, target } = exitPrices(shown);
     const quantity = Number(qtyText);
 
     /** 걸거나 바꿀 쪽: 새로 걸 것인가, 걸어 둔 것을 고칠 것인가. 걸어 둔 그대로인 쪽은 빠진다. */
@@ -169,7 +169,7 @@ export function StopTargetForm({
                     : free.find((o) => o.groupId != null)?.groupId) ?? crypto.randomUUID();
             /** `asked`는 이 예약이 앞서 체결한 것까지 더한, 걸려던 수량이다. 직접 판 것은 이 예약의 체결이 아니다. */
             const done: Array<{
-                side: 'stop' | 'target';
+                side: ExitSide;
                 order: ConditionalOrder;
                 asked: number;
             }> = [];
@@ -206,17 +206,7 @@ export function StopTargetForm({
                                 : 'price_gte') as OrderCondition,
                             triggerPrice: at,
                         };
-                        const { condition } = content;
-                        const text = typed[side];
-                        const asked = {
-                            broker,
-                            symbol,
-                            quantity,
-                            condition,
-                            mode: typed.mode,
-                            text,
-                        };
-                        ({ order } = await once(asked, (requestId) =>
+                        ({ order } = await once(content, (requestId) =>
                             api.createCondition({ ...content, groupId, requestId }),
                         ));
                         // 답을 받지 못해 다시 누른 것이면 앞에서 건 예약이 온다. 짝은 그것의 묶음에 들어가야 한다.
@@ -296,152 +286,94 @@ export function StopTargetForm({
         .join();
     useEffect(
         () => disarm(),
-        // `summary`: %로 적었으면 평단이 바뀔 때 거는 가격도 바뀐다. 장이 열리면 익절이 지금 주문된다.
+        // 장이 열리면 익절이 지금 주문된다.
         [disarm, draft, qtyText, broker, symbol, placed, problem, summary, quote?.marketOpen],
     );
 
-    /** 그 가격에 팔리면 남는 손익과, 지금 가격에서 얼마나 떨어져 있는지. %로 적었으면 가격도 같이 적는다. */
-    const SoldAt = ({ price: at, shares }: { price: number; shares: number }) => {
-        const pct = signed((at / avgPrice - 1) * 100, 1);
-        return (
-            <span className="min-w-0 text-neutral-200 tabular-nums">
-                {mode === 'pct' && <span>{usd(at)} </span>}
-                <span className={tone(at - avgPrice)}>
-                    {shares >= 1 ? `${signedUsd((at - avgPrice) * shares)} (${pct}%)` : `${pct}%`}
-                </span>
-                {price != null && (
-                    <span className="block text-neutral-400">
-                        현재가에서 {signed((at / price - 1) * 100, 1)}%
-                    </span>
-                )}
-            </span>
-        );
-    };
-    const row = (
-        side: 'stop' | 'target',
-        label: string,
-        presets: readonly number[],
-        at: number | null,
-        sign: 1 | -1,
-    ) => (
-        <div className="mt-3">
-            <label className="flex items-center gap-2 text-xs text-neutral-400">
-                <span className="w-8 shrink-0">{label}</span>
-                <input
-                    inputMode="decimal"
-                    value={shown[side] ?? ''}
-                    onFocus={(e) => e.target.select()}
-                    onChange={(e) => onDraft({ ...draft, [side]: decimalInput(e.target.value) })}
-                    placeholder={
-                        !exits ? '확인 중' : sameSide(side, exits).length > 0 ? '그대로' : '없음'
-                    }
-                    aria-label={`${label} ${mode === 'pct' ? '퍼센트' : '가격'}`}
-                    className="border-line-strong bg-page min-h-11 w-24 rounded border px-3 font-mono text-neutral-100"
-                />
-                <span>{mode === 'pct' ? '%' : '$'}</span>
-                {at != null && at > 0 && (
-                    <SoldAt
-                        price={at}
+    const half = Math.floor(maxQuantity / 2);
+
+    return (
+        <>
+            <SheetHead>
+                <p className="truncate text-sm font-semibold">
+                    <span className="font-normal text-neutral-400">{brokerLabel(broker)}</span>{' '}
+                    {symbol} 손절, 익절
+                </p>
+                <p className="text-2xs truncate text-neutral-500 tabular-nums">
+                    {blended ? '봇 포함 ' : ''}평단 {usd(avgPrice)}
+                    {price != null && `, 현재가 ${usd(price)}`}
+                </p>
+            </SheetHead>
+            <div className="flex flex-col gap-2">
+                {(['stop', 'target'] as const).map((side) => (
+                    <ExitArea
+                        key={side}
+                        side={side}
+                        text={shown[side] ?? ''}
+                        at={side === 'stop' ? stop : target}
                         // 손대지 않은 쪽은 걸어 둔 수량 그대로 팔린다.
                         shares={
                             draft[side] == null
                                 ? (sameSide(side, exits ?? [])[0]?.quantity ?? quantity)
                                 : quantity
                         }
+                        goes={plans.some((p) => p.side === side)}
+                        placeholder={
+                            !exits
+                                ? '확인 중'
+                                : sameSide(side, exits).length > 0
+                                  ? '그대로'
+                                  : '없음'
+                        }
+                        broker={broker}
+                        avgPrice={avgPrice}
+                        price={price}
+                        levels={levels}
+                        quote={quote}
+                        onText={(text) => onDraft({ ...draft, [side]: text })}
                     />
-                )}
-            </label>
-            <div className="scrollbar-hide mt-1.5 flex gap-1.5 overflow-x-auto">
-                {presets.map((p) => {
-                    // %로 적을 때는 평단에서, 가격으로 적을 때는 현재가에서 잰다.
-                    const basis = mode === 'pct' ? avgPrice : price;
-                    if (basis == null) return null;
-                    const to = basis * (1 + (sign * p) / 100);
-                    return (
-                        <button
-                            key={p}
-                            type="button"
-                            // 현재가가 이미 지난 비율은 걸 수 없다(걸면 곧바로 팔린다).
-                            disabled={price != null && (sign < 0 ? to >= price : to <= price)}
-                            onClick={() =>
-                                onDraft({
-                                    ...draft,
-                                    [side]: mode === 'pct' ? String(p) : priceText(to),
-                                })
-                            }
-                            className="bg-fill-strong min-h-11 min-w-14 shrink-0 rounded px-2 text-xs text-neutral-200 disabled:opacity-30"
-                        >
-                            {mode === 'price' && '현재가 '}
-                            {sign < 0 ? '-' : '+'}
-                            {p}%
-                        </button>
-                    );
-                })}
-                <LevelChips
-                    levels={levelsFor(side, levels, price)}
-                    onPick={(picked) => onDraft(withExitPrice(draft, side, picked, avgPrice))}
-                />
-            </div>
-        </div>
-    );
-
-    return (
-        <>
-            <Choices
-                label="기준"
-                options={[
-                    ['pct', `${blended ? '봇 포함 ' : ''}평단 대비 %`],
-                    ['price', '가격'],
-                ]}
-                value={mode}
-                onChange={(next) => onDraft({ ...EMPTY_EXIT, mode: next })}
-                className="mt-2"
-            />
-            {row('stop', '손절', STOP_PRESETS, stop, -1)}
-            {row('target', '익절', TARGET_PRESETS, target, 1)}
-            <label className="mt-3 flex items-center gap-2 text-xs text-neutral-400">
-                <span className="w-8 shrink-0">수량</span>
-                <input
-                    inputMode="numeric"
-                    value={qtyText}
-                    onFocus={(e) => e.target.select()}
-                    onChange={(e) => setQtyText(integerInput(e.target.value))}
-                    aria-label="손절, 익절 수량"
-                    className="border-line-strong bg-page min-h-11 w-24 rounded border px-3 font-mono text-neutral-100"
-                />
-                <span>주 (최대 {maxQuantity}주)</span>
-                {maxQuantity > 1 && (
-                    <button
-                        type="button"
-                        onClick={() => setQtyText(String(Math.floor(maxQuantity / 2)))}
-                        className="bg-fill-strong ml-auto min-h-11 rounded px-3 text-neutral-200"
-                    >
-                        절반
-                    </button>
-                )}
-            </label>
-            <dl className="mt-3 space-y-1 text-xs break-keep text-neutral-400">
-                {(
-                    [
-                        ['손절', 'price_lte'],
-                        ['익절', 'price_gte'],
-                    ] as const
-                ).map(([name, condition]) => (
-                    <div key={name} className="flex gap-2">
-                        <dt className="w-8 shrink-0">{name}</dt>
-                        <dd>{routeText(broker, { side: 'sell', condition }, quote)}</dd>
-                    </div>
                 ))}
-                <div className="flex gap-2">
-                    <dt className="w-8 shrink-0">기간</dt>
-                    <dd>{monthText(quote)}, 손절은 정규장에서만 나갑니다.</dd>
-                </div>
-            </dl>
+                <section className={`${CARD} py-2.5`}>
+                    <Row
+                        name="수량"
+                        hint={`최대 ${maxQuantity}주`}
+                        aside={
+                            maxQuantity > 1 && (
+                                <Chip
+                                    // "전부"는 적지 않은 것과 같다. 더 사거나 팔리면 보유를 따라간다.
+                                    onClick={() =>
+                                        setQtyText(quantity === half ? null : String(half))
+                                    }
+                                >
+                                    {quantity === half ? '전부' : '절반'}
+                                </Chip>
+                            )
+                        }
+                    >
+                        <Stepper
+                            label="손절, 익절 수량"
+                            value={qtyText}
+                            onChange={setQtyText}
+                            onStep={(direction) =>
+                                setQtyText(
+                                    String(
+                                        Math.min(maxQuantity, Math.max(1, quantity + direction)),
+                                    ),
+                                )
+                            }
+                        />
+                    </Row>
+                </section>
+            </div>
             {/* 거는 버튼과 그 까닭은 늘 보여야 한다. 주문칸의 버튼과 같은 자리에 붙는다. */}
-            <div className="border-line bg-card sticky bottom-(--dock) z-10 -mx-3 mt-3 -mb-3 rounded-b-lg border-t px-3 pt-2 pb-3">
-                {problem && (
+            <div className="border-line bg-card sticky bottom-(--dock) z-10 -mx-3 mt-2 -mb-3 border-t px-3 pt-2.5 pb-3">
+                {problem ? (
                     <p role="alert" className="text-xs text-red-400">
                         {problem}
+                    </p>
+                ) : (
+                    <p className="text-2xs break-keep text-neutral-500">
+                        {monthText(quote)}, 손절은 정규장에서만 나갑니다.
                     </p>
                 )}
                 {!problem &&
@@ -469,7 +401,7 @@ export function StopTargetForm({
                     type="button"
                     disabled={!ready || submit.isPending}
                     onClick={press}
-                    className={`mt-2 min-h-12 w-full rounded text-sm font-medium disabled:opacity-40 ${
+                    className={`mt-2.5 min-h-12 w-full rounded-lg text-sm font-semibold disabled:opacity-40 ${
                         armed ? 'bg-red-600 text-white' : 'bg-ink text-page'
                     }`}
                 >
@@ -485,5 +417,136 @@ export function StopTargetForm({
                 </button>
             </div>
         </>
+    );
+}
+
+/** 손절이나 익절 하나: 가격, 그 가격에 팔리면 남는 손익, 고르는 배지, 어디에 어떻게 걸리는지. */
+function ExitArea({
+    side,
+    text,
+    at,
+    shares,
+    goes,
+    placeholder,
+    broker,
+    avgPrice,
+    price,
+    levels,
+    quote,
+    onText,
+}: {
+    side: ExitSide;
+    text: string;
+    /** `text`를 읽은 가격. 비었으면 null, 읽을 수 없으면 NaN. */
+    at: number | null;
+    /** 그 가격에 팔릴 수량. */
+    shares: number;
+    /** 누르면 이쪽이 새로 걸리거나 바뀐다. 손대지 않은 쪽이 지금 어디에 걸려 있는지는 위 목록이 말한다. */
+    goes: boolean;
+    placeholder: string;
+    broker: string;
+    avgPrice: number;
+    price: number | null;
+    levels: ChartData['levels'];
+    quote: Parameters<typeof routeText>[2];
+    onText: (text: string) => void;
+}) {
+    const [basis, setBasis] = useState(() => readExitBasis(side));
+    const label = EXIT_NAME[side];
+    const from = basis === 'avg' ? avgPrice : price;
+    const basisName = basis === 'avg' ? '평단' : '현재가';
+    const isSet = at != null && at > 0;
+    const gain = isSet && signed((at / avgPrice - 1) * 100, 1);
+    return (
+        <section className={`${CARD} flex flex-col gap-1.5 py-2.5`}>
+            <Row
+                tall
+                name={
+                    <span className={side === 'stop' ? 'text-red-400' : 'text-green-400'}>
+                        {label}
+                    </span>
+                }
+                hint={
+                    isSet && (
+                        <>
+                            <span className={`block text-xs ${tone(at - avgPrice)}`}>
+                                {shares >= 1
+                                    ? `${signedUsd((at - avgPrice) * shares)} (${gain}%)`
+                                    : `${gain}%`}
+                            </span>
+                            {price != null && `현재가에서 ${signed((at / price - 1) * 100, 1)}%`}
+                        </>
+                    )
+                }
+            >
+                <Stepper
+                    label={`${label} 가격`}
+                    decimal
+                    value={text}
+                    placeholder={placeholder}
+                    onChange={onText}
+                    onStep={(direction) => {
+                        // 비었으면 지금 가격에서 시작한다. 이미 지난 %에서 시작하면 걸 수 없는 가격이다.
+                        const now = isSet ? at : price;
+                        if (now && from) onText(priceText(stepPercent(now, from, direction)));
+                    }}
+                />
+            </Row>
+            <ChipRow
+                label={`${label} 가격 고르기`}
+                value={text}
+                // 배지와 +, - 버튼의 %를 무엇에서 재는가.
+                lead={
+                    <Choices
+                        small
+                        label={`${label} 기준`}
+                        options={[
+                            ['now', '현재가'],
+                            ['avg', '평단'],
+                        ]}
+                        value={basis}
+                        onChange={(next) => {
+                            rememberExitBasis(side, next);
+                            setBasis(next);
+                        }}
+                    />
+                }
+            >
+                {from != null &&
+                    PRESETS[side].map((pct) => {
+                        const to = priceText(from * (1 + pct / 100));
+                        return (
+                            <Chip
+                                key={pct}
+                                label={`${basisName} ${signed(pct, 0)}%`}
+                                active={text === to}
+                                // 현재가가 이미 지난 비율은 걸 수 없다(걸면 곧바로 팔린다).
+                                disabled={
+                                    price != null &&
+                                    (side === 'stop' ? Number(to) >= price : Number(to) <= price)
+                                }
+                                onClick={() => onText(to)}
+                            >
+                                {signed(pct, 0)}%
+                            </Chip>
+                        );
+                    })}
+                <LevelChips
+                    levels={levelsFor(side, levels, price)}
+                    chosen={at}
+                    onPick={(picked) => onText(priceText(picked))}
+                />
+            </ChipRow>
+            {/* 걸 것이 없을 때는 자리만 둔다: 적으면 걸려 있는 줄 알고, 빼면 가격을 적는 순간 창이 커지며 버튼이 밀려 올라간다. */}
+            <p
+                className={`text-2xs break-keep text-neutral-500 ${isSet && goes ? '' : 'invisible'}`}
+            >
+                {routeText(
+                    broker,
+                    { side: 'sell', condition: side === 'stop' ? 'price_lte' : 'price_gte' },
+                    quote,
+                )}
+            </p>
+        </section>
     );
 }

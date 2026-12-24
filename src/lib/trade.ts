@@ -296,14 +296,24 @@ const MAX_EXITS_SHOWN = 3;
 const DAY_MS = 86_400_000;
 /** 이보다 일찍 끝나는 예약은 언제까지인지 적는다. 오늘 밤 사라질 손절이 30일짜리와 똑같이 보이면 안 된다. */
 const ENDS_SOON_MS = 7 * DAY_MS;
+/** 걸어 둔 가격 예약이 나가는 가격: "$2.37", "시가 -3.0%". */
+const triggerText = (o: ConditionalOrder) =>
+    o.triggerBasis
+        ? `${o.triggerBasis === 'open' ? '시가' : '전일 종가'} ${signed(Number(o.triggerPct), 1)}%`
+        : usd(Number(o.triggerPrice));
+/**
+ * 종목과 손절 / 익절을 이미 아는 자리의 짧은 모양: "$97.40", "$80.00 시장가". 가격이 아닌 예약은 줄이지 않는다. 시장가로 나가는 것은
+ * 여기서도 그렇게 적는다: 증권사가 받지 않아 앱이 지켜보는 익절을 지정가로 걸려 있는 줄 알면 안 된다.
+ */
+export const briefReservation = (o: ConditionalOrder) =>
+    o.triggerPrice == null && o.triggerBasis == null
+        ? describeReservation(o)
+        : `${triggerText(o)}${goesAsLimit(o) ? '' : ' 시장가'}`;
 /** 걸어 둔 매도 예약 하나: "손절 $2.37". */
 function describeExit(o: ConditionalOrder): string {
     if (o.condition === 'at_open') return '장 시작에 매도';
     if (o.condition === 'at_close') return '장 마감에 매도';
-    const at = o.triggerBasis
-        ? `${o.triggerBasis === 'open' ? '시가' : '전일 종가'} ${signed(Number(o.triggerPct), 1)}%`
-        : usd(Number(o.triggerPrice));
-    return `${exitName(o)} ${at}`;
+    return `${exitName(o)} ${triggerText(o)}`;
 }
 /**
  * 걸어 둔 매도 예약을 한 줄로: "손절 $2.37, 익절 $2.90". 내 주식(`held`)과 수량이 다르면 몇 주인지, 곧 끝나면 언제까지인지도
@@ -470,47 +480,37 @@ export function myShare(
     };
 }
 
-/** 손절, 익절칸에 적은 것. */
-export interface ExitDraft {
-    mode: 'pct' | 'price';
-    /** 적은 글자. 아직 손대지 않은 칸은 null이고, 걸어 둔 가격이 보인다(`withPlaced`). */
-    stop: string | null;
-    target: string | null;
-}
-export const EMPTY_EXIT: ExitDraft = { mode: 'pct', stop: null, target: null };
+export type ExitSide = 'stop' | 'target';
+/** 손절, 익절칸에 적은 가격. 아직 손대지 않은 칸은 null이고, 걸어 둔 가격이 보인다(`withPlaced`). */
+export type ExitDraft = Record<ExitSide, string | null>;
+export const EMPTY_EXIT: ExitDraft = { stop: null, target: null };
 
 /** 적은 것을 가격으로 읽는다. 빈칸은 null(그쪽은 걸지 않는다), 숫자가 아니거나 0 이하면 NaN. */
-export function exitPrices(
-    { mode, stop, target }: ExitDraft,
-    avgPrice: number,
-): { stop: number | null; target: number | null } {
-    const read = (text: string | null, sign: 1 | -1) => {
+export function exitPrices({ stop, target }: ExitDraft): Record<ExitSide, number | null> {
+    const read = (text: string | null) => {
         if (!text?.trim()) return null;
         const n = Number(text);
-        if (!(n > 0)) return NaN;
-        return mode === 'pct' ? Number(priceText(avgPrice * (1 + (sign * n) / 100))) : n;
+        return n > 0 ? n : NaN;
     };
-    return { stop: read(stop, -1), target: read(target, 1) };
+    return { stop: read(stop), target: read(target) };
 }
 
-/** 분석의 가격을 한쪽에 넣는다. 다른 쪽에 %로 적어 둔 것은 가격으로 바꿔 남기고, 손대지 않은 것은 그대로 둔다. */
-export function withExitPrice(
-    draft: ExitDraft,
-    side: 'stop' | 'target',
-    price: number,
-    avgPrice: number,
-): ExitDraft {
-    const prices = exitPrices(draft, avgPrice);
-    const kept = (of: 'stop' | 'target') => {
-        const n = prices[of];
-        return draft[of] == null ? null : n != null && n > 0 ? priceText(n) : '';
-    };
-    return {
-        mode: 'price',
-        stop: kept('stop'),
-        target: kept('target'),
-        [side]: priceText(price),
-    };
+/** 고른 가격을 한쪽에 넣는다. 다른 쪽은 그대로 둔다. */
+export const withExitPrice = (draft: ExitDraft, side: ExitSide, price: number): ExitDraft => ({
+    ...draft,
+    [side]: priceText(price),
+});
+
+/** 손절, 익절을 몇 %로 정할 때 무엇에서 재는가: 현재가, 내 평단. */
+export type ExitBasis = 'now' | 'avg';
+
+/** `basis`에서 재서 1% 옮긴 가격. 정수 %에 맞춘다: 평단에서 -16.1%면 다음은 -17%나 -16%다. */
+export function stepPercent(from: number, basis: number, direction: 1 | -1): number {
+    const pct = (from / basis - 1) * 100;
+    // 센트로 반올림한 가격은 정수 %에서 조금 어긋나 있다. 그만큼은 이미 그 %에 있는 것으로 본다. 아니면 싼 종목에서 눌러도 움직이지 않는다.
+    const slack = ((from >= 1 ? 0.01 : 0.0001) / basis) * 50 + 1e-6;
+    const next = direction < 0 ? Math.ceil(pct - slack) - 1 : Math.floor(pct + slack) + 1;
+    return Number(priceText(basis * (1 + Math.max(-99, next) / 100)));
 }
 
 /** 손절이나 익절 하나를 새로 걸 것인가, 걸어 둔 것을 고칠 것인가. */
@@ -533,8 +533,7 @@ export function withPlaced(
     exits: ConditionalOrder[],
     maxQuantity: number,
 ): ExitDraft {
-    if (draft.mode === 'pct') return draft;
-    const placed = (side: 'stop' | 'target') => {
+    const placed = (side: ExitSide) => {
         const [old, ...more] = sameSide(side, exits);
         if (old?.triggerPrice == null || more.length > 0 || old.quantity < maxQuantity) return null;
         const price = Number(old.triggerPrice);
@@ -542,7 +541,6 @@ export function withPlaced(
         return Number(text) === price ? text : String(price);
     };
     return {
-        ...draft,
         stop: draft.stop ?? placed('stop'),
         target: draft.target ?? placed('target'),
     };
@@ -816,6 +814,7 @@ const RECENT_KEY = 'trade:recent';
 const ACCOUNT_KEY = 'trade:account';
 const PANES_KEY = 'trade:panes';
 const REGULAR_ONLY_KEY = 'trade:regular-only';
+const BASIS_KEY = 'trade:exit-basis';
 
 /** 차트 아래에 펼칠 수 있는 지표 창(위에서부터). */
 export const PANE_NAMES = ['RSI', 'MACD'] as const;
@@ -923,6 +922,17 @@ export function readRegularOnly(): boolean {
     }
 }
 export const rememberRegularOnly = (on: boolean) => store(REGULAR_ONLY_KEY, on ? 'on' : 'off');
+
+/** 손절과 익절의 %를 무엇에서 재는가. 쪽마다 이 기기에 남는다. 고른 적이 없으면 현재가다. */
+export function readExitBasis(side: ExitSide): ExitBasis {
+    try {
+        return localStorage.getItem(`${BASIS_KEY}:${side}`) === 'avg' ? 'avg' : 'now';
+    } catch {
+        return 'now';
+    }
+}
+export const rememberExitBasis = (side: ExitSide, basis: ExitBasis) =>
+    store(`${BASIS_KEY}:${side}`, basis);
 
 function store(key: string, value: string): void {
     try {
