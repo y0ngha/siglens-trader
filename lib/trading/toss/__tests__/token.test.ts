@@ -131,6 +131,17 @@ describe('token manager', () => {
         expect(mockFetch).toHaveBeenCalledTimes(1);
     });
 
+    it('worst: Redis 미설정(dev)일 때 함께 나간 조회 둘이 한 번만 발급한다. 실패는 나눠 갖지 않고 다음에 다시 한다', async () => {
+        vi.stubEnv('UPSTASH_REDIS_REST_URL', '');
+        vi.stubEnv('UPSTASH_REDIS_REST_TOKEN', '');
+        const { getAccessToken } = await import('../token');
+        mockFetch.mockRejectedValueOnce(new Error('down'));
+        await expect(Promise.all([getAccessToken(), getAccessToken()])).rejects.toThrow('down');
+        mockFetch.mockResolvedValue(tokenResponse({ access_token: 'tok-1', expires_in: 86400 }));
+        expect(await Promise.all([getAccessToken(), getAccessToken()])).toEqual(['tok-1', 'tok-1']);
+        expect(mockFetch).toHaveBeenCalledTimes(2);
+    });
+
     it('worst: dev forceRefreshToken()은 메모 초기화 후 재발급', async () => {
         vi.stubEnv('UPSTASH_REDIS_REST_URL', '');
         vi.stubEnv('UPSTASH_REDIS_REST_TOKEN', '');

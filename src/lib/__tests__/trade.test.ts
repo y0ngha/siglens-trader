@@ -158,8 +158,8 @@ describe('describeCondition', () => {
         [{ condition: 'price_gte', triggerPrice: '150.5' }, '$150.50 이상이 되면'],
         [{ triggerBasis: 'open', triggerPct: '-3' }, '시가보다 3% 내리면'],
         [{ triggerBasis: 'prev_close', triggerPct: '2.5' }, '전일 종가보다 2.5% 오르면'],
-        [{ condition: 'at_open' }, '장이 열리면'],
-        [{ condition: 'at_close' }, '장 마감 직전에'],
+        [{ condition: 'at_open' }, '정규장이 열리면'],
+        [{ condition: 'at_close' }, '정규장 마감 직전에'],
         [{}, '- 이하가 되면'],
     ])('%j → %s', (over, text) => {
         expect(describeCondition(row(over))).toBe(text);
@@ -463,7 +463,7 @@ describe('걸어 둔 매도 예약', () => {
                 ],
                 10,
             ),
-        ).toBe('장 시작에 매도, 장 마감에 매도');
+        ).toBe('정규장 시작에 매도, 정규장 마감에 매도');
     });
 
     it('내 주식과 수량이 다르면 몇 주인지 적고, 손절이 모자라면 안다', () => {
@@ -486,7 +486,7 @@ describe('걸어 둔 매도 예약', () => {
         );
         expect(say({ expiresAt: until(31) })).toBe('손절 $2.37');
         // 장 시작 매도는 그때 끝나는 것이 당연하다.
-        expect(say({ condition: 'at_open', expiresAt: until(24) })).toBe('장 시작에 매도');
+        expect(say({ condition: 'at_open', expiresAt: until(24) })).toBe('정규장 시작에 매도');
     });
 
     it('edge: 셋까지만 적고 나머지는 건수로. 없으면 빈 글자', () => {
@@ -599,7 +599,7 @@ describe('예약이 어디에 있는가', () => {
             },
             '전일 종가보다 2.5% 낮은 가격에 지정가',
         ],
-        [{ condition: 'at_close', triggerPrice: null }, '장 마감 직전에 시장가'],
+        [{ condition: 'at_close', triggerPrice: null }, '정규장 마감 직전에 시장가'],
         // 증권사가 오늘 지정가를 받지 않아 지켜보다 시장가로 낸 익절이 기다리고 있다.
         [{ atMarket: true }, '$53.50 이상이 되면 시장가'],
     ] as const)('무엇이 나가는가: %o → %s', (over, text) => {
@@ -625,12 +625,24 @@ describe('예약이 어디에 있는가', () => {
         const tp = { side: 'sell', condition: 'price_gte' } as const;
         const sl = { side: 'sell', condition: 'price_lte' } as const;
         const at = (quote: Parameters<typeof routeText>[2]) => routeText('meritz', tp, quote, now);
-        expect(at({ marketOpen: true })).toBe('지금 메리츠에 지정가로 주문됩니다.');
-        // 서버는 개장 1분 뒤에 낸다.
-        expect(at({ marketOpen: false, opensAt: opens })).toBe(
+        for (const session of ['day', 'pre', 'regular', 'after'] as const) {
+            expect(at({ marketOpen: session === 'regular', session })).toBe(
+                '지금 메리츠에 지정가로 주문됩니다.',
+            );
+        }
+        // 모두 닫혀 있으면 정규장이 아니라 다음에 열리는 데이장이고, 서버는 1분 뒤에 낸다.
+        const closed = { marketOpen: false, session: 'closed', tradesAt: opens } as const;
+        expect(at({ ...closed, opensAt: '2030-01-01T00:00:00Z' })).toBe(
             '23:31에 메리츠에 지정가로 주문됩니다.',
         );
         expect(at(undefined)).toBe('장이 열리면 메리츠에 지정가로 주문됩니다.');
+        // 시가나 전일 종가에서 센 것은 그 값이 정해지는 정규장부터다.
+        const pct = { ...tp, triggerBasis: 'open' } as const;
+        const pre = { marketOpen: false, session: 'pre', opensAt: opens } as const;
+        expect(routeText('meritz', pct, pre, now)).toBe('23:35에 메리츠에 지정가로 주문됩니다.');
+        expect(routeText('meritz', pct, { marketOpen: true }, now)).toBe(
+            '1분 안에 메리츠에 지정가로 주문됩니다.',
+        );
         expect(routeText('meritz', sl, { marketOpen: true }, now)).toBe(
             '이 앱이 지켜보다 시장가로 주문합니다. 메리츠 앱에는 보이지 않습니다.',
         );
@@ -648,6 +660,11 @@ describe('예약이 어디에 있는가', () => {
         [
             { state: 'scheduled', note: '팔 수 있는 INTC 주식이 없습니다.' },
             '아직 메리츠에 주문되지 않았습니다: 팔 수 있는 INTC 주식이 없습니다.',
+        ],
+        [
+            // 이 장에서 받지 않았으면 다음 장에 다시 낸다.
+            { state: 'scheduled', startsAt: opens, note: '지금은 받지 않습니다' },
+            '아직 메리츠에 주문되지 않았습니다: 지금은 받지 않습니다. 23:30에 다시 냅니다.',
         ],
         [{ condition: 'price_lte', state: 'watching' }, '이 앱이 지켜봅니다.'],
         [

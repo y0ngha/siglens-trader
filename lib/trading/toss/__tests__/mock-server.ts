@@ -25,6 +25,8 @@ export interface FakeOrder {
     filledPrice: number | null;
     orderedAt: string;
     canceledAt: string | null;
+    /** 일부만 체결되고 끝났는데 상태가 `PARTIAL_FILLED`로 남았다. 명세는 종료 묶음에 이 상태를 넣어 두었다(실제로 본 적은 없다). */
+    isOver?: boolean;
     /** 접수된 취소나 정정이 확정되면 할 일. */
     settle?: () => void;
 }
@@ -36,6 +38,12 @@ export const state = {
     holdings: {} as Record<string, number>,
     avgPrice: 100,
     prices: {} as Record<string, number>,
+    /** 종목마다 마지막 체결의 가격과 시각(KST). 시간외까지 담는다. */
+    trades: {} as Record<string, { lastPrice: string; timestamp: string | null }>,
+    /** 종목마다의 일봉, 최근 것부터: `[거래일의 ET 자정(KST), 시가, 고가, 저가, 종가, 거래량]`. */
+    candles: {} as Record<string, Array<[string, string, string, string, string, string]>>,
+    /** 종목마다의 한글 이름과 영문 이름. */
+    names: {} as Record<string, [string, string]>,
     orders: [] as FakeOrder[],
     /** 접수된 취소와 정정을 몇 번째 조회에서 확정하는가. 0이면 바로. */
     settleAfter: 0,
@@ -54,6 +62,9 @@ export function resetState(): void {
         holdings: {},
         avgPrice: 100,
         prices: {},
+        trades: {},
+        candles: {},
+        names: {},
         orders: [],
         settleAfter: 0,
         rejectReplace: false,
@@ -67,7 +78,8 @@ export const orderCalls = () => state.calls.filter((c) => c.method === 'POST');
 
 const fail = (status: number, code: string, message: string) =>
     HttpResponse.json({ error: { code, message } }, { status });
-const isOpen = (o: FakeOrder) =>
+export const isOpen = (o: FakeOrder) =>
+    !o.isOver &&
     ['PENDING', 'PARTIAL_FILLED', 'PENDING_CANCEL', 'PENDING_REPLACE'].includes(o.status);
 const remaining = (o: FakeOrder) => (isOpen(o) ? o.quantity - o.filled : 0);
 const held = (symbol: string) =>
@@ -293,7 +305,7 @@ export const handlers = [
         }
         const price = body.orderType === 'LIMIT' ? readPrice(body.price) : null;
         if (price == null) return fail(400, 'invalid-request', '지정가가 필요합니다.');
-        if (!['PENDING', 'PARTIAL_FILLED'].includes(o.status)) return ended(o);
+        if (o.isOver || !['PENDING', 'PARTIAL_FILLED'].includes(o.status)) return ended(o);
         const next = newOrder({ symbol: o.symbol, side: o.side, quantity: o.quantity - o.filled });
         next.price = price;
         next.status = 'PENDING_REPLACE';
@@ -320,7 +332,7 @@ export const handlers = [
     api('post', '/api/v1/orders/:id/cancel', ({ id }) => {
         const o = byId(id);
         if (!o) return notFound();
-        if (!['PENDING', 'PARTIAL_FILLED'].includes(o.status)) return ended(o);
+        if (o.isOver || !['PENDING', 'PARTIAL_FILLED'].includes(o.status)) return ended(o);
         const settle = () => {
             if (o.status !== 'PENDING_CANCEL') return;
             o.status = 'CANCELED';
@@ -336,6 +348,51 @@ export const handlers = [
     api('get', '/api/v1/market-calendar/US', ({ url }) =>
         ok({ today: { date: url.searchParams.get('date'), regularMarket: {} } }),
     ),
-    api('get', '/api/v1/prices', () => ok([]), false),
+    api(
+        'get',
+        '/api/v1/prices',
+        ({ url }) => {
+            const symbols = url.searchParams.get('symbols')!.split(',');
+            // 모르는 종목은 답에서 빠진다(2026-12-25 실측).
+            return ok(
+                symbols.flatMap((symbol) => {
+                    const trade = state.trades[symbol];
+                    return trade ? [{ symbol, currency: 'USD', ...trade }] : [];
+                }),
+            );
+        },
+        false,
+    ),
+    api(
+        'get',
+        '/api/v1/candles',
+        ({ url }) => {
+            const rows = state.candles[url.searchParams.get('symbol')!];
+            if (!rows) return fail(404, 'stock-not-found', '종목을 찾을 수 없습니다.');
+            const candles = rows
+                .slice(0, Number(url.searchParams.get('count')))
+                .map(([timestamp, openPrice, highPrice, lowPrice, closePrice, volume]) => ({
+                    timestamp,
+                    openPrice,
+                    highPrice,
+                    lowPrice,
+                    closePrice,
+                    volume,
+                    currency: 'USD',
+                }));
+            return ok({ candles, nextBefore: null });
+        },
+        false,
+    ),
+    api(
+        'get',
+        '/api/v1/stocks',
+        ({ url }) => {
+            const symbol = url.searchParams.get('symbols')!;
+            const [name, englishName] = state.names[symbol] ?? [];
+            return name ? ok([{ symbol, name, englishName }]) : ok([]);
+        },
+        false,
+    ),
     api('get', '/api/v1/orderbook', () => ok({ asks: [], bids: [] }), false),
 ];

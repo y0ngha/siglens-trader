@@ -157,14 +157,12 @@ export function TradePage() {
     const holding = account?.holdings?.find((h) => h.symbol === symbol);
     const broker = account?.broker;
     const quote = useQuery({
-        queryKey: ['quote', symbol, broker] as const,
-        queryFn: ({ queryKey: [, qSymbol, qBroker], signal }) =>
-            api.getQuote(qSymbol as string, qBroker, signal),
+        // 시세는 계좌의 것이 아니라 시장의 것이다. 계좌를 바꿔도 같은 시세를 본다.
+        queryKey: ['quote', symbol] as const,
+        queryFn: ({ queryKey: [, qSymbol], signal }) => api.getQuote(qSymbol as string, signal),
         enabled: symbol != null,
         refetchInterval: QUOTE_REFRESH_MS,
         staleTime: 0,
-        // 계좌를 바꿔도 같은 종목의 시세다. 새 답이 올 때까지 가격을 지우지 않는다.
-        placeholderData: (previous) => (previous?.symbol === symbol ? previous : undefined),
     });
     const stale = useStale(quote.dataUpdatedAt, symbol);
     const orders = useManualOrders();
@@ -356,7 +354,7 @@ export function TradePage() {
     }
 
     const regularPrice = quote.data?.price ?? null;
-    /** 지금 거래되는 가격: 정규장 밖이면 그 장의 가격, 아니면 정규장 가격. */
+    /** 지금 거래되는 가격: 정규장 밖이면 그 장의 가격, 닫혀 있으면 마지막 애프터장의 가격, 아니면 정규장 가격. */
     const price = quote.data?.extended?.price ?? regularPrice;
     /** 보고 있는 종목은 머리의 가격으로 센다. 바로 아래의 내 보유와 숫자가 달라지면 안 된다. */
     const nowOf = (h: AccountHolding) =>
@@ -865,6 +863,10 @@ function agoText(ms: number): string | null {
     return minutes < 60 ? `${minutes}분 전 체결` : `${Math.floor(minutes / 60)}시간 전 체결`;
 }
 
+/** 머리의 가격이 정규장의 것이 아닌가: 정규장 밖의 장이 열려 있거나, 모두 닫혀 있고 마지막 애프터장의 체결이 있다. */
+const isOutside = (quote: Quote | undefined) =>
+    quote?.extended != null || !['regular', 'closed'].includes(sessionOf(quote));
+
 /** 종목 이름과 지금 거래되는 가격. 정규장 밖이면 그 장의 가격이 크게 보인다. */
 function QuoteHeader({
     symbol,
@@ -886,9 +888,13 @@ function QuoteHeader({
     const price = outside?.price ?? quote?.price ?? null;
     const { change, changePct } = outside ?? quote ?? { change: null, changePct: null };
     const session = sessionOf(quote);
-    const isOutside = session !== 'regular' && session !== 'closed';
-    // 한산한 종목의 시간외 가격은 몇 시간 전 체결일 수 있다.
-    const tradedAgo = outside?.at == null ? null : agoText(updatedAt - outside.at);
+    // 한산한 종목의 시간외 가격은 몇 시간 전 체결일 수 있다. 닫혀 있으면 마지막 애프터장의 것이라 언제인지 시각으로 적는다.
+    const tradedAt =
+        outside?.at == null
+            ? null
+            : session === 'closed'
+              ? `${SESSION_NAMES.after} ${clockText(outside.at)}`
+              : agoText(updatedAt - outside.at);
     return (
         <>
             <div className="flex items-start justify-between gap-3">
@@ -905,17 +911,19 @@ function QuoteHeader({
                                 </span>
                                 {session === 'regular'
                                     ? quote.closesAt && `, ${clockText(quote.closesAt)}까지`
-                                    : quote.opensAt && `, ${clockText(quote.opensAt)} 개장`}
+                                    : quote.tradesAt
+                                      ? `, ${clockText(quote.tradesAt)} 데이장 개장`
+                                      : quote.opensAt && `, ${clockText(quote.opensAt)} 개장`}
                             </span>
-                            {tradedAgo && <span>{tradedAgo}</span>}
-                            {isOutside && !outside && (
+                            {tradedAt && <span>{tradedAt}</span>}
+                            {isOutside(quote) && !outside && (
                                 <span className={quote.extendedFailed ? 'text-yellow-500' : ''}>
                                     {quote.extendedFailed
                                         ? '시세를 읽지 못했습니다'
                                         : '아직 체결 없음'}
                                 </span>
                             )}
-                            {isOutside && quote.changePct != null && (
+                            {isOutside(quote) && quote.changePct != null && (
                                 <span>
                                     정규장{' '}
                                     <span className={tone(quote.changePct)}>
@@ -950,10 +958,9 @@ function QuoteHeader({
 function DayFacts({ quote }: { quote: Quote | undefined }) {
     const fact = (name: string, value: number | null | undefined, format = usd): Fact[] =>
         value == null ? [] : [[name, format(value)]];
-    const session = sessionOf(quote);
     const facts = [
-        // 정규장 밖에서는 끝난 장의 값이다. 지금 장의 고가로 읽으면 안 된다.
-        ...(session === 'regular' || session === 'closed' ? [] : fact('정규장', quote?.price)),
+        // 머리의 가격이 정규장의 것이 아니면, 여기의 값은 끝난 장의 것이다. 지금 장의 고가로 읽으면 안 된다.
+        ...(isOutside(quote) ? fact('정규장', quote?.price) : []),
         ...fact('시가', quote?.open),
         ...fact('고가', quote?.dayHigh),
         ...fact('저가', quote?.dayLow),

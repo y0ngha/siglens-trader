@@ -15,8 +15,8 @@ import {
 import { realizedPnlForSell } from '../../../lib/strategy/pnl.js';
 import { isEtRegularSessionOpen } from '@y0ngha/siglens-core';
 import { botSellable, sellForBot } from '../../_lib/bot-sell.js';
+import { regularQuote } from '../../_lib/regular-quote.js';
 import { AWAITING_SPLIT, isAwaitingSplit, settleSplits } from '../../_lib/stock-splits.js';
-import { fetchLivePrice, fetchLivePriceDetail } from '../../../lib/data/live-price.js';
 import { isFinitePositive } from '../../../lib/validation.js';
 
 class AlreadyClosedError extends Error {
@@ -35,7 +35,7 @@ async function isSplitUnclear(
     { symbol, broker }: { symbol: string; broker: string },
 ): Promise<boolean> {
     try {
-        const quote = await fetchLivePriceDetail(symbol, { log: false });
+        const quote = await regularQuote(symbol);
         const { hold } = await settleSplits(db, new Map([[symbol, quote]]), new Date());
         if (hold.has(symbol)) return true;
         // 개장 직후에는 오늘 체결이 아직 없어 가격으로 모른다. 증권사가 먼저 바꿨으면 그 수량으로 안다.
@@ -94,7 +94,7 @@ async function closeInAccount(
     const requestedPrice = (body as Record<string, unknown>)?.price;
     const livePrice = isFinitePositive(requestedPrice)
         ? requestedPrice
-        : ((await fetchLivePrice(position.symbol).catch(() => null)) ?? 0);
+        : ((await regularQuote(position.symbol).catch(() => null))?.price ?? 0);
     let closePrice = isFinitePositive(livePrice) ? livePrice : Number(position.avgPrice);
 
     /**

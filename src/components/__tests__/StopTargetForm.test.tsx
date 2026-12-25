@@ -182,10 +182,10 @@ describe('StopTargetForm', () => {
         expect(
             screen.getByText('1. 23. 06:00까지, 손절은 정규장에서만 나갑니다.'),
         ).toBeInTheDocument();
-        // 장이 닫혀 있으면 언제 주문되는지 시각으로 적는다.
-        const opensAt = new Date(2026, 11, 28, 23, 30).toISOString();
-        rerender({ broker: 'meritz', quote: { marketOpen: false, opensAt } });
-        expect(screen.getByText(/23:31에 메리츠에 지정가로 주문됩니다\.$/)).toBeInTheDocument();
+        // 장이 닫혀 있으면 언제 주문되는지 시각으로 적는다. 정규장이 아니라 다음에 열리는 데이장이다.
+        const tradesAt = new Date(2026, 11, 28, 10, 0).toISOString();
+        rerender({ broker: 'meritz', quote: { marketOpen: false, session: 'closed', tradesAt } });
+        expect(screen.getByText(/10:01에 메리츠에 지정가로 주문됩니다\.$/)).toBeInTheDocument();
         // 시세를 아직 못 받았으면 날짜를 지어내지 않는다.
         expect(screen.getByText(/^30일 동안, 손절은/)).toBeInTheDocument();
     });

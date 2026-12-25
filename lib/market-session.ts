@@ -40,7 +40,7 @@ export function etDayStart(now: Date): Date {
         : new Date(Date.parse(`${date}T05:00:00Z`));
 }
 
-/** 정규장 밖에서 거래되는 장: 데이장(주간거래), 프리장, 애프터장. `regular`는 오늘 정규장의 시세를 증권사에 물을 때만 쓴다. */
+/** 장 하나: 데이장(주간거래), 프리장, 정규장, 애프터장. */
 export interface SessionWindow {
     kind: 'day' | 'pre' | 'after' | 'regular';
     /** 그 장의 시작과 끝(epoch ms, 끝은 미포함). 체결이 이 장의 것인지 본다. */
@@ -54,8 +54,8 @@ export interface ExtendedPrice {
     price: number;
     /** 그 장의 누적 거래량. 모르면 null(0이 아니다). */
     volume: number | null;
-    /** 체결 시각(epoch ms). 주는 곳이 시각을 말하지 않으면 null. */
-    at: number | null;
+    /** 체결 시각(epoch ms). */
+    at: number;
 }
 
 const MINUTE_MS = 60_000;
@@ -66,6 +66,8 @@ const REGULAR_OPEN = 9 * 60 + 30;
 const AFTER_END = 20 * 60;
 /** 13:00에 마감하는 날의 애프터장은 17:00까지다. */
 const EARLY_AFTER_END = 17 * 60;
+/** 토스의 애프터장은 이만큼 먼저 끝난다(장 운영 정보와 지난 주문에서 확인, 2026-12-25). 13:00에 마감하는 날은 다른 곳과 같다. */
+const TOSS_ENDS_EARLY_MS = 10 * MINUTE_MS;
 
 /**
  * 지금 열려 있는 장. 데이장은 전날 20:00부터 04:00(ET)까지이고, 새벽 쪽 날짜가 거래일일 때만 연다(일요일 밤은 열고 금요일
@@ -100,7 +102,7 @@ export function sessionAt(now: Date): MarketSession {
     return minute < afterEnd ? window('after', close, afterEnd) : { kind: 'closed' };
 }
 
-/** 오늘의 정규장. 정규장이 열려 있을 때 부른다. */
+/** 그날(ET)의 정규장. 거래일에 부른다. */
 export function regularSession(now: Date): SessionWindow {
     const midnight = etDayStart(now).getTime();
     return {
@@ -108,6 +110,44 @@ export function regularSession(now: Date): SessionWindow {
         start: midnight + REGULAR_OPEN * MINUTE_MS,
         end: midnight + usMarketCloseMinute(now) * MINUTE_MS,
     };
+}
+
+/** 지금 열려 있는 장. 닫혀 있으면 null. */
+export function openSession(now: Date): SessionWindow | null {
+    const session = sessionAt(now);
+    if ('start' in session) return session;
+    return session.kind === 'regular' ? regularSession(now) : null;
+}
+
+/** 이 증권사가 지금 주문을 받는 장. 닫혀 있으면 null. */
+export function orderSession(broker: string, now: Date): SessionWindow | null {
+    const session = openSession(now);
+    if (session?.kind !== 'after') return session;
+    const end = ordersEndAt(broker, now);
+    return now.getTime() < end ? { ...session, end } : null;
+}
+
+/** 다음에 열리는 장. 지금 장에 이어지는 장이거나, 그 뒤가 닫혀 있으면 다음 거래일의 데이장이다. */
+export function nextOpening(now: Date): SessionWindow {
+    const open = openSession(now);
+    const following = open && openSession(new Date(open.end));
+    if (following) return following;
+    for (let day = now; ; ) {
+        // 26시간 뒤는 서머타임이 바뀌는 날에도 다음 날 새벽이다.
+        day = new Date(etDayStart(day).getTime() + 26 * HOUR_MS);
+        const evening = openSession(new Date(etDayStart(day).getTime() - 4 * HOUR_MS));
+        if (evening && evening.start > now.getTime()) return evening;
+    }
+}
+
+/** `at`보다 앞에 끝난 마지막 정규장. */
+export function lastRegularSession(at: Date): SessionWindow {
+    for (let t = at.getTime(); ; t -= 24 * HOUR_MS) {
+        const day = new Date(t);
+        if (!isUsTradingDay(day)) continue;
+        const session = regularSession(day);
+        if (session.end <= at.getTime()) return session;
+    }
 }
 
 /** `at`이 속한 거래일이 끝나는 시각: 그 뒤 첫 거래일의 20:00(ET, 조기 마감일은 17:00). 당일 주문은 이때까지다. */
@@ -121,6 +161,18 @@ export function tradingDayEnd(at: Date): number {
     }
     return end;
 }
+
+/** `at`이 속한 거래일의 당일 주문을 이 증권사가 거두는 때. */
+export function ordersEndAt(broker: string, at: Date): number {
+    const end = tradingDayEnd(at);
+    return broker === 'toss' && !isUsMarketEarlyClose(new Date(end))
+        ? end - TOSS_ENDS_EARLY_MS
+        : end;
+}
+
+/** `at`이 속한 거래일의 정규장. 전날 저녁에 여는 데이장은 다음 날의 것이다. */
+export const tradingDayOf = (at: Date): SessionWindow =>
+    regularSession(new Date(tradingDayEnd(at)));
 
 /** KST 달력 날짜 `YYYY-MM-DD`: 증권사 주문 목록의 기준. */
 export const kstDate = (d: Date) => new Date(d.getTime() + 9 * HOUR_MS).toISOString().slice(0, 10);

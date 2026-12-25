@@ -888,6 +888,36 @@ describe('meritz orders', () => {
         expect(await wasCanceled({ cancelQty: 3, stat: '3' })).toBe(false);
     });
 
+    // 2026-01-20에 데이장에 낸 두 주문이 이렇게 끝나 있었다: 상태 "0", 취소 행 없음, 거부사유 칸에 DFD(Done For Day).
+    it('worst: DFD가 붙은 주문은 끝난 것이다. 걸려 있는 줄 알면 그 예약이 증권사에 없는 채로 하루가 간다', async () => {
+        const { getOrder, listOpenOrders } = await orders();
+        const limit = { limit: 150, qty: 3, time: `2026-12-22 16:34:37` };
+        const o = seedOrder({ ...limit, reason: 'DFD' });
+        const old = seedOrder({ ...limit, reason: 'DFD', date: '20261218' });
+        for (const { date, no } of [o, old]) {
+            expect(await getOrder(`${date}-${no}`)).toMatchObject({
+                status: 'CANCELED',
+                filledQuantity: 0,
+                wasCanceled: false,
+            });
+        }
+        expect(await listOpenOrders()).toEqual([]);
+        // 그 전에 체결된 것은 남는다. 다 체결됐거나 정정으로 이어졌으면 DFD가 붙어도 그쪽이 사실이다.
+        o.fills.push({ qty: 1, price: 150 });
+        expect(await getOrder(`${o.date}-${o.no}`)).toMatchObject({
+            status: 'CANCELED',
+            filledQuantity: 1,
+        });
+        o.fills.push({ qty: 2, price: 150 });
+        expect((await getOrder(`${o.date}-${o.no}`)).status).toBe('FILLED');
+        const amended = seedOrder({ ...limit, reason: 'DFD', amendedQty: 3 });
+        seedOrder({ ...limit, amendOf: amended.no });
+        expect((await getOrder(`${amended.date}-${amended.no}`)).status).toBe('REPLACED');
+        // 그 밖의 말은 끝났다는 뜻이 아니다.
+        const live = seedOrder({ ...limit, reason: '정상' });
+        expect((await getOrder(`${live.date}-${live.no}`)).status).toBe('PENDING');
+    });
+
     it('getOrder: 지난 날짜 주문은 그 날짜의 기간 내역에서 (문자열 수량)', async () => {
         const o = seedOrder({ date: '20261218', qty: 3, fills: [{ qty: 1, price: 10 }] });
         const { getOrder } = await orders();
@@ -1381,74 +1411,202 @@ describe('meritz orders', () => {
         });
     });
 
-    describe('시간외 시세 (getExtendedPrice)', () => {
-        const session = (kind: 'day' | 'pre' | 'after') => ({ kind, start: 0, end: 1 });
-
-        it('데이장과 애프터장은 각자의 조회에서 가격을 읽는다. 시각은 주지 않고, 애프터장의 거래량은 하루 누적이라 쓰지 않는다', async () => {
-            state.daytime = { dytm_prpr: '340.4800', dytm_acml_vol: 141046 };
-            state.after = { mkt_aft_prpr: '338.1000', acml_vol: 5200 };
-            const { getExtendedPrice } = await orders();
-            expect(await getExtendedPrice('aapl', session('day'))).toEqual({
-                price: 340.48,
-                volume: 141046,
-                at: null,
-            });
-            expect(await getExtendedPrice('AAPL', session('after'))).toEqual({
-                price: 338.1,
-                volume: null,
-                at: null,
-            });
-        });
-
-        it('프리장 시세는 명세에 없다: 묻지 않고, 체결이 없다(null)가 아니라 주지 않는다(undefined)고 답한다', async () => {
-            const { getExtendedPrice } = await orders();
-            expect(await getExtendedPrice('AAPL', session('pre'))).toBeUndefined();
-            expect(state.tokensIssued).toBe(0);
-        });
-
-        it.each([
-            ['가격이 0', { dytm_prpr: '0.0000', dytm_acml_vol: 10 }],
-            ['아직 체결이 없다(거래량 0)', { dytm_prpr: '340.4800', dytm_acml_vol: 0 }],
-            [
-                '데이장 시간이 아니다',
-                { dytm_prpr: '340.4800', dytm_acml_vol: 10, dytm_mkt_yn: '0' },
-            ],
-            [
-                '데이장 시간이 아니다(N)',
-                { dytm_prpr: '340.4800', dytm_acml_vol: 10, dytm_mkt_yn: 'N' },
-            ],
-        ])('worst: %s: null', async (_name, data) => {
-            state.daytime = data;
-            const { getExtendedPrice } = await orders();
-            expect(await getExtendedPrice('AAPL', session('day'))).toBeNull();
-        });
-
-        it('뉴욕 종목은 뉴욕 거래소로 묻는다', async () => {
-            state.daytime = { dytm_prpr: '230.10', dytm_acml_vol: 9 };
-            const { getExtendedPrice } = await orders();
-            expect((await getExtendedPrice('IBM', session('day')))?.price).toBe(230.1);
-        });
-
-        it('worst: 종목을 찾지 못하거나 조회가 실패하면 던진다. 거래 없음과 다르다', async () => {
-            const { getExtendedPrice } = await orders();
-            await expect(getExtendedPrice('NOPE', session('day'))).rejects.toThrow(
-                'exchange not found',
-            );
+    describe('시세', () => {
+        // 2026-12-22(화). 데이장 10:00 ~ 18:00, 프리장 ~ 23:30, 정규장 ~ 06:00(KST).
+        const session = (kind: 'day' | 'pre' | 'regular' | 'after') => {
+            const [start, end] = {
+                day: ['2026-12-22T01:00:00Z', '2026-12-22T09:00:00Z'],
+                pre: ['2026-12-22T09:00:00Z', '2026-12-22T14:30:00Z'],
+                regular: ['2026-12-22T14:30:00Z', '2026-12-22T21:00:00Z'],
+                after: ['2026-12-22T21:00:00Z', '2026-12-23T01:00:00Z'],
+            }[kind].map((iso) => Date.parse(iso));
+            return { kind, start: start!, end: end! };
+        };
+        const down = (path: string) =>
             server.use(
-                http.get(`${BASE}/market/v1/overseas/prices/after`, () =>
+                http.get(`${BASE}/market/v1/overseas/${path}`, () =>
                     HttpResponse.json({ rsp_cd: '9999', rsp_msg: '점검' }, { status: 500 }),
                 ),
             );
-            await expect(getExtendedPrice('AAPL', session('after'))).rejects.toThrow('점검');
-            // 200인데 값이 없는 답도 "체결 없음"이 아니다.
+        const empty = (path: string) =>
             server.use(
-                http.get(`${BASE}/market/v1/overseas/prices/after`, () =>
+                http.get(`${BASE}/market/v1/overseas/${path}`, () =>
                     HttpResponse.json({ rsp_cd: '0000', rsp_msg: 'ok' }),
                 ),
             );
-            await expect(getExtendedPrice('AAPL', session('after'))).rejects.toThrow(
-                '값이 없습니다',
-            );
+
+        describe('시간외 (getExtendedPrice)', () => {
+            it('데이장과 애프터장은 각자의 조회에서 가격을 읽고, 시각은 분 단위 체결에서 안다. 애프터장의 거래량은 하루 누적이라 쓰지 않는다', async () => {
+                state.daytime = { dytm_prpr: '340.4800', dytm_acml_vol: 141046 };
+                state.after = { mkt_aft_prpr: '338.1000', acml_vol: 5200 };
+                const { getExtendedPrice } = await orders();
+                state.minutes = [['20261222', '142100', '340.1000']];
+                expect(await getExtendedPrice('aapl', session('day'))).toEqual({
+                    price: 340.48,
+                    volume: 141046,
+                    // 적힌 시각은 그 1분의 끝이다.
+                    at: Date.parse('2026-12-22T05:20:00Z'),
+                });
+                state.minutes = [['20261223', '063000', '338.0000']];
+                expect(await getExtendedPrice('AAPL', session('after'))).toEqual({
+                    price: 338.1,
+                    volume: null,
+                    at: Date.parse('2026-12-22T21:29:00Z'),
+                });
+            });
+
+            it('프리장은 현재가 조회가 명세에 없어 분 단위 체결의 가격이다', async () => {
+                state.minutes = [
+                    ['20261222', '181500', '339.5000'],
+                    ['20261222', '180900', '339.0000'],
+                ];
+                const { getExtendedPrice } = await orders();
+                expect(await getExtendedPrice('AAPL', session('pre'))).toEqual({
+                    price: 339.5,
+                    volume: null,
+                    at: Date.parse('2026-12-22T09:14:00Z'),
+                });
+                expect(callsTo('/market/v1/overseas/prices/daytime')).toHaveLength(0);
+            });
+
+            it.each<[string, 'day' | 'pre', [string, string, string], boolean]>([
+                [
+                    '장이 열린 순간까지의 1분은 앞 장의 것이다',
+                    'pre',
+                    ['20261222', '180000', '339'],
+                    false,
+                ],
+                ['그 뒤의 1분은 이 장의 것이다', 'pre', ['20261222', '180100', '339'], true],
+                ['어제 애프터장의 체결', 'day', ['20261222', '095900', '339'], false],
+                ['며칠 전의 같은 시각', 'day', ['20261218', '142100', '339'], false],
+            ])('%s', async (_name, kind, row, isOfThis) => {
+                state.daytime = { dytm_prpr: '340.4800', dytm_acml_vol: 10 };
+                state.minutes = [row];
+                const { getExtendedPrice } = await orders();
+                const found = await getExtendedPrice('AAPL', session(kind));
+                expect(found != null).toBe(isOfThis);
+            });
+
+            it('worst: 체결이 한 번도 없거나 시각이나 가격이 깨졌으면 null', async () => {
+                state.after = { mkt_aft_prpr: '338.1000', acml_vol: 5200 };
+                const { getExtendedPrice } = await orders();
+                const broken: Array<typeof state.minutes> = [
+                    [],
+                    [['', '', '338']],
+                    [['20261223', 'x', '338']],
+                    [['20261223', '063000', '0.0000']],
+                ];
+                for (const minutes of broken) {
+                    state.minutes = minutes;
+                    expect(await getExtendedPrice('AAPL', session('after'))).toBeNull();
+                }
+            });
+
+            it('현재가가 0으로 오면 분 단위 체결의 가격을 쓴다', async () => {
+                state.minutes = [['20261222', '142100', '340.1000']];
+                const { getExtendedPrice } = await orders();
+                expect((await getExtendedPrice('AAPL', session('day')))?.price).toBe(340.1);
+            });
+
+            it('뉴욕 종목은 뉴욕 거래소로 묻는다', async () => {
+                state.daytime = { dytm_prpr: '230.10', dytm_acml_vol: 9 };
+                state.minutes = [['20261222', '142100', '230.0000']];
+                const { getExtendedPrice } = await orders();
+                expect((await getExtendedPrice('IBM', session('day')))?.price).toBe(230.1);
+            });
+
+            it('worst: 종목을 찾지 못하거나 조회가 실패하면 던진다. 거래 없음과 다르다', async () => {
+                const { getExtendedPrice } = await orders();
+                await expect(getExtendedPrice('NOPE', session('day'))).rejects.toThrow(
+                    'exchange not found',
+                );
+                state.minutes = [['20261223', '063000', '338.0000']];
+                // 200인데 값이 없는 답도 "체결 없음"이 아니다.
+                empty('prices/after');
+                await expect(getExtendedPrice('AAPL', session('after'))).rejects.toThrow(
+                    '값이 없습니다',
+                );
+                empty('trades/minutes');
+                await expect(getExtendedPrice('AAPL', session('pre'))).rejects.toThrow(
+                    '값이 없습니다',
+                );
+                down('trades/minutes');
+                await expect(getExtendedPrice('AAPL', session('pre'))).rejects.toThrow('점검');
+            });
+        });
+
+        describe('정규장 (getRegularQuote)', () => {
+            // 2026-12-25에 받은 SQQQ의 답 그대로다. 24일은 조기 마감했다.
+            const days: typeof state.days = [
+                ['20261224', '38.3910', '38.4800', '37.6340', '38.0900', 18229655],
+                ['20261223', '40.2900', '40.5700', '38.5450', '38.6400', 38013015],
+                ['20261222', '40.5900', '41.7800', '40.5900', '40.7700', 46558426],
+            ];
+            const ask = async (now: string, symbol = 'aapl') => {
+                vi.setSystemTime(new Date(now));
+                const { getRegularQuote } = await orders();
+                return getRegularQuote(symbol);
+            };
+            beforeEach(() => {
+                state.days = days;
+            });
+
+            it('닫혀 있으면 마지막 정규장의 일봉이다. 시간외 체결을 섞지 않는다', async () => {
+                state.minutes = [['20261225', '065900', '38.2450']];
+                expect(await ask('2026-12-25T05:37:00Z')).toEqual({
+                    price: 38.09,
+                    previousClose: 38.64,
+                    open: 38.391,
+                    dayHigh: 38.48,
+                    dayLow: 37.634,
+                    volume: 18229655,
+                    at: Date.parse('2026-12-24T18:00:00Z'),
+                });
+                expect(callsTo('/market/v1/overseas/trades/minutes')).toHaveLength(0);
+            });
+
+            it('장중이면 현재가다. 오늘 정규장에 체결이 있었다는 것은 분 단위 체결로 안다', async () => {
+                state.price = { prpr: '38.3100' };
+                state.minutes = [['20261225', '001000', '38.3000']];
+                expect(await ask('2026-12-24T15:10:30Z')).toMatchObject({
+                    price: 38.31,
+                    previousClose: 38.64,
+                    open: 38.391,
+                    at: Date.parse('2026-12-24T15:09:00Z'),
+                });
+            });
+
+            it('worst: 개장했는데 오늘 정규장의 체결을 아직 모르면 어제 종가를 어제 시각으로 준다', async () => {
+                state.price = { prpr: '38.3700' };
+                // 개장 직전 프리장의 1분이다.
+                state.minutes = [['20261224', '233000', '38.3620']];
+                expect(await ask('2026-12-24T14:30:30Z')).toMatchObject({
+                    price: 38.64,
+                    previousClose: 40.77,
+                    at: Date.parse('2026-12-23T21:00:00Z'),
+                });
+            });
+
+            it('메리츠에 없는 종목이면 null, 조회 실패나 빈 답은 던진다', async () => {
+                expect(await ask('2026-12-25T05:37:00Z', 'NOPE')).toBeNull();
+                empty('candles/days');
+                await expect(ask('2026-12-25T05:37:00Z')).rejects.toThrow('값이 없습니다');
+                down('candles/days');
+                await expect(ask('2026-12-25T05:37:00Z')).rejects.toThrow('점검');
+            });
+
+            it('worst: 날짜가 깨진 봉은 쓰지 않는다', async () => {
+                state.days = [['', '1', '1', '1', '38.0900', 1]];
+                expect(await ask('2026-12-25T05:37:00Z')).toBeNull();
+            });
+        });
+
+        it('종목 이름 (getStockName): 한글 이름이고, 없는 종목이면 null이다', async () => {
+            const { getStockName } = await orders();
+            expect(await getStockName('AAPL')).toBe('애플');
+            expect(await getStockName('NOPE')).toBeNull();
+            state.price = { kor_isnm: ' ' };
+            expect(await getStockName('AAPL')).toBeNull();
         });
     });
 

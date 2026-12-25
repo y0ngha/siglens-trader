@@ -56,8 +56,8 @@ vi.mock('../../../lib/trading/account', () => ({
 }));
 
 const mockFetchLivePrice = vi.fn();
-vi.mock('../../../lib/data/live-price', () => ({
-    fetchLivePrice: (...args: unknown[]) => mockFetchLivePrice(...args),
+vi.mock('../../_lib/regular-quote', () => ({
+    regularQuote: async (symbol: string) => ({ price: await mockFetchLivePrice(symbol) }),
 }));
 
 // ---------------------------------------------------------------------------

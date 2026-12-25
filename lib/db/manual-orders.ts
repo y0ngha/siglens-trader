@@ -20,7 +20,7 @@ import { conditionalOrders, manualOrders, stockSplits } from './schema.js';
 import { settleConditionGroup, type ConditionalOrder } from './conditional-orders.js';
 import { brokerScope } from './broker-scope.js';
 import { activeBroker } from '../broker-context.js';
-import { regularSession, tradingDayEnd } from '../market-session.js';
+import { ordersEndAt, tradingDayEnd, tradingDayOf } from '../market-session.js';
 
 /** 결말이 아직 정해지지 않은 상태 — 조회 때 브로커에 다시 묻는다. */
 export const MANUAL_OPEN_STATUSES = ['submitted', 'pending', 'partial', 'error'] as const;
@@ -247,35 +247,47 @@ export async function noteCancel(db: Db, id: number, note: CancelNote): Promise<
 }
 
 /** 앱이 거둔 주문인가. 앱의 취소가 접수만 되고 이루어지지 않은 채 한참 뒤에 취소됐으면 아니다. */
-const isCanceledByApp = ({ rejectReason, cancelRequestedAt, resolvedAt }: ManualOrder) =>
+export const isCanceledByApp = ({ rejectReason, cancelRequestedAt, resolvedAt }: ManualOrder) =>
     !!rejectReason?.startsWith(BY_APP) &&
     (!cancelRequestedAt ||
         !resolvedAt ||
         resolvedAt.getTime() - cancelRequestedAt.getTime() <= BY_APP_MS);
 
-/** 증권사가 마감에 거둔 당일 주문의 시각이 마감보다 조금 앞설 수 있다. */
-const CLOSE_STAMP_MS = 60_000;
-/** 정규장이 끝난 뒤 이만큼은 증권사가 당일 주문을 정리하는 때일 수 있다. */
-const AFTER_CLOSE_MS = 30 * 60_000;
-
+const MINUTE_MS = 60_000;
+/** 낸 지 이만큼 안에 취소됐으면 사람이 한 것일 수 없다. 증권사가 받자마자 거뒀거나, 일부만 체결하고 나머지를 거뒀다. */
+const INSTANT_MS = 5000;
 /**
- * 앱 밖에서 사람이 거둔 주문이면 예약에 적을 말. 앱이 취소했거나, 증권사가 스스로 거뒀거나, 그날이 끝나 사라진 것이면 null.
+ * 이때 취소됐으면 증권사가 당일 주문을 거둔 것일 수 있는가. 넓게 잡으면 사람이 거둔 주문을 다시 건다.
  *
- * `wasCanceled`는 취소 주문이 있었는지다(메리츠). 말해 주지 않는 증권사면 없다: 그때 정규장이 끝난 뒤의 취소는 당일 주문이 사라진 것과
- * 가를 수 없다. 취소 주문이 있었다고 해도 마감 무렵의 것은 증권사가 정리한 것일 수 있어 사람의 것으로 보지 않는다.
+ * - 시장가는 정규장과 함께 끝난다.
+ * - 메리츠는 취소 주문이 있었는지 말해 준다(`wasCanceled`). 있었으면 언제든 사람이 낸 것이다: 메리츠가 거둔 주문에는 그것이 없다.
+ * - 토스는 말해 주지 않아 시각으로 가른다. 데이장에 낸 것도 애프터장이 끝날 때까지 두었다가 1분 남짓에 걸쳐 거둔다. 정규장이 끝날 때도 본다:
+ *   API로 낸 것은 그때 거둔다고 명세에 적혀 있다.
+ *
+ * 두 증권사의 앱에서 낸 주문 2년치에서 확인했다(2026-12-25).
  */
+function isCleanup(
+    { broker, createdAt, limitPrice }: ManualOrder,
+    at: number,
+    wasCanceled?: boolean,
+): boolean {
+    const close = tradingDayOf(createdAt).end;
+    if (limitPrice == null) return at >= close - MINUTE_MS;
+    if (wasCanceled) return false;
+    const placedAt = createdAt.getTime();
+    if (at - placedAt < INSTANT_MS || at >= ordersEndAt(broker, createdAt) - MINUTE_MS) return true;
+    return placedAt < close && at >= close - MINUTE_MS && at <= close + 30 * MINUTE_MS;
+}
+
+/** 앱 밖에서 사람이 거둔 주문이면 예약에 적을 말. 앱이 취소했거나, 증권사가 스스로 거뒀거나, 장이 끝나 사라진 것이면 null. */
 function takenBack(order: ManualOrder, wasCanceled?: boolean): string | null {
     // 새 주문이 무엇인지 모르는 정정이다. 아는 정정이면 예약이 따라간다.
     if (order.status === 'replaced') return '증권사에서 주문이 정정돼 이 예약은 끝냈습니다.';
     const canceled = order.status === 'canceled' || order.status === 'partial';
     if (!canceled || wasCanceled === false || isCanceledByApp(order)) return null;
-    const at = order.resolvedAt!.getTime();
-    const close = regularSession(order.createdAt).end;
-    const isAfterHours =
-        at > close + AFTER_CLOSE_MS && at < tradingDayEnd(order.createdAt) - CLOSE_STAMP_MS;
-    return at < close - CLOSE_STAMP_MS || (wasCanceled && isAfterHours)
-        ? '증권사에서 주문이 취소돼 이 예약도 끝냈습니다.'
-        : null;
+    return isCleanup(order, order.resolvedAt!.getTime(), wasCanceled)
+        ? null
+        : '증권사에서 주문이 취소돼 이 예약도 끝냈습니다.';
 }
 
 const RATE_LIMITED = '증권사가 바빠 받지 않았습니다. 1분 뒤 다시 냅니다.';
@@ -331,9 +343,10 @@ function afterCut(order: ManualOrder, wasCanceled?: boolean): Partial<Conditiona
         return { note: BLOCKED_OUTSIDE };
     }
     if (!isMarket) {
-        return isRefused
-            ? { note: `증권사가 지정가를 받지 않았습니다: ${why ?? '사유 없음'}` }
-            : {};
+        if (isRefused) return { note: `증권사가 지정가를 받지 않았습니다: ${why ?? '사유 없음'}` };
+        // 받아 놓고 거뒀다. 되풀이되면 이 장에는 다시 내지 않으므로(`api/_lib/resting.ts`) 왜 걸려 있지 않은지 적어 둔다.
+        const isDropped = order.status === 'canceled' && wasCanceled === false;
+        return isDropped ? { note: '증권사가 주문을 취소했습니다.' } : {};
     }
     if (isRefused) return { status: 'failed', note: `주문 거절: ${why ?? '사유 없음'}` };
     if (order.side === 'buy' && !isCanceledByApp(order)) {

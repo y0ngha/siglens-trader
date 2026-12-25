@@ -12,7 +12,10 @@ vi.mock('../../../lib/data/fmp-market-data-provider', () => ({
         getQuote = (...a: unknown[]) => m.getQuote(...a);
     },
 }));
-vi.mock('../extended-price', () => ({ extendedPrice: (...a: unknown[]) => m.price(...a) }));
+vi.mock('../extended-price', async (importOriginal) => ({
+    ...(await importOriginal<object>()),
+    extendedPrice: (...a: unknown[]) => m.price(...a),
+}));
 
 import { extendedBarsProvider, withLatestPrice } from '../extended-bars';
 
@@ -93,11 +96,23 @@ describe('extendedBarsProvider', () => {
         expect(await lastTime(now, timeframe)).toBe(at);
     });
 
-    it('정규장이 열려 있거나 장이 닫혀 있으면 받은 봉 그대로다. 시간외 시세를 묻지 않는다', async () => {
-        for (const now of ['2026-12-22T17:00:00Z', '2026-12-26T17:00:00Z']) {
-            expect(await lastTime(now, '1Day')).toBe('2026-12-21T00:00:00.000Z');
-        }
+    it('정규장이 열려 있으면 받은 봉 그대로다. 시간외 시세를 묻지 않는다', async () => {
+        expect(await lastTime('2026-12-22T17:00:00Z', '1Day')).toBe('2026-12-21T00:00:00.000Z');
         expect(m.price).not.toHaveBeenCalled();
+    });
+
+    it('모두 닫혀 있으면 마지막 애프터장의 가격을 그 체결이 난 봉에 넣는다. 토요일의 봉을 만들지 않는다', async () => {
+        // 24일은 조기 마감이라 애프터장이 17:00 ET에 끝났다.
+        const at = Date.parse('2026-12-24T21:58:30Z');
+        m.price.mockResolvedValue({ price: 105, volume: null, at, source: 'toss' });
+        const saturday = '2026-12-26T17:00:00Z';
+        expect(await lastTime(saturday, '1Day')).toBe('2026-12-24T00:00:00.000Z');
+        expect(await lastTime(saturday, '5Min')).toBe('2026-12-24T21:55:00.000Z');
+        expect(m.price).toHaveBeenCalledWith('AAPL', {
+            kind: 'after',
+            start: Date.parse('2026-12-24T18:00:00Z'),
+            end: Date.parse('2026-12-24T22:00:00Z'),
+        });
     });
 
     it('그 장의 체결이 아직 없으면 받은 봉 그대로다', async () => {

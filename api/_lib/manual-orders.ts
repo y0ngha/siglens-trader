@@ -36,7 +36,7 @@ import { kstDate, tradingDayEnd } from '../../lib/market-session.js';
 import { sleep } from '../../lib/sleep.js';
 import { dateOrNull, limitPriceText } from '../../lib/trading/_util.js';
 import { cancelOrder, getHoldings, getSellableQuantity } from '../../lib/trading/account.js';
-import { getOrder, listBrokerOrders } from '../../lib/trading/orders.js';
+import { getOrder, listBrokerOrders, listOpenOrders } from '../../lib/trading/orders.js';
 import {
     OrderNotFoundError,
     UnknownOutcomeError,
@@ -53,6 +53,11 @@ const LOST_SUBMIT_MS = 5 * 60 * 1000;
 /** 증권사가 적은 주문 시각이 우리 기록과 이만큼 안이면 같은 주문일 수 있다. reconcile이 봇 주문을 찾을 때와 같다. */
 const LOST_BEFORE_MS = 2 * 60 * 1000;
 const LOST_AFTER_MS = 10 * 60 * 1000;
+/**
+ * 하루가 끝났는데 증권사가 끝났다고 말하지 않는 주문을 이만큼 더 두고 본다. 마지막 순간의 체결이 늦게 보일 수 있다. 곧바로 끝난 것으로 닫으면
+ * 그 체결을 잃고, 이어서 열리는 데이장에 같은 예약을 한 번 더 낸다.
+ */
+const LATE_FILL_MS = 5 * 60 * 1000;
 
 /** `needs_review`로 끝난 봇 주문을 아직 장부에 오르지 않은 것으로 보는 기간 — 보유 동기화(`positions/sync.ts`)와 같은 7일. */
 const BOT_CLAIM_LOOKBACK_MS = 7 * 24 * 60 * 60 * 1000;
@@ -613,7 +618,7 @@ async function refreshOne(db: Db, row: ManualOrder): Promise<boolean> {
         : await inOrderQueue(row.broker, row.symbol, () => adoptLost(db, row));
     if (!order?.brokerOrderId || order.resolvedAt) return order != null;
     // 주문은 모두 당일 유효다. 그 거래일이 지났는데도 브로커가 끝났다고 말하지 않으면 끝난 것으로 닫는다.
-    const overdue = Date.now() >= tradingDayEnd(order.createdAt);
+    const overdue = Date.now() >= tradingDayEnd(order.createdAt) + LATE_FILL_MS;
     let latest: ManualOrder;
     try {
         latest = await runWithBroker(order.broker, () => syncManualOrder(db, order));
@@ -638,9 +643,23 @@ async function refreshOne(db: Db, row: ManualOrder): Promise<boolean> {
         return false;
     }
     if (overdue && !latest.resolvedAt) {
-        await updateManualOrder(db, order.id, closedUnfilled(latest));
+        await runWithBroker(order.broker, () => closeUnlessResting(db, latest));
     }
     return true;
+}
+
+/**
+ * 하루가 지났는데 끝났다고 하지 않는 주문을 닫는다. 정말 걸려 있는데 닫으면 같은 예약을 하나 더 내 둘 다 체결되고, 끝났는데 두면 남은 주식을
+ * 아무도 지키지 않는다(토스의 명세는 일부만 체결되고 끝난 주문이 `PARTIAL_FILLED`로 남을 수 있다고 한다). 대기 목록이 답이다. 목록에 없으면 두 번
+ * 묻는 사이 체결된 것일 수 있어 한 번 더 본다. 메리츠는 끝난 것을 말하지 않아 시각으로만 안다. 못 읽으면 던진다: 다음 조회가 다시 본다.
+ */
+async function closeUnlessResting(db: Db, seen: ManualOrder): Promise<void> {
+    let order = seen;
+    if (order.broker !== 'meritz') {
+        if ((await listOpenOrders()).some((o) => o.orderId === order.brokerOrderId)) return;
+        order = await syncManualOrder(db, order);
+    }
+    if (!order.resolvedAt) await updateManualOrder(db, order.id, closedUnfilled(order));
 }
 
 /** 그날이 끝나 사라진 당일 주문. 그때까지 체결된 것은 남는다. */

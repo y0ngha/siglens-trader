@@ -1,4 +1,3 @@
-import { isEtRegularSessionOpen } from '@y0ngha/siglens-core';
 import {
     amendConditionalOrder,
     endConditionalOrder,
@@ -13,6 +12,7 @@ import {
     getOpenReservationOrder,
     getReservationFills,
     getReservationOrders,
+    isCanceledByApp,
     isLiveManualOrder,
     isPartnerSelling,
     isUnsent,
@@ -21,7 +21,12 @@ import {
     type ManualOrder,
 } from '../../lib/db/manual-orders.js';
 import type { LivePriceDetail } from '../../lib/data/live-price.js';
-import { regularSession } from '../../lib/market-session.js';
+import {
+    nextOpening,
+    orderSession,
+    tradingDayEnd,
+    type SessionWindow,
+} from '../../lib/market-session.js';
 import { limitPriceText } from '../../lib/trading/_util.js';
 import { getBuyingPower } from '../../lib/trading/account.js';
 import { sendQueued } from '../orders.js';
@@ -36,17 +41,22 @@ import {
     sharesHeld,
     syncManualOrder,
 } from './manual-orders.js';
-import { todaysQuote } from './session.js';
+import { nextSession, OPEN_SETTLE_MINUTES, todaysQuote } from './session.js';
+import { mayBeSplit } from './stock-splits.js';
 
 /**
- * 예약을 증권사에 지정가로 걸어 둔다. 거는 때는 셋이다: 정규장 중에 예약을 걸거나 고친 바로 그때(`api/conditions.ts`), 개장한 뒤,
- * 앞의 주문이 사라진 뒤(`cron/resting.ts`, 1분마다). 당일 주문이라 예약의 기간이 남았으면 장마다 다시 건다.
+ * 예약을 증권사에 지정가로 걸어 둔다. **장을 가리지 않는다**: 데이장(전날 20:00 ET)부터 애프터장까지 늘 걸려 있게 한다. 거는 때는 셋이다: 예약을
+ * 걸거나 고친 바로 그때(`api/conditions.ts`), 장이 열린 뒤, 앞의 주문이 사라진 뒤(`cron/resting.ts`, 1분마다). 당일 주문이라 예약의 기간이
+ * 남았으면 날마다 다시 건다.
  *
- * 증권사가 받지 않은 예약은 그날은 감시 크론(`cron/conditions.ts`)이 지켜보다 시장가로 낸다. 걸지 못했다고 보호가 사라지지 않는다.
+ * 증권사가 받지 않았으면 다음 장에 다시 낸다. 정규장에서 받지 않은 예약은 그날은 감시 크론(`cron/conditions.ts`)이 지켜보다 시장가로 낸다.
+ * 걸지 못했다고 보호가 사라지지 않는다.
+ *
+ * 정규장 밖에서는 걸어 두기만 한다. 다른 주문을 거두지 않고, 주식 분할일 수 있으면 정규장을 기다린다(`mayBeSplit`).
  */
 const MINUTE_MS = 60_000;
-/** 열리는 순간에는 증권사가 아직 닫힌 것으로 보고 거절할 수 있다. 거절되면 그날은 걸지 않으므로 이만큼 뒤에 낸다. */
-export const REST_AFTER_MS = MINUTE_MS;
+/** 열리는 순간에는 증권사가 아직 닫힌 것으로 보고 거절할 수 있다. 거절되면 그 장에는 걸지 않으므로 이만큼 뒤에 낸다. */
+const REST_AFTER_MS = MINUTE_MS;
 
 /** 지정가로 걸어 둘 수 있는 예약: 지금보다 비싸게 팔거나(익절) 싸게 사는 것. 손절과 돌파 매수는 그 값에 닿은 뒤에야 낼 수 있다. */
 export const restsAtBroker = ({ side, condition }: Pick<ConditionalOrder, 'side' | 'condition'>) =>
@@ -54,6 +64,8 @@ export const restsAtBroker = ({ side, condition }: Pick<ConditionalOrder, 'side'
 
 /** 한 장에 이만큼 냈는데도 끝나지 않으면 무언가 잘못된 것이다. 더 내지 않는다. */
 export const MAX_PER_SESSION = 20;
+/** 증권사가 한 장에 이만큼 거뒀으면 이 장에서는 받지 않는 것이다. 한 번은 다시 걸어 본다. */
+const MAX_DROPS = 2;
 
 /** 증권사가 받지 않았다. 접수된 적이 없거나 호출 한도에 걸린 것처럼 나가지 못했을 뿐이면 다시 걸어 본다. */
 const isRefused = ({ status, rejectReason }: ManualOrder) =>
@@ -67,22 +79,60 @@ const isRefused = ({ status, rejectReason }: ManualOrder) =>
  */
 export type Whereabouts = 'placed' | 'checking' | 'scheduled' | 'watching';
 
-/** `orders`는 이 예약이 낸 주문 가운데 끝나지 않은 것과 오늘 장에 낸 것이다(`getReservationOrders`). */
+/** 분할일 수 있어 정규장을 기다린다. 이 사유가 적혀 있으면 화면도 그때 나간다고 말한다. */
+export const WAITS_REGULAR =
+    '밤사이 가격이 크게 달라졌거나 주식 분할이 있어, 정규장에서 확인하고 주문합니다.';
+
+/** 증권사가 받아 놓고 거뒀다. 사람이 거뒀으면 예약이 끝나 여기까지 오지 않는다. */
+const isDropped = (o: ManualOrder) => o.status === 'canceled' && !isCanceledByApp(o);
+
+/** 이 장에서 이미 내 봤는데 증권사가 받지 않았는가. 고친 뒤면 앞선 거절은 옛 가격과 수량의 것이다. */
+function isRefusedIn(
+    session: SessionWindow,
+    o: ConditionalOrder,
+    orders: readonly ManualOrder[],
+): boolean {
+    const since = Math.max(session.start, (o.setAt ?? o.createdAt).getTime());
+    const tried = orders.filter((x) => x.createdAt.getTime() >= since);
+    const sent = tried.filter((x) => !isUnsent(x.rejectReason));
+    return (
+        tried.some(isRefused) ||
+        tried.filter(isDropped).length >= MAX_DROPS ||
+        sent.length >= MAX_PER_SESSION
+    );
+}
+
+/** `orders`는 이 예약이 낸 주문 가운데 끝나지 않은 것과 지금 장에 낸 것이다(`getReservationOrders`). */
 export function whereIs(
     o: ConditionalOrder,
     orders: readonly ManualOrder[],
     now: Date,
 ): Whereabouts {
     const open = orders.find((x) => x.resolvedAt == null);
-    if (open) return open.brokerOrderId && open.status !== 'error' ? 'placed' : 'checking';
+    if (open) {
+        // 하루가 끝났는데 증권사가 끝났다고 말하지 않는다. 늦게 보이는 체결을 기다리는 동안이다(`refreshManualOrders`).
+        const isOver = now.getTime() >= tradingDayEnd(open.createdAt);
+        return open.brokerOrderId && open.status !== 'error' && !isOver ? 'placed' : 'checking';
+    }
     if (isTimed(o)) return 'scheduled';
     if (!restsAtBroker(o)) return 'watching';
-    if (!isEtRegularSessionOpen(now)) return 'scheduled';
-    // 고친 뒤면 앞선 거절은 옛 가격과 수량의 것이다.
-    const since = Math.max(regularSession(now).start, (o.setAt ?? o.createdAt).getTime());
-    const tried = orders.filter((x) => x.createdAt.getTime() >= since);
-    const sent = tried.filter((x) => !isUnsent(x.rejectReason));
-    return tried.some(isRefused) || sent.length >= MAX_PER_SESSION ? 'watching' : 'scheduled';
+    const session = orderSession(o.broker, now);
+    return session?.kind === 'regular' && isRefusedIn(session, o, orders)
+        ? 'watching'
+        : 'scheduled';
+}
+
+/** 걸려 있지 않은(`scheduled`) 이 지정가 예약을 언제 증권사에 내는가(epoch ms). 이미 지났으면 지금 낸다. */
+export function restsFrom(o: ConditionalOrder, orders: readonly ManualOrder[], now: Date): number {
+    const session = orderSession(o.broker, now);
+    const isRegular = session?.kind === 'regular';
+    // 시가 · 전일 종가 대비 %는 그날의 기준을 믿을 수 있을 때부터다.
+    const wait = o.triggerBasis == null ? REST_AFTER_MS : OPEN_SETTLE_MINUTES * MINUTE_MS;
+    if (!isRegular && (o.triggerBasis != null || o.note === WAITS_REGULAR)) {
+        return nextSession(now, 'open').getTime() + wait;
+    }
+    const isHere = session && !isRefusedIn(session, o, orders);
+    return (isHere ? session : nextOpening(now)).start + wait;
 }
 
 /**
@@ -109,7 +159,7 @@ type Refusal = string | null;
 async function restQueued(
     db: Db,
     o: ConditionalOrder,
-    /** 오늘 장의 시세. 지금 내는 것(`isDirect`)은 보지 않는다: 적은 가격 그대로 나간다. */
+    /** 오늘 정규장의 시세. 정규장 밖이거나 지금 내는 것(`isDirect`)이면 없다: 적은 가격 그대로 나간다. */
     quote: LivePriceDetail | null,
     now: Date,
     {
@@ -125,7 +175,8 @@ async function restQueued(
 ): Promise<Refusal> {
     const at = triggerPriceOf(o, quote, now);
     if (at == null || !(at > 0)) return null;
-    if (!isDirect && now.getTime() < regularSession(now).start + REST_AFTER_MS) return null;
+    const session = orderSession(o.broker, now);
+    if (!session || (!isDirect && now.getTime() < session.start + REST_AFTER_MS)) return null;
     // 줄을 서는 사이 끝났거나, 고쳤거나, 이미 걸렸으면 내지 않는다.
     const fresh = await getConditionalOrder(db, o.id);
     if (
@@ -156,8 +207,14 @@ async function restQueued(
     const { error, order } = (await res.json()) as { error?: string; order?: ManualOrder };
     // 증권사가 받지 않은 까닭은 주문을 닫을 때 적혔다(`settleReservation`). 호출 한도처럼 나가지 못했을 뿐이면 적힌 것은 다시 낸다는 말이다.
     if (order?.status === 'rejected') {
-        const noted = isRefused(order) && (await getConditionalOrder(db, o.id))?.note;
-        return noted || (order.rejectReason ?? 'rejected');
+        const refused = isRefused(order);
+        const noted = refused && (await getConditionalOrder(db, o.id))?.note;
+        const why = noted || (order.rejectReason ?? 'rejected');
+        // 애프터장에 건 "오늘만"은 이 장이 마지막이다. 다음 장에 다시 낸다고 하면 안 된다. 정규장에서 받지 않은 것은 앱이 지켜본다.
+        if (refused && session.kind !== 'regular' && fresh.expiresAt.getTime() <= session.end) {
+            await endConditionalOrder(db, o.id, 'failed', why);
+        }
+        return why;
     }
     // 주문을 내지 못했으면(팔 주식이 없다, 다른 주문이 묶고 있다) 까닭을 적는다. 증권사 앱에 왜 없는지 화면이 말해야 한다.
     const note = order ? null : (error ?? `HTTP ${res.status}`);
@@ -165,25 +222,34 @@ async function restQueued(
     return note;
 }
 
-/** 예약 하나를 증권사에 지정가로 건다. `quote`는 오늘 장의 시세다. 못 걸었으면 크론이 다음 분에 다시 본다. */
-export const rest = (db: Db, o: ConditionalOrder, quote: LivePriceDetail, now: Date) =>
+/** 예약 하나를 증권사에 지정가로 건다. `quote`는 오늘 정규장의 시세다(밖이면 null). 못 걸었으면 크론이 다음 분에 다시 본다. */
+export const rest = (db: Db, o: ConditionalOrder, quote: LivePriceDetail | null, now: Date) =>
     inOrderQueue(o.broker, o.symbol, () => restQueued(db, o, quote, now));
 
+/** 걸 때 볼 시세. 정규장 밖이면 null이다. */
+type Ready = { quote: LivePriceDetail | null };
 /**
- * 방금 걸거나 고친 예약을 바로 걸 수 있으면 그 시세. %로 정한 것과 오늘 시세를 못 받은 것은 크론이 1분 안에 건다: 기준과 분할을
- * 거기서 확인한다.
+ * 방금 걸거나 고친 예약을 바로 걸 수 있는가. 분할일 수 있으면 `WAITS_REGULAR`이고, %로 정한 것과 오늘 시세를 못 받은 것은 null이다: 크론이
+ * 1분 안에 다시 본다.
  */
-export const quoteToRest = (
+export async function readyToRest(
+    db: Db,
     o: ConditionalOrder,
     quote: LivePriceDetail | null,
     now: Date,
-): LivePriceDetail | null =>
-    restsAtBroker(o) && o.triggerBasis == null && isEtRegularSessionOpen(now)
-        ? todaysQuote(quote, now)
-        : null;
+): Promise<Ready | typeof WAITS_REGULAR | null> {
+    const session = orderSession(o.broker, now);
+    if (!session || !restsAtBroker(o) || o.triggerBasis != null) return null;
+    if (session.kind === 'regular') {
+        const todays = todaysQuote(quote, now);
+        return todays && { quote: todays };
+    }
+    const isUnclear = await mayBeSplit(db, o.symbol, now).catch(() => null);
+    return isUnclear ? WAITS_REGULAR : isUnclear === false ? { quote: null } : null;
+}
 
 /**
- * 지금 나가는 지정가를 30일로 낸다(정규장 중에만). 직접 내는 주문이라, 내지 못했거나 증권사가 받지 않았으면 예약으로 남기지 않고 그
+ * 지금 나가는 지정가를 30일로 낸다(장이 열려 있을 때만). 직접 내는 주문이라, 내지 못했거나 증권사가 받지 않았으면 예약으로 남기지 않고 그
  * 까닭(`refusal`)을 준다: 남기면 1분 뒤 직접 건 주문을 거두고 나가거나 시장가로 나간다. 누른 것이 아니다.
  *
  * 적고, 내고, 닫는 것까지 그 종목의 줄 하나에서 한다. 사이에 크론이 먼저 집으면 여느 예약처럼 직접 건 주문까지 거둔다.
@@ -219,7 +285,7 @@ export function amendReservation(
     o: ConditionalOrder,
     changes: Parameters<typeof amendConditionalOrder>[2],
     filled: number | undefined,
-    quote: LivePriceDetail | null,
+    ready: Awaited<ReturnType<typeof readyToRest>>,
     now: Date,
 ): Promise<ConditionalOrder | 'gone' | 'busy'> {
     return inOrderQueue(o.broker, o.symbol, async () => {
@@ -251,14 +317,14 @@ export function amendReservation(
         if (quantity != null && quantity <= 0) {
             return (await endConditionalOrder(db, o.id, 'canceled')) ?? 'gone';
         }
-        const amended = await amendConditionalOrder(db, o.id, { ...changes, quantity });
+        const note = ready === WAITS_REGULAR ? ready : null;
+        const amended = await amendConditionalOrder(db, o.id, { ...changes, quantity, note });
         if (!amended) return 'gone';
-        const usable = quoteToRest(amended, quote, now);
-        if (usable) {
+        if (ready && ready !== WAITS_REGULAR) {
             const cost = amended.quantity * Number(amended.triggerPrice ?? 0);
             const released =
                 o.side === 'sell' ? { freed } : { expectedCash: Math.min(cost, live ? cash : 0) };
-            await restQueued(db, amended, usable, now, released);
+            await restQueued(db, amended, ready.quote, now, released);
         }
         return (await getConditionalOrder(db, o.id)) ?? amended;
     });
@@ -280,22 +346,24 @@ export async function cancelStray(db: Db, now: Date): Promise<Set<number>> {
     const open = [...(await getReservationOrders(db, now)).values()].flat();
     const check = ({ broker, symbol }: Pick<ManualOrder, 'broker' | 'symbol'>) =>
         inOrderQueue(broker, symbol, async () => {
+            const session = orderSession(broker, now);
             const live = await getLiveManualOrders(db, symbol);
             const remaining = (x: ManualOrder) => x.quantity - x.filledQuantity;
             const sells = live.filter((x) => x.side === 'sell');
             const tied = sells.reduce((sum, x) => sum + remaining(x), 0);
             // 수량을 확실히 셀 수 없으면(봇의 주문이 나가 있다) 수량은 보지 않는다.
             const stock =
-                isEtRegularSessionOpen(now) && sells.some((x) => x.conditionId != null)
+                session && sells.some((x) => x.conditionId != null)
                     ? await sharesHeld(db, symbol).catch(() => null)
                     : null;
             // 묶인 것보다 적게 있다는 답은 잘못 읽은 것이다.
             const mine = stock && stock.total >= tied ? stock.mine : null;
             // 다시 걸 때와 같은 셈이라야 한다(`manualSellable`). 다르면 취소하고 같은 수량으로 거는 일이 되풀이된다. 다시 걸 다음 분이
-            // 오늘 장에 없으면 모자란 채로 둔다. 애프터장까지 걸려 있을 것이 사라진다.
+            // 이 장에 없으면 모자란 채로 둔다. 다음 장까지 걸려 있을 것이 사라진다.
             const canAdd =
+                session != null &&
                 stock != null &&
-                regularSession(now).end - now.getTime() > 2 * MINUTE_MS &&
+                session.end - now.getTime() > 2 * MINUTE_MS &&
                 Math.floor(stock.sellable + 1e-9) > (await botShares(db, symbol));
             for (const order of live) {
                 if (order.conditionId == null) continue;

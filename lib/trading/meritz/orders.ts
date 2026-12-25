@@ -1,6 +1,7 @@
 import { meritzFetch, meritzList, MeritzApiError, RATE_LIMIT } from './client.js';
 import { holdingExchange, US_MARKET } from './account.js';
 import {
+    isWithin,
     sessionAt,
     tradingDayEnd,
     type ExtendedPrice,
@@ -16,6 +17,7 @@ import {
     positiveOrNull,
     validateOrderInputs,
 } from '../_util.js';
+import { readRegularQuote, type DailyBar } from '../regular-quote.js';
 import { OrderNotFoundError, UnknownOutcomeError } from '../types.js';
 import type {
     BrokerOrderSummary,
@@ -26,6 +28,7 @@ import type {
     OrderDetail,
     OrderOutcome,
     OrderSide,
+    RegularQuote,
     ReservedOrder,
     TossOrderStatus,
 } from '../types.js';
@@ -265,11 +268,13 @@ function toOrderRows(raws: OrderRowRaw[]): OrderRow[] {
         // 정정 여부는 정정 행이 가리키는지로만 본다. 당일 목록의 정정확인수량은 원주문과 정정 주문 중 어느 행에
         // 채워지는지 스펙이 말하지 않는다 — 살아 있는 정정 주문을 "대체됨"으로 닫으면 안 된다.
         const replaced = amendTargets.has(id);
+        // Done For Day. 그날은 더 체결되지 않는다는 표시다. 이것이 붙은 뒤에 체결된 주문은 없었다(실계좌 데이장 주문, 2026-01-20).
+        const isDone = r.ovrs_stck_rfus_reas?.trim() === 'DFD';
         let status: TossOrderStatus;
         if (stat === '1' || stat === '2') status = 'REJECTED';
         else if (filled >= quantity - 1e-9) status = 'FILLED';
         else if (replaced) status = 'REPLACED';
-        else if (canceled) status = 'CANCELED';
+        else if (canceled || isDone) status = 'CANCELED';
         else if (filled > 0) status = 'PARTIAL_FILLED';
         else status = 'PENDING';
         out.push({
@@ -464,50 +469,107 @@ export async function modifyOrder(id: string, limitPrice: number): Promise<{ ord
 
 type MarketData = Record<string, string | number | undefined>;
 /** 해외 시세 조회. 종목의 거래소를 찾지 못하면 undefined. */
-async function marketData(path: string, symbol: string): Promise<MarketData | undefined> {
+async function marketData<T = MarketData>(
+    path: string,
+    symbol: string,
+    query: Record<string, string> = {},
+): Promise<T | undefined> {
     const vendor = await resolveExchange(symbol, 'BUY');
     const quoteCode = US_EXCHANGES.find(([, code]) => code === vendor)?.[0];
     if (!quoteCode) return undefined;
-    const { data } = await meritzFetch<MarketData>('GET', `/market/v1/overseas/${path}`, {
+    const { data } = await meritzFetch<T>('GET', `/market/v1/overseas/${path}`, {
         query: {
             mrkt_div_code: 'OV',
             mrkt_cls_code: quoteCode,
             iscd: symbol.toUpperCase(),
             dely_rltm_cls_code: '0',
+            ...query,
         },
     });
     return data;
 }
 
-/** 장마다 따로 있는 현재가 조회와 그 응답의 이름. 프리장 시세는 명세에 없고, 정규장 시세에는 시각이 없다. */
+const NO_VALUE = 'Meritz 시세 응답에 값이 없습니다';
+/** `20261224` → `2026-12-24`. */
+const dashed = (ymd: string | undefined) => ymd?.replace(/^(\d{4})(\d{2})(\d{2})$/, '$1-$2-$3');
+
+/**
+ * 1분마다 모은 체결의 마지막 줄. 메리츠의 시세 가운데 날짜와 시각이 있는 것은 이것뿐이고, 데이장부터 애프터장까지 이어져 있다. 적힌 시각은 그
+ * 1분의 **끝**이고, 끝난 1분만 있다(2026-12-25에 틱과 맞춰 봤다). 거래된 적이 없으면 null.
+ */
+async function lastMinute(symbol: string): Promise<{ price: number; at: number } | null> {
+    const rows = await marketData<
+        Array<{ korea_date?: string; korea_hour?: string; prpr?: string }>
+    >('trades/minutes', symbol);
+    if (!Array.isArray(rows)) throw new Error(NO_VALUE);
+    const [row] = rows;
+    const clock = row?.korea_hour?.replace(/^(\d{2})(\d{2})(\d{2})$/, '$1:$2:$3');
+    const end = kstTime(`${dashed(row?.korea_date)} ${clock}`);
+    const price = positiveOrNull(row?.prpr);
+    return end && price != null ? { price, at: end.getTime() - 60_000 } : null;
+}
+
+/** 장마다 따로 있는 현재가 조회와 그 응답의 이름. 프리장의 것은 명세에 없어 분 단위 체결의 가격을 쓴다. */
 const EXTENDED_PRICE = {
     day: { path: 'prices/daytime', price: 'dytm_prpr', volume: 'dytm_acml_vol' },
-    after: { path: 'prices/after', price: 'mkt_aft_prpr', volume: 'acml_vol' },
     pre: null,
-    regular: null,
+    regular: { path: 'prices', price: 'prpr', volume: 'acml_vol' },
+    // 애프터장의 거래량은 정규장부터의 누적이라 쓰지 않는다.
+    after: { path: 'prices/after', price: 'mkt_aft_prpr', volume: null },
 } as const;
 
 /**
- * 메리츠는 체결 시각을 주지 않는다(`at: null`). 데이장에서 거래가 있었는지는 누적 거래량으로 본다: 0이면 아직 체결이 없는
- * 것이다. 데이장이 아니라고 답하면(`dytm_mkt_yn`) 앞 장의 가격이다.
- *
- * 애프터장 조회의 거래량은 **정규장부터의 하루 누적**이다(실계좌에서 확인, 2026-12-24). 애프터장의 거래량이라고 하지 않고, 애프터장에
- * 거래가 없었으면 정규장 종가가 온다. 어느 쪽인지는 시각을 주는 곳(토스, FMP)이 가른다(`api/_lib/extended-price.ts`).
+ * 현재가에는 시각이 없다: 그 장에 체결이 없으면 앞 장의 가격이 그대로 온다. 이 장에서 체결이 있었다는 것은 분 단위 체결로 안다. 그래서 장이
+ * 열리고 1분까지는, 체결이 있어도 없다고(null) 한다.
  */
 export async function getExtendedPrice(
     symbol: string,
     session: SessionWindow,
-): Promise<ExtendedPrice | null | undefined> {
+): Promise<ExtendedPrice | null> {
     const spec = EXTENDED_PRICE[session.kind];
-    if (!spec) return undefined;
-    const data = await marketData(spec.path, symbol);
-    // 값이 없는 답은 "체결이 없다"(null)도 "그 장의 시세를 주지 않는다"(undefined)도 아니다. 읽지 못한 것이다.
-    if (!data) throw new Error('Meritz 시세 응답에 값이 없습니다');
-    const price = positiveOrNull(data[spec.price]);
-    const volume = positiveOrNull(data[spec.volume]);
-    if (price == null || volume == null) return null;
-    if (session.kind === 'day' && ['0', 'N'].includes(String(data.dytm_mkt_yn))) return null;
-    return { price, volume: session.kind === 'day' ? volume : null, at: null };
+    const [minute, data] = await Promise.all([
+        lastMinute(symbol),
+        spec && marketData(spec.path, symbol),
+    ]);
+    if (spec && !data) throw new Error(NO_VALUE);
+    if (!minute || !isWithin(minute.at, session)) return null;
+    return {
+        price: (spec && positiveOrNull(data?.[spec.price])) ?? minute.price,
+        volume: spec?.volume ? positiveOrNull(data?.[spec.volume]) : null,
+        at: minute.at,
+    };
+}
+
+/** 메리츠에 없는 종목이면 null이다. */
+const unlessUnknown = (err: unknown): null => {
+    if (err instanceof UnknownSymbolError) return null;
+    throw err;
+};
+
+async function dailyBars(symbol: string): Promise<DailyBar[]> {
+    // 분할을 지난 봉에까지 반영한 것이다.
+    const rows = await marketData<MarketData[]>('candles/days', symbol, { mod_stpr_cls_code: '0' });
+    if (!Array.isArray(rows)) throw new Error(NO_VALUE);
+    return rows.map((r) => ({
+        date: dashed(String(r.date)) ?? '',
+        open: positiveOrNull(r.oprc),
+        high: positiveOrNull(r.hprc),
+        low: positiveOrNull(r.lprc),
+        close: positiveOrNull(r.prpr),
+        volume: positiveOrNull(r.acml_vol),
+    }));
+}
+
+export async function getRegularQuote(symbol: string): Promise<RegularQuote | null> {
+    return readRegularQuote(
+        () => dailyBars(symbol),
+        (session) => getExtendedPrice(symbol, session),
+    ).catch(unlessUnknown);
+}
+
+export async function getStockName(symbol: string): Promise<string | null> {
+    const data = await marketData('prices', symbol).catch(unlessUnknown);
+    return String(data?.kor_isnm ?? '').trim() || null;
 }
 
 const BOOK_DEPTH = 10;

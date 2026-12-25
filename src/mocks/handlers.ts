@@ -1334,6 +1334,7 @@ export const handlers = [
             volume: 12_345_678,
             marketOpen: true,
             session: 'regular',
+            tradesAt: null,
             opensAt: new Date(Date.now() + 20 * 3_600_000).toISOString(),
             closesAt: new Date(Date.now() + 3 * 3_600_000).toISOString(),
             monthUntil: new Date(Date.now() + 30 * 86_400_000).toISOString(),

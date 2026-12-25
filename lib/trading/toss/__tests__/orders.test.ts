@@ -495,6 +495,206 @@ describe('orders', () => {
             const { getExtendedPrice } = await import('../orders');
             await expect(getExtendedPrice('NVDA', session)).rejects.toThrow('403');
         });
+
+        // 초당 15번까지다. 종목마다 따로 물으면 예약이 많을 때 뒤쪽 종목은 매 분 답을 받지 못한다.
+        it('함께 묻는 종목은 한 번에 묻고, 토스에 없는 종목만 null이다', async () => {
+            const symbols = Array.from({ length: 40 }, (_, i) => `S${i}`);
+            mockTossFetch.mockImplementation(async (_m, _p, { query }) =>
+                (query.symbols as string)
+                    .split(',')
+                    .filter((symbol) => symbol !== 'S7')
+                    .map((symbol) => ({
+                        symbol,
+                        lastPrice: String(Number(symbol.slice(1)) + 1),
+                        timestamp: new Date(session.start + 1000).toISOString(),
+                    })),
+            );
+            const { getExtendedPrice } = await import('../orders');
+            const quotes = await Promise.all(symbols.map((s) => getExtendedPrice(s, session)));
+            expect(mockTossFetch).toHaveBeenCalledTimes(1);
+            expect(quotes.map((q) => q?.price ?? null)).toEqual(
+                symbols.map((_, i) => (i === 7 ? null : i + 1)),
+            );
+        });
+
+        it('worst: 앞의 답을 돌려쓰지 않는다. 손절은 두 번 읽어 둘 다 맞을 때만 나간다', async () => {
+            const reply = (lastPrice: string) => [
+                { symbol: 'NVDA', lastPrice, timestamp: new Date(session.start).toISOString() },
+            ];
+            mockTossFetch
+                .mockRejectedValueOnce(new Error('503'))
+                .mockResolvedValueOnce(reply('100'))
+                .mockResolvedValueOnce(reply('101'));
+            const { getExtendedPrice } = await import('../orders');
+            await expect(getExtendedPrice('NVDA', session)).rejects.toThrow('503');
+            expect((await getExtendedPrice('NVDA', session))?.price).toBe(100);
+            expect((await getExtendedPrice('NVDA', session))?.price).toBe(101);
+        });
+    });
+
+    describe('getRegularQuote', () => {
+        // 2026-12-25에 받은 SQQQ의 답 그대로다. 24일은 조기 마감했다.
+        const candle = (
+            [day, openPrice, highPrice, lowPrice, closePrice, volume]: string[],
+            over = {},
+        ) => ({
+            timestamp: `${day}T14:00:00.000+09:00`,
+            openPrice,
+            highPrice,
+            lowPrice,
+            closePrice,
+            volume,
+            currency: 'USD',
+            ...over,
+        });
+        const candles = [
+            candle(['2026-12-24', '38.391', '38.48', '37.634', '38.09', '18229655']),
+            candle(['2026-12-23', '40.29', '40.57', '38.545', '38.64', '38013015']),
+            candle(['2026-12-22', '40.59', '41.78', '40.59', '40.77', '46558426']),
+        ];
+        const lastTrade = (timestamp: string | null, lastPrice = '38.23') => [
+            { symbol: 'SQQQ', timestamp, lastPrice, currency: 'USD' },
+        ];
+        /** 경로마다의 답. 함수면 부른다(던지게 할 때). */
+        const answer = (byPath: Record<string, unknown>) =>
+            mockTossFetch.mockImplementation(async (_method: string, path: string) => {
+                const body = byPath[path];
+                return typeof body === 'function' ? body() : body;
+            });
+        const ask = async (now: string) => {
+            vi.useFakeTimers({ toFake: ['Date'], now: new Date(now) });
+            const { getRegularQuote } = await import('../orders');
+            return getRegularQuote('sqqq').finally(() => vi.useRealTimers());
+        };
+        const PRICES = '/api/v1/prices';
+        const CANDLES = '/api/v1/candles';
+
+        it('닫혀 있으면 마지막 정규장의 것이다. 시간외 체결을 섞지 않고 묻지도 않는다', async () => {
+            answer({ [CANDLES]: { candles, nextBefore: null } });
+            expect(await ask('2026-12-25T05:37:00Z')).toEqual({
+                price: 38.09,
+                previousClose: 38.64,
+                open: 38.391,
+                dayHigh: 38.48,
+                dayLow: 37.634,
+                volume: 18229655,
+                at: Date.parse('2026-12-24T18:00:00Z'),
+            });
+            expect(mockTossFetch.mock.calls).toEqual([
+                ['GET', CANDLES, { query: { symbol: 'SQQQ', interval: '1d', count: '5' } }],
+            ]);
+        });
+
+        it('장중이면 마지막 체결의 가격과 시각이다', async () => {
+            answer({
+                [CANDLES]: { candles },
+                [PRICES]: lastTrade('2026-12-25T00:10:05.000+09:00', '38.30'),
+            });
+            expect(await ask('2026-12-24T15:10:06Z')).toMatchObject({
+                price: 38.3,
+                previousClose: 38.64,
+                open: 38.391,
+                at: Date.parse('2026-12-24T15:10:05Z'),
+            });
+        });
+
+        it.each([
+            ['개장 직전 프리장의 체결', '2026-12-24T23:29:59.000+09:00'],
+            ['체결이 없다', null],
+        ])(
+            '개장했는데 오늘 정규장의 것이 아니면(%s) 어제 종가를 어제 시각으로 준다',
+            async (_name, timestamp) => {
+                answer({ [CANDLES]: { candles }, [PRICES]: lastTrade(timestamp) });
+                expect(await ask('2026-12-24T14:30:05Z')).toMatchObject({
+                    price: 38.64,
+                    previousClose: 40.77,
+                    at: Date.parse('2026-12-23T21:00:00Z'),
+                });
+            },
+        );
+
+        it('서머타임에도 봉의 날짜는 그 거래일이다', async () => {
+            const summer = (day: string, close: string) => ({
+                ...candle([day, '9', '11', '8', close, '5']),
+                timestamp: `${day}T13:00:00.000+09:00`,
+            });
+            answer({
+                [CANDLES]: { candles: [summer('2026-07-15', '10'), summer('2026-07-14', '9.5')] },
+            });
+            expect(await ask('2026-07-16T05:00:00Z')).toMatchObject({
+                price: 10,
+                previousClose: 9.5,
+                at: Date.parse('2026-07-15T20:00:00Z'),
+            });
+        });
+
+        it('토스에 없는 종목이면 null이다', async () => {
+            answer({
+                [CANDLES]: () => {
+                    throw new FakeTossApiError('stock-not-found', '종목 없음', 404);
+                },
+            });
+            expect(await ask('2026-12-25T05:37:00Z')).toBeNull();
+        });
+
+        it('worst: 조회 실패는 던진다. 장중에 체결만 못 읽었을 때도 봉의 값으로 때우지 않는다', async () => {
+            const down = () => {
+                throw new FakeTossApiError('rate-limited', '한도', 429);
+            };
+            answer({ [CANDLES]: down });
+            await expect(ask('2026-12-25T05:37:00Z')).rejects.toThrow('한도');
+            answer({ [CANDLES]: { candles }, [PRICES]: down });
+            await expect(ask('2026-12-24T15:10:06Z')).rejects.toThrow('한도');
+        });
+
+        it('worst: 모양이 깨진 답은 못 읽은 것이다', async () => {
+            const broken = [
+                {},
+                { candles: [] },
+                { candles: [candle(['x', '1', '1', '1', '1', '1'])] },
+                { candles: [candle(['2026-12-24', '1', '1', '1', '0', '1'])] },
+                null,
+            ];
+            for (const page of broken) {
+                answer({ [CANDLES]: page });
+                expect(await ask('2026-12-25T05:37:00Z')).toBeNull();
+            }
+        });
+    });
+
+    describe('getStockName', () => {
+        const ask = async (rows: unknown) => {
+            mockTossFetch.mockResolvedValueOnce(rows);
+            const { getStockName } = await import('../orders');
+            return getStockName('msft');
+        };
+        const row = (name?: string, englishName?: string, symbol = 'MSFT') => ({
+            symbol,
+            name,
+            englishName,
+        });
+        it('한글 이름이다. ETF처럼 그 자리에 종목 코드가 오면 영문 이름이다', async () => {
+            expect(await ask([row('마이크로소프트', 'Microsoft')])).toBe('마이크로소프트');
+            expect(await ask([row('MSFT', ' PROSHARES ULTRAPRO ')])).toBe('PROSHARES ULTRAPRO');
+        });
+        it('모르면 null', async () => {
+            for (const rows of [
+                [],
+                {},
+                null,
+                [row('MSFT', 'msft')],
+                [row('엔비디아', '', 'NVDA')],
+            ]) {
+                expect(await ask(rows)).toBeNull();
+            }
+        });
+        it('조회 실패는 던지고, 토스에 없는 종목이면 null이다', async () => {
+            const { getStockName } = await import('../orders');
+            mockTossFetch.mockRejectedValueOnce(new FakeTossApiError('x', '점검', 503));
+            await expect(getStockName('MSFT')).rejects.toThrow('점검');
+            mockTossFetch.mockRejectedValueOnce(new FakeTossApiError('x', '없음', 404));
+            expect(await getStockName('MSFT')).toBeNull();
+        });
     });
 
     describe('listOpenOrders', () => {

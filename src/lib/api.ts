@@ -194,21 +194,23 @@ export interface Quote {
     marketOpen: boolean;
     /** 지금 열려 있는 장. */
     session?: 'day' | 'pre' | 'regular' | 'after' | 'closed';
+    /** 장이 모두 닫혀 있으면 다음에 열리는 장(데이장)의 시작. 지정가는 그때 나간다. 열려 있으면 null. */
+    tradesAt?: string | null;
     /** 다음 정규장의 개장. */
     opensAt?: string;
     /** 다음 정규장 마감. 장중이면 오늘 마감이다. */
     closesAt?: string;
     /** 지금 30일로 거는 예약이 끝나는 때. */
     monthUntil?: string;
-    /** 정규장 밖에서 지금 거래되는 가격. 등락은 정규장 종가 대비다. 아직 체결이 없으면 null. */
+    /** 정규장 밖에서 지금 거래되는 가격. 모두 닫혀 있으면 마지막 애프터장의 것이다. 등락은 정규장 종가 대비다. 체결이 없으면 null. */
     extended?: {
         price: number;
         change: number | null;
         changePct: number | null;
         /** 그 장의 누적 거래량. 모르면 null. */
         volume: number | null;
-        /** 체결 시각(ms). 주는 곳이 말하지 않으면 null. */
-        at?: number | null;
+        /** 체결 시각(ms). */
+        at?: number;
         /** 가격을 준 곳: 증권사 이름이나 `fmp`. */
         source: string;
     } | null;
@@ -658,12 +660,8 @@ export const api = {
                 body: JSON.stringify({ hash }),
             },
         ),
-    /** `broker`는 시간외 시세를 먼저 물을 계좌다. */
-    getQuote: (symbol: string, broker?: string, signal?: AbortSignal) =>
-        fetchJson<Quote>(
-            `/quote?symbol=${encodeURIComponent(symbol)}${broker ? `&broker=${encodeURIComponent(broker)}` : ''}`,
-            { signal },
-        ),
+    getQuote: (symbol: string, signal?: AbortSignal) =>
+        fetchJson<Quote>(`/quote?symbol=${encodeURIComponent(symbol)}`, { signal }),
     /** `extended`면 정규장 밖의 봉과 가격까지 보고 읽는다. */
     getChart: (symbol: string, timeframe: ChartTimeframe, extended = false, signal?: AbortSignal) =>
         fetchJson<ChartData>(

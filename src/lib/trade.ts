@@ -25,7 +25,7 @@ export const SESSION_NAMES = {
     closed: '장 마감',
 } as const;
 
-export const sessionOf = (quote: Quote | undefined) =>
+export const sessionOf = (quote: Pick<Quote, 'session' | 'marketOpen'> | undefined) =>
     quote?.session ?? (quote?.marketOpen ? 'regular' : 'closed');
 
 export const sideLabel = (side: string) => (side === 'buy' ? '매수' : '매도');
@@ -108,8 +108,8 @@ export function priceLadder(price: number, levels: number): { asks: number[]; bi
 export function describeCondition(
     o: Pick<ConditionalOrder, 'condition' | 'triggerPrice' | 'triggerBasis' | 'triggerPct'>,
 ): string {
-    if (o.condition === 'at_open') return '장이 열리면';
-    if (o.condition === 'at_close') return '장 마감 직전에';
+    if (o.condition === 'at_open') return '정규장이 열리면';
+    if (o.condition === 'at_close') return '정규장 마감 직전에';
     if (o.triggerBasis) {
         const pct = Number(o.triggerPct);
         return `${o.triggerBasis === 'open' ? '시가' : '전일 종가'}보다 ${Math.abs(pct)}% ${
@@ -175,7 +175,7 @@ export function whereText(
     }
 }
 
-/** 서버가 장 시작 예약과 익절을 증권사에 내는 때: 개장 1분 뒤(`REST_AFTER_MS`, `api/cron/conditions.ts`). */
+/** 서버가 장 시작 예약과 지정가를 증권사에 내는 때: 장이 열리고 1분 뒤(`REST_AFTER_MS`, `api/cron/conditions.ts`). */
 export const AFTER_OPEN_MS = 60_000;
 /** 시가 · 전일 종가 대비 %는 그날의 기준을 믿을 수 있을 때부터다(`OPEN_SETTLE_MINUTES`). */
 const BASIS_AFTER_OPEN_MS = 5 * 60_000;
@@ -188,20 +188,19 @@ export const absentText = (broker: string) =>
 export function routeText(
     broker: string,
     o: Reserved & { triggerBasis?: TriggerBasis | null },
-    quote: Pick<Quote, 'marketOpen' | 'opensAt'> | undefined,
+    quote: Pick<Quote, 'session' | 'marketOpen' | 'tradesAt' | 'opensAt'> | undefined,
     now: number = Date.now(),
 ): string {
     const name = brokerLabel(broker);
     if (!restsAtBroker(o)) {
         return ['이 앱이 지켜보다 시장가로 주문합니다.', absentText(broker)].join(' ').trim();
     }
-    if (quote?.marketOpen) {
-        return `${o.triggerBasis ? '1분 안에' : '지금'} ${name}에 지정가로 주문됩니다.`;
-    }
+    // 지정가는 열려 있는 장이면 어디서나 걸린다. 시가나 전일 종가에서 센 것은 그 값이 정해지는 정규장부터다.
+    const isOpen = o.triggerBasis ? quote?.marketOpen : quote && sessionOf(quote) !== 'closed';
+    if (isOpen) return `${o.triggerBasis ? '1분 안에' : '지금'} ${name}에 지정가로 주문됩니다.`;
+    const opening = o.triggerBasis ? quote?.opensAt : quote?.tradesAt;
     const wait = o.triggerBasis ? BASIS_AFTER_OPEN_MS : AFTER_OPEN_MS;
-    const at = quote?.opensAt
-        ? `${clockText(Date.parse(quote.opensAt) + wait, now)}에`
-        : '장이 열리면';
+    const at = opening ? `${clockText(Date.parse(opening) + wait, now)}에` : '장이 열리면';
     return `${at} ${name}에 지정가로 주문됩니다.`;
 }
 /** 지금 30일로 걸면 언제까지인가. */
@@ -224,7 +223,7 @@ export function reservedText(o: ConditionalOrder, asked: number, now: number = D
             return `${name}에 주문됐는지 확인하고 있습니다. 대기 목록을 확인하세요.`;
         case 'scheduled':
             return why
-                ? `아직 ${name}에 주문되지 않았습니다: ${why}.`
+                ? `아직 ${name}에 주문되지 않았습니다: ${why}.${at ? ` ${at}에 다시 냅니다.` : ''}`
                 : `${at ? `${at}에` : '곧'} ${name}에 주문됩니다.`;
         case 'watching':
             // 지정가로 건 것을 증권사가 받지 않았으면, 이제는 시장가로 나간다.
@@ -315,8 +314,8 @@ export const briefReservation = (o: ConditionalOrder) =>
         : `${triggerText(o)}${goesAsLimit(o) ? '' : ' 시장가'}`;
 /** 걸어 둔 매도 예약 하나: "손절 $2.37". */
 function describeExit(o: ConditionalOrder): string {
-    if (o.condition === 'at_open') return '장 시작에 매도';
-    if (o.condition === 'at_close') return '장 마감에 매도';
+    if (o.condition === 'at_open') return '정규장 시작에 매도';
+    if (o.condition === 'at_close') return '정규장 마감에 매도';
     return `${exitName(o)} ${triggerText(o)}`;
 }
 /**

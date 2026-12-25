@@ -84,9 +84,9 @@ export const CRON_JOBS: ReadonlyArray<{
         handler: cronConditions,
         perAccount: true,
     },
-    // 예약을 증권사에 지정가로 걸어 두고, 걸린 주문의 결과를 확인한다. 손절 감시와 따로 돈다: 증권사를 여러 번 불러
-    // 이 틱이 길어져도 `conditions`의 다음 틱이 밀리면 안 된다.
-    { name: 'resting', schedule: '* 13-21 * * 1-5', handler: cronResting, perAccount: true },
+    // 예약을 증권사에 지정가로 걸어 두고, 걸린 주문의 결과를 확인한다. 데이장부터 애프터장까지 돌아야 해서 매 분 부르고, 닫혀 있으면
+    // 핸들러가 바로 끝낸다. 손절 감시와 따로 돈다: 증권사를 여러 번 불러 이 틱이 길어져도 `conditions`의 다음 틱이 밀리면 안 된다.
+    { name: 'resting', schedule: '* * * * *', handler: cronResting, perAccount: true },
 ];
 
 export const app = new Hono();

@@ -235,11 +235,8 @@ describe('api', () => {
             mockFetch.mockResolvedValue({ ok: true, json: () => Promise.resolve({}) });
         });
 
-        it('시세는 시간외 시세를 먼저 물을 계좌를 같이 보낸다', async () => {
-            expect(await urlOf(api.getQuote('BRK.B', 'toss'))).toBe(
-                '/api/quote?symbol=BRK.B&broker=toss',
-            );
-            expect(await urlOf(api.getQuote('AAPL'))).toBe('/api/quote?symbol=AAPL');
+        it('시세는 종목만 묻고, 호가는 먼저 물을 계좌를 같이 보낸다', async () => {
+            expect(await urlOf(api.getQuote('BRK.B'))).toBe('/api/quote?symbol=BRK.B');
             expect(await urlOf(api.getOrderbook('AAPL', 'meritz'))).toBe(
                 '/api/orderbook?symbol=AAPL&broker=meritz',
             );

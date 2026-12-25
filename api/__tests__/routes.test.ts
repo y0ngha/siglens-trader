@@ -74,8 +74,8 @@ vi.mock('../../lib/notification/email', () => ({
 const mockGetOpenPositions = vi.fn();
 const mockFetchLivePrice = vi.fn();
 const mockFetchDailyBars = vi.fn();
-vi.mock('../../lib/data/live-price', () => ({
-    fetchLivePrice: (...args: unknown[]) => mockFetchLivePrice(...args),
+vi.mock('../_lib/regular-quote', () => ({
+    regularQuote: async (symbol: string) => ({ price: await mockFetchLivePrice(symbol) }),
 }));
 vi.mock('../../lib/analysis/daily-bars', async (orig) => ({
     ...(await orig<object>()),

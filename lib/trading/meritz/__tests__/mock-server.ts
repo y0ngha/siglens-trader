@@ -37,6 +37,7 @@ export interface FakeOrder {
     time: string;
     /** 체결 시각. 없으면 낸 시각에 체결된 것이다. 기간 내역에만 실린다. */
     filledAt?: string;
+    /** 거부사유. 상태가 "0"인데 `DFD`(Done For Day)면 체결되지 않고 그날이 끝난 것이다(실계좌, 2026-01-20). */
     reason?: string;
     /** 시장 구분. 없으면 미국("01")이다. */
     market?: string;
@@ -75,9 +76,14 @@ export const state = {
     marketHours: ['2330', '0600'] as [string, string],
     /** 호가 조회 응답의 data. 없는 칸은 실제처럼 0. */
     book: {} as Record<string, string | number>,
-    /** 데이장(주간거래)과 애프터장 현재가 응답의 data. */
+    /** 정규장, 데이장(주간거래), 애프터장 현재가 응답의 data. 없는 칸은 실제처럼 채운다. */
+    price: {} as Record<string, string | number>,
     daytime: {} as Record<string, string | number>,
     after: {} as Record<string, string | number>,
+    /** 1분마다 모은 체결, 최근 것부터: `[KST 날짜, 그 1분의 끝(KST), 가격]`. */
+    minutes: [] as Array<[string, string, string]>,
+    /** 일봉, 최근 것부터: `[거래일, 시가, 고가, 저가, 종가, 거래량]`. */
+    days: [] as Array<[string, string, string, string, string, number]>,
     /** 메리츠 앱의 "해외 예약"에 걸려 있는 예약주문의 행. */
     reserved: [] as Array<Record<string, unknown>>,
     /** 죽은 토큰에 대한 응답. 스펙에 없어 두 형태를 다 둔다: HTTP 401, 또는 500 + 게이트웨이 코드. */
@@ -115,8 +121,11 @@ export function resetState(): void {
         marketCode: '004',
         marketHours: ['2330', '0600'],
         book: {},
+        price: {},
         daytime: {},
         after: {},
+        minutes: [],
+        days: [],
         reserved: [],
         tokenErrorStatus: 401,
         onOrder: (o: FakeOrder) => {
@@ -282,7 +291,11 @@ function limitPrice(body: Record<string, unknown>): number | null {
     return /^\d+(\.\d{1,4})?$/.test(text) && Number(text) > 0 ? Number(text) : null;
 }
 
-const remainingOf = (o: FakeOrder) => o.qty - filled(o) - o.cancelQty - (o.amendedQty ?? 0);
+/** 아직 걸려 있는 수량. 거부된 주문(상태 1 · 2)과 그날이 끝난 주문(`DFD`)은 아무것도 묶지 않는다. */
+export const remainingOf = (o: FakeOrder) =>
+    ['1', '2'].includes(o.stat) || o.reason === 'DFD'
+        ? 0
+        : o.qty - filled(o) - o.cancelQty - (o.amendedQty ?? 0);
 
 /** 지금 가격이 `price`가 됐다. 걸려 있는 지정가 가운데 닿은 것이 그 지정가에 체결된다. */
 export function trade(symbol: string, price: number): void {
@@ -389,7 +402,9 @@ export const handlers = [
             state.listings[iscd] === url.searchParams.get('mrkt_cls_code');
         // 틀린 거래소는 오류 없이 빈 종목코드·가격 0이 내려온다
         return HttpResponse.json({
-            data: hit ? { iscd, prpr: '326.5700' } : { iscd: '', prpr: '0.0000' },
+            data: hit
+                ? { iscd, prpr: '326.5700', kor_isnm: '애플', ...state.price }
+                : { iscd: '', prpr: '0.0000' },
             rsp_cd: '0000',
             rsp_msg: '정상 처리',
         });
@@ -467,6 +482,36 @@ export const handlers = [
             });
         }),
     ),
+
+    api('get', '/market/v1/overseas/trades/minutes', () =>
+        HttpResponse.json({
+            data: state.minutes.map(([korea_date, korea_hour, prpr]) => ({
+                korea_date,
+                korea_hour,
+                prpr,
+            })),
+            rsp_cd: '0000',
+            rsp_msg: '정상 처리',
+            tr_cont: '0',
+        }),
+    ),
+    api('get', '/market/v1/overseas/candles/days', ({ url }) => {
+        // 빠뜨리면 오류가 온다(실계좌에서 확인, 2026-12-25).
+        if (url.searchParams.get('mod_stpr_cls_code') !== '0') return err('9999', '전문바디 오류');
+        return HttpResponse.json({
+            data: state.days.map(([date, oprc, hprc, lprc, prpr, acml_vol]) => ({
+                date,
+                oprc,
+                hprc,
+                lprc,
+                prpr,
+                acml_vol,
+            })),
+            rsp_cd: '0000',
+            rsp_msg: '정상 처리',
+            tr_cont: '0',
+        });
+    }),
 
     api('get', '/market/v1/overseas/orderbook', ({ url }) => {
         const iscd = url.searchParams.get('iscd') ?? '';

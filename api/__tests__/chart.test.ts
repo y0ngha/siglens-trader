@@ -38,7 +38,8 @@ vi.mock('../../lib/data/fmp-market-data-provider', () => ({
         getBars = (...a: unknown[]) => m.wideBars(...a);
     },
 }));
-vi.mock('../_lib/extended-price', () => ({
+vi.mock('../_lib/extended-price', async (importOriginal) => ({
+    ...(await importOriginal<object>()),
     extendedPrice: (...a: unknown[]) => m.extended(...a),
 }));
 

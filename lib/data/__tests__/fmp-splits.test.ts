@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const get = vi.hoisted(() => vi.fn());
 vi.mock('../fmp-http', () => ({ fmpGet: (...a: unknown[]) => get(...a) }));
@@ -13,7 +13,13 @@ const row = (over: object = {}) => ({
     ...over,
 });
 
-beforeEach(() => vi.clearAllMocks());
+// 읽은 목록은 10분 동안 다시 묻지 않는다. 시험마다 한 시간씩 지난 것으로 한다.
+let clock = Date.parse('2026-12-28T00:00:00Z');
+beforeEach(() => {
+    vi.clearAllMocks();
+    vi.useFakeTimers({ toFake: ['Date'], now: (clock += 3_600_000) });
+});
+afterEach(() => vi.useRealTimers());
 
 describe('fetchStockSplits', () => {
     it('그 종목의 분할만, 쓰는 값만 준다', async () => {
@@ -45,5 +51,18 @@ describe('fetchStockSplits', () => {
         await expect(fetchStockSplits('NVDA')).rejects.toThrow('FMP 429');
         get.mockResolvedValue([]);
         expect(await fetchStockSplits('NVDA')).toEqual([]);
+    });
+
+    it('읽은 목록은 10분 동안 돌려쓴다. 종목마다 따로고, 실패는 기억하지 않는다', async () => {
+        get.mockRejectedValueOnce(new Error('FMP 429'));
+        await expect(fetchStockSplits('NVDA')).rejects.toThrow('FMP 429');
+        get.mockResolvedValue([row()]);
+        await fetchStockSplits('NVDA');
+        expect(await fetchStockSplits('NVDA')).toHaveLength(1);
+        expect(get).toHaveBeenCalledTimes(2);
+        await fetchStockSplits('AMD');
+        vi.setSystemTime(clock + 10 * 60_000);
+        await fetchStockSplits('NVDA');
+        expect(get).toHaveBeenCalledTimes(4);
     });
 });

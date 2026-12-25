@@ -1,5 +1,6 @@
 import { fmpGet } from './fmp-http.js';
 import { isFinitePositive } from '../validation.js';
+import type { BrokerName } from '../broker-context.js';
 import { isWithin, type ExtendedPrice, type SessionWindow } from '../market-session.js';
 
 interface FmpQuote {
@@ -15,8 +16,9 @@ interface FmpQuote {
     timestamp?: number;
 }
 
+/** 정규장의 시세. 증권사의 것도 이 모양으로 쓴다(`api/_lib/regular-quote.ts`). */
 export interface LivePriceDetail {
-    source: 'fmp_quote';
+    source: 'fmp_quote' | BrokerName;
     price: number | null;
     /**
      * 전일 종가. 일일 손실 차단기가 보유 포지션의 **오늘 변동분**을 재는 기준가다
@@ -28,14 +30,14 @@ export interface LivePriceDetail {
      * 그날의 시가 · 고가 · 저가와 시세의 시각(epoch ms). 읽을 수 있을 때만 있다. 개장 직후의 `open`은 아직 어제 값일 수
      * 있다 — 주문의 기준으로 쓰려면 `sessionOpen`(`api/_lib/session.ts`)을 거친다.
      */
-    open?: number;
-    dayHigh?: number;
-    dayLow?: number;
+    open?: number | null;
+    dayHigh?: number | null;
+    dayLow?: number | null;
     at?: number;
     /** 회사 이름. */
     name?: string;
     /** 그날 정규장의 누적 거래량. */
-    volume?: number;
+    volume?: number | null;
     reason?:
         | 'empty_response'
         | 'malformed_response'

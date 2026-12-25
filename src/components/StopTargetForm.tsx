@@ -29,6 +29,7 @@ import {
     priceText,
     reservedText,
     routeText,
+    sessionOf,
     sameSide,
     signed,
     signedUsd,
@@ -91,7 +92,7 @@ export function StopTargetForm({
     exits: ConditionalOrder[] | null;
     levels: ChartData['levels'];
     /** 정규장이 열려 있는지, 언제 여는지. 익절이 언제 증권사에 주문되는지가 여기서 갈린다. */
-    quote?: Pick<Quote, 'marketOpen' | 'opensAt' | 'monthUntil'>;
+    quote?: Pick<Quote, 'session' | 'marketOpen' | 'tradesAt' | 'opensAt' | 'monthUntil'>;
     /** 적은 것은 부모가 들고 있다: 분석 탭에서 누른 가격도 이 칸에 들어온다. */
     draft: ExitDraft;
     onDraft: (draft: ExitDraft) => void;
@@ -279,7 +280,7 @@ export function StopTargetForm({
                 known: exits ?? [],
                 text: `${verb === '바꾸기' ? '바꿨습니다' : '걸었습니다'}. ${symbol} ${quantity}주, ${summary}.`,
             }),
-        // 장이 열리면 익절이 지금 주문된다.
+        // 장이 열리거나 닫히면 익절이 나가는 때가 달라진다.
         JSON.stringify([
             broker,
             symbol,
@@ -288,7 +289,7 @@ export function StopTargetForm({
             placed,
             problem,
             summary,
-            quote?.marketOpen,
+            sessionOf(quote),
         ]),
     );
 
