@@ -848,6 +848,11 @@ describe('어느 장에서 무엇이 어떤 순서로 일어나도 지정가 예
                 // 하루가 끝났는데 토스가 아직 걸려 있다고 한다(`never`). 하나 더 내지 않고 확인 중이라고 한다.
                 if (r.state === 'checking' && order && now >= lastCall(order.placedAt)) continue;
                 if (r.state === 'placed') {
+                    // 토스가 일부만 체결하고 끝낸 것을 끝났다고 하지 않으면, 그날이 끝나 대기 목록과 견줄 때까지는 모른다.
+                    const isSilent = toss.state.orders.some(
+                        (o) => o.isOver && o.orderId === row?.brokerOrderId,
+                    );
+                    if (isSilent) continue;
                     if (!order) fail(`예약 ${r.id}은 걸려 있다는데 증권사에 없다`);
                     if (order!.limit !== cents(Number(r.triggerPrice))) {
                         fail(`예약 ${r.id}은 ${r.triggerPrice}인데 ${order!.limit}에 걸려 있다`);
