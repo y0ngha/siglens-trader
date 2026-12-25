@@ -3017,15 +3017,12 @@ describe('OrderPanel: 예약', () => {
             expect(screen.getByLabelText('첫 가격')).toBeEnabled();
         });
 
-        describe('시세를 못 읽는 동안', () => {
+        describe('시세가 없는 동안', () => {
             const lost = { ...quote, price: null };
+            const sell = { holding: mine, firstSide: 'sell' as const };
 
             it('worst: 무엇인지 모르는 채 나누기 시작한 가격도 시세가 오면 읽는다. 종가로 바꿔도 하던 일이 손절이다', () => {
-                const { rerender } = renderPanel({
-                    holding: mine,
-                    firstSide: 'sell',
-                    quote: lost,
-                });
+                const { rerender } = renderPanel({ ...sell, quote: lost });
                 choose('지정가');
                 set('가격', '190');
                 special('split');
@@ -3036,30 +3033,95 @@ describe('OrderPanel: 예약', () => {
                 expect(submitButton()).toHaveTextContent(/^손절 걸기$/);
             });
 
-            it('worst: 고친 첫 가격은 시세가 오면 읽는다. 모르는 채로 지정가라고 정하면 손절이 지금 파는 주문이 된다', () => {
-                const { rerender } = renderPanel({ holding: mine, firstSide: 'sell' });
+            it('worst: 직접 적은 회차는 첫 시세가 와도 그대로다. 저절로 채운 익절로 바뀌거나, 종가로 바꿀 때 익절이 되면 안 된다', () => {
+                const { rerender } = renderPanel({ ...sell, quote: lost });
                 choose('지정가');
+                // 현재가에서 1% 안쪽이라 거기서 나누기 시작할 수는 없는 가격이다.
+                set('가격', '198.5');
                 special('split');
-                rerender({ quote: lost });
-                set('첫 가격', '190');
-                goBack();
+                set('2회 가격', '190');
+                set('3회 가격', '180');
                 rerender({ quote });
-                expect(how()).toBe('손절 $190.00까지 내리면 시장가로 팝니다');
-                expect(screen.getByRole('radio', { name: '30일' })).toBeChecked();
+                expect(rows()).toEqual(['198.50 1', '190 1', '180 1']);
+                expect(submitButton()).toHaveTextContent(/^손절 걸기$/);
+                choose('종가');
+                expect(submitButton()).toHaveTextContent(/^손절 걸기$/);
             });
 
-            it('worst: 손절에서 나누기 시작했으면 시세가 지나쳐 돌아와도 손절이다', () => {
-                const { rerender } = renderPanel({ holding: mine, firstSide: 'sell' });
-                choose('지정가');
-                set('가격', '190');
-                rerender({ quote: lost });
-                special('split');
-                expect(screen.getByLabelText('첫 가격')).toHaveValue('190');
-                rerender({ quote: { ...quote, price: 188 } });
-                expect(rows()).toEqual(['182.36 1', '176.72 1', '171.08 1']);
-                expect(submitButton()).toHaveTextContent(/^손절 걸기$/);
-                goBack();
-                expect(summary()).toBe('손절은 현재가보다 낮아야 합니다');
+            it.each([
+                ['나눴다', true],
+                ['나누지 않았다', false],
+            ])(
+                'worst: 고른 배지가 현재가의 1퍼센트 안쪽이어도 손절이다(%s). 익절이 되면 안 된다',
+                (_, isSplit) => {
+                    const { rerender } = renderPanel({
+                        ...sell,
+                        holding: { ...mine, avgPrice: 205, manualAvgPrice: 205 },
+                        quote: lost,
+                    });
+                    choose('지정가');
+                    choose('평단');
+                    fireEvent.click(screen.getByRole('button', { name: '평단 -3%' }));
+                    if (isSplit) special('split');
+                    rerender({ quote });
+                    expect(submitButton()).toHaveTextContent(/^손절 걸기$/);
+                    expect(screen.getByLabelText(isSplit ? '첫 가격' : '가격')).toHaveValue(
+                        '198.85',
+                    );
+                },
+            );
+
+            describe('끊기기 전의 시세를 안다. 끊긴 적이 없는 것과 같다', () => {
+                it.each([
+                    ['손대지 않았다', () => {}],
+                    ['마지막 가격을 고쳤다', () => set('마지막 가격', '179')],
+                    ['회차를 고쳤다', () => set('2회 가격', '186')],
+                    ['첫 가격을 고쳤다', () => set('첫 가격', '189')],
+                ])(
+                    'worst: 손절에서 나누고 %s. 지나쳐 돌아온 시세에 익절이 되지 않고 막힌다',
+                    (_, touch) => {
+                        const { rerender } = renderPanel(sell);
+                        choose('지정가');
+                        set('가격', '190');
+                        rerender({ quote: lost });
+                        special('split');
+                        touch();
+                        const shown = rows();
+                        expect(shown).not.toContain(' 1');
+                        expect(how()).toBe('손절 회차마다 그 가격까지 내리면 시장가로 팝니다');
+                        expect(submitButton()).toBeDisabled();
+                        rerender({ quote: { ...quote, price: 170 } });
+                        expect(rows()).toEqual(shown);
+                        expect(how()).toBe('손절 회차마다 그 가격까지 내리면 시장가로 팝니다');
+                        expect(summary()).toBe('회차는 모두 현재가보다 낮아야 합니다');
+                        // 현재가보다 높은 데로 돌아오면 그대로 걸 수 있다.
+                        rerender({ quote });
+                        expect(submitButton()).toBeEnabled();
+                    },
+                );
+
+                it('worst: 방향을 바꿔도 그 방향의 것으로 바로 다시 나눈다', () => {
+                    const { rerender } = renderPanel({ ...sell, firstSide: 'buy' });
+                    choose('지정가');
+                    set('가격', '190');
+                    special('split');
+                    rerender({ quote: lost });
+                    choose('매도');
+                    expect(rows()).toEqual(['190.00 1', '184.00 1', '178.00 1']);
+                    expect(how()).toBe('손절 회차마다 그 가격까지 내리면 시장가로 팝니다');
+                });
+
+                it('worst: 고친 첫 가격 하나로 돌아와도 손절이다. 지정가라고 정하면 지금 파는 주문이 된다', () => {
+                    const { rerender } = renderPanel(sell);
+                    choose('지정가');
+                    special('split');
+                    rerender({ quote: lost });
+                    set('첫 가격', '190');
+                    goBack();
+                    rerender({ quote });
+                    expect(how()).toBe('손절 $190.00까지 내리면 시장가로 팝니다');
+                    expect(screen.getByRole('radio', { name: '30일' })).toBeChecked();
+                });
             });
         });
 

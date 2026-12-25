@@ -2,13 +2,14 @@ import {
     canSplitFrom,
     FIRST_SPLITS,
     priceText,
+    readBy,
     readPicked,
-    readPrice,
     readSplits,
     splitEnd,
     splitRows,
     splitStart,
     type PriceReading,
+    type PriceSource,
     type Side,
     type SplitRow,
 } from '@/lib/trade';
@@ -20,6 +21,8 @@ export interface SplitForm {
     firstText: string | null;
     /** 손대지 않은 첫 가격: 나누기 시작할 때 보이던 가격이고, 그대로 쓸 수 없는 것이었으면(null) 하려던 일(`aim`)의 첫 배지다. */
     from: string | null;
+    /** 그 가격을 어떻게 정했는가. 시세를 모르는 채 정했으면 처음 받은 시세로 이렇게 읽는다. */
+    by: PriceSource;
     aim: PriceReading | null;
     /** 첫 가격을 정한 그때의 현재가. 첫 배지와 마지막 가격을 이것으로 센다: 시세를 따라 다시 세면 고르지 않은 가격이 저절로 움직인다. */
     base: number | null;
@@ -37,7 +40,8 @@ export interface SplitForm {
 export function startSplit({
     side,
     from,
-    aim,
+    by,
+    aim: known,
     price,
     owned,
     count = FIRST_SPLITS,
@@ -45,6 +49,7 @@ export function startSplit({
 }: {
     side: Side;
     from: string | null;
+    by: PriceSource;
     aim: PriceReading | null;
     price: number | null;
     /** 팔 수 있는 수량. 사는 것이거나 모르면 null이다. */
@@ -52,10 +57,12 @@ export function startSplit({
     count?: number;
     quantityText?: string | null;
 }): SplitForm {
+    const aim = known ?? (from == null ? null : readBy(by, side, Number(from), price));
     return {
         count: owned == null ? count : Math.max(2, Math.min(count, owned)),
         firstText: null,
         from: canSplitFrom(side, Number(from), aim, price) ? from : null,
+        by,
         aim,
         base: price,
         setAt: price,
@@ -114,19 +121,17 @@ export const withLeft = (form: SplitForm, left: SplitRow[], price: number | null
     edited: { rows: left, setAt: price },
 });
 /**
- * 시세를 모르는 채로 정한 것은 처음 받은 시세로 세고 읽는다. 시작한 가격에서 나눌 수 없으면(현재가 옆이거나, 시세가 없는 동안 손절을 지나쳤다)
- * 하려던 일의 첫 배지에서 다시 시작한다: 그대로 두면 손절이 익절로 나뉜다.
+ * 시세를 한 번도 받지 못한 채 나누던 것에 첫 시세가 왔다. 손대지 않았으면 지금 나누기 시작한 것과 같고, 고친 것이 있으면 그대로 두고 이 시세로
+ * 읽는다.
  */
 export function withQuote(side: Side, form: SplitForm, price: number): SplitForm {
-    const { firstText, from, edited } = form;
     if (form.base != null) return form;
-    const aim = form.aim ?? (from == null ? null : readPrice(side, Number(from), price));
-    if (firstText == null && from != null && !canSplitFrom(side, Number(from), aim, price)) {
-        return startSplit({ ...form, side, from: null, aim, price, owned: null });
-    }
+    const started = startSplit({ ...form, side, price, owned: null });
+    const { firstText, endText, edited } = form;
+    if (firstText == null && endText == null && !edited) return started;
     return {
         ...form,
-        aim,
+        aim: started.aim,
         base: price,
         setAt: price,
         edited: edited && { ...edited, setAt: price },

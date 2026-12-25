@@ -15,7 +15,15 @@ import {
 import type { Side } from '../trade';
 
 const start = (over: Partial<Parameters<typeof startSplit>[0]> = {}) =>
-    startSplit({ side: 'sell', from: null, aim: null, price: 200, owned: null, ...over });
+    startSplit({
+        side: 'sell',
+        from: null,
+        by: 'typed',
+        aim: null,
+        price: 200,
+        owned: null,
+        ...over,
+    });
 const read = (
     form: SplitForm,
     { side = 'sell' as Side, typed = '1', price = 200 as number | null } = {},
@@ -146,24 +154,28 @@ describe('나누는 동안 고친다', () => {
         }
     });
 
-    it('worst: 시세가 없는 동안 손절에서 나누기 시작했는데 그사이 시세가 지나쳤으면 첫 배지의 손절이다. 그 가격에서 나누면 익절이 된다', () => {
+    it('worst: 시세를 한 번도 못 받은 채 나눴으면, 첫 시세가 온 때 나누기 시작한 것과 같다. 지나친 손절에서 나누면 익절이 된다', () => {
         const lost = start({ from: '190', aim: 'stop', price: null, count: 4, quantityText: '8' });
         expect(read(lost, { price: null }).firstText).toBe('190');
-        expect(rowsOf(withQuote('sell', lost, 200))[0]).toBe('190.00 2');
-        // 회차를 고쳐 두었어도 그렇다. 첫 가격과 1회 가격이 달라지면 안 된다.
-        const edited = withRow(lost, read(lost, { price: null }).rows, 1, { price: '181' }, null);
-        for (const form of [lost, edited]) {
-            const passed = withQuote('sell', form, 188);
-            expect(rowsOf(passed, { price: 188 })).toEqual([
-                '182.36 2',
-                '176.72 2',
-                '171.08 2',
-                '165.44 2',
-            ]);
-            expect(read(passed, { price: 188 })).toMatchObject({
-                condition: 'price_lte',
-                problem: null,
-            });
+        for (const price of [200, 188, 190.1]) {
+            const now = start({ from: '190', aim: 'stop', price, count: 4, quantityText: '8' });
+            expect(withQuote('sell', lost, price)).toEqual(now);
+        }
+        expect(rowsOf(withQuote('sell', lost, 188), { price: 188 })[0]).toBe('182.36 2');
+    });
+
+    it('worst: 첫 시세가 오기 전에 직접 적은 회차와 마지막 가격은 그대로다. 저절로 채운 익절로 바뀌면 안 된다', () => {
+        // 현재가에서 1% 안쪽이라 거기서 나누기 시작할 수는 없는 가격이다.
+        const lost = start({ from: '198.5', aim: null, price: null });
+        const ended = withQuote('sell', withEnd(lost, '180', null), 200);
+        expect(rowsOf(ended)).toEqual(['198.50 1', '189.25 1', '180.00 1']);
+        const typed = ['198.5', '190', '180'].map((price) => ({ price, quantity: '1' }));
+        const edited = withQuote('sell', withRow(lost, typed, 2, { price: '170' }, null), 200);
+        expect(rowsOf(edited)).toEqual(['198.5 1', '190 1', '170 1']);
+        for (const form of [ended, edited]) {
+            expect(read(form)).toMatchObject({ condition: 'price_lte', problem: null });
+            expect(firstReading('sell', form)).toBe('limit');
+            expect(read(form, { price: 150 }).problem).toMatch(/현재가보다 낮아야/);
         }
     });
 
@@ -178,16 +190,21 @@ describe('나누는 동안 고친다', () => {
         }
     });
 
-    it('시세를 모르는 채 적은 가격은 시세가 오면 한 번에 낼 때와 같이 읽는다', () => {
-        const unknown = start({ from: '190', aim: null, price: null });
-        for (const [price, aim, first] of [
-            [200, 'stop', '190'],
-            [180, 'limit', '190'],
-            // 1% 안쪽은 지금 내는 지정가다. 거기서 나누면 걸자마자 나가니 여느 첫 배지에서 시작한다.
-            [191, 'limit', '200.55'],
-            [190, 'limit', '199.50'],
+    it('시세를 모르는 채 정한 가격은 시세가 오면 한 번에 낼 때와 같이 읽는다', () => {
+        for (const [by, price, aim, first] of [
+            ['typed', 200, 'stop', '190'],
+            ['typed', 180, 'limit', '190'],
+            // 직접 적은 가격은 1% 안쪽이면 지금 내는 지정가다. 거기서 나누면 걸자마자 나가니 여느 첫 배지에서 시작한다.
+            ['typed', 191, 'limit', '200.55'],
+            // 고른 가격은 지나치기만 해도 손절이다.
+            ['picked', 191, 'stop', '190'],
+            ['now', 200, 'limit', '210.00'],
         ] as const) {
-            const form = withQuote('sell', unknown, price);
+            const form = withQuote(
+                'sell',
+                start({ from: '190', by, aim: null, price: null }),
+                price,
+            );
             expect(read(form, { price }).firstText).toBe(first);
             expect(firstReading('sell', form)).toBe(aim);
         }

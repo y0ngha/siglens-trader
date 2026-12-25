@@ -342,6 +342,9 @@ export function OrderPanel({
 
     /** 지금 거래되는 가격: 정규장 밖이면 그 장의 가격, 아니면 정규장 가격. */
     const price = quote?.extended?.price ?? quote?.price ?? null;
+    /** 마지막으로 안 현재가. 나눠 거는 가격은 이것으로 세고 읽는다: 시세가 끊긴 동안 나누고 고쳐도, 끊긴 적이 없는 것과 같다. */
+    const [lastPrice, setLastPrice] = useState(price);
+    if (price != null && price !== lastPrice) setLastPrice(price);
     const avgPrice = myAvgPrice(holding);
     // 가격칸은 처음 한 번만 현재가로 채운다 — 시세를 따라 움직이면 누르는 순간의 가격이 본 가격과 다르다. 안 보이는 동안에는 채우지 않고, 다시
     // 보일 때 그때의 가격으로 채운다.
@@ -368,7 +371,7 @@ export function OrderPanel({
         isWritten.current = true;
         setApplied(start);
         const text = priceText(start.price);
-        if (split && side === firstSide) return setSplit(withFirst(split, text, price));
+        if (split && side === firstSide) return setSplit(withFirst(split, text, lastPrice));
         setQuantityText(typedQuantity({ split, quantityText }));
         setSplit(null);
         setKind('limit');
@@ -380,7 +383,7 @@ export function OrderPanel({
         setSide(firstSide);
         setDays({});
         setWhen(null);
-    }, [start, applied, side, firstSide, split, quantityText, price]);
+    }, [start, applied, side, firstSide, split, quantityText, lastPrice]);
 
     const label = sideLabel(side);
     const at = Number(atText) || 0;
@@ -393,11 +396,15 @@ export function OrderPanel({
     /** 지금 보이는 종가 기준. 시장가를 보거나 나누는 동안에는 밑에 깔려 있다. */
     const shownDaily = kind === 'limit' && !split ? daily : null;
     const dailyPct = shownDaily && pctOf(side, shownDaily);
-    /** 지금 하는 일: 걸어 두는 지정가인가, 지켜보는 손절이나 돌파 매수인가. 시세를 모르는 채로 적은 가격은 적은 그대로 나가는 지정가다. */
     const condition = parts ? parts.condition : dailyPct && conditionOf(dailyPct);
-    const readAs: PriceReading =
-        (condition ? readingOf(side, condition) : split ? firstReading(side, split) : reads) ??
-        'limit';
+    /** 보이는 것이 하는 일: 걸어 두는 지정가인가, 지켜보는 손절이나 돌파 매수인가. 회차를 고쳤으면 첫 가격이 아니라 회차가 정한다. */
+    const shownReading = condition
+        ? readingOf(side, condition)
+        : split
+          ? firstReading(side, split)
+          : reads;
+    // 시세를 모르는 채로 적은 가격은 적은 그대로 나가는 지정가다.
+    const readAs = shownReading ?? 'limit';
     // 팔려고 거는 예약은 남아 있어야 하는 것(손절, 나눠 파는 익절)이라 30일로 시작한다. 지정가 하나는 당일 주문이다.
     const chosenDays = days[readAs] ?? (side === 'sell' && (special || readAs === 'stop') ? 30 : 1);
     const plan = special
@@ -797,7 +804,7 @@ export function OrderPanel({
         if (atText === autoText) setAtText(null);
     };
     const putPrice = (text: string, next: PriceReading | null, by: PriceSource) => {
-        if (split) return setSplit(withFirst(split, text, price));
+        if (split) return setSplit(withFirst(split, text, lastPrice));
         setAtText(text);
         setAutoText(null);
         setReading(next, by);
@@ -857,7 +864,7 @@ export function OrderPanel({
         }
         // 보이던 것에서 이어 간다: 손절로 적거나 나누던 것이면 손절의 첫 배지다. 시장가에서는 보이던 가격이 없다. 앞에서 적어 둔 손절을 따라가면
         // 고르지 않은 쪽에서 시작한다.
-        const aim = split ? firstReading(side, split) : single === 'market' ? null : reads;
+        const aim = !split && single === 'market' ? null : shownReading;
         setDaily({ basis, pct: null, aim: { side, reads: aim } });
         setKind('limit');
         leaveSplit();
@@ -868,7 +875,13 @@ export function OrderPanel({
         reads: PriceReading | null,
         kept?: Pick<SplitForm, 'count' | 'quantityText'>,
     ) => {
-        const common = { ...kept, side: next, price, owned: next === 'sell' ? owned : null };
+        const common = {
+            ...kept,
+            side: next,
+            by: source,
+            price: lastPrice,
+            owned: next === 'sell' ? owned : null,
+        };
         if (single === 'market') return startSplit({ ...common, from: null, aim: null });
         if (!daily) {
             // 저절로 채운 현재가는 정한 가격이 아니다.
@@ -1091,7 +1104,7 @@ export function OrderPanel({
         </section>
     );
     const editRow = (index: number, change: Partial<SplitRow>) =>
-        setSplit(withRow(split!, parts!.rows, index, change, price));
+        setSplit(withRow(split!, parts!.rows, index, change, lastPrice));
     /** 나눠 거는 회차. 누른 곳 아래에 새로 생기므로 상자 하나로 따로 둔다. */
     const splitArea = parts && (
         <section ref={splitRef} className={`scroll-mt-(--head) ${area}`}>
@@ -1119,7 +1132,7 @@ export function OrderPanel({
                 label="마지막 가격"
                 value={parts.endText}
                 start={parts.first}
-                onType={(text) => setSplit(withEnd(split!, text, price))}
+                onType={(text) => setSplit(withEnd(split!, text, lastPrice))}
                 {...reference}
             />
             <ol className="space-y-1" aria-label="회차">
