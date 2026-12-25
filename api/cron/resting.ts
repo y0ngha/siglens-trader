@@ -14,9 +14,11 @@ import {
 import { todaysQuote } from '../_lib/session.js';
 import { listedSplits, mayBeSplit, settleSplits, withPriorClose } from '../_lib/stock-splits.js';
 import {
+    endConditionalOrder,
     expireConditionalOrders,
     getActiveConditionalOrders,
     noteCondition,
+    type ConditionalOrder,
 } from '../../lib/db/conditional-orders.js';
 import { getReservationOrders } from '../../lib/db/manual-orders.js';
 import type { LivePriceDetail } from '../../lib/data/live-price.js';
@@ -36,6 +38,7 @@ import { openSession } from '../../lib/market-session.js';
 /** 한 틱에서 묻는 데 쓰는 시간과, 새로 거는 일을 시작할 수 있는 시간. 남은 것은 다음 분에 한다. */
 const ASK_BUDGET_MS = 15_000;
 const REST_BUDGET_MS = 40_000;
+const NOT_TAKEN = '증권사가 지정가를 받지 않았습니다.';
 
 async function handler(req: Request): Promise<Response> {
     if (!verifyCronSecret(req)) return new Response('Unauthorized', { status: 401 });
@@ -52,15 +55,19 @@ async function handler(req: Request): Promise<Response> {
     const readDue = async () => {
         const active = await getActiveConditionalOrders(db);
         const sent = await getReservationOrders(db, new Date(session.start));
-        return active.filter((o) => {
+        const due: ConditionalOrder[] = [];
+        for (const o of active) {
             const orders = sent.get(o.id) ?? [];
-            return (
-                restsAtBroker(o) &&
-                !canceled.has(o.id) &&
-                whereIs(o, orders, now) === 'scheduled' &&
-                restsFrom(o, orders, now) <= now.getTime()
-            );
-        });
+            if (!restsAtBroker(o) || canceled.has(o.id)) continue;
+            if (whereIs(o, orders, now) !== 'scheduled') continue;
+            const from = restsFrom(o, orders, now);
+            if (from <= now.getTime()) due.push(o);
+            // 애프터장에 건 "오늘만"을 받아 놓고 거듭 거뒀다. 더 낼 장이 없다.
+            else if (from >= o.expiresAt.getTime()) {
+                await endConditionalOrder(db, o.id, 'failed', o.note ?? NOT_TAKEN);
+            }
+        }
+        return due;
     };
     let due = await readDue();
     if (due.length === 0) return Response.json({ due: 0 });

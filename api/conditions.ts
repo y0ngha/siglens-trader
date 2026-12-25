@@ -129,7 +129,8 @@ function startsAt(
                   : nextSession(now, 'open').getTime() +
                     // 시가 · 전일 종가 대비 %는 그날의 기준을 믿을 수 있을 때부터다.
                     (o.triggerBasis == null ? 0 : OPEN_SETTLE_MINUTES * MINUTE_MS);
-    return at > now.getTime() ? new Date(at).toISOString() : null;
+    // 끝난 뒤에 나간다고 하지 않는다. 더 낼 장이 없는 예약은 크론이 곧 끝낸다.
+    return at > now.getTime() && at < o.expiresAt.getTime() ? new Date(at).toISOString() : null;
 }
 
 async function viewsOf(db: Db, rows: ConditionalOrder[], now: Date): Promise<ReservationView[]> {

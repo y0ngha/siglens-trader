@@ -776,6 +776,24 @@ describe('정규장 밖에서도 지정가는 걸려 있다', () => {
             expect(await reservation(body.order.id)).toMatchObject(failed);
         });
 
+        it('worst: 받아 놓고 거듭 거뒀으면 거기서 끝난다. 끝난 뒤의 시각에 낸다고 하지 않는다', async () => {
+            await clock(22, '17:00');
+            const { body } = await target({ validDays: 1 });
+            for (const at of ['17:01', '17:02']) {
+                meritz.orders.at(-1)!.reason = 'DFD';
+                await clock(22, at);
+                // 화면이 크론보다 먼저 알았다.
+                await orderList();
+                expect((await reservation(body.order.id)).startsAt).toBeNull();
+                await rest();
+            }
+            expect(sentToMeritz()).toHaveLength(2);
+            expect(await reservation(body.order.id)).toMatchObject({
+                status: 'failed',
+                note: '증권사가 주문을 취소했습니다.',
+            });
+        });
+
         it('고치다 거절되면 고쳤다고 하지 않는다', async () => {
             await clock(22, '17:00');
             const { body } = await target({ validDays: 1 });

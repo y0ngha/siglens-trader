@@ -532,7 +532,8 @@ describe('어느 장에서 무엇이 어떤 순서로 일어나도 지정가 예
                     const hasMore =
                         openSession(endedAt)?.kind === 'regular' ||
                         nextOpening(endedAt).start < Date.parse(String(r.expiresAt));
-                    const isEnded = r.status === 'failed' && r.note?.includes('지정가를 받지');
+                    const isEnded =
+                        r.status === 'failed' && /지정가를 받지|주문을 취소/.test(r.note ?? '');
                     if (caps.has(r.id) && isEnded && hasMore) {
                         fail(`${when}: 다음 장이 있는 예약 ${r.id}을 끝냈다: ${r.note}`);
                     }
