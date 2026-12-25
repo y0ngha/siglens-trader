@@ -710,6 +710,8 @@ describe('어느 장에서 무엇이 어떤 순서로 일어나도 지정가 예
                             return false;
                         }
                         if (venue.name === 'meritz') return true;
+                        // 낸 지 몇 초 만에 사람이 취소할 수는 없다. 그렇게 끝난 것은 토스가 거둔 것으로 본다.
+                        if (now === o.placedAt) return false;
                         // 토스는 누가 취소했는지 말해 주지 않는다. 정규장이 끝난 뒤 30분과 애프터장의 마지막 1분에는 토스가 거둔 것과
                         // 가를 수 없다. 하루를 넘겨 걸려 있는 것은 본 적이 없는 일이라 사람이 거둔 줄 모른다.
                         const close = regularSession(new Date(lastCall(o.placedAt))).end;
@@ -795,8 +797,15 @@ describe('어느 장에서 무엇이 어떤 순서로 일어나도 지정가 예
                 await tick();
                 const r = (await reservations()).find((x) => x.id === promised.id)!;
                 log.push(`${label()} 예약 ${r.id}: ${r.status}/${r.state} ${r.note ?? ''}`);
-                // 만료됐으면 나가지 않는 것이 맞다.
-                if (r.status === 'active' && r.state === 'scheduled' && r.note == null) {
+                // 만료됐으면 나가지 않는 것이 맞다. 나갔는데 같은 분에 닿은 손절이 막고 있던 그것을 거뒀으면 다음 분에 다시 나간다.
+                const isCleared = (await orders()).some(
+                    (o) =>
+                        o.conditionId === r.id &&
+                        o.createdAt.getTime() === now &&
+                        o.rejectReason === 'canceled-for-exit',
+                );
+                const isLeft = r.status === 'active' && r.state === 'scheduled' && r.note == null;
+                if (isLeft && !isCleared) {
                     fail(`${promised.startsAt}에 나간다고 했는데 나가지 않았다`);
                 }
             }
