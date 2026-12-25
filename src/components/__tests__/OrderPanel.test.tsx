@@ -1885,10 +1885,12 @@ describe('OrderPanel: 예약', () => {
             split('3', '190', '170', '3');
             await press();
             await screen.findByRole('alert');
-            mocked.createCondition.mockResolvedValueOnce({ ...placed, duplicate: true });
+            // 그때의 말로 적는다. 그사이 시세가 지나쳤으면 지금 화면의 말과 다르다.
+            const already = { side: 'buy', condition: 'price_lte', triggerPrice: '190' };
+            mocked.createCondition.mockResolvedValueOnce({ ...reserved(already), duplicate: true });
             await press();
             expect(await screen.findByRole('status')).toHaveTextContent(
-                '예약했습니다. NVDA 3주 3번에 나눠 지정가 매수, 평균 $180.00. 1건은 앞에서 이미 건 것입니다. 토스에 주문됐습니다.',
+                '예약했습니다. NVDA 3주 3번에 나눠 지정가 매수, 평균 $180.00. 1건은 앞에서 이미 건 것입니다($190.00 지정가). 토스에 주문됐습니다.',
             );
             expect(mocked.createCondition).toHaveBeenCalledTimes(4);
         });

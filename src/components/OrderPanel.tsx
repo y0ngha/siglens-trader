@@ -658,7 +658,7 @@ export function OrderPanel({
             const said =
                 first && created.length === 1
                     ? `앞에서 이미 건 예약입니다. ${symbol} ${first.quantity}주 ${describeReservation(first)}.`
-                    : `예약했습니다. ${sent.summary}.${first ? ` ${earlier.length}건은 앞에서 이미 건 것입니다.` : ''}`;
+                    : `예약했습니다. ${sent.summary}.${first ? ` ${earlier.length}건은 앞에서 이미 건 것입니다(${earlier.map(describeReservation).join(', ')}).` : ''}`;
             // 다음 주문은 처음부터다. 가격칸은 지금 가격으로 다시 채워진다.
             setSpecial(null);
             setAtText(null);
