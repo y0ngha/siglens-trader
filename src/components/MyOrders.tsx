@@ -16,8 +16,9 @@ import {
     type ManualOrder,
     type OutsideOrder,
     type OutsideOrders,
+    type TriggerBasis,
 } from '@/lib/api';
-import { PriceField } from '@/components/PriceField';
+import { PercentField, PriceField } from '@/components/PriceField';
 import { Row, Stepper } from '@/components/Stepper';
 import {
     dropOrder,
@@ -34,6 +35,7 @@ import { isOldQuote, useQuote, useStale } from '@/lib/useQuote';
 import {
     briefReservation,
     brokerReservationText,
+    dailyPrice,
     describeExits,
     describeReservation,
     endedText,
@@ -61,13 +63,16 @@ import {
     sideLabel,
     sideTone,
     signed,
+    signedPct,
     signedUsd,
     stopFallsShort,
+    toDailyPct,
     tone,
     untilText,
     usd,
     whereText,
     withoutReserved,
+    type BasisOf,
     type Side,
 } from '@/lib/trade';
 
@@ -775,7 +780,6 @@ export function Waiting({
                     })}
                     {reservations.map((r) => {
                         const key = reservationKey(r.id);
-                        const pct = r.triggerPct == null ? null : Number(r.triggerPct);
                         return (
                             <li key={key} className="py-2">
                                 <WaitingRow
@@ -822,11 +826,10 @@ export function Waiting({
                                     <EditForm
                                         of={{ ...r, accounts }}
                                         field={
-                                            pct != null
+                                            r.triggerBasis
                                                 ? {
-                                                      label: pct > 0 ? '오르면 %' : '내리면 %',
-                                                      value: String(Math.abs(pct)),
-                                                      step: 0.5,
+                                                      basis: r.triggerBasis,
+                                                      pct: Number(r.triggerPct),
                                                   }
                                                 : r.triggerPrice != null
                                                   ? {
@@ -843,15 +846,7 @@ export function Waiting({
                                         busy={busy}
                                         sending={amend.isPending}
                                         onSubmit={(value, quantity) =>
-                                            amend.mutate({
-                                                reservation: r,
-                                                // 방향(오르면, 내리면)은 그대로 두고 크기만 바꾼다.
-                                                value:
-                                                    value != null && pct != null && pct < 0
-                                                        ? -value
-                                                        : value,
-                                                quantity,
-                                            })
+                                            amend.mutate({ reservation: r, value, quantity })
                                         }
                                     />
                                 )}
@@ -1041,8 +1036,8 @@ function EditForm({
         side: Side;
         accounts: Account[];
     } & Partial<Pick<ConditionalOrder, 'condition' | 'state' | 'atMarket'>>;
-    /** 가격이나 %. 장 시작, 장 마감 예약은 고칠 것이 수량뿐이라 null이다. */
-    field: { label: string; value: string; step?: number } | null;
+    /** 가격이나, 종가나 시가에서 몇 %. 장 시작, 장 마감 예약은 고칠 것이 수량뿐이라 null이다. */
+    field: { label: string; value: string } | { basis: TriggerBasis; pct: number } | null;
     /** 지정가가 어느 쪽으로 움직이면 바로 체결될 수 있나: 매수는 위(1), 매도는 아래(-1). 예약은 서버가 막아 준다. */
     toward?: 1 | -1;
     quantity: number;
@@ -1056,21 +1051,25 @@ function EditForm({
     sending: boolean;
     onSubmit: (value: number | null, quantity: QuantityChange | null) => void;
 }) {
-    const [valueText, setValueText] = useState(field?.value ?? '');
+    const daily = field && 'pct' in field ? field : null;
+    const priced = field && 'value' in field ? field : null;
+    const [valueText, setValueText] = useState(priced?.value ?? '');
+    const [pct, setPct] = useState(() => toDailyPct(daily?.pct ?? 0));
     // 고치는 사이 일부 체결되면 남은 수량이 줄어든다. 처음 보여준 수량에서 바꿨는지를 본다.
     const [from] = useState(quantity);
     const [filledThen] = useState(filled);
     const [quantityText, setQuantityText] = useState(String(from));
-    const value = Number(valueText);
+    const value = daily ? signedPct(pct) : Number(valueText);
+    const isValueSame = field == null || value === (daily ? daily.pct : Number(priced!.value));
     const nextQuantity = Number(quantityText);
-    const same = nextQuantity === from && (field == null || value === Number(field.value));
-    const valid = (field == null || value > 0) && nextQuantity > 0 && !same;
+    const same = nextQuantity === from && isValueSame;
+    const valid = (field == null || (daily ? value !== 0 : value > 0)) && nextQuantity > 0 && !same;
     const save = () =>
         onSubmit(
-            field && value !== Number(field.value) ? value : null,
+            isValueSame ? null : value,
             nextQuantity === from ? null : { from, filled: filledThen, to: nextQuantity },
         );
-    const change = field && !field.step ? value / Number(field.value) - 1 : 0;
+    const change = priced ? value / Number(priced.value) - 1 : 0;
     // 잘못 친 숫자가 그대로 나가지 않게: 가격이 크게 바뀌거나 수량이 늘면 두 번 누른다.
     const far = Math.abs(change) >= BIG_CHANGE;
     const more = nextQuantity > from;
@@ -1084,7 +1083,7 @@ function EditForm({
     // 화면의 시세보다 실제 값이 먼저 움직였을 수 있어, 닿지 않아도 많이 옮겼으면 묻는다.
     const sooner = reaches || (toward != null && change * toward >= SOONER_CHANGE);
     const ask = far || more || sooner;
-    const { armed, press } = useConfirm(save, [valueText, quantityText].join('|'));
+    const { armed, press } = useConfirm(save, [value, quantityText].join('|'));
     const holding = accounts
         .find((a) => a.broker === broker)
         ?.holdings?.find((h) => h.symbol === symbol);
@@ -1095,22 +1094,28 @@ function EditForm({
     const goesLimit =
         condition != null &&
         !isWatched &&
-        (change !== 0 || goesAsLimit({ side, condition, state: state ?? null, atMarket }));
+        (!isValueSame || goesAsLimit({ side, condition, state: state ?? null, atMarket }));
+    const presets = pricePresets(action, [], price);
+    const basisOf: BasisOf = action === 'breakout' ? 'buy' : action;
+    /** 두 칸에 같은 것. */
+    const shared = {
+        how: condition && (goesLimit ? '지정가' : '시장가'),
+        shares: sells ? nextQuantity : undefined,
+        avgPrice: myAvgPrice(holding),
+        basisOf,
+    };
     return (
         <div className="mt-2 flex flex-col gap-1.5">
-            {field && !field.step && (
+            {priced && (
                 <PriceField
-                    label={field.label}
-                    name={condition ? priceRole({ side, condition }) : field.label}
-                    how={condition && (goesLimit ? '지정가' : '시장가')}
+                    {...shared}
+                    label={priced.label}
+                    name={condition ? priceRole({ side, condition }) : priced.label}
                     value={valueText}
-                    shares={sells ? nextQuantity : undefined}
                     price={price}
-                    avgPrice={myAvgPrice(holding)}
-                    basisOf={action === 'breakout' ? 'buy' : action}
                     presets={[
                         {
-                            ...pricePresets(action, [], price),
+                            ...presets,
                             // 예약은 걸자마자 나갈 가격을 서버가 받지 않는다.
                             isBlocked: (to) => condition != null && isMet(condition, to, price),
                         },
@@ -1118,19 +1123,17 @@ function EditForm({
                     onType={setValueText}
                 />
             )}
-            {field?.step && (
-                <Row name={field.label}>
-                    <Stepper
-                        label={field.label}
-                        decimal
-                        value={valueText}
-                        onChange={setValueText}
-                        onStep={(direction) => {
-                            const next = Math.max(field.step!, value + direction * field.step!);
-                            setValueText(String(Math.round(next * 100) / 100));
-                        }}
-                    />
-                </Row>
+            {daily && condition && (
+                <PercentField
+                    {...shared}
+                    name={priceRole({ side, condition })}
+                    basis={daily.basis}
+                    value={pct}
+                    at={isStale ? null : dailyPrice(daily.basis, value, quote)}
+                    isOpen={quote?.marketOpen === true}
+                    percents={presets.percents}
+                    onChange={setPct}
+                />
             )}
             {!priceOnly && (
                 <Row name="수량">

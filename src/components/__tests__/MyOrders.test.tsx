@@ -1348,17 +1348,94 @@ describe('MyOrders', () => {
             });
         });
 
-        it('% 예약: 크기만 고친다. 방향(내리면)은 그대로다', async () => {
-            mocked.getConditions.mockResolvedValue([
-                reservation({ triggerPrice: null, triggerBasis: 'open', triggerPct: '-3' }),
-            ]);
-            const user = renderList();
-            expect(await screen.findByText('시가보다 3% 내리면 시장가')).toBeInTheDocument();
-            await user.click(screen.getByRole('button', { name: 'AAPL 손절 3주 수정' }));
-            expect(screen.getByLabelText('내리면 %')).toHaveValue('3');
-            await user.click(screen.getByRole('button', { name: '내리면 % 늘리기' }));
-            await user.click(screen.getByRole('button', { name: '수정하기' }));
-            expect(mocked.amendCondition).toHaveBeenCalledWith(1, { triggerPct: -3.5 });
+        describe('종가나 시가에서 몇 %인 예약', () => {
+            const open = async (over: Partial<ConditionalOrder> = {}) => {
+                mocked.getConditions.mockResolvedValue([
+                    reservation({
+                        triggerPrice: null,
+                        triggerBasis: 'open',
+                        triggerPct: '-3',
+                        ...over,
+                    }),
+                ]);
+                const user = renderList();
+                await user.click(await screen.findByRole('button', { name: /^AAPL .+ 수정$/ }));
+                return user;
+            };
+            const shown = () =>
+                screen
+                    .getByLabelText('퍼센트')
+                    .parentElement!.textContent!.replace(
+                        '%',
+                        (screen.getByLabelText('퍼센트') as HTMLInputElement).value,
+                    );
+            const save = () => screen.getByRole('button', { name: '수정하기' });
+
+            it('주문 창과 같은 칸에서 1%씩 고친다. 기준은 바꿀 수 없다', async () => {
+                const user = await open();
+                expect(screen.getByText('시가보다 3% 내리면 시장가')).toBeInTheDocument();
+                expect(screen.getByTestId('price-role')).toHaveTextContent('손절');
+                expect(shown()).toBe('-3');
+                expect(save()).toBeDisabled();
+                expect(screen.queryByRole('radio', { name: '종가' })).not.toBeInTheDocument();
+                await user.click(screen.getByRole('button', { name: '퍼센트 줄이기' }));
+                expect(shown()).toBe('-4');
+                await user.click(save());
+                expect(mocked.amendCondition).toHaveBeenCalledWith(1, { triggerPct: -4 });
+            });
+
+            it('지금 기준으로 얼마인지 보여준다. 묵은 시세로는 세지 않는다', async () => {
+                vi.useFakeTimers({ shouldAdvanceTime: true });
+                const quote = {
+                    price: 100,
+                    open: 90,
+                    previousClose: 95,
+                    marketOpen: true,
+                    extended: null,
+                };
+                mocked.getQuote.mockResolvedValue(quote as never);
+                const user = await open();
+                // 시가 $90의 -3%.
+                expect(await screen.findByText('지금 기준 $87.30')).toBeInTheDocument();
+                await user.click(screen.getByRole('button', { name: '시가 -10%' }));
+                expect(screen.getByText('지금 기준 $81.00')).toBeInTheDocument();
+                mocked.getQuote.mockReturnValue(new Promise(() => {}));
+                await act(() => vi.advanceTimersByTimeAsync(20_000));
+                expect(screen.queryByText(/지금 기준/)).not.toBeInTheDocument();
+            });
+
+            it('배지로 고르거나 직접 친다. 지운 채로는 고칠 수 없다', async () => {
+                const user = await open({ triggerBasis: 'prev_close' });
+                await user.click(screen.getByRole('button', { name: '종가 -10%' }));
+                expect(shown()).toBe('-10');
+                field('퍼센트', '');
+                expect(save()).toBeDisabled();
+                field('퍼센트', '2.5');
+                await user.click(save());
+                expect(mocked.amendCondition).toHaveBeenCalledWith(1, { triggerPct: -2.5 });
+            });
+
+            it('worst: 손절을 올리다가 익절이 되지 않는다. 방향은 바꿀 수 없다', async () => {
+                const user = await open({ triggerPct: '-1' });
+                await user.click(screen.getByRole('button', { name: '퍼센트 늘리기' }));
+                expect(shown()).toBe('-1');
+                expect(screen.getByTestId('price-role')).toHaveTextContent('손절');
+                // 손절의 배지만 있다.
+                const chips = within(screen.getByRole('group', { name: '퍼센트 고르기' }));
+                expect(chips.getAllByRole('button').map((b) => b.textContent)).toEqual([
+                    '-3%',
+                    '-5%',
+                    '-10%',
+                ]);
+            });
+
+            it('오르면 파는 예약은 익절의 칸이다', async () => {
+                const user = await open({ condition: 'price_gte', triggerPct: '5' });
+                expect(screen.getByTestId('price-role')).toHaveTextContent('익절');
+                await user.click(screen.getByRole('button', { name: '시가 +10%' }));
+                await user.click(save());
+                expect(mocked.amendCondition).toHaveBeenCalledWith(1, { triggerPct: 10 });
+            });
         });
 
         it('장 마감 예약은 수량만 고친다', async () => {

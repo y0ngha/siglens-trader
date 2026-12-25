@@ -1,18 +1,23 @@
 import { brokerLabel, type Quote } from '@/lib/api';
 import {
     AFTER_OPEN_MS,
+    BASIS_AFTER_OPEN_MS,
     clockText,
     isPast,
+    NEAR,
+    priceRole,
+    restsAtBroker,
     sessionOf,
     sideLabel,
     usd,
     type PriceReading,
     type Reservation,
     type Side,
+    type When,
 } from '@/lib/trade';
 
-/** 현재가에 이만큼 가까운 가격은 걸어 두는 것이 아니라 지금 내는 것이다. 시세가 한 칸 오갈 때마다 말이 바뀌지 않게 넉넉히 본다. */
-const NEAR = 0.001;
+/** 서버가 장 마감 예약을 내는 때(`api/cron/conditions.ts`). 이때부터는 새로 받지도 않는다. */
+const BEFORE_CLOSE_MS = 5 * 60_000;
 const NO_QUOTE = '시세를 읽지 못해 걸 수 없습니다';
 
 /** 시장가나 지정가로 적은 것을 어떻게 낼지. */
@@ -31,6 +36,14 @@ export interface OrderPlan {
     /** 내는 버튼의 글자. */
     action: string;
 }
+
+const does = (side: Side) => (side === 'sell' ? '팝니다' : '삽니다');
+/** 장이 열리고 조금 뒤. 언제 여는지 모르면 말로 적는다. */
+const after = (
+    opening: string | null | undefined,
+    now: number,
+    { wait = AFTER_OPEN_MS, particle = '에' } = {},
+) => (opening ? `${clockText(Date.parse(opening) + wait, now)}${particle}` : '장이 열리면');
 
 /**
  * 적은 것을 보고 어떻게 낼지 정한다. 주문의 종류를 고르게 하지 않는다: 팔 때 현재가보다 높은 가격은 익절이라 증권사에 걸어 두고, 낮은 가격은
@@ -65,7 +78,6 @@ export function planOrder({
 }): OrderPlan {
     const label = sideLabel(side);
     const sells = side === 'sell';
-    const does = sells ? '팝니다' : '삽니다';
     const plan = (over: Partial<OrderPlan>): OrderPlan => ({
         name: '',
         text: '',
@@ -76,19 +88,18 @@ export function planOrder({
         action: label,
         ...over,
     });
-    /** 장이 열리고 1분 뒤. */
-    const after = (opening: string | null | undefined) =>
-        opening ? `${clockText(Date.parse(opening) + AFTER_OPEN_MS, now)}에` : '장이 열리면';
     const isClosed = quote != null && sessionOf(quote) === 'closed';
 
     if (kind === 'market') {
         if (!quote || price == null) {
             return plan({ problem: '시세를 읽지 못했습니다. 지정가로는 주문할 수 있습니다' });
         }
-        if (quote.marketOpen) return plan({ isNow: true });
+        if (quote.marketOpen) {
+            return plan({ name: '지금', text: `시장가로 ${does(side)}`, isNow: true });
+        }
         return plan({
-            name: after(quote.opensAt),
-            text: `시장가로 ${does}`,
+            name: after(quote.opensAt, now),
+            text: `시장가로 ${does(side)}`,
             reservation: { condition: 'at_open' },
             // 시세는 몇 초에 한 번 온다. 그사이 장이 열렸으면 "장 시작"은 하루 뒤다.
             problem:
@@ -105,7 +116,7 @@ export function planOrder({
         const isPassed = price != null && !isPast(side, at, price);
         return plan({
             name,
-            text: `${usd(at)}까지 ${sells ? '내리면' : '오르면'} 시장가로 ${does}`,
+            text: `${usd(at)}까지 ${sells ? '내리면' : '오르면'} 시장가로 ${does(side)}`,
             flip: {
                 to: 'limit',
                 text: `${isPassed || isClosed ? '' : '지금 '}지정가로 ${sells ? '팔기' : '사기'}`,
@@ -124,14 +135,14 @@ export function planOrder({
 
     // 하루짜리는 증권사의 당일 주문이다. 모두 닫혀 있으면 증권사가 받지 않아 앱이 맡아 두었다가 다음에 열리는 장에 낸다.
     const isReserved = isClosed || days > 1;
-    const opens = after(quote?.tradesAt);
+    const opens = after(quote?.tradesAt, now);
     const waits = price != null && (sells ? at >= price * (1 + NEAR) : at <= price * (1 - NEAR));
     return plan({
         name: waits ? (sells ? '익절' : '저가 매수') : isClosed ? opens : '지금',
         text: waits
             ? `${isClosed ? `${opens} ` : ''}${brokerLabel(broker)}에 지정가로 걸립니다`
             : // 시세를 모르면 손절인지 알 수 없다. 적은 가격이 그대로 나간다.
-              `${price == null ? '시세를 모른 채 ' : ''}지정가로 ${does}`,
+              `${price == null ? '시세를 모른 채 ' : ''}지정가로 ${does(side)}`,
         flip:
             price != null && isPast(side, at, price)
                 ? { to: 'stop', text: `${usd(at)}까지 ${sells ? '내리면 팔기' : '오르면 사기'}` }
@@ -144,4 +155,85 @@ export function planOrder({
                 isClosed && !waits ? `${label} 예약` : `${waits && sells ? '익절' : label} 걸기`,
         }),
     });
+}
+
+/** 가격 하나로 정할 수 없는 것: 나눠 걸기, 종가나 시가에서 몇 %, 장 시작, 장 마감. */
+export type Special = 'split' | When;
+/** 장 마감에 낼 수 있는가. 마감 5분 전부터는 서버가 받지 않는다. */
+export const isClosing = (quote: Quote | undefined, now: number = Date.now()): boolean =>
+    quote?.marketOpen === true &&
+    quote.closesAt != null &&
+    now >= Date.parse(quote.closesAt) - BEFORE_CLOSE_MS;
+
+/**
+ * 그 예약이 하는 일을 `planOrder`와 같은 모양으로 적는다. `condition`이 null이면 방향을 아직 모른다(회차의 가격이 빠졌거나 현재가 양쪽에
+ * 걸쳤다).
+ */
+export function planSpecial({
+    broker,
+    side,
+    special,
+    condition,
+    days,
+    quote,
+    now = Date.now(),
+}: {
+    broker: string;
+    side: Side;
+    special: Special;
+    condition: Reservation['condition'] | null;
+    days: number;
+    quote: Quote | undefined;
+    now?: number;
+}): Pick<OrderPlan, 'name' | 'text' | 'action' | 'problem'> {
+    const label = sideLabel(side);
+    const atMarket = `시장가로 ${does(side)}`;
+    const toBroker = `${brokerLabel(broker)}에 지정가로 걸립니다`;
+    const timed = { text: atMarket, action: `${label} 예약`, problem: null };
+    if (special === 'at_open') return { ...timed, name: after(quote?.opensAt, now) };
+    if (special === 'at_close') {
+        const at = quote?.closesAt && Date.parse(quote.closesAt) - BEFORE_CLOSE_MS;
+        return {
+            ...timed,
+            name: at ? `${clockText(at, now)}에` : '마감 5분 전에',
+            problem: isClosing(quote, now) ? '마감이 5분도 남지 않았습니다' : null,
+        };
+    }
+    if (condition == null) {
+        return { name: '', text: '회차마다 따로 걸립니다', action: `${label} 예약`, problem: null };
+    }
+
+    const rests = restsAtBroker({ side, condition });
+    const role = priceRole({ side, condition });
+    const action = `${rests && side === 'buy' ? label : role} 걸기`;
+    const isOpen = quote?.marketOpen === true;
+    if (special === 'split') {
+        const isClosed = quote != null && sessionOf(quote) === 'closed';
+        return {
+            // 가격칸의 이름은 "첫 가격"이다. 무엇을 거는지는 여기서 말한다.
+            name: role,
+            text: rests
+                ? `${isClosed ? after(quote.tradesAt, now) : '회차마다'} ${toBroker}`
+                : `회차마다 그 가격까지 ${side === 'sell' ? '내리면' : '오르면'} ${atMarket}`,
+            action,
+            problem: null,
+        };
+    }
+
+    const wait = BASIS_AFTER_OPEN_MS;
+    const basis = special === 'open' ? '시가' : '종가';
+    const daily = `날마다 새 ${basis}로`;
+    const starts = (particle: string) => `${after(quote?.opensAt, now, { wait, particle })} `;
+    return {
+        // 하는 일(익절, 손절)은 가격칸의 이름이다.
+        name: '',
+        text: rests
+            ? days > 1
+                ? `${isOpen ? '' : starts('부터')}${daily} 걸립니다`
+                : // 열린 직후에는 기준이 정해질 때까지 몇 분 기다린다.
+                  `${!isOpen ? starts('에') : quote.open == null ? '몇 분 안에 ' : '1분 안에 '}${toBroker}`
+            : `${days > 1 ? daily : '정규장에서'} 지켜보다 ${atMarket}`,
+        action,
+        problem: null,
+    };
 }
