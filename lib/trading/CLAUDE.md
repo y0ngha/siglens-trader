@@ -35,7 +35,8 @@ orphans them** — no cron runs for that account any more, so nothing exits or r
 | `toss/client.ts` | `tossFetch<T>` — bearer auth, `X-Tossinvest-Account` header, response envelope unwrap (`result`), `TossApiError`, retry policy. `resolveAccountSeq` caches accountSeq from `GET /api/v1/accounts` in Redis (`toss:account:seq`). |
 | `toss/refusal.ts` | `unlessRefused` — turns a business 4xx into "refused", rethrows everything whose outcome is unknown |
 | `toss/account.ts` | `getHoldings`, `getBuyingPower` (unreadable `cashBuyingPower` → throw, not 0), `getSellableQuantity`, `cancelOrder`, `isUsMarketOpen(etDate)` — always sends `date` (ET `YYYY-MM-DD`; the spec leaves the default undefined and the 15:40 ET decision tick is already the next day in KST) and throws if `today.date` differs. |
-| `toss/orders.ts` | `issueOrder` / `getOrder` (primitives) + `executeBuyOrder` / `executeSellOrder` facades (issue + inline-poll → `OrderOutcome`). `listBrokerOrders(symbol, fromKst, toKst)` — OPEN + CLOSED (paged, max 5 × 100; more → throw) for reconcile to find an order whose POST never returned an id; the list carries no `clientOrderId`. `modifyOrder(orderId, limitPrice)` (price only — a US `quantity` is a 400), `getOrderbook(symbol)`, `getExtendedPrice(symbol, session)` (`/api/v1/prices`). |
+| `toss/orders.ts` | `issueOrder` / `getOrder` (primitives) + `executeBuyOrder` / `executeSellOrder` facades (issue + inline-poll → `OrderOutcome`). `listBrokerOrders(symbol, fromKst, toKst)` — OPEN + CLOSED (paged, max 5 × 100; more → throw) for reconcile to find an order whose POST never returned an id; the list carries no `clientOrderId`. `modifyOrder(orderId, limitPrice)` (price only — a US `quantity` is a 400), `getOrderbook(symbol)`, `getExtendedPrice(symbol, session)` (`/api/v1/prices`), `getRegularQuote(symbol)` (`/api/v1/candles` + `/api/v1/prices`), `getStockName(symbol)`. |
+| `regular-quote.ts` | `regularQuoteOf(bars, trade, now)` — one regular-session quote out of daily bars and the last trade, shared by both brokers |
 | `meritz/*` | Meritz implementation — see §Meritz |
 
 Everything from §Authentication through §Error Handling below describes the **Toss** implementation.
@@ -45,7 +46,7 @@ Everything from §Authentication through §Error Handling below describes the **
 The bot sends market orders only. The 매매 screen (`api/orders.ts`) also uses:
 
 - **Limit orders** — `executeBuyOrder` / `executeSellOrder` with a 4th argument `limitPrice`. Day orders: Toss drops them at the
-  regular close, Meritz keeps them through after-hours (20:00 ET of that US trading date, 17:00 on early-close days), `paper` behaves like Meritz. A resting
+  regular close (so its spec says), Meritz keeps them through after-hours (20:00 ET of that US trading date, 17:00 on early-close days), `paper` behaves like Meritz. A resting
   order is the normal outcome, so the facade looks once and returns `pending` instead of polling for 4.5 s. No broker here takes a
   stop order — the server watches those (`api/cron/conditions.ts`).
 - **What the operator did to our order in the broker's own app** — `OrderDetail.quantity` is what the order still stands for (Meritz reports a partial
@@ -64,18 +65,20 @@ The bot sends market orders only. The 매매 screen (`api/orders.ts`) also uses:
   quantity change is cancel + new order, done in `api/orders.ts`.
 - **`getOrderbook(symbol)`** — nearest price first on both sides; `null` when this account has no book. For US stocks Toss
   returns a single level per side, Meritz ten (measured on the live accounts, 2026-12-22, regular session).
+- **`getExtendedPrice(symbol, session)`** — the price trading in that session (`lib/market-session.ts` names the session and its window), with the time of the trade. `null` when nothing traded in it yet, or when this account has no quotes (`paper`); a failed call throws.
+  Toss gives one last price with a time, extended hours included, so it counts only if that time is inside the window (no volume). Meritz's price endpoints carry no time and hand back the previous session's price when nothing traded, so the time comes from
+  `trades/minutes` (the label is the **end** of the minute and only finished minutes are listed: during the first minute of a session the answer is `null`). Pre-market has no price endpoint of its own; the minute's price is used. The after-hours volume counts the whole day
+  from the regular session, so it is not passed on.
+- **`getRegularQuote(symbol)`** — the regular session's price, previous close, open, high, low, volume and time. During the session it is the last trade plus today's bar; otherwise the last session's bar, stamped with that session's close. `null` when the bar of that session is
+  missing (a day-old close is never passed off as the last one) or the broker does not list the symbol. Both brokers' daily bars hold the regular session only and are adjusted for splits but not dividends, the same values as FMP (compared on 2026-12-25). Meritz refuses
+  `candles/days` without `mod_stpr_cls_code`.
+- **`getStockName(symbol)`** — Korean name. Toss answers an ETF with its ticker; then the English name.
 - **`listOpenOrders()` / `listReservedOrders()`** — everything resting at the broker for US stocks, including orders placed in the broker's own app; the caller subtracts its own (`api/_lib/open-orders.ts`). Toss answers `status=OPEN` in one page (KRW orders
   are dropped); its app-side reservations are not in the API, so the second list is empty there.
 
 ## Authentication
 
 OAuth2 `client_credentials` flow via `POST /oauth2/token`:
-- **`getExtendedPrice(symbol, session)`** — the price trading right now outside the regular session (`lib/market-session.ts` names the
-  session and its window). `null` when nothing traded in it yet or the price belongs to an earlier session; `undefined` when this
-  account does not quote that session at all (Meritz pre-market, `paper`), so its silence is never read as "no trades"; a failed call throws. Toss gives one last price with a time, so it counts only if that time is inside the window (no
-  volume). Meritz gives no time: day market (`prices/daytime`) and after-hours (`prices/after`) have their own endpoints, a
-  cumulative volume of 0 means no trade yet, and there is no pre-market endpoint in the spec. The after-hours volume counts **the whole day from the regular session** (measured, 2026-12-24), so it is not passed on as after-hours volume, and a symbol that
-  has not traded after the close comes back with its regular close.
 - `TOSS_APP_KEY` = `client_id`, `TOSS_SECRET_KEY` = `client_secret`.
 - Token cached in Redis at `toss:oauth:token` with TTL = `expires_in − 60s` (up to 24 h).
 - Refresh protected by distributed lock `toss:oauth:refresh` (15 s TTL) — only one instance issues a new token; waiters reuse the result from cache.
@@ -146,7 +149,7 @@ The access token is bound to one account — there is no account header.
 | `meritz/token.ts` | Token manager instance (`meritz` prefix, `scope=login`), `meritzBaseUrl()` |
 | `meritz/client.ts` | `meritzFetch<T>` (returns the envelope `{data, rsp_cd, rsp_msg, tr_cont, tr_cont_key}`), `meritzList<T>` (follows `tr_cont` paging, 30 rows × max 10 pages; truncated → throw), `MeritzApiError` |
 | `meritz/account.ts` | `getHoldings` / `getSellableQuantity` (`/accounts/v1/me/overseas/holdings`, 일반 balance rows only), `getBuyingPower` (`/trading/v1/overseas/orders/estimate`, `intg_marg_iqry_yn=N`), `isUsMarketOpen` (`/reference/v1/overseas/market-hours`) |
-| `meritz/orders.ts` | `executeBuyOrder` / `executeSellOrder`, `getOrder`, `cancelOrder`, `modifyOrder`, `getOrderbook`, `getExtendedPrice`, `listBrokerOrders`, exchange lookup |
+| `meritz/orders.ts` | `executeBuyOrder` / `executeSellOrder`, `getOrder`, `cancelOrder`, `modifyOrder`, `getOrderbook`, `getExtendedPrice`, `getRegularQuote`, `getStockName`, `listBrokerOrders`, exchange lookup |
 
 How it differs from Toss — each of these shaped the implementation:
 
@@ -190,7 +193,7 @@ How it differs from Toss — each of these shaped the implementation:
   everything, so a gateway code (`EGW…`) on a **GET** also triggers one refresh, at most every 10 minutes. A POST is
   never re-sent on a gateway code; the reads that precede orders on every tick repair the token.
 - **Limit orders placed in the day market (20:00–04:00 ET) carry condition code `8`.** The code is not in the spec: every day-market order placed in the Meritz app over three months had it (amendments too), and every order of the other sessions had `0`. Not
-  yet confirmed for orders placed through the API.
+  yet confirmed for orders placed through the API. Such an order stays alive through pre-market into the regular session (two live orders, 2026-12-16 and 12-17: accepted at noon KST, one filled at 23:33, the other canceled by hand at 23:58).
 - **`cancelOrder`** needs the order date, number, order class (read from the row's `aspr_type_code`, so an LOO / LOC / MOO / MOC / VWAP / TWAP order placed in the Meritz app is canceled with its own class)
   and the remaining quantity, so it looks the order up first. An ack that cannot be read is not a refusal: treating it as one makes the cancel look like the operator's own.
 - **Amended orders are rows of their own** (`oder_rctf_cncl_cls_code` = `1`) with their own number and fills. Whether an
