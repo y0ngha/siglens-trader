@@ -1,5 +1,12 @@
 # Changelog
 
+# [0.58.0](https://github.com/y0ngha/siglens-trader/compare/v0.57.1...v0.58.0) (2026-12-25)
+
+
+### Features
+
+* 지정가는 다음에 열리는 장부터 나가고, 시세는 증권사에서 받는다 ([#136](https://github.com/y0ngha/siglens-trader/issues/136)) ([c383162](https://github.com/y0ngha/siglens-trader/commit/c3831624521bb4b1036f8e6efc84a9802d43ae87))
+
 ## [0.57.1](https://github.com/y0ngha/siglens-trader/compare/v0.57.0...v0.57.1) (2026-12-25)
 
 
