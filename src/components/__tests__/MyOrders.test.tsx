@@ -1057,6 +1057,20 @@ describe('MyOrders', () => {
                 expect(mocked.amendOrder).toHaveBeenCalledWith(1, { limitPrice: 100.5 });
             });
 
+            it('worst: 닿지 않아도 체결되는 쪽으로 많이 옮겼으면 묻는다. 화면의 시세보다 실제 값이 먼저 움직였을 수 있다', async () => {
+                at(100);
+                mocked.getManualOrders.mockResolvedValue([
+                    order({ side: 'sell', quantity: 1, limitPrice: '110' }),
+                ]);
+                const user = renderList();
+                await user.click(await screen.findByRole('button', { name: 'NVDA 매도 1주 정정' }));
+                await screen.findByText('현재가에서 +10.0%');
+                field('가격', '103');
+                expect(screen.getByText('현재가를 지나면 바로 체결됩니다.')).toBeInTheDocument();
+                await user.click(screen.getByRole('button', { name: '정정하기' }));
+                expect(mocked.amendOrder).not.toHaveBeenCalled();
+            });
+
             it('worst: 새 시세가 한동안 오지 않으면 현재가를 모르는 것으로 둔다. 묵은 가격에서 몇 %라고 하지 않는다', async () => {
                 vi.useFakeTimers({
                     shouldAdvanceTime: true,

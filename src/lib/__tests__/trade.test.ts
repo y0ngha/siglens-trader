@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     isMet,
+    readBy,
     botExitFacts,
     brokerReservationText,
     clockText,
@@ -1057,6 +1058,25 @@ describe('분석이 낸 가격', () => {
     });
 });
 
+describe('readBy: 가격을 어떻게 정했는지에 따라 읽는다', () => {
+    it.each([
+        // 현재가 바로 아래의 매도.
+        ['typed', 'sell', 99.5, 100, 'limit'],
+        ['picked', 'sell', 99.5, 100, 'stop'],
+        ['now', 'sell', 99.5, 100, 'limit'],
+        // 멀리 지나쳤으면 직접 적은 것도 손절이다. 지금 내겠다고 골랐으면 지금 낸다.
+        ['typed', 'sell', 95, 100, 'stop'],
+        ['now', 'sell', 95, 100, 'limit'],
+        ['typed', 'buy', 105, 100, 'stop'],
+        ['picked', 'buy', 100.5, 100, 'stop'],
+        // 시세를 모르면 아직 읽지 않는다.
+        ['typed', 'sell', 95, null, null],
+        ['picked', 'sell', 95, null, null],
+    ] as const)('%s %s $%d, 현재가 %s → %s', (source, side, at, now, expected) => {
+        expect(readBy(source, side, at, now)).toBe(expected);
+    });
+});
+
 describe('isMet: 걸자마자 나갈 조건', () => {
     it.each([
         ['price_lte', 99, 100, false],
@@ -1164,6 +1184,9 @@ describe('손절, 익절칸', () => {
         vi.stubGlobal('localStorage', { getItem: denied, setItem: denied });
         expect(readExitBasis('target')).toBe('now');
         rememberExitBasis('target', 'avg');
+        expect(readExitBasis('target')).toBe('avg');
+        // 저장 공간이 차면 읽히기는 하는데 옛것이다.
+        vi.stubGlobal('localStorage', { getItem: () => 'now', setItem: denied });
         expect(readExitBasis('target')).toBe('avg');
         // 저장할 수 있게 되면 저장한 것이 먼저다.
         vi.stubGlobal('localStorage', memoryStorage());

@@ -173,9 +173,9 @@ describe('StopTargetForm', () => {
         const notes = submitButton().parentElement!.querySelector('p')!;
         expect(notes).toBeEmptyDOMElement();
         fireEvent.click(screen.getByRole('button', { name: '평단 -5%' }));
-        expect(notes).toHaveTextContent(`${watched}, 1. 23. 06:00까지`);
+        expect(notes).toHaveTextContent(`1. 23. 06:00까지, ${watched}`);
         fireEvent.click(screen.getByRole('button', { name: '평단 +10%' }));
-        expect(notes).toHaveTextContent(`익절은 지금 메리츠로 주문, ${watched}, 1. 23. 06:00까지`);
+        expect(notes).toHaveTextContent(`1. 23. 06:00까지, 익절은 지금 메리츠로 주문, ${watched}`);
         // 말이 늘어도 버튼이 밀려나지 않게 자리를 비워 둔다.
         expect(notes).toHaveClass('min-h-9');
         // 장이 닫혀 있으면 언제 주문되는지 시각으로 적는다. 정규장이 아니라 다음에 열리는 데이장이다.
@@ -184,7 +184,7 @@ describe('StopTargetForm', () => {
         // 시세를 아직 못 받았으면 날짜를 지어내지 않는다.
         expect(notes).toHaveTextContent(
             new RegExp(
-                `^익절은 .*10:01에 메리츠로 주문, ${watched.replace(/[()]/g, '\\$&')}, 30일 동안$`,
+                `^30일 동안, 익절은 .*10:01에 메리츠로 주문, ${watched.replace(/[()]/g, '\\$&')}$`,
             ),
         );
         // 어떻게 나가는지는 이름 옆에 있다.
@@ -1067,7 +1067,7 @@ describe('StopTargetForm', () => {
                 // 고치면 그 가격으로 다시 낸다.
                 fireEvent.click(screen.getByRole('button', { name: '익절 가격 늘리기' }));
                 expect(
-                    screen.getByText(/^익절은 지금 토스로 주문, 30일 동안$/),
+                    screen.getByText(/^30일 동안, 익절은 지금 토스로 주문$/),
                 ).toBeInTheDocument();
             });
 

@@ -1015,7 +1015,7 @@ function WaitingRow({
 
 /** 가격을 이만큼 넘게 바꾸면 잘못 친 것일 수 있어 한 번 더 확인받는다. */
 const BIG_CHANGE = 0.1;
-/** 시세를 모를 때, 지정가가 체결되는 쪽으로 이만큼 움직이면 묻는다. */
+/** 지정가가 체결되는 쪽으로 이만큼 움직이면 묻는다. 한두 칸 따라가는 정정은 한 번에 나가야 한다. */
 const SOONER_CHANGE = 0.01;
 
 /**
@@ -1078,11 +1078,11 @@ function EditForm({
     const { data: quote, dataUpdatedAt } = useQuote(symbol);
     const isStale = useStale(dataUpdatedAt, symbol);
     const price = isStale ? null : (quote?.extended?.price ?? quote?.price ?? null);
-    // 현재가에 닿는 지정가는 바로 체결된다. 시세를 모르면 그쪽으로 얼마나 옮겼는지로 본다.
-    const sooner =
-        toward != null &&
-        change * toward > 0 &&
-        (price == null ? change * toward >= SOONER_CHANGE : (value - price) * toward >= 0);
+    /** 옮겨서 현재가에 닿았다. */
+    const reaches =
+        toward != null && price != null && change * toward > 0 && (value - price) * toward >= 0;
+    // 화면의 시세보다 실제 값이 먼저 움직였을 수 있어, 닿지 않아도 많이 옮겼으면 묻는다.
+    const sooner = reaches || (toward != null && change * toward >= SOONER_CHANGE);
     const ask = far || more || sooner;
     const { armed, press } = useConfirm(save, [valueText, quantityText].join('|'));
     const holding = accounts
@@ -1152,9 +1152,9 @@ function EditForm({
                             `지금 걸린 가격보다 ${Math.round(Math.abs(change) * 100)}% ${change > 0 ? '높습니다' : '낮습니다'}. `}
                         {more && `수량을 ${from}주에서 ${nextQuantity}주로 늘립니다. `}
                         {sooner &&
-                            (price == null
-                                ? '현재가를 지나면 바로 체결됩니다.'
-                                : '바로 체결되는 가격입니다.')}
+                            (reaches
+                                ? '바로 체결되는 가격입니다.'
+                                : '현재가를 지나면 바로 체결됩니다.')}
                     </>
                 )}
             </p>

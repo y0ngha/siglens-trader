@@ -6,6 +6,7 @@ import { brokerLabel } from '@/lib/api';
 import { useBasis } from '@/lib/useBasis';
 import {
     priceText,
+    roleTone,
     signed,
     signedUsd,
     stepPercent,
@@ -22,14 +23,6 @@ export const FIELD_CARD = 'flex flex-col gap-1.5 rounded-lg border border-line b
 const FAR_PRICE = 0.3;
 const PORTIONS = [10, 25, 50, 100];
 const BASIS_NAMES: Record<ExitBasis, string> = { now: '현재가', avg: '평단' };
-/** 적은 가격이 하는 일. 가격칸의 이름이 된다. */
-const ROLE_TONES: Record<string, string> = {
-    손절: 'text-red-400',
-    익절: 'text-green-400',
-    '저가 매수': 'text-green-400',
-    '돌파 매수': 'text-green-400',
-};
-export const isPriceRole = (name: string) => name in ROLE_TONES;
 /** 천 달러부터는 센트를 뺀다. 한 줄을 넘으면 연달아 누르던 버튼이 밀려난다. */
 const gainText = (gain: number) =>
     Math.abs(gain) < 1000 ? signedUsd(gain) : signedUsd(Math.round(gain)).replace('.00', '');
@@ -192,7 +185,7 @@ export function PriceField({
 }: Reference & {
     /** 입력칸의 이름. */
     label: string;
-    /** 보이는 이름. 적은 가격이 하는 일이면 색이 있다(`isPriceRole`). */
+    /** 보이는 이름. 적은 가격이 하는 일이면 색이 있다(`roleTone`). */
     name?: string;
     /** 그 가격에서 나가는 방식(시장가, 지정가). 다른 데서 말하지 않을 때만 적는다. */
     how?: string;
@@ -220,8 +213,8 @@ export function PriceField({
                 name={
                     <>
                         <span
-                            className={ROLE_TONES[name]}
-                            data-testid={isPriceRole(name) ? 'price-role' : undefined}
+                            className={roleTone(name)}
+                            data-testid={roleTone(name) && 'price-role'}
                         >
                             {name}
                         </span>{' '}

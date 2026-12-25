@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import {
     api,
-    brokerLabel,
     type ChartData,
     type ConditionalOrder,
     type OrderCondition,
@@ -390,7 +389,7 @@ export function StopTargetForm({
                     {problem ??
                         (routes.length > 0 && (
                             <>
-                                {[...routes, monthText(quote)].join(', ')}
+                                {[monthText(quote), ...routes].join(', ')}
                                 {changes && (
                                     <>
                                         {'. '}

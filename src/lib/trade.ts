@@ -275,6 +275,14 @@ export const reservedAction = (o: Pick<ConditionalOrder, 'side' | 'condition'>) 
 /** 그 가격에서 하려는 일. 가격칸의 이름이 된다. */
 export const priceRole = (o: Pick<ConditionalOrder, 'side' | 'condition'>) =>
     o.side === 'sell' ? exitName(o) : restsAtBroker(o) ? '저가 매수' : '돌파 매수';
+const ROLE_TONES: Record<string, string> = {
+    손절: 'text-red-400',
+    익절: 'text-green-400',
+    '저가 매수': 'text-green-400',
+    '돌파 매수': 'text-green-400',
+};
+/** 그 일의 색. 가격이 하는 일의 이름이 아니면 없다. */
+export const roleTone = (name: string): string | undefined => ROLE_TONES[name];
 export const reservationName = (o: Pick<ConditionalOrder, 'side' | 'condition'>) =>
     `${reservedAction(o)} 예약`;
 
@@ -425,6 +433,26 @@ export const readPrice = (side: Side, at: number, now: number | null): PriceRead
  */
 export const readPicked = (side: Side, at: number, now: number | null): PriceReading | null =>
     now == null || !(at > 0) ? null : isPast(side, at, Number(priceText(now))) ? 'stop' : 'limit';
+
+/**
+ * 가격을 어떻게 정했는가. 같은 가격도 이것에 따라 다르게 읽는다.
+ * - `typed`: 직접 적었다. 현재가를 1%까지 지나친 가격은 지금 내려는 것이다.
+ * - `picked`: 골랐다(차트, 배지, +와 −). 지나치기만 해도 거기까지 가면 하려는 것이다.
+ * - `now`: 현재가를 지나친 가격을 보고도 지금 내겠다고 골랐다(바꾸기, 호가).
+ */
+export type PriceSource = 'typed' | 'picked' | 'now';
+/** 정한 가격을 지금 시세로 읽는다. 시세를 모르면 null이고, 시세가 오면 다시 읽는다. */
+export const readBy = (
+    source: PriceSource,
+    side: Side,
+    at: number,
+    now: number | null,
+): PriceReading | null =>
+    source === 'now'
+        ? 'limit'
+        : source === 'picked'
+          ? readPicked(side, at, now)
+          : readPrice(side, at, now);
 
 /** 고른 가격으로 주문칸을 열 때의 시작. */
 export interface OrderStart {
@@ -961,7 +989,8 @@ const unsavedBasis = new Map<BasisOf, ExitBasis>();
 /** 배지의 %를 무엇에서 재는가. 쪽마다 이 기기에 남는다. 고른 적이 없으면 현재가다. */
 export function readExitBasis(of: BasisOf): ExitBasis {
     try {
-        const saved = localStorage.getItem(`${BASIS_KEY}:${of}`) ?? unsavedBasis.get(of);
+        // 저장 공간이 차면 읽히기는 하는데 옛것이다.
+        const saved = unsavedBasis.get(of) ?? localStorage.getItem(`${BASIS_KEY}:${of}`);
         return saved === 'avg' ? 'avg' : 'now';
     } catch {
         return unsavedBasis.get(of) ?? 'now';

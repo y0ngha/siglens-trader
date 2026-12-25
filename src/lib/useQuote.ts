@@ -16,12 +16,15 @@ export const useQuote = (symbol: string | null) =>
         staleTime: 0,
     });
 
-/** 새 시세가 한동안 오지 않았는가. `updatedAt`은 마지막으로 받은 때다(`dataUpdatedAt`). */
+const isOld = (updatedAt: number) => updatedAt > 0 && Date.now() - updatedAt >= STALE_MS;
+/** 새 시세가 한동안 오지 않았는가. `updatedAt`은 마지막으로 받은 때다(`dataUpdatedAt`). 받은 적이 없으면 묵은 것이 아니라 모르는 것이다. */
 export function useStale(updatedAt: number, symbol: string | null): boolean {
-    const [stale, setStale] = useState(false);
+    const [stale, setStale] = useState(() => isOld(updatedAt));
     useEffect(() => {
-        setStale(false);
-        const timer = setTimeout(() => setStale(updatedAt > 0), STALE_MS);
+        // 앞에서 받아 둔 시세로 열릴 수 있다. 연 때가 아니라 받은 때부터 센다.
+        setStale(isOld(updatedAt));
+        if (updatedAt <= 0) return;
+        const timer = setTimeout(() => setStale(true), updatedAt + STALE_MS - Date.now());
         return () => clearTimeout(timer);
     }, [updatedAt, symbol]);
     return stale;

@@ -1,7 +1,7 @@
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '../api';
 import { useQuote, useStale } from '../useQuote';
 
@@ -42,23 +42,37 @@ it('종목이 없으면 묻지 않는다. 종목을 바꾸면 그 종목을 읽�
     await waitFor(() => expect(result.current.data?.symbol).toBe('AAPL'));
 });
 
-it('15초 넘게 새 시세가 없으면 묵은 시세다. 새로 받거나 종목이 바뀌면 다시 센다', () => {
-    const { result, rerender } = renderHook(
-        ({ at, symbol }: { at: number; symbol: string }) => useStale(at, symbol),
-        { initialProps: { at: 1, symbol: 'NVDA' } },
-    );
+describe('useStale', () => {
+    const watch = (at: number, symbol = 'NVDA') =>
+        renderHook((props: { at: number; symbol: string }) => useStale(props.at, props.symbol), {
+            initialProps: { at, symbol },
+        });
     const pass = (ms: number) => act(() => void vi.advanceTimersByTime(ms));
-    pass(14_000);
-    expect(result.current).toBe(false);
-    rerender({ at: 2, symbol: 'NVDA' });
-    pass(14_000);
-    expect(result.current).toBe(false);
-    pass(2_000);
-    expect(result.current).toBe(true);
-    rerender({ at: 2, symbol: 'AAPL' });
-    expect(result.current).toBe(false);
-    // 아직 받은 적이 없으면 묵은 것이 아니라 모르는 것이다.
-    rerender({ at: 0, symbol: 'AAPL' });
-    pass(20_000);
-    expect(result.current).toBe(false);
+
+    it('15초 넘게 새 시세가 없으면 묵은 시세다. 새로 받으면 다시 센다', () => {
+        const { result, rerender } = watch(Date.now());
+        pass(14_000);
+        expect(result.current).toBe(false);
+        rerender({ at: Date.now(), symbol: 'NVDA' });
+        pass(14_000);
+        expect(result.current).toBe(false);
+        pass(2_000);
+        expect(result.current).toBe(true);
+        rerender({ at: Date.now(), symbol: 'NVDA' });
+        expect(result.current).toBe(false);
+    });
+
+    it('worst: 앞에서 받아 둔 시세로 열리면 연 때가 아니라 받은 때부터 센다', () => {
+        expect(watch(Date.now() - 600_000).result.current).toBe(true);
+        const { result } = watch(Date.now() - 10_000);
+        expect(result.current).toBe(false);
+        pass(6_000);
+        expect(result.current).toBe(true);
+    });
+
+    it('아직 받은 적이 없으면 묵은 것이 아니라 모르는 것이다', () => {
+        const { result } = watch(0);
+        pass(20_000);
+        expect(result.current).toBe(false);
+    });
 });
