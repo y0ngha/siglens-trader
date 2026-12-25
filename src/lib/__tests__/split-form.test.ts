@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+    firstReading,
     readSplitForm,
     startSplit,
     typedQuantity,
@@ -129,6 +130,12 @@ describe('나누는 동안 고친다', () => {
         expect(read(known, { price: 180 }).condition).toBe('price_lte');
         expect(withQuote(known, 180)).toBe(known);
         expect(withQuote(start(), 180)).toEqual(start());
+        // 나누던 중에 시세를 못 읽는 동안 고친 회차만 새 시세로 읽는다.
+        const other = start();
+        const lost = withRow(other, read(other).rows, 0, { price: '215' }, null);
+        const back = withQuote(lost, 212);
+        expect(back).toMatchObject({ base: 200, setAt: 200 });
+        expect(back.edited!.setAt).toBe(212);
     });
 
     it('worst: 일부만 걸렸으면 남은 회차가 새 출발점이다', () => {
@@ -136,8 +143,10 @@ describe('나누는 동안 고친다', () => {
             { price: '216.00', quantity: '2' },
             { price: '222.00', quantity: '1' },
         ];
-        const form = withLeft(left, 200);
+        const form = withLeft(start(), left);
         expect(rowsOf(form)).toEqual(['216.00 2', '222.00 1']);
+        // 그 뒤에 시세가 지나쳐도 걸던 것은 익절이다.
+        expect(read(form, { price: 230 }).condition).toBe('price_gte');
         expect(rowsOf({ ...form, count: 3, edited: null })).toEqual([
             '216.00 1',
             '219.00 1',
@@ -145,13 +154,34 @@ describe('나누는 동안 고친다', () => {
         ]);
         expect(typedQuantity({ split: form, quantityText: '9' })).toBe('3');
         // 하나만 남았으면 마지막 가격은 다시 센다.
-        const last = withLeft(left.slice(1), 200);
+        const last = withLeft(start(), left.slice(1));
         expect(rowsOf(last)).toEqual(['222.00 1']);
         expect(rowsOf({ ...last, quantityText: '4', edited: null })).toEqual([
             '222.00 2',
             '228.00 2',
         ]);
     });
+});
+
+it('worst: 일부만 걸리는 사이 시세가 지나쳐도 남은 것은 보낸 때 그대로다. 남은 손절이 익절로 바뀌면 안 된다', () => {
+    const stops = start({ aim: 'stop' });
+    const { rows } = read(stops);
+    expect(read(withLeft(stops, rows.slice(1)), { price: 150 })).toMatchObject({
+        condition: 'price_lte',
+        problem: '회차는 모두 현재가보다 낮아야 합니다',
+    });
+    // 회차를 고쳤으면 고친 그때의 것이다.
+    const edited = withRow(start(), read(start()).rows, 0, { price: '180' }, 230);
+    const left = withLeft(edited, edited.edited!.rows.slice(1));
+    expect(left).toMatchObject({ base: 230, setAt: 230, edited: { setAt: 230 } });
+});
+
+it('첫 가격이 무엇을 하려던 것인지는 정한 그때의 시세로 읽는다. 지웠으면 시작할 때 하려던 일이다', () => {
+    const stops = start({ aim: 'stop' });
+    expect(firstReading('sell', withFirst(stops, '190', 200), 190)).toBe('stop');
+    expect(firstReading('sell', withFirst(stops, '190', 180), 190)).toBe('limit');
+    expect(firstReading('sell', withFirst(stops, '', 200), 0)).toBe('stop');
+    expect(firstReading('sell', withFirst(start(), '', 200), 0)).toBeNull();
 });
 
 it('적은 수량은 나누는 중에 적은 것이 먼저다', () => {

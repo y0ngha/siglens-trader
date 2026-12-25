@@ -8,6 +8,7 @@ import {
     priceRole,
     restsAtBroker,
     sessionOf,
+    shortDateTime,
     sideLabel,
     usd,
     type PriceReading,
@@ -190,7 +191,11 @@ export function planSpecial({
     const atMarket = `시장가로 ${does(side)}`;
     const toBroker = `${brokerLabel(broker)}에 지정가로 걸립니다`;
     const timed = { text: atMarket, action: `${label} 예약`, problem: null };
-    if (special === 'at_open') return { ...timed, name: after(quote?.opensAt, now) };
+    if (special === 'at_open') {
+        // 정규장에서 고르는 다음 장이다. 하루가 안 남았어도 날짜를 적는다: 23:40에 "23:31에"는 지난 시각으로 읽힌다.
+        const at = quote?.opensAt && Date.parse(quote.opensAt) + AFTER_OPEN_MS;
+        return { ...timed, name: at ? `${shortDateTime(at)}에` : '다음 장이 열리면' };
+    }
     if (special === 'at_close') {
         const at = quote?.closesAt && Date.parse(quote.closesAt) - BEFORE_CLOSE_MS;
         return {

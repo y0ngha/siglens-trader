@@ -66,7 +66,7 @@ export function Stepper({
     );
 }
 
-/** 하나만 고르는 것: 회색 띠 하나에서 고른 칸만 떠 보인다. 누르면 무엇이 일어나는 버튼과 모양이 다르다. */
+/** 하나만 고르는 것: 회색 띠 하나에서 고른 칸만 떠 보인다. 누르면 무엇이 일어나는 버튼과 모양이 다르다. 이미 고른 칸을 또 눌러도 아무 일도 없다. */
 export function Choices<T extends string | number>({
     label,
     options,
@@ -107,7 +107,7 @@ export function Choices<T extends string | number>({
                     role="radio"
                     aria-checked={value === option}
                     disabled={disabled?.includes(option)}
-                    onClick={() => onChange(option)}
+                    onClick={() => value !== option && onChange(option)}
                     className={`relative min-h-11 min-w-0 disabled:opacity-40 ${fluid ? 'flex-auto' : 'flex-1'} ${small ? 'text-2xs px-0.5' : 'p-1 text-xs'}`}
                 >
                     <span

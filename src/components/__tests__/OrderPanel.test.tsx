@@ -628,26 +628,34 @@ describe('OrderPanel: 보낸 뒤', () => {
             },
         );
 
-        it.each([
-            ['at_open', 'opensAt', '2026-12-28T14:30:00.000Z', '2026-12-29T14:30:00.000Z'],
-            ['at_close', 'closesAt', '2026-12-28T21:00:00.000Z', '2026-12-29T21:00:00.000Z'],
-        ] as const)(
-            'worst: %s 예약의 답을 잃은 사이 그 장이 열리거나 닫혀도 번호는 같다. 다르면 오늘과 내일 두 번 산다',
-            async (when, key, then, next) => {
-                lose();
-                const at = (time: string) => ({ ...quote, [key]: time });
-                const { rerender } = renderPanel({ quote: at(then) });
-                special(when);
-                await press();
-                await screen.findByRole('alert');
-                rerender({ quote: at(next) });
-                await press();
-                await waitFor(() => expect(sent()).toHaveLength(2));
-                // 서버가 견줄 때는 지금 화면이 적은 것이다.
-                expect(sent().map((c) => c.expects)).toEqual([then, next]);
-                expect(sent()[1]!.requestId).toBe(sent()[0]!.requestId);
-            },
-        );
+        it('worst: 장 마감 예약의 답을 잃은 사이 그 장이 닫혀도 번호는 같다. 다르면 오늘과 내일 두 번 산다', async () => {
+            lose();
+            const [then, next] = ['2026-12-28T21:00:00.000Z', '2026-12-29T21:00:00.000Z'];
+            const { rerender } = renderPanel({ quote: { ...quote, closesAt: then } });
+            special('at_close');
+            await press();
+            await screen.findByRole('alert');
+            rerender({ quote: { ...quote, closesAt: next } });
+            await press();
+            await waitFor(() => expect(sent()).toHaveLength(2));
+            // 서버가 견줄 때는 지금 화면이 적은 것이다.
+            expect(sent().map((c) => c.expects)).toEqual([then, next]);
+            expect(sent()[1]!.requestId).toBe(sent()[0]!.requestId);
+        });
+
+        it('worst: 다음 장 예약의 답을 잃은 사이 그 장이 열리면 지금 내는 주문이 되고 번호는 같다', async () => {
+            lose();
+            const { rerender } = renderPanel({
+                quote: { ...quote, opensAt: '2026-12-28T14:30:00.000Z' },
+            });
+            special('at_open');
+            await press();
+            await screen.findByRole('alert');
+            rerender({ quote: { ...quote, opensAt: '2026-12-29T14:30:00.000Z' } });
+            expect(submitButton()).toHaveTextContent(/^매수$/);
+            await press();
+            expect(mocked.placeOrder.mock.calls[0]![0].requestId).toBe(sent()[0]!.requestId);
+        });
 
         it('장 시작의 답을 잃고 장 마감을 고르면 다른 예약이다', async () => {
             lose();
@@ -1955,7 +1963,7 @@ describe('OrderPanel: 예약', () => {
             // 시장가에는 기간이 없다.
             expect(screen.queryByRole('radiogroup', { name: '유효 기간' })).not.toBeInTheDocument();
             choose('다음 장');
-            expect(how()).toBe('23:31에 시장가로 삽니다');
+            expect(how()).toBe('12. 24. 23:31에 시장가로 삽니다');
             expect(summary()).toBe('토스에서 정규장이 열리면 NVDA 1주 시장가 매수');
             choose('장 마감');
             expect(how()).toBe('05:55에 시장가로 삽니다');
@@ -1989,19 +1997,46 @@ describe('OrderPanel: 예약', () => {
         });
 
         it('다음 장을 고른 채 장이 닫히면 장 시작이고, 장 시작을 기다리다 장이 열리면 지금이다', () => {
-            const { rerender } = renderPanel();
+            const today = { ...quote, opensAt: '2026-12-28T14:30:00.000Z' };
+            const tomorrow = { ...quote, opensAt: '2026-12-29T14:30:00.000Z' };
+            const { rerender, unmount } = renderPanel({ quote: today });
             choose('다음 장');
-            rerender({ quote: { ...quote, ...closed } });
+            rerender({ quote: { ...today, ...closed } });
             expect(whens()).toEqual(['장 시작*', '장 마감']);
             expect(summary()).toContain('정규장이 열리면 NVDA 1주 시장가 매수');
             // worst: 기다리던 장이 열렸는데 "다음 장"으로 돌아가면 하루 더 밀린다.
-            rerender({ quote });
+            rerender({ quote: tomorrow });
             expect(whens()).toEqual(['지금*', '장 마감', '다음 장']);
             // worst: 시세를 잠깐 못 읽었다고 "지금"으로 바뀌면 안 된다.
             choose('다음 장');
             rerender({ quote: undefined });
-            rerender({ quote });
+            rerender({ quote: tomorrow });
             expect(whens()).toEqual(['지금', '장 마감', '다음 장*']);
+            unmount();
+            // worst: 다른 탭을 보는 동안 그 장이 열렸어도 그렇다.
+            const when = { opensAt: today.opensAt };
+            renderPanel({ quote: tomorrow, saved: () => ({ kind: 'market', when }) });
+            expect(whens()).toEqual(['지금*', '장 마감', '다음 장']);
+        });
+
+        it('worst: 장 마감을 고르고 다른 방식을 보다 돌아와도 장 마감이다. 풀리면 지금 나간다', () => {
+            renderPanel();
+            choose('장 마감');
+            for (const other of ['지정가', '종가', '나눠서']) {
+                choose(other);
+                choose('시장가');
+                expect(whens()).toEqual(['지금', '장 마감*', '다음 장']);
+                expect(submitButton()).toHaveTextContent(/^매수 예약$/);
+            }
+        });
+
+        it('차트에서 반대쪽 가격을 골라 새 주문이 되면 앞에서 고른 때는 잊는다', () => {
+            const { rerender } = renderPanel({ holding });
+            choose('장 마감');
+            rerender({ firstSide: 'sell', start: { price: 210, reads: 'limit' } });
+            expect(summary()).toContain('$210.00 지정가 매도');
+            choose('시장가');
+            expect(whens()).toEqual(['지금*', '장 마감', '다음 장']);
         });
 
         describe('답을 잃은 시장가', () => {
@@ -2274,13 +2309,47 @@ describe('OrderPanel: 예약', () => {
             expect(screen.getByRole('radio', { name: '현재가' })).toBeChecked();
         });
 
-        it('시장가에서 골라도 지정가가 된다. 시장가를 고르면 풀린다', () => {
+        it('시장가에서 골라도 지정가가 된다. 시장가를 고르면 풀리고, 지정가로 돌아오면 다시 그 %다', () => {
             renderPanel();
             choose('시가');
             expect(screen.getByRole('radio', { name: '지정가' })).toBeChecked();
+            percent(-10);
             choose('시장가');
             expect(screen.queryByLabelText('퍼센트')).not.toBeInTheDocument();
             expect(summary()).toBe('토스에서 NVDA 1주 시장가 매수');
+            choose('지정가');
+            expect(screen.getByRole('radio', { name: '시가' })).toBeChecked();
+            expect(`${sign()}${value()}`).toBe('-10');
+            // 시장가에서 기준을 새로 고르면 처음부터다. 안 보이던 %가 주문을 정하면 안 된다.
+            choose('시장가');
+            choose('종가');
+            expect(`${sign()}${value()}`).toBe('-3');
+            // 배지를 누르면 그 가격이다.
+            choose('시장가');
+            flip('현재가 -5%');
+            expect(screen.getByLabelText('가격')).toHaveValue('190.00');
+        });
+
+        it('worst: 손절이던 종가 기준은 방향을 바꿨다 돌아와도 손절이다', () => {
+            renderPanel({ holding: mine, firstSide: 'sell' });
+            choose('지정가');
+            set('가격', '180');
+            choose('종가');
+            choose('매수');
+            expect(screen.getByTestId('price-role')).toHaveTextContent('저가 매수');
+            choose('매도');
+            expect(screen.getByTestId('price-role')).toHaveTextContent('손절');
+            expect(`${sign()}${value()}`).toBe('-3');
+        });
+
+        it('worst: 나누던 첫 가격을 지운 채 골라도 하려던 일이다', () => {
+            renderPanel({ holding: mine, firstSide: 'sell' });
+            choose('지정가');
+            set('가격', '180');
+            choose('나눠서');
+            set('첫 가격', '');
+            choose('종가');
+            expect(screen.getByTestId('price-role')).toHaveTextContent('손절');
         });
 
         it('worst: 고른 지정가를 또 눌러도 풀리지 않는다', () => {
@@ -2868,6 +2937,51 @@ describe('OrderPanel: 예약', () => {
             expect(how()).toBe('익절 회차마다 토스에 지정가로 걸립니다');
         });
 
+        it('worst: 답을 기다리는 사이 시세가 지나쳐도 남은 손절은 손절이다. 익절로 바뀌면 떨어져도 팔리지 않는다', async () => {
+            let refuse!: (err: Error) => void;
+            mocked.createCondition
+                .mockResolvedValueOnce(placed)
+                .mockReturnValueOnce(new Promise((_, fail) => (refuse = fail)));
+            const { rerender } = renderPanel({ holding: mine, firstSide: 'sell' });
+            split('3', '199', '197', '3');
+            await press();
+            await waitFor(() => expect(mocked.createCondition).toHaveBeenCalledTimes(2));
+            rerender({ quote: { ...quote, price: 196 } });
+            await act(async () => refuse(new ApiError(409, '{"error":"거부"}')));
+            expect(rows()).toEqual(['198.00 1', '197.00 1']);
+            expect(how()).toBe('손절 회차마다 그 가격까지 내리면 시장가로 팝니다');
+            expect(summary()).toBe('회차는 모두 현재가보다 낮아야 합니다');
+            goBack();
+            expect(how()).toBe('손절 $198.00까지 내리면 시장가로 팝니다');
+        });
+
+        it('worst: 이미 고른 것을 또 눌러도 아무것도 바뀌지 않는다. 고친 회차가 사라지거나 손절이 익절이 되면 안 된다', () => {
+            const { rerender } = renderPanel({ holding: mine, firstSide: 'sell' });
+            choose('지정가');
+            set('가격', '190');
+            choose('오늘만');
+            special('split');
+            set('마지막 가격', '170');
+            set('2회 가격', '181');
+            set('2회 수량', '4');
+            rerender({ quote: { ...quote, price: 189 } });
+            const shown = () => [rows(), how(), summary(), screen.getByLabelText('수량')];
+            const before = shown();
+            const pressAgain = () => {
+                for (const radio of screen.getAllByRole('radio', { checked: true })) {
+                    fireEvent.click(radio);
+                }
+            };
+            pressAgain();
+            expect(shown()).toEqual(before);
+            goBack();
+            choose('종가');
+            const daily = [how(), summary()];
+            pressAgain();
+            expect([how(), summary()]).toEqual(daily);
+            expect(how()).toMatch(/^손절/);
+        });
+
         it.each([
             ['sell', 210, 230, 240, '익절', '높아야'],
             ['sell', 190, 180, 170, '손절', '낮아야'],
@@ -3065,6 +3179,7 @@ describe('OrderPanel: 예약', () => {
                 true,
             );
             expect(screen.getByRole('radio', { name: '2번' })).toBeChecked();
+            choose('3번');
             choose('2번');
             expect(rows()).toEqual(['180.00 3', '170.00 3']);
             choose('3번');
