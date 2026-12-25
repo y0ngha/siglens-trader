@@ -343,7 +343,7 @@ export function OrderPanel({
     /** 지금 거래되는 가격: 정규장 밖이면 그 장의 가격, 아니면 정규장 가격. */
     const price = quote?.extended?.price ?? quote?.price ?? null;
     /** 마지막으로 안 현재가. 나눠 거는 가격은 이것으로 세고 읽는다: 시세가 끊긴 동안 나누고 고쳐도, 끊긴 적이 없는 것과 같다. */
-    const [lastPrice, setLastPrice] = useState(price);
+    const [lastPrice, setLastPrice] = useState(price ?? first.split?.base ?? null);
     if (price != null && price !== lastPrice) setLastPrice(price);
     const avgPrice = myAvgPrice(holding);
     // 가격칸은 처음 한 번만 현재가로 채운다 — 시세를 따라 움직이면 누르는 순간의 가격이 본 가격과 다르다. 안 보이는 동안에는 채우지 않고, 다시
@@ -864,7 +864,10 @@ export function OrderPanel({
         }
         // 보이던 것에서 이어 간다: 손절로 적거나 나누던 것이면 손절의 첫 배지다. 시장가에서는 보이던 가격이 없다. 앞에서 적어 둔 손절을 따라가면
         // 고르지 않은 쪽에서 시작한다.
-        const aim = !split && single === 'market' ? null : shownReading;
+        const aim =
+            !split && single === 'market'
+                ? null
+                : (shownReading ?? readBy(source, side, at, lastPrice));
         setDaily({ basis, pct: null, aim: { side, reads: aim } });
         setKind('limit');
         leaveSplit();
@@ -873,12 +876,12 @@ export function OrderPanel({
     const splitFrom = (
         next: Side,
         reads: PriceReading | null,
-        kept?: Pick<SplitForm, 'count' | 'quantityText'>,
+        kept?: Pick<SplitForm, 'count' | 'quantityText' | 'by'>,
     ) => {
         const common = {
+            by: source,
             ...kept,
             side: next,
-            by: source,
             price: lastPrice,
             owned: next === 'sell' ? owned : null,
         };
@@ -914,7 +917,7 @@ export function OrderPanel({
         setDays({});
         setReading(isAuto || isPriceShown ? read : null, by);
         // 첫 가격을 고치지 않았으면 그 방향의 것으로 다시 나눈다.
-        if (split && split.firstText == null) setSplit(splitFrom(next, read, split));
+        if (split && split.firstText == null) setSplit(splitFrom(next, read, { ...split, by }));
     };
     const changeQuantity = (text: string) =>
         split ? setSplit(withQuantity(split, text)) : setQuantityText(text);

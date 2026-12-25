@@ -3100,6 +3100,51 @@ describe('OrderPanel: 예약', () => {
                     },
                 );
 
+                it.each([
+                    ['첫 가격을 고쳤다', () => set('첫 가격', '195')],
+                    ['방향을 바꿨다 돌아왔다', () => (choose('매수'), choose('매도'))],
+                ])('worst: 끊긴 채 탭을 옮겼다 와서 %s. 그래도 손절이다', (_, touch) => {
+                    let kept: OrderForm | null = null;
+                    const { rerender, unmount } = renderPanel({
+                        ...sell,
+                        onForm: (form) => (kept = form),
+                    });
+                    choose('지정가');
+                    set('가격', '190');
+                    rerender({ quote: lost });
+                    special('split');
+                    unmount();
+                    const again = renderPanel({ ...sell, quote: lost, saved: () => kept! });
+                    touch();
+                    again.rerender({ quote: { ...quote, price: 188 } });
+                    expect(how()).toBe('손절 회차마다 그 가격까지 내리면 시장가로 팝니다');
+                    expect(summary()).toBe('회차는 모두 현재가보다 낮아야 합니다');
+                });
+
+                it('worst: 끊긴 동안 적은 손절에서 종가를 골라도 손절에서 시작한다', () => {
+                    const { rerender } = renderPanel(sell);
+                    choose('지정가');
+                    rerender({ quote: lost });
+                    set('가격', '190');
+                    choose('종가');
+                    rerender({ quote });
+                    expect(submitButton()).toHaveTextContent(/^손절 걸기$/);
+                });
+
+                it('worst: 지금 팔기로 골랐던 가격도 매수로 바꾸면 매수의 것으로 나눈다', () => {
+                    const { rerender } = renderPanel(sell);
+                    choose('지정가');
+                    set('가격', '190');
+                    fireEvent.click(screen.getByRole('button', { name: /지금 지정가로 팔기/ }));
+                    rerender({ quote: { ...quote, price: 185 } });
+                    rerender({ quote: lost });
+                    special('split');
+                    choose('매수');
+                    rerender({ quote: { ...quote, price: 185 } });
+                    expect(rows()[0]).toBe('190.00 1');
+                    expect(submitButton()).toHaveTextContent(/^돌파 매수 걸기$/);
+                });
+
                 it('worst: 방향을 바꿔도 그 방향의 것으로 바로 다시 나눈다', () => {
                     const { rerender } = renderPanel({ ...sell, firstSide: 'buy' });
                     choose('지정가');
