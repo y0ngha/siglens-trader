@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { currentBroker } from '../../lib/broker-context';
 
 const m = vi.hoisted(() => ({ quote: vi.fn(), name: vi.fn(), fmp: vi.fn() }));
@@ -61,6 +61,64 @@ describe('regularQuote: 화면과 예약이 보는 시세', () => {
         expect(m.fmp).toHaveBeenCalledWith('NVDA', { log: false });
     });
 
+    describe('답이 왔다고 끝내지 않는다', () => {
+        // 2026-12-22(화) 12:00 ET. 정규장이 열려 있다.
+        const now = new Date('2026-12-22T17:00:00Z');
+        const today = (price: number, over = {}) => ({
+            ...quote(price),
+            at: now.getTime() - 5000,
+            ...over,
+        });
+        /** 어제에 멈춘 시세: 어제 종가를 어제 마감 시각으로 준다. */
+        const yesterdays = { ...quote(100), at: Date.parse('2026-12-21T21:00:00Z') };
+        beforeEach(() => void vi.useFakeTimers({ toFake: ['Date'], now }));
+        afterEach(() => void vi.useRealTimers());
+
+        it('worst: 토스가 어제에 멈췄으면 오늘 가격을 아는 메리츠의 것을 쓴다. 손절이 하루 종일 판단되지 않으면 안 된다', async () => {
+            answers(m.quote, { toss: yesterdays, meritz: today(90) });
+            expect(await ask()).toEqual({ source: 'meritz', ...today(90) });
+            expect(m.fmp).not.toHaveBeenCalled();
+        });
+
+        it('worst: 두 증권사가 모두 어제의 것이면 FMP에 묻는다', async () => {
+            answers(m.quote, { toss: yesterdays, meritz: yesterdays });
+            m.fmp.mockResolvedValue({ source: 'fmp_quote', ...today(91) });
+            expect(await ask()).toMatchObject({ source: 'fmp_quote', price: 91 });
+        });
+
+        it('어디에도 오늘 체결이 없으면 어제의 것을 준다. 먼저 물은 곳의 것이다', async () => {
+            answers(m.quote, { toss: yesterdays, meritz: { ...yesterdays, price: 99 } });
+            m.fmp.mockResolvedValue({ source: 'fmp_quote', ...yesterdays, price: 98 });
+            expect(await ask()).toEqual({ source: 'toss', ...yesterdays });
+            m.fmp.mockResolvedValue({ source: 'fmp_quote', price: null, reason: '429' });
+            expect(await ask()).toEqual({ source: 'toss', ...yesterdays });
+        });
+
+        it.each([['시가', 'open'] as const, ['전일 종가', 'previousClose'] as const])(
+            '%s가 빠졌으면 다음 곳에 마저 묻는다. 거기에 %s의 기준 %가 걸려 있을 수 있다',
+            async (_name, missing) => {
+                answers(m.quote, { toss: today(90, { [missing]: null }), meritz: today(89) });
+                expect(await ask()).toEqual({ source: 'meritz', ...today(89) });
+            },
+        );
+
+        it('빠진 것이 있어도 오늘 가격이 어제의 온전한 답보다 낫다', async () => {
+            const partial = today(90, { open: null });
+            answers(m.quote, { toss: yesterdays, meritz: partial });
+            m.fmp.mockResolvedValue({ source: 'fmp_quote', ...yesterdays });
+            expect(await ask()).toEqual({ source: 'meritz', ...partial });
+            answers(m.quote, { toss: partial, meritz: yesterdays });
+            expect(await ask()).toEqual({ source: 'toss', ...partial });
+        });
+
+        it('장이 닫혀 있으면 마지막 장의 것이 온전한 답이다. 더 묻지 않는다', async () => {
+            vi.setSystemTime(new Date('2026-12-22T22:00:00Z'));
+            answers(m.quote, { toss: today(90), meritz: today(89) });
+            expect(await ask()).toMatchObject({ source: 'toss' });
+            expect(asked(m.quote)).toEqual(['toss']);
+        });
+    });
+
     it('어디서도 못 읽으면 가격이 null이다. 던지지 않는다', async () => {
         answers(m.quote, { toss: fail, meritz: fail });
         m.fmp.mockResolvedValue({ source: 'fmp_quote', price: null, reason: 'request_failed' });
@@ -99,6 +157,21 @@ describe('botQuote: 봇이 보는 시세', () => {
         m.fmp.mockResolvedValue({ source: 'fmp_quote', price: null, reason: 'request_failed' });
         answers(m.quote, { toss: fail, meritz: quote(103) });
         expect(await ask()).toEqual({ source: 'meritz', ...quote(103) });
+    });
+
+    it('worst: 증권사의 시세가 어제에 멈춰 있으면 메우지 않는다. 봇이 어제 종가를 오늘 종가로 읽으면 안 된다', async () => {
+        vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-22T17:00:00Z') });
+        try {
+            const failed = { source: 'fmp_quote', price: null, reason: 'request_failed' };
+            m.fmp.mockResolvedValue(failed);
+            const yesterdays = { ...quote(100), at: Date.parse('2026-12-21T21:00:00Z') };
+            answers(m.quote, { toss: yesterdays, meritz: yesterdays });
+            expect(await ask()).toEqual(failed);
+            answers(m.quote, { toss: yesterdays, meritz: { ...quote(90), at: Date.now() } });
+            expect(await ask()).toMatchObject({ source: 'meritz', price: 90 });
+        } finally {
+            vi.useRealTimers();
+        }
     });
 
     it('worst: 증권사도 못 주면 FMP가 왜 실패했는지를 남긴다', async () => {

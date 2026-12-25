@@ -495,6 +495,41 @@ describe('orders', () => {
             const { getExtendedPrice } = await import('../orders');
             await expect(getExtendedPrice('NVDA', session)).rejects.toThrow('403');
         });
+
+        // 초당 15번까지다. 종목마다 따로 물으면 예약이 많을 때 뒤쪽 종목은 매 분 답을 받지 못한다.
+        it('함께 묻는 종목은 한 번에 묻고, 토스에 없는 종목만 null이다', async () => {
+            const symbols = Array.from({ length: 40 }, (_, i) => `S${i}`);
+            mockTossFetch.mockImplementation(async (_m, _p, { query }) =>
+                (query.symbols as string)
+                    .split(',')
+                    .filter((symbol) => symbol !== 'S7')
+                    .map((symbol) => ({
+                        symbol,
+                        lastPrice: String(Number(symbol.slice(1)) + 1),
+                        timestamp: new Date(session.start + 1000).toISOString(),
+                    })),
+            );
+            const { getExtendedPrice } = await import('../orders');
+            const quotes = await Promise.all(symbols.map((s) => getExtendedPrice(s, session)));
+            expect(mockTossFetch).toHaveBeenCalledTimes(1);
+            expect(quotes.map((q) => q?.price ?? null)).toEqual(
+                symbols.map((_, i) => (i === 7 ? null : i + 1)),
+            );
+        });
+
+        it('worst: 앞의 답을 돌려쓰지 않는다. 손절은 두 번 읽어 둘 다 맞을 때만 나간다', async () => {
+            const reply = (lastPrice: string) => [
+                { symbol: 'NVDA', lastPrice, timestamp: new Date(session.start).toISOString() },
+            ];
+            mockTossFetch
+                .mockRejectedValueOnce(new Error('503'))
+                .mockResolvedValueOnce(reply('100'))
+                .mockResolvedValueOnce(reply('101'));
+            const { getExtendedPrice } = await import('../orders');
+            await expect(getExtendedPrice('NVDA', session)).rejects.toThrow('503');
+            expect((await getExtendedPrice('NVDA', session))?.price).toBe(100);
+            expect((await getExtendedPrice('NVDA', session))?.price).toBe(101);
+        });
     });
 
     describe('getRegularQuote', () => {

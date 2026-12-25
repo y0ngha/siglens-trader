@@ -4,6 +4,8 @@ import {
     lastRegularSession,
     nextOpening,
     openSession,
+    orderSession,
+    ordersEndAt,
     sessionAt,
     tradingDayEnd,
     tradingDayOf,
@@ -200,5 +202,40 @@ describe('tradingDayOf: 그 시각이 속한 거래일의 정규장', () => {
         const session = tradingDayOf(new Date(at));
         expect(session.kind).toBe('regular');
         expect(iso(session.start).slice(0, 16)).toBe(start);
+    });
+});
+
+describe('orderSession, ordersEndAt: 증권사마다 주문을 받는 때', () => {
+    const kindAt = (broker: string, now: string) =>
+        orderSession(broker, new Date(now))?.kind ?? null;
+
+    // 장 운영 정보(2026-12-25)와 지난 주문: 토스는 19:50에 거두고, 13:00에 마감하는 날은 17:00까지 받는다.
+    it.each([
+        ['애프터장의 끝까지 받는다', '2026-12-23T00:49:59Z', 'after', 'after'],
+        ['토스는 19:50에 먼저 닫는다', '2026-12-23T00:50:00Z', null, 'after'],
+        ['데이장이 열리면 다시 받는다', '2026-12-23T01:00:00Z', 'day', 'day'],
+        ['서머타임에도 19:50이다', '2026-07-15T23:50:00Z', null, 'after'],
+        ['조기 마감일에는 함께 닫는다', '2026-12-24T21:59:59Z', 'after', 'after'],
+        ['조기 마감일 17:00', '2026-12-24T22:00:00Z', null, null],
+        ['정규장이 끝나기 10분 전은 그대로다', '2026-12-22T20:55:00Z', 'regular', 'regular'],
+        ['데이장이 끝나기 10분 전도 그대로다', '2026-12-23T08:55:00Z', 'day', 'day'],
+    ])('%s', (_name, now, toss, meritz) => {
+        expect(kindAt('toss', now)).toBe(toss);
+        expect(kindAt('meritz', now)).toBe(meritz);
+        expect(kindAt('paper', now)).toBe(meritz);
+    });
+
+    it('장의 끝도 그 증권사의 것이다', () => {
+        const now = new Date('2026-12-22T22:00:00Z');
+        expect(iso(orderSession('toss', now)!.end)).toBe('2026-12-23T00:50:00.000Z');
+        expect(iso(orderSession('meritz', now)!.end)).toBe('2026-12-23T01:00:00.000Z');
+    });
+
+    it('당일 주문은 그 거래일의 끝까지다. 전날 저녁의 데이장에 낸 것도 같다', () => {
+        const placed = new Date('2026-12-22T02:00:00Z');
+        expect(iso(ordersEndAt('toss', placed))).toBe('2026-12-23T00:50:00.000Z');
+        expect(iso(ordersEndAt('meritz', placed))).toBe('2026-12-23T01:00:00.000Z');
+        const early = new Date('2026-12-24T15:00:00Z');
+        expect(iso(ordersEndAt('toss', early))).toBe('2026-12-24T22:00:00.000Z');
     });
 });

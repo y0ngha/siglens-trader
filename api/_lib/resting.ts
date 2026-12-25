@@ -20,7 +20,12 @@ import {
     type ManualOrder,
 } from '../../lib/db/manual-orders.js';
 import type { LivePriceDetail } from '../../lib/data/live-price.js';
-import { nextOpening, openSession, type SessionWindow } from '../../lib/market-session.js';
+import {
+    nextOpening,
+    orderSession,
+    tradingDayEnd,
+    type SessionWindow,
+} from '../../lib/market-session.js';
 import { limitPriceText } from '../../lib/trading/_util.js';
 import { getBuyingPower } from '../../lib/trading/account.js';
 import { sendQueued } from '../orders.js';
@@ -94,10 +99,14 @@ export function whereIs(
     now: Date,
 ): Whereabouts {
     const open = orders.find((x) => x.resolvedAt == null);
-    if (open) return open.brokerOrderId && open.status !== 'error' ? 'placed' : 'checking';
+    if (open) {
+        // 하루가 끝났는데 증권사가 끝났다고 말하지 않는다. 늦게 보이는 체결을 기다리는 동안이다(`refreshManualOrders`).
+        const isOver = now.getTime() >= tradingDayEnd(open.createdAt);
+        return open.brokerOrderId && open.status !== 'error' && !isOver ? 'placed' : 'checking';
+    }
     if (isTimed(o)) return 'scheduled';
     if (!restsAtBroker(o)) return 'watching';
-    const session = openSession(now);
+    const session = orderSession(o.broker, now);
     return session?.kind === 'regular' && isRefusedIn(session, o, orders)
         ? 'watching'
         : 'scheduled';
@@ -105,7 +114,7 @@ export function whereIs(
 
 /** 걸려 있지 않은(`scheduled`) 이 지정가 예약을 언제 증권사에 내는가(epoch ms). 이미 지났으면 지금 낸다. */
 export function restsFrom(o: ConditionalOrder, orders: readonly ManualOrder[], now: Date): number {
-    const session = openSession(now);
+    const session = orderSession(o.broker, now);
     const isRegular = session?.kind === 'regular';
     // 시가 · 전일 종가 대비 %는 그날의 기준을 믿을 수 있을 때부터다.
     const wait = o.triggerBasis == null ? REST_AFTER_MS : OPEN_SETTLE_MINUTES * MINUTE_MS;
@@ -113,7 +122,7 @@ export function restsFrom(o: ConditionalOrder, orders: readonly ManualOrder[], n
         return nextSession(now, 'open').getTime() + wait;
     }
     const isHere = session && !isRefusedIn(session, o, orders);
-    return (isHere ? session : nextOpening(now)).start + REST_AFTER_MS;
+    return (isHere ? session : nextOpening(now)).start + wait;
 }
 
 /**
@@ -156,7 +165,7 @@ async function restQueued(
 ): Promise<Refusal> {
     const at = triggerPriceOf(o, quote, now);
     if (at == null || !(at > 0)) return null;
-    const session = openSession(now);
+    const session = orderSession(o.broker, now);
     if (!session || (!isDirect && now.getTime() < session.start + REST_AFTER_MS)) return null;
     // 줄을 서는 사이 끝났거나, 고쳤거나, 이미 걸렸으면 내지 않는다.
     const fresh = await getConditionalOrder(db, o.id);
@@ -188,8 +197,14 @@ async function restQueued(
     const { error, order } = (await res.json()) as { error?: string; order?: ManualOrder };
     // 증권사가 받지 않은 까닭은 주문을 닫을 때 적혔다(`settleReservation`). 호출 한도처럼 나가지 못했을 뿐이면 적힌 것은 다시 낸다는 말이다.
     if (order?.status === 'rejected') {
-        const noted = isRefused(order) && (await getConditionalOrder(db, o.id))?.note;
-        return noted || (order.rejectReason ?? 'rejected');
+        const refused = isRefused(order);
+        const noted = refused && (await getConditionalOrder(db, o.id))?.note;
+        const why = noted || (order.rejectReason ?? 'rejected');
+        // 애프터장에 건 "오늘만"은 이 장이 마지막이다. 다음 장에 다시 낸다고 하면 안 된다. 정규장에서 받지 않은 것은 앱이 지켜본다.
+        if (refused && session.kind !== 'regular' && fresh.expiresAt.getTime() <= session.end) {
+            await endConditionalOrder(db, o.id, 'failed', why);
+        }
+        return why;
     }
     // 주문을 내지 못했으면(팔 주식이 없다, 다른 주문이 묶고 있다) 까닭을 적는다. 증권사 앱에 왜 없는지 화면이 말해야 한다.
     const note = order ? null : (error ?? `HTTP ${res.status}`);
@@ -201,8 +216,10 @@ async function restQueued(
 export const rest = (db: Db, o: ConditionalOrder, quote: LivePriceDetail | null, now: Date) =>
     inOrderQueue(o.broker, o.symbol, () => restQueued(db, o, quote, now));
 
+/** 걸 때 볼 시세. 정규장 밖이면 null이다. */
+type Ready = { quote: LivePriceDetail | null };
 /**
- * 방금 걸거나 고친 예약을 바로 걸 수 있는가. 걸 수 있으면 걸 때 볼 시세를 준다. %로 정한 것, 오늘 시세를 못 받은 것, 분할일 수 있는 것은 크론이
+ * 방금 걸거나 고친 예약을 바로 걸 수 있는가. 분할일 수 있으면 `WAITS_REGULAR`이고, %로 정한 것과 오늘 시세를 못 받은 것은 null이다: 크론이
  * 1분 안에 다시 본다.
  */
 export async function readyToRest(
@@ -210,16 +227,15 @@ export async function readyToRest(
     o: ConditionalOrder,
     quote: LivePriceDetail | null,
     now: Date,
-): Promise<{ quote: LivePriceDetail | null } | null> {
-    const session = openSession(now);
+): Promise<Ready | typeof WAITS_REGULAR | null> {
+    const session = orderSession(o.broker, now);
     if (!session || !restsAtBroker(o) || o.triggerBasis != null) return null;
     if (session.kind === 'regular') {
         const todays = todaysQuote(quote, now);
         return todays && { quote: todays };
     }
     const isUnclear = await mayBeSplit(db, o.symbol, now).catch(() => null);
-    if (isUnclear) await noteCondition(db, o.id, WAITS_REGULAR);
-    return isUnclear === false ? { quote: null } : null;
+    return isUnclear ? WAITS_REGULAR : isUnclear === false ? { quote: null } : null;
 }
 
 /**
@@ -259,8 +275,7 @@ export function amendReservation(
     o: ConditionalOrder,
     changes: Parameters<typeof amendConditionalOrder>[2],
     filled: number | undefined,
-    /** 고친 뒤 바로 걸 수 있으면 그때 볼 시세(`readyToRest`). */
-    ready: { quote: LivePriceDetail | null } | null,
+    ready: Awaited<ReturnType<typeof readyToRest>>,
     now: Date,
 ): Promise<ConditionalOrder | 'gone' | 'busy'> {
     return inOrderQueue(o.broker, o.symbol, async () => {
@@ -292,9 +307,10 @@ export function amendReservation(
         if (quantity != null && quantity <= 0) {
             return (await endConditionalOrder(db, o.id, 'canceled')) ?? 'gone';
         }
-        const amended = await amendConditionalOrder(db, o.id, { ...changes, quantity });
+        const note = ready === WAITS_REGULAR ? ready : null;
+        const amended = await amendConditionalOrder(db, o.id, { ...changes, quantity, note });
         if (!amended) return 'gone';
-        if (ready) {
+        if (ready && ready !== WAITS_REGULAR) {
             const cost = amended.quantity * Number(amended.triggerPrice ?? 0);
             const released =
                 o.side === 'sell' ? { freed } : { expectedCash: Math.min(cost, live ? cash : 0) };
@@ -317,10 +333,10 @@ export function amendReservation(
  */
 export async function cancelStray(db: Db, now: Date): Promise<Set<number>> {
     const canceled = new Set<number>();
-    const session = openSession(now);
     const open = [...(await getReservationOrders(db, now)).values()].flat();
     const check = ({ broker, symbol }: Pick<ManualOrder, 'broker' | 'symbol'>) =>
         inOrderQueue(broker, symbol, async () => {
+            const session = orderSession(broker, now);
             const live = await getLiveManualOrders(db, symbol);
             const remaining = (x: ManualOrder) => x.quantity - x.filledQuantity;
             const sells = live.filter((x) => x.side === 'sell');

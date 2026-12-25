@@ -1,7 +1,9 @@
+import { isEtRegularSessionOpen } from '@y0ngha/siglens-core';
 import {
     etDateOf,
     lastRegularSession,
     regularSession,
+    type ExtendedPrice,
     type SessionWindow,
 } from '../market-session.js';
 import type { RegularQuote } from './types.js';
@@ -45,4 +47,31 @@ export function regularQuoteOf(
         volume: bar?.volume ?? null,
         at: trade?.at ?? session.end,
     };
+}
+
+/** 오늘 체결을 읽은 뒤 봉을 더 기다리는 시간. */
+const BARS_WAIT_MS = 700;
+
+/**
+ * 봉과 오늘의 마지막 체결을 함께 읽어 정규장의 시세를 만든다. 오늘 체결을 읽었으면 봉이 늦거나 실패해도(초당 호출 한도) 그 가격은 준다: 손절은
+ * 지금 거래되는 가격만 있으면 판단할 수 있다.
+ */
+export async function readRegularQuote(
+    readBars: () => Promise<DailyBar[]>,
+    readTrade: (session: SessionWindow) => Promise<ExtendedPrice | null>,
+): Promise<RegularQuote | null> {
+    const now = new Date();
+    const bars = readBars();
+    // 체결을 읽는 사이 봉이 먼저 실패해도 처리되지 않은 오류로 남지 않게 한다.
+    bars.catch(() => {});
+    const trade = isEtRegularSessionOpen(now) ? await readTrade(regularSession(now)) : null;
+    if (!trade) return regularQuoteOf(await bars, null, now);
+    let timer: ReturnType<typeof setTimeout>;
+    const soon = Promise.race([
+        bars.catch(() => []),
+        new Promise<DailyBar[]>((resolve) => {
+            timer = setTimeout(() => resolve([]), BARS_WAIT_MS);
+        }),
+    ]).finally(() => clearTimeout(timer));
+    return regularQuoteOf(await soon, trade, now);
 }

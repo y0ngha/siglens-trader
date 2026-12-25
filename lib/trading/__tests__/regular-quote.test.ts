@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { regularQuoteOf, type DailyBar } from '../regular-quote';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { readRegularQuote, regularQuoteOf, type DailyBar } from '../regular-quote';
 
 const bar = (date: string, close: number, over: Partial<DailyBar> = {}): DailyBar => ({
     date,
@@ -103,5 +103,70 @@ describe('regularQuoteOf', () => {
             dayLow: null,
             volume: null,
         });
+    });
+});
+
+describe('readRegularQuote: 봉과 오늘의 체결을 함께 읽는다', () => {
+    const midday = new Date('2026-12-22T17:00:00Z');
+    const bars = [bar('2026-12-22', 110), bar('2026-12-21', 100), bar('2026-12-18', 90)];
+    const trade = { price: 111, volume: null, at: at('2026-12-22T16:59:58Z') };
+    const down = async () => {
+        throw new Error('429');
+    };
+    afterEach(() => void vi.useRealTimers());
+    const now = (date: Date) => vi.useFakeTimers({ toFake: ['Date'], now: date });
+
+    it('장중이면 체결의 가격에 봉의 시가와 전일 종가를 붙인다', async () => {
+        now(midday);
+        const readTrade = vi.fn(async () => trade);
+        expect(await readRegularQuote(async () => bars, readTrade)).toMatchObject({
+            price: 111,
+            open: 109,
+            previousClose: 100,
+        });
+        expect(readTrade).toHaveBeenCalledWith(expect.objectContaining({ kind: 'regular' }));
+    });
+
+    it('장이 닫혀 있으면 체결을 묻지 않는다', async () => {
+        now(new Date('2026-12-25T05:00:00Z'));
+        const readTrade = vi.fn(async () => trade);
+        const rows = [bar('2026-12-24', 38), bar('2026-12-23', 39)];
+        expect(await readRegularQuote(async () => rows, readTrade)).toMatchObject({ price: 38 });
+        expect(readTrade).not.toHaveBeenCalled();
+    });
+
+    it('worst: 봉을 못 읽어도 오늘 체결은 준다. 손절은 그것만 있으면 된다', async () => {
+        now(midday);
+        expect(await readRegularQuote(down, async () => trade)).toMatchObject({
+            price: 111,
+            at: trade.at,
+            open: null,
+            previousClose: null,
+        });
+    });
+
+    it('worst: 봉이 오지 않아도 오래 기다리지 않는다. 증권사 하나를 기다리는 1.5초를 봉이 다 쓰면 체결까지 버려진다', async () => {
+        vi.useFakeTimers({ now: midday });
+        const read = readRegularQuote(
+            () => new Promise(() => {}),
+            async () => trade,
+        );
+        await vi.advanceTimersByTimeAsync(700);
+        expect(await read).toMatchObject({ price: 111, previousClose: null });
+        // 봉이 바로 왔으면 기다리던 시계를 남기지 않는다.
+        await readRegularQuote(
+            async () => bars,
+            async () => trade,
+        );
+        expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('체결을 못 읽었거나, 오늘 체결이 없는데 봉까지 못 읽었으면 던진다', async () => {
+        now(midday);
+        await expect(readRegularQuote(async () => bars, down)).rejects.toThrow('429');
+        await expect(readRegularQuote(down, down)).rejects.toThrow('429');
+        await expect(readRegularQuote(down, async () => null)).rejects.toThrow('429');
+        now(new Date('2026-12-25T05:00:00Z'));
+        await expect(readRegularQuote(down, down)).rejects.toThrow('429');
     });
 });

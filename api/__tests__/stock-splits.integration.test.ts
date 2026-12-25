@@ -50,6 +50,8 @@ const { ctx } = vi.hoisted(() => ({
         marksWriteDown: false,
         /** 분할 목록을 물어본 종목. */
         asked: [] as string[],
+        /** 분할 목록을 다시 묻기 전에 쉰다. */
+        sleep: null as (() => Promise<void>) | null,
         /** 정규장 밖에서 거래되는 가격. 없으면 정규장 가격이다. */
         traded: null as number | null,
     },
@@ -96,7 +98,7 @@ vi.mock('../../lib/notification/dispatch', () => ({
             },
         ),
 }));
-vi.mock('../../lib/sleep', () => ({ sleep: async () => {} }));
+vi.mock('../../lib/sleep', () => ({ sleep: async () => ctx.sleep?.() }));
 vi.mock('../../lib/trading/_util', async (importOriginal) => ({
     ...(await importOriginal<object>()),
     delay: async () => {},
@@ -111,6 +113,7 @@ import { POST as closePOST } from '../positions/[id]/close';
 import { GET as syncGET, POST as syncPOST } from '../positions/sync';
 import {
     isAwaitingSplit,
+    listedSplits,
     markPrice,
     settleSplits,
     settleSplitsByHoldings,
@@ -256,6 +259,7 @@ beforeEach(async () => {
     ctx.marksDown = false;
     ctx.marksWriteDown = false;
     ctx.asked.length = 0;
+    ctx.sleep = null;
     ctx.traded = null;
     resetPaperAccount();
     resetState();
@@ -503,6 +507,46 @@ describe('가격으로 알아보기', () => {
         clock('18', '10:00');
         expect((await settle(101)).hold.size).toBe(0);
         expect(await positions()).toEqual([[3, 980, 800, 'open']]);
+    });
+
+    it('worst: 여러 종목이 크게 벌어졌는데 FMP가 거절하면 함께 기다린다. 차례로 기다리면 그만큼 손절이 늦는다', async () => {
+        const symbols = ['AAPL', 'AMD', 'INTC', 'NVDA'];
+        clock('17', '15:59');
+        const at = (price: number) =>
+            new Map(symbols.map((s) => [s, { price, at: Date.now(), previousClose: price }]));
+        await settleSplits(db, at(100), new Date());
+        ctx.splits = new Error('FMP 429');
+        /** 쉬는 동안 몇 종목을 물어 두었는가. */
+        const waiting: number[] = [];
+        ctx.sleep = async () => void waiting.push(ctx.asked.length);
+        ctx.asked.length = 0;
+        clock('18', '09:31');
+        const { hold } = await settleSplits(db, at(80), new Date());
+        expect([...hold]).toEqual(symbols);
+        expect(waiting).toEqual([4, 4, 4, 4]);
+        // 벌어지지 않은 종목은 묻지 않는다.
+        ctx.asked.length = 0;
+        await settleSplits(db, at(101), new Date());
+        // 분할은 장과 장 사이에만 일어난다. 오늘 이미 본 종목이 장중에 폭락해도 묻지 않는다.
+        clock('18', '09:32');
+        await settleSplits(db, at(60), new Date());
+        expect(ctx.asked).toEqual([]);
+    });
+
+    it('worst: FMP가 답하지 않으면 15초까지만 기다린다. 그 뒤에는 가리지 못한 것이다', async () => {
+        ctx.splits = new Error('FMP 429');
+        ctx.sleep = () => new Promise(() => {});
+        vi.useFakeTimers();
+        try {
+            let answer = 'waiting';
+            void listedSplits('AAPL').catch(() => (answer = 'unread'));
+            await vi.advanceTimersByTimeAsync(14_999);
+            expect(answer).toBe('waiting');
+            await vi.advanceTimersByTimeAsync(1);
+            expect(answer).toBe('unread');
+        } finally {
+            vi.useFakeTimers({ toFake: ['Date'] });
+        }
     });
 
     it('worst: 분할은 확실한데 장부를 고치지 못했으면 그 종목은 판단하지 않고, 다음 틱에 다시 한다', async () => {

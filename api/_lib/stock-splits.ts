@@ -82,11 +82,16 @@ const LIST_WAIT_MS = 3000;
  * 돌아 늘 그 사이에 걸릴 수 있어, 그때를 넘겨 한 번 더 묻는다.
  */
 const LIST_RETRY_MS = 8000;
+/** 다시 묻는 것까지 이만큼만 기다린다. 넘으면 못 읽은 것이다: FMP가 멈췄다고 그 분의 손절이 모두 기다리면 안 된다. */
+const LIST_TOTAL_MS = 15_000;
 export const listedSplits = (symbol: string) =>
-    fetchStockSplits(symbol).catch(async () => {
-        await sleep(LIST_RETRY_MS);
-        return fetchStockSplits(symbol);
-    });
+    withDeadline(
+        fetchStockSplits(symbol).catch(async () => {
+            await sleep(LIST_RETRY_MS);
+            return fetchStockSplits(symbol);
+        }),
+        LIST_TOTAL_MS,
+    );
 
 type Quote = Pick<LivePriceDetail, 'price' | 'at' | 'previousClose'>;
 
@@ -130,9 +135,10 @@ async function explain(
     mark: PriceMark,
     { price, previousClose }: { price: number; previousClose?: number | null },
     now: Date,
+    listed: Promise<StockSplit[]>,
 ): Promise<StockSplit | 'unsure' | null> {
     try {
-        const near = (await listedSplits(symbol)).filter(
+        const near = (await listed).filter(
             (s) =>
                 s.date >= dayAfter(mark.at, -LISTED_EARLY_DAYS) &&
                 s.date <= dayAfter(now, LISTED_LATE_DAYS),
@@ -151,9 +157,9 @@ async function explain(
         const split = certain(previousClose);
         if (split || !splitBehind(mark.price, price, near)) return split;
         // 분할 당일에 전일 종가를 바꿔 주는 것을 확인한 곳은 FMP뿐이다. 증권사의 것이 늦으면 진짜 폭락으로 읽혀 손절이 나간다.
-        const { previousClose: listed } = await fetchLivePriceDetail(symbol, { log: false });
+        const { previousClose: adjusted } = await fetchLivePriceDetail(symbol, { log: false });
         return (
-            certain(listed) ?? ((await recentSplit(db, symbol, now)) ? null : ('unsure' as const))
+            certain(adjusted) ?? ((await recentSplit(db, symbol, now)) ? null : ('unsure' as const))
         );
     } catch (err) {
         console.warn('[splits] 분할인지 확인하지 못함', symbol, String(err));
@@ -240,6 +246,18 @@ export async function settleSplits(
     const priorClose = new Map<string, number>();
     const seen = new Map<string, PriceMark>();
     const mails: Array<[title: string, lines: string[]]> = [];
+    // 분할은 장과 장 사이에만 일어난다. 오늘 이미 본 종목은 견주지 않는다.
+    const isNew = (mark: PriceMark | undefined) => !mark || mark.at.getTime() < openedAt;
+    // 밤사이 크게 벌어진 종목의 목록은 한꺼번에 묻는다. 차례로 기다리면 나머지 종목의 손절이 그만큼씩 늦는다.
+    const lists = new Map<string, Promise<StockSplit[]>>();
+    for (const [symbol, q] of quotes) {
+        const mark = marks.get(symbol);
+        const isToday = q?.price != null && q.at != null && q.at >= openedAt;
+        if (!isToday || !mark || !isNew(mark) || !isJump(mark.price, q.price!)) continue;
+        const list = listedSplits(symbol);
+        list.catch(() => {});
+        lists.set(symbol, list);
+    }
     for (const [symbol, q] of quotes) {
         if (q?.price == null) continue;
         const { price, previousClose } = q;
@@ -251,10 +269,17 @@ export async function settleSplits(
             continue;
         }
         let prior = mark?.priorClose ?? null;
-        // 분할은 장과 장 사이에만 일어난다. 오늘 이미 본 종목은 견주지 않는다.
-        if (!mark || mark.at.getTime() < openedAt) {
-            if (mark && isJump(mark.price, price)) {
-                const split = await explain(db, symbol, mark, { price, previousClose }, now);
+        if (isNew(mark)) {
+            const listed = lists.get(symbol);
+            if (mark && listed) {
+                const split = await explain(
+                    db,
+                    symbol,
+                    mark,
+                    { price, previousClose },
+                    now,
+                    listed,
+                );
                 if (split === 'unsure' && early) {
                     hold.add(symbol);
                     continue;

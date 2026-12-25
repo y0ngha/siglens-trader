@@ -23,6 +23,7 @@ import {
     kstDate,
     nextOpening,
     openSession,
+    regularSession,
     tradingDayEnd,
     type SessionWindow,
 } from '../../lib/market-session';
@@ -82,8 +83,8 @@ interface Venue {
     fill: (id: string, quantity: number) => void;
     /** 사람이 이 증권사의 앱에서 취소했다. */
     takeBack: (id: string) => void;
-    /** 장이 끝나 증권사가 거뒀다. */
-    dropAll: () => void;
+    /** 증권사가 스스로 거뒀다. 메리츠는 취소 주문 없이 거두고, `DFD`라고 적거나 자동취소라고 적는다. */
+    drop: (which: (o: Resting) => boolean) => void;
     refusal: (kind: 'closed' | 'busy') => Response;
     /** 새 주문이 접수됐다. */
     onOrder: (then: (o: Resting) => void) => void;
@@ -104,10 +105,7 @@ const tossView = (o: toss.FakeOrder): Resting => ({
     placedAt: Date.parse(o.orderedAt),
 });
 const tossOf = (id: string) => toss.state.orders.find((o) => o.orderId === id)!;
-const meritzLeft = (o: meritz.FakeOrder) =>
-    ['1', '2'].includes(o.stat)
-        ? 0
-        : o.qty - o.fills.reduce((n, f) => n + f.qty, 0) - o.cancelQty - (o.amendedQty ?? 0);
+const meritzLeft = meritz.remainingOf;
 const meritzView = (o: meritz.FakeOrder): Resting => ({
     id: `${o.date}-${o.no}`,
     side: o.side === '2' ? 'buy' : 'sell',
@@ -141,9 +139,9 @@ const venues: Venue[] = [
                 status: 'CANCELED',
                 canceledAt: new Date().toISOString(),
             }),
-        dropAll: () => {
+        drop: (which) => {
             const canceledAt = new Date().toISOString();
-            for (const o of toss.state.orders.filter(tossOpen)) {
+            for (const o of toss.state.orders.filter((x) => tossOpen(x) && which(tossView(x)))) {
                 Object.assign(o, { status: 'CANCELED', canceledAt });
             }
         },
@@ -198,8 +196,18 @@ const venues: Venue[] = [
             meritz.state.nextNo++;
             Object.assign(o, { cancelQty: o.cancelQty + meritzLeft(o), cancelNo, cancelTime });
         },
-        // 메리츠는 애프터장이 끝날 때까지 두고, 끝난 뒤에도 거뒀다고 말하지 않는다. 날짜가 바뀔 뿐이다.
-        dropAll: () => {},
+        drop: (which) => {
+            for (const o of meritz.state.orders) {
+                if (o.date !== meritz.state.today || meritzLeft(o) <= 0 || !which(meritzView(o))) {
+                    continue;
+                }
+                const isDay = o.cond === '8';
+                Object.assign(
+                    o,
+                    isDay ? { reason: 'DFD' } : { stat: '3', cancelQty: meritzLeft(o) },
+                );
+            }
+        },
         refusal: (kind) =>
             kind === 'closed'
                 ? reply(500, { rsp_cd: '3001', rsp_msg: '주문 가능 시간이 아님' })
@@ -382,15 +390,18 @@ describe('어느 장에서 무엇이 어떤 순서로 일어나도 지정가 예
             /** 이 시드의 증권사가 지정가를 받지 않는 장. */
             const closedIn = new Set((['day', 'pre', 'after'] as const).filter(() => chance(0.2)));
             /**
-             * 토스가 당일 주문을 거두는 때. 명세는 정규장이 끝날 때라고 한다. 데이장이 끝날 때도 거두는지, 애프터장까지 두는지는 실제로 본 적이
-             * 없어 셋 다 해 본다. 하루가 끝나면(토스는 19:50) 어느 쪽이든 거둔다.
+             * 증권사가 당일 주문을 거두는 때.
+             * - `day-over` 하루가 끝날 때. 두 증권사가 실제로 그런다(2026-12-25에 지난 주문으로 확인): 토스는 19:50에 거뒀다고 말하고, 메리츠는
+             *   끝난 뒤에도 말하지 않는다.
+             * - `regular-end` 정규장이 끝날 때도. 토스의 명세가 그렇다고 한다.
+             * - `day-end` 데이장에 낸 것을 데이장이 끝날 때. 메리츠가 2026년 1월에 그랬을 수 있다(`DFD`). 토스는 그런 적이 없다.
+             * - `never` 토스가 하루가 끝났는데도 걸려 있다고 한다. 본 적은 없지만, 그러면 하나 더 내지 않아야 한다.
              */
-            const dropsAt = pick([
-                'regular-end',
-                'regular-end',
-                'day-end',
-                'every-session',
-            ] as const);
+            const dropsAt = pick(
+                venue.name === 'toss'
+                    ? (['day-over', 'day-over', 'regular-end', 'never'] as const)
+                    : (['day-over', 'day-over', 'regular-end', 'day-end'] as const),
+            );
             log.push(`받지 않는 장: ${[...closedIn].join(', ') || '없음'}, 거두는 때: ${dropsAt}`);
 
             /** 이날 정규장의 봉에 이 가격을 넣는다. */
@@ -419,12 +430,26 @@ describe('어느 장에서 무엇이 어떤 순서로 일어나도 지정가 예
                 }
             };
 
+            /** 이 증권사가 그 거래일의 주문을 받는 마지막 때. 시험하는 코드와 따로 센다: 토스는 19:50(ET), 13:00에 마감하는 날은 17:00이다. */
+            const lastCall = (at: number) => {
+                const over = tradingDayEnd(new Date(at));
+                const hour = new Date(over).toLocaleString('en-US', {
+                    timeZone: 'America/New_York',
+                    hour: 'numeric',
+                    hourCycle: 'h23',
+                });
+                return venue.name === 'toss' && hour === '20' ? over - 10 * MINUTE : over;
+            };
+            const isShut = () => !openSession(new Date(now)) || now >= lastCall(now);
+
             const problems: string[] = [];
+            /** 사람이 지금 직접 내고 있다. 앱이 정한 때가 아니다. */
+            let byHand = false;
             venue.onOrder((o) => {
                 const session = openSession(new Date(now));
                 const what = `${o.side === 'sell' ? '매도' : '매수'} ${o.limit ?? '시장가'} ${o.left}주`;
                 log.push(`  접수: ${what}`);
-                if (!session) problems.push(`닫힌 장에 주문이 나갔다: ${what}`);
+                if (isShut() && !byHand) problems.push(`닫힌 때에 주문이 나갔다: ${what}`);
                 if (o.limit == null && session?.kind !== 'regular') {
                     problems.push(`정규장 밖에서 시장가가 나갔다: ${what}`);
                 }
@@ -477,6 +502,14 @@ describe('어느 장에서 무엇이 어떤 순서로 일어나도 지정가 예
                     if (of(id).length > sent)
                         fail(`${when}: 사람이 취소한 예약 ${id}이 다시 나갔다`);
                 }
+                for (const r of await reservations()) {
+                    if (r.note?.startsWith('증권사에서 주문이 취소돼') && !takenBack.has(r.id)) {
+                        fail(`${when}: 아무도 취소하지 않은 예약 ${r.id}이 끝났다`);
+                    }
+                    if (r.startsAt && r.startsAt >= new Date(r.expiresAt).toISOString()) {
+                        fail(`${when}: 예약 ${r.id}이 끝난 뒤(${r.startsAt})에 나간다고 한다`);
+                    }
+                }
             };
 
             let trouble = '';
@@ -491,9 +524,7 @@ describe('어느 장에서 무엇이 어떤 순서로 일어나도 지정가 예
                     for (const url of urls) msw.use(http.post(url, () => venue.refusal('closed')));
                 };
                 if (healthy) return;
-                // 토스의 애프터장은 19:50에 끝난다.
-                const isOver = session?.kind === 'after' && session.end - now <= 10 * MINUTE;
-                if (session && (closedIn.has(session.kind as 'day') || isOver)) return closed();
+                if (session && (closedIn.has(session.kind as 'day') || isShut())) return closed();
                 trouble = chance(0.7) ? '' : pick(['호출 한도', '답 잃음', '못 받음', '취소 늦음']);
                 if (trouble) log.push(`  증권사: ${trouble}`);
                 if (trouble === '호출 한도') {
@@ -575,8 +606,7 @@ describe('어느 장에서 무엇이 어떤 순서로 일어나도 지정가 예
                     if (venue.live().filter((o) => manualIds.has(o.id)).length < before) {
                         fail('지금 내는 지정가가 직접 건 주문을 거뒀다');
                     }
-                    const isOpen = openSession(new Date(now)) != null;
-                    if (status === 200 && isOpen && body.order!.state === 'scheduled') {
+                    if (status === 200 && !isShut() && body.order!.state === 'scheduled') {
                         fail('지금 낸다고 했는데 다음으로 미뤘다');
                     }
                 },
@@ -584,6 +614,7 @@ describe('어느 장에서 무엇이 어떤 순서로 일어나도 지정가 예
                     // 닫혀 있으면 화면이 예약으로 바꿔 보낸다.
                     if (!openSession(new Date(now))) return;
                     const side = pick(['sell', 'buy'] as const);
+                    byHand = true;
                     const { status, body } = await post(ordersPOST, {
                         broker: venue.name,
                         symbol: SYMBOL,
@@ -591,6 +622,7 @@ describe('어느 장에서 무엇이 어떤 순서로 일어나도 지정가 예
                         quantity: side === 'sell' ? pick([10, 60]) : 5,
                         limitPrice: cents(price * (side === 'sell' ? 1.2 : 0.8)),
                     });
+                    byHand = false;
                     const order = body.order as unknown as ManualOrder | undefined;
                     log.push(`  직접 ${side} → ${status} ${body.error ?? order?.status}`);
                     if (order?.brokerOrderId) manualIds.add(order.brokerOrderId);
@@ -630,16 +662,21 @@ describe('어느 장에서 무엇이 어떤 순서로 일어나도 지정가 예
                     log.push(`  취소 ${r.id} → ${status} ${body.error ?? ''}`);
                 },
                 '증권사 앱에서 취소': async () => {
-                    const session = openSession(new Date(now));
-                    if (!session || session.end - now <= 15 * MINUTE) return;
+                    if (isShut()) return;
                     const rows = await orders();
                     const target = venue.live().find((o) => {
                         const row = rows.find((r) => r.brokerOrderId === o.id);
                         if (row?.conditionId == null || row.resolvedAt || row.cancelRequestedAt) {
                             return false;
                         }
-                        // 앞 장에 낸 것이 이 장에 취소되면 토스에서는 증권사가 정리한 것과 가를 수 없는 때가 있다.
-                        return o.placedAt >= session.start || session.kind === 'regular';
+                        if (venue.name === 'meritz') return true;
+                        // 토스는 누가 취소했는지 말해 주지 않는다. 정규장이 끝난 뒤 30분과 애프터장의 마지막 1분에는 토스가 거둔 것과
+                        // 가를 수 없다. 하루를 넘겨 걸려 있는 것은 본 적이 없는 일이라 사람이 거둔 줄 모른다.
+                        const close = regularSession(new Date(lastCall(o.placedAt))).end;
+                        const isAtClose =
+                            o.placedAt < close &&
+                            Math.abs(now - close - 15 * MINUTE) <= 16 * MINUTE;
+                        return now < lastCall(o.placedAt) - MINUTE && !isAtClose;
                     });
                     if (!target) return;
                     const row = rows.find((r) => r.brokerOrderId === target.id)!;
@@ -660,18 +697,23 @@ describe('어느 장에서 무엇이 어떤 순서로 일어나도 지정가 예
             };
             /** 시계를 옮긴다. 그사이 끝난 장의 주문은 증권사가 거뒀을 수 있다. */
             const move = async (to: number) => {
-                for (let session = openSession(new Date(now)); session && session.end <= to; ) {
-                    if (session.kind === 'regular') mark(etDateOf(new Date(session.start)), price);
-                    const isLast = nextOpening(new Date(session.end - 1)).kind === 'day';
-                    const drops =
-                        dropsAt === 'every-session' ||
-                        (dropsAt === 'regular-end' && session.kind === 'regular') ||
-                        isLast;
-                    if (drops) {
-                        await clock(Math.max(now, session.end - (isLast ? 10 * MINUTE : 0)));
-                        venue.dropAll();
+                /** `at`에 거뒀다. 토스는 1분 남짓에 걸쳐 거둔다. */
+                const drop = async (at: number, which: (o: Resting) => boolean) => {
+                    if (at < now || at > to) return;
+                    await clock(at);
+                    venue.drop(which);
+                };
+                for (let session = openSession(new Date(now)); session && session.start <= to; ) {
+                    const { kind, start, end } = session;
+                    if (kind === 'regular' && end <= to) mark(etDateOf(new Date(start)), price);
+                    if (dropsAt === 'regular-end' && kind === 'regular')
+                        await drop(end, () => true);
+                    if (dropsAt === 'day-end' && kind === 'day') await drop(end, () => true);
+                    if (venue.name === 'toss' && dropsAt !== 'never' && kind === 'after') {
+                        const at = lastCall(start);
+                        await drop(at + Math.floor(next() * 70) * 1000, (o) => o.placedAt < at);
                     }
-                    session = openSession(new Date(session.end));
+                    session = openSession(new Date(end));
                 }
                 now = to;
                 await clock(now);
@@ -753,6 +795,8 @@ describe('어느 장에서 무엇이 어떤 순서로 일어나도 지정가 예
                 }
                 const row = rows.find((o) => o.conditionId === r.id && o.resolvedAt == null);
                 const order = live.find((o) => o.id === row?.brokerOrderId);
+                // 하루가 끝났는데 토스가 아직 걸려 있다고 한다(`never`). 하나 더 내지 않고 확인 중이라고 한다.
+                if (r.state === 'checking' && order) continue;
                 if (r.state === 'placed') {
                     if (!order) fail(`예약 ${r.id}은 걸려 있다는데 증권사에 없다`);
                     if (order!.limit !== cents(Number(r.triggerPrice))) {
@@ -787,5 +831,131 @@ describe('어느 장에서 무엇이 어떤 순서로 일어나도 지정가 예
             }
         },
         60_000,
+    );
+});
+
+describe('하루가 끝날 때: 토스는 19:50에 거뒀다고 말하고, 메리츠는 말하지 않는다', () => {
+    const days: DayBar[] = [
+        ['2026-12-22', 100, 101, 99, 100],
+        ['2026-12-21', 100, 101, 99, 100],
+    ];
+    const venueOf = (name: Venue['name']) => venues.find((v) => v.name === name)!;
+    let venue: Venue;
+    /** 12월은 UTC가 다섯 시간 빠르다: `at(22, '19:50')`은 22일 19:50(ET). */
+    const at = async (day: number, time: string) => {
+        const [h, m, s = 0] = time.split(':').map(Number);
+        await clock(Date.UTC(2026, 11, day, h! + 5, m, s));
+    };
+    const begin = async (name: Venue['name'], day: number, time: string) => {
+        venue = venueOf(name);
+        process.env.BROKER = name;
+        toss.state.holdings = { [SYMBOL]: 100 };
+        toss.state.cash = 5000;
+        toss.state.onOrder = () => {};
+        meritz.state.onOrder = () => {};
+        meritz.state.holdings = [{ symbol: SYMBOL, exch: 'OQ', qty: '100', avg: '100' }];
+        await at(day, time);
+        venue.tape(100, days);
+    };
+    const target = async (over: Record<string, unknown> = {}) => {
+        const { status, body } = await post(conditionsPOST, {
+            broker: venue.name,
+            symbol: SYMBOL,
+            side: 'sell',
+            quantity: 100,
+            condition: 'price_gte',
+            triggerPrice: 105,
+            validDays: 30,
+            ...over,
+        });
+        expect([status, body.error]).toEqual([200, undefined]);
+        return body.order!;
+    };
+    const find = async (id: number) => (await reservations()).find((r) => r.id === id)!;
+    const ticks = async (day: number, times: string[]) => {
+        for (const time of times) {
+            await at(day, time);
+            await cron(restingCron);
+        }
+    };
+
+    it('토스: 19:50에 거둔 것을 20:00까지는 다시 내지 않는다. 이어서 열리는 데이장에 낸다', async () => {
+        await begin('toss', 22, '17:00');
+        const { id } = await target();
+        await at(22, '19:50:13');
+        venue.drop(() => true);
+        await ticks(22, ['19:51', '19:55', '19:59', '20:00']);
+        expect(toss.state.orders).toHaveLength(1);
+        expect(await find(id)).toMatchObject({
+            state: 'scheduled',
+            startsAt: '2026-12-23T01:01:00.000Z',
+        });
+        await ticks(22, ['20:01', '20:02']);
+        expect(toss.state.orders).toHaveLength(2);
+        expect((await find(id)).state).toBe('placed');
+    });
+
+    it('worst: 토스가 하루가 끝났는데도 걸려 있다고 하면 정말 걸려 있는 것이다. 하나 더 내면 둘 다 체결된다', async () => {
+        await begin('toss', 22, '17:00');
+        const { id } = await target();
+        await ticks(22, ['20:01', '20:05', '20:06', '23:00']);
+        await ticks(23, ['04:01', '09:31', '12:00']);
+        expect(toss.state.orders).toHaveLength(1);
+        expect(await find(id)).toMatchObject({ status: 'active', state: 'checking' });
+        venue.fill(toss.state.orders[0]!.orderId, 100);
+        await ticks(23, ['12:01']);
+        expect((await find(id)).status).toBe('triggered');
+        expect(toss.state.orders).toHaveLength(1);
+    });
+
+    it('메리츠: 20:00까지 걸려 있다. 끝났다고 말하지 않으므로 늦은 체결을 5분 기다렸다가 다시 낸다', async () => {
+        await begin('meritz', 22, '19:55');
+        const { id, state } = await target();
+        expect(state).toBe('placed');
+        await ticks(22, ['19:59', '20:01', '20:04']);
+        expect(meritz.state.orders).toHaveLength(1);
+        expect((await find(id)).state).toBe('checking');
+        await ticks(22, ['20:05']);
+        expect(meritz.state.orders).toHaveLength(2);
+        expect((await find(id)).state).toBe('placed');
+    });
+
+    it.each([{}, { direct: true, triggerPrice: 100.3 }])(
+        '토스가 닫힌 10분 사이에 건 것은 데이장에 나간다고 말한다: %o',
+        async (over) => {
+            await begin('toss', 22, '19:52');
+            expect(await target(over)).toMatchObject({
+                state: 'scheduled',
+                startsAt: '2026-12-23T01:01:00.000Z',
+            });
+            expect(toss.state.orders).toEqual([]);
+        },
+    );
+
+    it.each([
+        ['toss', 22, '17:00', '2026-12-23T00:50:00.000Z'],
+        ['meritz', 22, '17:00', '2026-12-23T01:00:00.000Z'],
+        // 13:00에 마감하는 날의 애프터장은 두 증권사 모두 17:00까지다.
+        ['toss', 24, '16:55', '2026-12-24T22:00:00.000Z'],
+        ['meritz', 24, '16:55', '2026-12-24T22:00:00.000Z'],
+    ] as const)(
+        '%s: %i일 애프터장에 건 "오늘만"은 그 장이 끝날 때까지다. 다음 장으로 이어지지 않는다',
+        async (name, day, time, expiresAt) => {
+            await begin(name, day, time);
+            const order = await target({ validDays: 1 });
+            expect(order).toMatchObject({ state: 'placed', expiresAt });
+            await clock(Date.parse(expiresAt) + 5000);
+            if (name === 'toss') venue.drop(() => true);
+            const sent = () => toss.state.orders.length + meritz.state.orders.length;
+            for (const minutes of [1, 6, 61]) {
+                await clock(Date.parse(expiresAt) + minutes * MINUTE);
+                await cron(restingCron);
+            }
+            // 24일은 17:00에 모든 장이 닫혀 크론이 하는 일이 없다. 장이 다시 열리면 정리한다.
+            await at(27, '20:01');
+            await cron(restingCron);
+            expect((await find(order.id)).status).toBe('expired');
+            expect(sent()).toBe(1);
+        },
     );
 });

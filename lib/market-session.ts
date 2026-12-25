@@ -66,6 +66,8 @@ const REGULAR_OPEN = 9 * 60 + 30;
 const AFTER_END = 20 * 60;
 /** 13:00에 마감하는 날의 애프터장은 17:00까지다. */
 const EARLY_AFTER_END = 17 * 60;
+/** 토스의 애프터장은 이만큼 먼저 끝난다(장 운영 정보와 지난 주문에서 확인, 2026-12-25). 13:00에 마감하는 날은 다른 곳과 같다. */
+const TOSS_ENDS_EARLY_MS = 10 * MINUTE_MS;
 
 /**
  * 지금 열려 있는 장. 데이장은 전날 20:00부터 04:00(ET)까지이고, 새벽 쪽 날짜가 거래일일 때만 연다(일요일 밤은 열고 금요일
@@ -117,6 +119,14 @@ export function openSession(now: Date): SessionWindow | null {
     return session.kind === 'regular' ? regularSession(now) : null;
 }
 
+/** 이 증권사가 지금 주문을 받는 장. 닫혀 있으면 null. */
+export function orderSession(broker: string, now: Date): SessionWindow | null {
+    const session = openSession(now);
+    if (session?.kind !== 'after') return session;
+    const end = ordersEndAt(broker, now);
+    return now.getTime() < end ? { ...session, end } : null;
+}
+
 /** 다음에 열리는 장. 지금 장에 이어지는 장이거나, 그 뒤가 닫혀 있으면 다음 거래일의 데이장이다. */
 export function nextOpening(now: Date): SessionWindow {
     const open = openSession(now);
@@ -150,6 +160,14 @@ export function tradingDayEnd(at: Date): number {
         end = evening(new Date(end + 12 * HOUR_MS));
     }
     return end;
+}
+
+/** `at`이 속한 거래일의 당일 주문을 이 증권사가 거두는 때. */
+export function ordersEndAt(broker: string, at: Date): number {
+    const end = tradingDayEnd(at);
+    return broker === 'toss' && !isUsMarketEarlyClose(new Date(end))
+        ? end - TOSS_ENDS_EARLY_MS
+        : end;
 }
 
 /** `at`이 속한 거래일의 정규장. 전날 저녁에 여는 데이장은 다음 날의 것이다. */

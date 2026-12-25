@@ -16,6 +16,7 @@ import {
     restAtOnce,
     restsAtBroker,
     restsFrom,
+    WAITS_REGULAR,
     whereIs,
     type Whereabouts,
 } from './_lib/resting.js';
@@ -30,6 +31,7 @@ import {
     getConditionalOrderByRequest,
     getRecentConditionalOrders,
     insertConditionalOrder,
+    noteCondition,
     TRIGGER_BASES,
     type Condition,
     type ConditionalOrder,
@@ -44,7 +46,7 @@ import {
     type ManualOrder,
 } from '../lib/db/manual-orders.js';
 import { configuredBrokers, runWithBroker } from '../lib/broker-context.js';
-import { openSession, tradingDayEnd } from '../lib/market-session.js';
+import { openSession, orderSession } from '../lib/market-session.js';
 import { UnknownOutcomeError } from '../lib/trading/types.js';
 
 /**
@@ -161,20 +163,19 @@ const ALREADY_ENDED: Record<string, string> = {
 };
 
 /**
- * 가격 예약의 끝. "오늘만"인 지정가를 정규장이 끝난 뒤 애프터장에 걸면 그날이 끝날 때까지다: 지금 증권사에 걸리는데 다음 날 장까지 이어지면
- * 오늘만이 아니다.
+ * 가격 예약의 끝. "오늘만"인 지정가를 애프터장에 걸면 그 장이 끝날 때까지다: 지금 증권사에 걸리는데 다음 날 장까지 이어지면 오늘만이 아니다.
  */
-const expiryOf = (
-    o: Pick<ConditionalOrder, 'side' | 'condition'> & { triggerBasis: unknown },
+function expiryOf(
+    o: Pick<ConditionalOrder, 'broker' | 'side' | 'condition'> & { triggerBasis: unknown },
     validDays: unknown,
     now: Date,
-): Date =>
-    validDays !== 30 &&
-    o.triggerBasis == null &&
-    restsAtBroker(o) &&
-    openSession(now)?.kind === 'after'
-        ? new Date(tradingDayEnd(now))
+): Date {
+    const session = orderSession(o.broker, now);
+    const isTonight = validDays !== 30 && o.triggerBasis == null && restsAtBroker(o);
+    return isTonight && session?.kind === 'after'
+        ? new Date(session.end)
         : priceExpiry(validDays, now);
+}
 
 async function create(body: Record<string, unknown>): Promise<Response> {
     const db = getDb();
@@ -262,7 +263,7 @@ async function create(body: Record<string, unknown>): Promise<Response> {
             ? new Date(nextSession(now, 'open').getTime() + AT_OPEN_MINUTES * MINUTE_MS)
             : timed
               ? close
-              : expiryOf({ side, condition, triggerBasis }, validDays, now);
+              : expiryOf({ broker, side, condition, triggerBasis }, validDays, now);
     if ((await getActiveConditionalOrders(db)).length >= MAX_ACTIVE_CONDITIONS) {
         return json({ error: `예약은 ${MAX_ACTIVE_CONDITIONS}개까지 걸 수 있습니다.` }, 409);
     }
@@ -290,7 +291,7 @@ async function create(body: Record<string, unknown>): Promise<Response> {
     // 화면이 "지금"이라고 적은 지정가다. 누르는 사이 장이 닫혔으면 여느 예약이다: 다음에 열리는 장에 나간다.
     const isNow =
         body.direct === true &&
-        openSession(now) != null &&
+        orderSession(broker, now) != null &&
         triggerBasis === null &&
         restsAtBroker({ side, condition });
     if (isNow) {
@@ -305,11 +306,14 @@ async function create(body: Record<string, unknown>): Promise<Response> {
         // 밤에 건 예약이 다음 날 분할을 만나도 견줄 가격이 있어야 한다.
         await markPrice(db, symbol, quote);
         const ready = await readyToRest(db, order, quote, now);
-        if (ready) await rest(db, order, ready.quote, now);
+        if (ready === WAITS_REGULAR) await noteCondition(db, order.id, ready);
+        else if (ready) await rest(db, order, ready.quote, now);
     } catch (err) {
         console.warn('[conditions] 예약한 뒤의 일을 마치지 못함', symbol, String(err));
     }
-    return viewOf(db, (await getConditionalOrder(db, order.id)) ?? order, now);
+    const made = (await getConditionalOrder(db, order.id)) ?? order;
+    // 증권사가 받지 않았고 오늘은 더 낼 장이 없다. 예약했다고 하면 안 된다.
+    return made.status === 'failed' ? json({ error: made.note }, 409) : viewOf(db, made, now);
 }
 
 /** 이미 발동했거나 끝난 예약 — 고쳤다거나 취소했다고 답하면 운영자는 나간 주문을 모른다. */
@@ -396,6 +400,7 @@ async function amend(id: number, body: Record<string, unknown>): Promise<Respons
             '증권사에 걸린 주문의 취소가 아직 확정되지 않아 고치지 않았습니다. 잠시 뒤 다시 시도하세요.';
         return json({ error }, 409);
     }
+    if (amended.status === 'failed') return json({ error: amended.note }, 409);
     return viewOf(db, amended, now);
 }
 

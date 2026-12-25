@@ -1,10 +1,8 @@
-import { isEtRegularSessionOpen } from '@y0ngha/siglens-core';
 import { tossFetch, TossApiError } from './client.js';
 import { unlessRefused } from './refusal.js';
 import {
     etDateOf,
     isWithin,
-    regularSession,
     type ExtendedPrice,
     type SessionWindow,
 } from '../../market-session.js';
@@ -17,7 +15,7 @@ import {
     positiveOrNull,
     validateOrderInputs,
 } from '../_util.js';
-import { regularQuoteOf, type DailyBar } from '../regular-quote.js';
+import { readRegularQuote, type DailyBar } from '../regular-quote.js';
 import { OrderNotFoundError } from '../types.js';
 import type {
     IssueOrderRequest,
@@ -237,14 +235,33 @@ interface PriceRaw {
     timestamp?: string | null;
 }
 
+let asking: { symbols: Set<string>; rows: Promise<PriceRaw[]> } | null = null;
+/**
+ * 함께 묻는 종목들의 현재가를 한 번에 받는다. 초당 15번까지라, 예약 감시가 종목마다 따로 물으면 뒤쪽 종목은 매 분 답을 받지 못한다. 토스에
+ * 없는 종목은 답에서 빠질 뿐 나머지는 온다(2026-12-25 실측).
+ */
+async function lastPrice(symbol: string): Promise<PriceRaw | undefined> {
+    if (!asking) {
+        const symbols = new Set<string>();
+        const rows = Promise.resolve().then(() => {
+            asking = null;
+            return tossFetch<PriceRaw[]>('GET', '/api/v1/prices', {
+                query: { symbols: [...symbols].join(',') },
+            });
+        });
+        asking = { symbols, rows };
+    }
+    asking.symbols.add(symbol);
+    const rows = await asking.rows;
+    return Array.isArray(rows) ? rows.find((r) => r.symbol === symbol) : undefined;
+}
+
 /** 토스의 현재가는 어느 장의 것인지 말하지 않는다. 시각이 그 장 안에 있을 때만 그 장의 가격이다. 거래량은 주지 않는다. */
 export async function getExtendedPrice(
     symbol: string,
     session: SessionWindow,
 ): Promise<ExtendedPrice | null> {
-    const sym = symbol.toUpperCase();
-    const rows = await tossFetch<PriceRaw[]>('GET', '/api/v1/prices', { query: { symbols: sym } });
-    const row = Array.isArray(rows) ? rows.find((r) => r.symbol === sym) : undefined;
+    const row = await lastPrice(symbol.toUpperCase());
     const price = positiveOrNull(row?.lastPrice);
     const at = Date.parse(row?.timestamp ?? '');
     return price != null && isWithin(at, session) ? { price, volume: null, at } : null;
@@ -287,13 +304,10 @@ const unlessUnknown = (err: unknown): null => {
 };
 
 export async function getRegularQuote(symbol: string): Promise<RegularQuote | null> {
-    const sym = symbol.toUpperCase();
-    const now = new Date();
-    const read = await Promise.all([
-        dailyBars(sym),
-        isEtRegularSessionOpen(now) ? getExtendedPrice(sym, regularSession(now)) : null,
-    ]).catch(unlessUnknown);
-    return read && regularQuoteOf(...read, now);
+    return readRegularQuote(
+        () => dailyBars(symbol.toUpperCase()),
+        (session) => getExtendedPrice(symbol, session),
+    ).catch(unlessUnknown);
 }
 
 /** ETF는 한글 이름 자리에 종목 코드가 온다(2026-12-25 실측). 그때는 영문 이름이다. */

@@ -1,9 +1,7 @@
-import { isEtRegularSessionOpen } from '@y0ngha/siglens-core';
 import { meritzFetch, meritzList, MeritzApiError, RATE_LIMIT } from './client.js';
 import { holdingExchange, US_MARKET } from './account.js';
 import {
     isWithin,
-    regularSession,
     sessionAt,
     tradingDayEnd,
     type ExtendedPrice,
@@ -19,7 +17,7 @@ import {
     positiveOrNull,
     validateOrderInputs,
 } from '../_util.js';
-import { regularQuoteOf, type DailyBar } from '../regular-quote.js';
+import { readRegularQuote, type DailyBar } from '../regular-quote.js';
 import { OrderNotFoundError, UnknownOutcomeError } from '../types.js';
 import type {
     BrokerOrderSummary,
@@ -270,11 +268,13 @@ function toOrderRows(raws: OrderRowRaw[]): OrderRow[] {
         // 정정 여부는 정정 행이 가리키는지로만 본다. 당일 목록의 정정확인수량은 원주문과 정정 주문 중 어느 행에
         // 채워지는지 스펙이 말하지 않는다 — 살아 있는 정정 주문을 "대체됨"으로 닫으면 안 된다.
         const replaced = amendTargets.has(id);
+        // Done For Day. 그날은 더 체결되지 않는다는 표시다. 이것이 붙은 뒤에 체결된 주문은 없었다(실계좌 데이장 주문, 2026-01-20).
+        const isDone = r.ovrs_stck_rfus_reas?.trim() === 'DFD';
         let status: TossOrderStatus;
         if (stat === '1' || stat === '2') status = 'REJECTED';
         else if (filled >= quantity - 1e-9) status = 'FILLED';
         else if (replaced) status = 'REPLACED';
-        else if (canceled) status = 'CANCELED';
+        else if (canceled || isDone) status = 'CANCELED';
         else if (filled > 0) status = 'PARTIAL_FILLED';
         else status = 'PENDING';
         out.push({
@@ -561,12 +561,10 @@ async function dailyBars(symbol: string): Promise<DailyBar[]> {
 }
 
 export async function getRegularQuote(symbol: string): Promise<RegularQuote | null> {
-    const now = new Date();
-    const read = await Promise.all([
-        dailyBars(symbol),
-        isEtRegularSessionOpen(now) ? getExtendedPrice(symbol, regularSession(now)) : null,
-    ]).catch(unlessUnknown);
-    return read && regularQuoteOf(...read, now);
+    return readRegularQuote(
+        () => dailyBars(symbol),
+        (session) => getExtendedPrice(symbol, session),
+    ).catch(unlessUnknown);
 }
 
 export async function getStockName(symbol: string): Promise<string | null> {

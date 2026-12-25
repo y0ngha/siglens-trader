@@ -642,7 +642,9 @@ async function refreshOne(db: Db, row: ManualOrder): Promise<boolean> {
         }
         return false;
     }
-    if (overdue && !latest.resolvedAt) {
+    // 메리츠는 끝난 주문을 끝났다고 말하지 않는다. 말해 주는 곳이 아직 걸려 있다고 하면 정말 걸려 있는 것이다: 닫으면 같은 예약을 하나 더 내
+    // 둘 다 체결된다.
+    if (overdue && !latest.resolvedAt && order.broker === 'meritz') {
         await updateManualOrder(db, order.id, closedUnfilled(latest));
     }
     return true;

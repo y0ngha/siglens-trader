@@ -368,6 +368,7 @@ describe('/api/conditions', () => {
                 quantity: 3,
                 triggerPrice: 148.5,
                 setAt: NOW,
+                note: null,
             });
         });
 

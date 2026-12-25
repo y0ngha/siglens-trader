@@ -37,6 +37,7 @@ export interface FakeOrder {
     time: string;
     /** 체결 시각. 없으면 낸 시각에 체결된 것이다. 기간 내역에만 실린다. */
     filledAt?: string;
+    /** 거부사유. 상태가 "0"인데 `DFD`(Done For Day)면 체결되지 않고 그날이 끝난 것이다(실계좌, 2026-01-20). */
     reason?: string;
     /** 시장 구분. 없으면 미국("01")이다. */
     market?: string;
@@ -290,9 +291,11 @@ function limitPrice(body: Record<string, unknown>): number | null {
     return /^\d+(\.\d{1,4})?$/.test(text) && Number(text) > 0 ? Number(text) : null;
 }
 
-/** 아직 걸려 있는 수량. 거부된 주문(상태 1 · 2)은 아무것도 묶지 않는다. */
-const remainingOf = (o: FakeOrder) =>
-    ['1', '2'].includes(o.stat) ? 0 : o.qty - filled(o) - o.cancelQty - (o.amendedQty ?? 0);
+/** 아직 걸려 있는 수량. 거부된 주문(상태 1 · 2)과 그날이 끝난 주문(`DFD`)은 아무것도 묶지 않는다. */
+export const remainingOf = (o: FakeOrder) =>
+    ['1', '2'].includes(o.stat) || o.reason === 'DFD'
+        ? 0
+        : o.qty - filled(o) - o.cancelQty - (o.amendedQty ?? 0);
 
 /** 지금 가격이 `price`가 됐다. 걸려 있는 지정가 가운데 닿은 것이 그 지정가에 체결된다. */
 export function trade(symbol: string, price: number): void {

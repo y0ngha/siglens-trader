@@ -349,9 +349,14 @@ export const handlers = [
         'get',
         '/api/v1/prices',
         ({ url }) => {
-            const symbol = url.searchParams.get('symbols')!;
-            const trade = state.trades[symbol];
-            return ok(trade ? [{ symbol, currency: 'USD', ...trade }] : []);
+            const symbols = url.searchParams.get('symbols')!.split(',');
+            // 모르는 종목은 답에서 빠진다(2026-12-25 실측).
+            return ok(
+                symbols.flatMap((symbol) => {
+                    const trade = state.trades[symbol];
+                    return trade ? [{ symbol, currency: 'USD', ...trade }] : [];
+                }),
+            );
         },
         false,
     ),

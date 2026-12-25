@@ -20,7 +20,7 @@ import { conditionalOrders, manualOrders, stockSplits } from './schema.js';
 import { settleConditionGroup, type ConditionalOrder } from './conditional-orders.js';
 import { brokerScope } from './broker-scope.js';
 import { activeBroker } from '../broker-context.js';
-import { sessionAt, tradingDayEnd, tradingDayOf } from '../market-session.js';
+import { ordersEndAt, tradingDayEnd, tradingDayOf } from '../market-session.js';
 
 /** 결말이 아직 정해지지 않은 상태 — 조회 때 브로커에 다시 묻는다. */
 export const MANUAL_OPEN_STATUSES = ['submitted', 'pending', 'partial', 'error'] as const;
@@ -255,24 +255,25 @@ const isCanceledByApp = ({ rejectReason, cancelRequestedAt, resolvedAt }: Manual
 
 const MINUTE_MS = 60_000;
 /**
- * 당일 주문이 이때 취소됐으면 증권사가 정리한 것일 수 있는가. 정리하는 때는 장이 끝날 무렵이고, 적힌 시각은 그보다 조금 앞설 수 있다.
+ * 이때 취소됐으면 증권사가 당일 주문을 거둔 것일 수 있는가. 넓게 잡으면 사람이 거둔 주문을 다시 건다.
  *
- * `wasCanceled`는 취소 주문이 있었는지다(메리츠). 말해 주지 않는 증권사(토스)면 없다. 있었다고 해도 장이 끝날 무렵의 것은 증권사가 낸 것일
- * 수 있다.
+ * - 시장가는 정규장과 함께 끝난다.
+ * - 메리츠는 취소 주문이 있었는지 말해 준다(`wasCanceled`). 있었으면 언제든 사람이 낸 것이다: 메리츠가 거둔 주문에는 그것이 없다.
+ * - 토스는 말해 주지 않아 시각으로 가른다. 데이장에 낸 것도 애프터장이 끝날 때까지 두었다가 1분 남짓에 걸쳐 거둔다. 정규장이 끝날 때도 본다:
+ *   API로 낸 것은 그때 거둔다고 명세에 적혀 있다.
+ *
+ * 두 증권사의 앱에서 낸 주문 2년치에서 확인했다(2026-12-25).
  */
-function isCleanup({ createdAt }: ManualOrder, at: number, wasCanceled?: boolean): boolean {
-    const over = tradingDayEnd(createdAt);
-    // 토스의 애프터장은 10분 먼저 끝난다(19:50 ET, 장 운영 정보 2026-12-25).
-    if (at >= over - (wasCanceled ? 1 : 15) * MINUTE_MS) return true;
-    const isEndOf = (end: number, minutes = 30) =>
-        at >= end - MINUTE_MS && at <= end + minutes * MINUTE_MS;
-    // 메리츠는 데이장에 낸 주문을 정규장까지 둔다(실계좌에서 확인, 2026-12-17). 토스가 그런지는 모른다. 한국 저녁이라 사람이 거두기 쉬운
-    // 때여서 5분만 본다: 사람이 거둔 것을 다시 걸면 안 된다.
-    const placed = sessionAt(createdAt);
-    if (placed.kind === 'day' && !wasCanceled && isEndOf(placed.end, 5)) return true;
+function isCleanup(
+    { broker, createdAt, limitPrice }: ManualOrder,
+    at: number,
+    wasCanceled?: boolean,
+): boolean {
     const close = tradingDayOf(createdAt).end;
-    // 애프터장에 낸 것은 그날이 끝날 때까지다. 그 앞에 낸 것은, 취소 주문이 있었다고 하지 않으면 마감 뒤에 사라진 것과 가를 수 없다.
-    return createdAt.getTime() < close && (wasCanceled ? isEndOf(close) : at >= close - MINUTE_MS);
+    if (limitPrice == null) return at >= close - MINUTE_MS;
+    if (wasCanceled) return false;
+    if (at >= ordersEndAt(broker, createdAt) - MINUTE_MS) return true;
+    return createdAt.getTime() < close && at >= close - MINUTE_MS && at <= close + 30 * MINUTE_MS;
 }
 
 /** 앱 밖에서 사람이 거둔 주문이면 예약에 적을 말. 앱이 취소했거나, 증권사가 스스로 거뒀거나, 장이 끝나 사라진 것이면 null. */

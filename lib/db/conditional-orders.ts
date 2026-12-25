@@ -1,17 +1,4 @@
-import {
-    and,
-    desc,
-    eq,
-    gt,
-    inArray,
-    isNull,
-    lt,
-    lte,
-    ne,
-    notExists,
-    sql,
-    type SQL,
-} from 'drizzle-orm';
+import { and, desc, eq, gt, inArray, isNull, lte, ne, notExists, sql, type SQL } from 'drizzle-orm';
 import type { Db } from './index.js';
 import { conditionalOrders, manualOrders } from './schema.js';
 import { brokerScope } from './broker-scope.js';
@@ -132,6 +119,8 @@ export async function amendConditionalOrder(
         groupId?: string;
         /** 고친 시각. */
         setAt?: Date;
+        /** 고친 것이 지금 나가지 못하는 까닭. */
+        note?: string | null;
     },
 ): Promise<ConditionalOrder | undefined> {
     const rows = await db
@@ -144,7 +133,7 @@ export async function amendConditionalOrder(
             triggerPrice: changes.triggerPrice == null ? undefined : String(changes.triggerPrice),
             triggerPct: changes.triggerPct == null ? undefined : String(changes.triggerPct),
             // 앞선 시도의 사유("다시 시도합니다")는 고친 조건의 것이 아니다.
-            note: null,
+            note: changes.note ?? null,
             setAt: changes.setAt,
         })
         .where(and(eq(conditionalOrders.id, id), eq(conditionalOrders.status, 'active')))
@@ -189,7 +178,7 @@ export async function expireConditionalOrders(db: Db, now: Date): Promise<number
         .where(
             and(
                 eq(conditionalOrders.status, 'active'),
-                lt(conditionalOrders.expiresAt, now),
+                lte(conditionalOrders.expiresAt, now),
                 notExists(resting),
             ),
         )

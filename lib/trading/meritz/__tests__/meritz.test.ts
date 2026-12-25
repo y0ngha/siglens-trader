@@ -888,6 +888,36 @@ describe('meritz orders', () => {
         expect(await wasCanceled({ cancelQty: 3, stat: '3' })).toBe(false);
     });
 
+    // 2026-01-20에 데이장에 낸 두 주문이 이렇게 끝나 있었다: 상태 "0", 취소 행 없음, 거부사유 칸에 DFD(Done For Day).
+    it('worst: DFD가 붙은 주문은 끝난 것이다. 걸려 있는 줄 알면 그 예약이 증권사에 없는 채로 하루가 간다', async () => {
+        const { getOrder, listOpenOrders } = await orders();
+        const limit = { limit: 150, qty: 3, time: `2026-12-22 16:34:37` };
+        const o = seedOrder({ ...limit, reason: 'DFD' });
+        const old = seedOrder({ ...limit, reason: 'DFD', date: '20261218' });
+        for (const { date, no } of [o, old]) {
+            expect(await getOrder(`${date}-${no}`)).toMatchObject({
+                status: 'CANCELED',
+                filledQuantity: 0,
+                wasCanceled: false,
+            });
+        }
+        expect(await listOpenOrders()).toEqual([]);
+        // 그 전에 체결된 것은 남는다. 다 체결됐거나 정정으로 이어졌으면 DFD가 붙어도 그쪽이 사실이다.
+        o.fills.push({ qty: 1, price: 150 });
+        expect(await getOrder(`${o.date}-${o.no}`)).toMatchObject({
+            status: 'CANCELED',
+            filledQuantity: 1,
+        });
+        o.fills.push({ qty: 2, price: 150 });
+        expect((await getOrder(`${o.date}-${o.no}`)).status).toBe('FILLED');
+        const amended = seedOrder({ ...limit, reason: 'DFD', amendedQty: 3 });
+        seedOrder({ ...limit, amendOf: amended.no });
+        expect((await getOrder(`${amended.date}-${amended.no}`)).status).toBe('REPLACED');
+        // 그 밖의 말은 끝났다는 뜻이 아니다.
+        const live = seedOrder({ ...limit, reason: '정상' });
+        expect((await getOrder(`${live.date}-${live.no}`)).status).toBe('PENDING');
+    });
+
     it('getOrder: 지난 날짜 주문은 그 날짜의 기간 내역에서 (문자열 수량)', async () => {
         const o = seedOrder({ date: '20261218', qty: 3, fills: [{ qty: 1, price: 10 }] });
         const { getOrder } = await orders();
