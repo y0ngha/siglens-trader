@@ -189,6 +189,8 @@ How it differs from Toss — each of these shaped the implementation:
 - **Dead token**: HTTP 401 → refresh + retry (any method). The spec documents no REST token error and returns 500 for
   everything, so a gateway code (`EGW…`) on a **GET** also triggers one refresh, at most every 10 minutes. A POST is
   never re-sent on a gateway code; the reads that precede orders on every tick repair the token.
+- **Limit orders placed in the day market (20:00–04:00 ET) carry condition code `8`.** The code is not in the spec: every day-market order placed in the Meritz app over three months had it (amendments too), and every order of the other sessions had `0`. Not
+  yet confirmed for orders placed through the API.
 - **`cancelOrder`** needs the order date, number, order class (read from the row's `aspr_type_code`, so an LOO / LOC / MOO / MOC / VWAP / TWAP order placed in the Meritz app is canceled with its own class)
   and the remaining quantity, so it looks the order up first. An ack that cannot be read is not a refusal: treating it as one makes the cancel look like the operator's own.
 - **Amended orders are rows of their own** (`oder_rctf_cncl_cls_code` = `1`) with their own number and fills. Whether an

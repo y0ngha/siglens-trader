@@ -95,7 +95,10 @@ describe('BotBudgets: 계좌별 봇 예산', () => {
             fireEvent.click(save()!);
             await waitFor(() => expect(save()).not.toBeInTheDocument());
             expect(sent()).toEqual([change('toss', 3500)]);
-            expect(invalidate).toHaveBeenCalledWith({ queryKey: ['status'] });
+            expect(invalidate).toHaveBeenCalledWith({
+                queryKey: ['status'],
+                refetchType: 'active',
+            });
             expect(onMessage).toHaveBeenLastCalledWith('설정이 저장되었습니다');
         });
 

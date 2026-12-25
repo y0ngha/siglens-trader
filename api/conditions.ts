@@ -3,7 +3,12 @@ import { getDb } from './_lib/db.js';
 import { isAuthenticated } from './_lib/auth.js';
 import { isConditionMet, isTimed } from './_lib/condition-trigger.js';
 import { tradedPrice } from './_lib/extended-price.js';
-import { cancelReservation, inOrderQueue, settleRestingSoon } from './_lib/manual-orders.js';
+import {
+    cancelReservation,
+    inOrderQueue,
+    inRequestQueue,
+    settleRestingSoon,
+} from './_lib/manual-orders.js';
 import {
     amendReservation,
     quoteToRest,
@@ -29,6 +34,7 @@ import {
 } from '../lib/db/conditional-orders.js';
 import type { Db } from '../lib/db/index.js';
 import {
+    getManualOrderByRequest,
     getReservationFills,
     getReservationOrders,
     isLiveManualOrder,
@@ -206,6 +212,20 @@ async function create(body: Record<string, unknown>): Promise<Response> {
         const ended = ALREADY_ENDED[already.status];
         return ended ? json({ error: ended }, 409) : viewOf(db, already, now, true);
     }
+    // 앞의 요청은 바로 내는 주문이었다. 그 뒤에 장이 닫혀 이번에는 예약으로 왔다.
+    if (requestId && (await getManualOrderByRequest(db, requestId as string))) {
+        const error =
+            '앞에서 누른 것이 이미 주문으로 들어갔습니다. 대기와 내역을 확인하세요. 새로 걸려면 한 번 더 누르세요.';
+        return json({ error }, 409);
+    }
+    // 누르는 사이 장이 열렸으면 "장 시작"은 다음 날이다. 화면이 적은 그 장이 아니면 걸지 않는다.
+    if (timed && body.expects !== undefined) {
+        const boundary = nextSession(now, condition === 'at_open' ? 'open' : 'close');
+        if (boundary.getTime() !== Date.parse(String(body.expects))) {
+            const error = `그사이 장이 ${condition === 'at_open' ? '열렸습니다' : '닫혔습니다'}. 다시 주문하세요.`;
+            return json({ error }, 409);
+        }
+    }
     // "당일"은 지금 열려 있는 장이고, 닫혀 있으면 다음에 열리는 장이다. 한국 낮에 오늘 밤 장을 예약할 수 있다.
     const close = nextSession(now, 'close');
     if (
@@ -372,6 +392,8 @@ async function cancel(id: number): Promise<Response> {
         order: { ...reservation, quantity },
         // 확정되기 전이거나 걸렸는지 모르는 주문이 남아 있으면 "취소했다"고 하지 않는다.
         pending: order != null && order.resolvedAt == null,
+        // 그 주문. 화면이 이것이 끝날 때까지 지켜본다.
+        placedId: order?.id ?? null,
     });
 }
 
@@ -388,7 +410,9 @@ async function handler(req: Request): Promise<Response> {
 
     const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
     if (!body) return json({ error: 'Invalid JSON' }, 400);
-    if (body.action !== 'cancel' && body.action !== 'amend') return create(body);
+    if (body.action !== 'cancel' && body.action !== 'amend') {
+        return inRequestQueue(body.requestId, () => create(body));
+    }
 
     if (typeof body.id !== 'number' || !Number.isInteger(body.id)) {
         return json({ error: 'id가 필요합니다' }, 400);

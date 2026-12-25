@@ -1,7 +1,13 @@
 import { Fragment, useEffect, useRef, useState } from 'react';
-import { useMutation, useQueryClient } from '@tanstack/react-query';
+import {
+    useMutation,
+    useMutationState,
+    useQueryClient,
+    type QueryClient,
+} from '@tanstack/react-query';
 import {
     api,
+    ApiError,
     brokerLabel,
     type Account,
     type AccountHolding,
@@ -9,8 +15,18 @@ import {
     type ConditionalOrder,
     type ManualOrder,
     type OutsideOrder,
+    type OutsideOrders,
 } from '@/lib/api';
 import { Stepper } from '@/components/Stepper';
+import {
+    dropOrder,
+    dropOutside,
+    dropReservation,
+    putOrder,
+    putReservation,
+    refreshMine,
+    TRADING,
+} from '@/lib/refresh';
 import { APPEAR_MS, useConfirm } from '@/lib/useConfirm';
 import { FIRST_PAGE, useConditions, useManualOrders, useOutsideOrders } from '@/lib/useMyOrders';
 import {
@@ -121,7 +137,15 @@ export function MyOrders({
                     </button>
                 ))}
             </div>
-            {tab === 'open' && <OpenOrders accounts={accounts} onPick={onPick} onLate={onLate} />}
+            {tab === 'open' && (
+                <OpenOrders
+                    accounts={accounts}
+                    onPick={onPick}
+                    onLate={onLate}
+                    // 마지막 하나를 취소해도 목록이 저절로 보유로 넘어가지 않는다. 결과를 적을 자리가 사라진다.
+                    onCancel={() => onTab('open')}
+                />
+            )}
             {tab === 'holdings' && (
                 <Holdings
                     account={account}
@@ -183,10 +207,13 @@ export function OpenOrders({
     accounts,
     onPick,
     onLate,
+    onCancel,
 }: {
     accounts: Account[];
     onPick: (symbol: string, broker: string) => void;
     onLate?: LateNotice;
+    /** 취소를 눌렀다. */
+    onCancel?: () => void;
 }) {
     const orders = useManualOrders();
     const conditions = useConditions();
@@ -209,6 +236,7 @@ export function OpenOrders({
                 accounts={accounts}
                 onPick={onPick}
                 onLate={onLate}
+                onCancel={onCancel}
                 empty={failed ? null : isRead ? '대기 중인 주문이 없습니다.' : '불러오는 중…'}
             />
         </>
@@ -235,21 +263,153 @@ interface CancelTarget {
     reservation?: ConditionalOrder;
     outside?: OutsideOrder;
 }
-/** `done`은 확정됐는지다. 증권사가 요청만 받았으면 false. `quantity`는 거둔 수량이다: 그사이 체결된 것까지 취소했다고 하지 않는다. */
-const cancelOne = async ({ order, reservation, outside }: CancelTarget) => {
+/** 못 했다는 말에 붙이는 이름. 여러 줄을 겹쳐 누를 수 있어, 붙이지 않으면 다른 줄의 일로 읽는다. */
+const nameOf = ({ order, reservation, outside }: CancelTarget) =>
+    reservation
+        ? `${reservation.symbol} ${reservedAction(reservation)}`
+        : `${(order ?? outside)!.symbol} ${sideLabel((order ?? outside)!.side)}`;
+const orderKey = (o: ManualOrder) => `order-${o.id}`;
+const reservationKey = (id: number) => `reservation-${id}`;
+const outsideKey = (o: OutsideOrder) => `outside-${o.broker}-${o.orderId}`;
+const keyOf = ({ order, reservation, outside }: CancelTarget) =>
+    order ? orderKey(order) : reservation ? reservationKey(reservation.id) : outsideKey(outside!);
+
+/** 보낸 취소의 `mutationKey`. */
+const CANCELING = ['canceling'];
+/**
+ * 취소하고 있는 줄. 누른 그때부터 목록에서 사라질 때까지다. 대기 창과 아래 목록이 같은 주문을 따로 그리므로, 어느 쪽에서 눌렀든 둘 다
+ * 그렇게 보인다.
+ */
+function useCanceling(): Set<string> {
+    const sent = useMutationState({
+        filters: { mutationKey: CANCELING, status: 'pending' },
+        select: ({ state }) => (state.variables as CancelTarget[]).map(keyOf),
+    });
+    return new Set(sent.flat());
+}
+
+interface Canceled {
+    /** 어떻게 됐는가. `asked`는 증권사가 요청만 받은 것이다: 아직 체결될 수 있어 취소했다고 하지 않는다. */
+    outcome: 'canceled' | 'asked' | 'filled' | 'replaced';
+    /** 거둔 수량. 그사이 체결된 것까지 취소했다고 하지 않는다. */
+    quantity: number;
+    /** 취소한 예약과, 증권사에서 아직 끝나지 않은 그 예약의 주문. */
+    left?: { reservation: ConditionalOrder; placedId: number | null | undefined };
+}
+/** 끝난 주문이 어떻게 끝났는가. 정정된 것은 취소된 것이 아니다: 이은 주문이 살아 있다. */
+const endOf = (o: ManualOrder): Canceled => {
+    const quantity = o.quantity - o.filledQuantity;
+    const outcome = o.status === 'replaced' ? 'replaced' : quantity > 0 ? 'canceled' : 'filled';
+    return { outcome, quantity };
+};
+/** 하나를 취소하고, 확정됐으면 목록에서 바로 지운다. */
+async function sendCancel(client: QueryClient, target: CancelTarget): Promise<Canceled> {
+    const { order, reservation, outside } = target;
     if (outside) {
         const { quantity, pending } = await api.cancelOutsideOrder(outside);
-        return { done: !pending, quantity };
+        if (!pending) dropOutside(client, outside);
+        return { outcome: pending ? 'asked' : 'canceled', quantity };
     }
     if (reservation) {
-        const { order: ended, pending } = await api.cancelCondition(reservation.id);
-        return { done: !pending, quantity: ended.quantity };
+        const { order: ended, pending, placedId } = await api.cancelCondition(reservation.id);
+        const { quantity } = ended;
+        if (pending) {
+            return { outcome: 'asked', quantity, left: { reservation: ended, placedId } };
+        }
+        dropReservation(client, ended);
+        return { outcome: 'canceled', quantity };
     }
-    const { order: latest } = await api.cancelOrder(order!.id);
-    return { done: !isLiveOrder(latest), quantity: latest.quantity - latest.filledQuantity };
-};
-/** 취소하면 아래 줄이 올라온다. 이어서 닿은 손가락이 그 줄까지 취소하지 않게 잠깐 받지 않는다. */
-const AFTER_CANCEL_MS = 1000;
+    try {
+        const { order: latest } = await api.cancelOrder(order!.id);
+        putOrder(client, latest);
+        const end = endOf(latest);
+        return isLiveOrder(latest) ? { ...end, outcome: 'asked' } : end;
+    } catch (err) {
+        // 그사이 체결됐으면 그렇다는 답과 함께 지금의 주문이 온다.
+        if (err instanceof ApiError && err.order) putOrder(client, err.order);
+        throw err;
+    }
+}
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+/**
+ * 다시 읽는 것을 이만큼만 기다린다. 연결이 멈추면 버튼이 잠긴 채로 남는다. 서버는 목록을 주기 전에 증권사를 3초까지 기다리므로 그보다 길어야
+ * 한다: 짧으면 느린 증권사의 답을 늘 버린다.
+ */
+const READ_MS = 5000;
+/** 증권사가 취소를 받기만 했을 때 확정되기를 지켜보는 간격과 시간. */
+const WATCH_EVERY_MS = 1000;
+const WATCH_MS = 10_000;
+/** 지켜볼 때 묻는 끝난 주문의 수. 모자라면 그사이 체결된 것이 밀려나 취소된 것으로 읽힌다. */
+const WATCH_LIMIT = 200;
+/** 못 읽었거나 늦으면 null이다. 사라진 것과 다르다. */
+const readNow = <T,>(isNeeded: boolean, read: () => Promise<T>): Promise<T | null> =>
+    isNeeded
+        ? Promise.race([read(), sleep(READ_MS).then(() => null)]).catch(() => null)
+        : Promise.resolve(null);
+/** 요청만 된 취소가 지금 어떻게 됐는가. 아직 걸려 있거나 알 수 없으면 null. 끝났으면 목록에서도 바로 지운다. */
+function settledNow(
+    client: QueryClient,
+    { order, outside }: CancelTarget,
+    sent: Canceled,
+    orders: ManualOrder[] | null,
+    fromApps: OutsideOrders | null,
+): Canceled | null {
+    if (outside) {
+        const isGone =
+            fromApps != null &&
+            !fromApps.failed.includes(outside.broker) &&
+            !fromApps.orders.some((o) => outsideKey(o) === outsideKey(outside));
+        if (!isGone) return null;
+        dropOutside(client, outside);
+        // 장부에 없는 주문이라, 사라진 것이 취소인지 체결인지 모른다. 요청했다고만 한다.
+        return sent;
+    }
+    const id = order?.id ?? sent.left?.placedId;
+    if (!orders || id == null) return null;
+    const found = orders.find((o) => o.id === id);
+    if (found && found.resolvedAt == null) return null;
+    if (!found) {
+        const of = order ? order.conditionId : sent.left!.reservation.id;
+        // 예약이 건 지정가는 한 주도 체결되지 않고 끝나면 목록에 없다. 직접 낸 주문은 늘 있으므로 없으면 모르는 것이고, 그 예약의 다른 주문이
+        // 살아 있으면 증권사 앱에서 정정해 이어진 것이다.
+        if (of == null || orders.some((o) => o.conditionId === of && isLiveOrder(o))) return null;
+    }
+    if (sent.left) dropReservation(client, sent.left.reservation);
+    if (!found) {
+        if (order) dropOrder(client, order.id);
+        return { ...sent, outcome: 'canceled' };
+    }
+    putOrder(client, found);
+    return endOf(found);
+}
+/** 요청만 된 취소가 어떻게 끝나는지 지켜본다. 끝내 모르는 것은 `asked`로 남는다. */
+async function watchCancels(
+    client: QueryClient,
+    sent: ReadonlyArray<readonly [CancelTarget, Canceled]>,
+): Promise<Canceled[]> {
+    const results = sent.map(([, result]) => result);
+    let waiting = [...sent.keys()].filter((i) => results[i]!.outcome === 'asked');
+    const end = Date.now() + WATCH_MS;
+    while (waiting.length > 0 && Date.now() < end) {
+        await sleep(WATCH_EVERY_MS);
+        const isOutside = (i: number) => sent[i]![0].outside != null;
+        const [orders, fromApps] = await Promise.all([
+            readNow(!waiting.every(isOutside), () => api.getManualOrders(WATCH_LIMIT)),
+            readNow(waiting.some(isOutside), () => api.getOutsideOrders()),
+        ]);
+        waiting = waiting.filter((i) => {
+            const done = settledNow(client, sent[i]![0], results[i]!, orders, fromApps);
+            if (done) results[i] = done;
+            return !done;
+        });
+    }
+    return results;
+}
+
+/** 줄의 자리가 바뀌면 이만큼 받지 않는다. 이어서 닿은 손가락이 그 자리에 온 다른 줄을 취소하지 않게 한다. */
+const AFTER_MOVED_MS = 1000;
+const JUST_TOLD_MS = 500;
 interface QuantityChange {
     /** 고치기 시작할 때 보여준 남은 수량과, 그때까지 체결된 수량. */
     from: number;
@@ -268,6 +428,7 @@ export function Waiting({
     accounts = [],
     onPick,
     onLate,
+    onCancel,
     empty = null,
     brief = false,
 }: {
@@ -281,6 +442,7 @@ export function Waiting({
     /** 그 계좌에서 그 종목을 연다. 이미 그 종목을 보고 있으면 넘기지 않는다. */
     onPick?: (symbol: string, broker: string) => void;
     onLate?: LateNotice;
+    onCancel?: () => void;
     /** 걸어 둔 것이 없을 때의 말. */
     empty?: string | null;
     /** 한 종목의 손절, 익절 창 안이다. 종목을 빼고 가격을 이름 옆에 적어 짧게 한다: 바로 아래가 고치는 칸이다. */
@@ -292,26 +454,59 @@ export function Waiting({
     const isFresh = () => Date.now() - appearedAt < APPEAR_MS;
     const [notice, setNotice] = useState<Notice | null>(null);
     const mounted = useRef(true);
+    const late = useRef(onLate);
+    /** 방금 한 말. 마지막 줄이 사라지면서 이 목록도 닫히면 읽을 새가 없다: 밖에서 이어 말한다. */
+    const told = useRef<{ at: number; result: Notice } | null>(null);
+    useEffect(() => {
+        late.current = onLate;
+    }, [onLate]);
     useEffect(() => {
         mounted.current = true;
         return () => {
             mounted.current = false;
+            if (told.current && Date.now() - told.current.at < JUST_TOLD_MS) {
+                late.current?.(told.current.result);
+            }
         };
     }, []);
-    const tell = (result: Notice) => (mounted.current ? setNotice(result) : onLate?.(result));
+    const tell = (result: Notice) => {
+        if (!mounted.current) return late.current?.(result);
+        // 겹쳐 누른 것 가운데 앞의 것이 실패했으면, 뒤의 성공이 그 말을 덮지 않는다. 걸려 있는 주문을 취소된 줄 안다.
+        const before = told.current?.result;
+        const shown = before && !before.ok && result.ok ? before : result;
+        told.current = { at: Date.now(), result: shown };
+        setNotice(shown);
+    };
+    const clearNotice = () => {
+        told.current = null;
+        setNotice(null);
+    };
     const [editing, setEditing] = useState<string | null>(null);
-    const refresh = () => {
-        // 취소나 정정이 늦었으면 이미 체결됐다. 그 결과까지 바로 보여야 한다.
-        for (const key of ['manual-orders', 'conditions', 'open-orders', 'accounts']) {
-            void queryClient.invalidateQueries({ queryKey: [key] });
-        }
+    // 취소나 정정이 늦었으면 이미 체결됐다. 그 결과까지 바로 보여야 한다.
+    const refresh = () => void refreshMine(queryClient, TRADING);
+    const sent = useCanceling();
+    /** 취소하고 있는 줄인가. 예약을 취소하면, 증권사에 걸어 둔 그 예약의 주문이 확정될 때까지 따로 한 줄로 보인다. */
+    const isCanceling = (target: CancelTarget) =>
+        sent.has(keyOf(target)) || sent.has(reservationKey(target.order?.conditionId ?? NaN));
+    const startCancel = () => {
+        clearNotice();
+        onCancel?.();
     };
 
     const cancel = useMutation({
-        mutationFn: cancelOne,
-        onMutate: () => setNotice(null),
-        onSuccess: ({ done, quantity }, { order: own, reservation, outside: other }) => {
+        mutationKey: CANCELING,
+        mutationFn: async ([target]: CancelTarget[]) => {
+            const result = await sendCancel(queryClient, target!);
+            return (await watchCancels(queryClient, [[target!, result]]))[0]!;
+        },
+        onMutate: startCancel,
+        onSuccess: ({ outcome, quantity }, [target]) => {
+            const { order: own, reservation, outside: other } = target!;
             const order = own ?? other;
+            if (outcome === 'filled' || outcome === 'replaced') {
+                const why = outcome === 'filled' ? '체결된 주문입니다.' : '정정된 주문입니다.';
+                return tell({ ok: false, text: `${nameOf(target!)}: 이미 ${why}` });
+            }
             // 무엇이 지워졌는지 가격까지 말한다. 비슷한 줄이 여럿이다.
             const what = order
                 ? `${order.symbol} ${quantity}주 ${sideLabel(order.side)} 주문(${
@@ -320,75 +515,90 @@ export function Waiting({
                 : `${reservation!.symbol} ${quantity}주 ${reservationName(reservation!)}(${describeReservation(reservation!)})`;
             tell({
                 ok: true,
-                text: `${what}${done ? '을 취소했습니다.' : '의 취소를 요청했습니다.'}`,
+                text: `${what}${outcome === 'canceled' ? '을 취소했습니다.' : '의 취소를 요청했습니다.'}`,
             });
         },
-        onError: (err, { order: own, reservation, outside: other }) => {
-            const { symbol } = (own ?? reservation ?? other)!;
-            tell({
-                ok: false,
-                text: `${mounted.current ? '' : `${symbol} `}${unsure(err, '취소')}`,
-            });
-        },
-        onSettled: () => {
-            refresh();
-            setResting(true);
-        },
+        onError: (err, [target]) =>
+            tell({ ok: false, text: `${nameOf(target!)}: ${unsure(err, '취소')}` }),
+        onSettled: refresh,
     });
-    const [resting, setResting] = useState(false);
-    useEffect(() => {
-        if (!resting) return;
-        const timer = setTimeout(() => setResting(false), AFTER_CANCEL_MS);
-        return () => clearTimeout(timer);
-    }, [resting]);
     const cancelAll = useMutation({
-        mutationFn: async () => {
+        mutationKey: CANCELING,
+        mutationFn: async (targets: CancelTarget[]) => {
             // 한 건씩 낸다. 같은 종목의 취소가 겹치지 않고, 하나가 실패해도 나머지는 취소한다.
-            const targets: CancelTarget[] = [
-                ...orders.map((order) => ({ order })),
-                ...outside.map((o) => ({ outside: o })),
-                ...reservations.map((reservation) => ({ reservation })),
-            ];
-            const results: Array<'done' | 'asked' | 'failed' | 'unknown'> = [];
+            const answered: Array<[CancelTarget, Canceled]> = [];
+            let failed = 0;
+            let unknown = 0;
             for (const target of targets) {
-                results.push(
-                    await cancelOne(target).then(
-                        ({ done }) => (done ? 'done' : 'asked'),
-                        (err) => (isNoAnswer(err) ? 'unknown' : 'failed'),
-                    ),
-                );
+                try {
+                    answered.push([target, await sendCancel(queryClient, target)]);
+                } catch (err) {
+                    if (isNoAnswer(err)) unknown++;
+                    else failed++;
+                }
             }
-            return results;
+            const results = await watchCancels(queryClient, answered);
+            const count = (...outcomes: Canceled['outcome'][]) =>
+                results.filter((r) => outcomes.includes(r.outcome)).length;
+            // 그사이 체결됐거나 정정돼 살아 있으면 취소하지 못한 것이다.
+            return { failed: failed + count('filled', 'replaced'), unknown, asked: count('asked') };
         },
-        onMutate: () => setNotice(null),
-        onSuccess: (results) => {
-            const count = (what: string) => results.filter((r) => r === what).length;
+        onMutate: startCancel,
+        onSuccess: ({ failed, unknown, asked }) => {
             const troubles = [
-                count('failed') > 0 && `${count('failed')}건을 취소하지 못했습니다.`,
-                count('unknown') > 0 &&
-                    `${count('unknown')}건은 답을 받지 못했습니다. 취소됐을 수 있습니다.`,
+                failed > 0 && `${failed}건을 취소하지 못했습니다.`,
+                unknown > 0 && `${unknown}건은 답을 받지 못했습니다. 취소됐을 수 있습니다.`,
             ].filter(Boolean);
             tell(
                 troubles.length > 0
                     ? { ok: false, text: `${troubles.join(' ')} 목록을 확인하세요.` }
-                    : count('asked') > 0
+                    : asked > 0
                       ? { ok: true, text: '취소를 요청했습니다. 목록을 확인하세요.' }
                       : { ok: true, text: '모두 취소했습니다.' },
             );
         },
         onSettled: refresh,
     });
-    const all = useConfirm(() => cancelAll.mutate());
-    const stops = reservations.filter((r) => r.side === 'sell' && r.condition === 'price_lte');
-    const cancelable = orders.length + outside.length + reservations.length;
-    const shown = cancelable + brokerReservations.length;
+    /** 이미 취소하고 있는 것은 다시 취소하지 않는다. */
+    const targets: CancelTarget[] = [
+        ...orders.map((order) => ({ order })),
+        ...outside.map((o) => ({ outside: o })),
+        ...reservations.map((reservation) => ({ reservation })),
+    ].filter((target) => !isCanceling(target));
+    const keys = [
+        ...orders.map(orderKey),
+        ...outside.map(outsideKey),
+        ...reservations.map((r) => reservationKey(r.id)),
+        ...brokerReservations.map((r) => `broker-${r.broker}-${r.id}`),
+    ];
+    const rows = keys.length;
+    // 남아 있는 줄의 자리가 바뀌었다: 위의 줄이 사라졌거나, 취소하는 예약의 주문이 맨 위에 새로 나타났다. 방금까지 누르던 자리에 다른 주문이
+    // 와 있으므로 잠깐 받지 않는다.
+    const [resting, setResting] = useState(false);
+    const [keysBefore, setKeysBefore] = useState(keys);
+    if (keys.join() !== keysBefore.join()) {
+        setKeysBefore(keys);
+        if (keysBefore.some((key, i) => keys.includes(key) && keys[i] !== key)) setResting(true);
+    }
+    useEffect(() => {
+        if (!resting) return;
+        const timer = setTimeout(() => setResting(false), AFTER_MOVED_MS);
+        return () => clearTimeout(timer);
+    }, [resting, keysBefore]);
+    const all = useConfirm(() => cancelAll.mutate(targets), targets.map(keyOf).join());
+    const stops = targets.filter(
+        ({ reservation: r }) => r?.side === 'sell' && r.condition === 'price_lte',
+    ).length;
+    const fromApp = targets.filter((target) => target.outside).length;
     const brokers = [
-        ...new Set([...orders, ...outside, ...reservations].map((o) => brokerLabel(o.broker))),
+        ...new Set(
+            targets.map((t) => brokerLabel((t.order ?? t.outside ?? t.reservation)!.broker)),
+        ),
     ];
     const included = [
         brokers.length > 1 && brokers.join(', '),
-        stops.length > 0 && `손절 ${stops.length}건 포함`,
-        outside.length > 0 && `증권사 앱에서 낸 ${outside.length}건 포함`,
+        stops > 0 && `손절 ${stops}건 포함`,
+        fromApp > 0 && `증권사 앱에서 낸 ${fromApp}건 포함`,
     ].filter(Boolean);
     const amend = useMutation({
         mutationFn: async (change: {
@@ -400,15 +610,25 @@ export function Waiting({
             quantity: QuantityChange | null;
         }) => {
             const { order, reservation, value, quantity } = change;
-            if (change.outside || order) {
-                const { pending } = order
-                    ? await api.amendOrder(order.id, {
-                          limitPrice: value ?? Number(order.limitPrice),
-                          ...(quantity && { quantity: quantity.to, filled: quantity.filled }),
-                      })
-                    : await api.amendOutsideOrder(change.outside!, value!);
-                // 증권사가 접수만 했으면 아직 거절될 수 있다. 됐다고 하지 않는다.
-                return pending ? '정정을 요청했습니다. 목록에서 확인하세요.' : null;
+            // 증권사가 접수만 했으면 아직 거절될 수 있다. 됐다고 하지 않는다.
+            const asked = '정정을 요청했습니다. 목록에서 확인하세요.';
+            if (order) {
+                const { order: next, pending } = await api.amendOrder(order.id, {
+                    limitPrice: value ?? Number(order.limitPrice),
+                    ...(quantity && { quantity: quantity.to, filled: quantity.filled }),
+                });
+                putOrder(queryClient, next, order.id);
+                // 새 주문이 없으면 고치는 사이 다 체결된 것이다.
+                if (next.id === order.id && !isLiveOrder(next)) {
+                    return endedText({ status: 'canceled' });
+                }
+                return pending ? asked : null;
+            }
+            if (change.outside) {
+                const { pending } = await api.amendOutsideOrder(change.outside, value!);
+                // 정정하면 주문 번호가 바뀌는데 답에는 없다. 목록에서 새 번호를 읽은 뒤에 됐다고 한다.
+                await Promise.race([refreshMine(queryClient, ['open-orders']), sleep(READ_MS)]);
+                return pending ? asked : null;
             }
             const { order: amended } = await api.amendCondition(reservation!.id, {
                 ...(quantity && { quantity: quantity.to, filled: quantity.filled }),
@@ -418,19 +638,27 @@ export function Waiting({
                       ? { triggerPct: value }
                       : { triggerPrice: value }),
             });
+            putReservation(queryClient, amended);
             return endedText(amended);
         },
-        onMutate: () => setNotice(null),
+        onMutate: clearNotice,
         onSuccess: (ended, change) => {
             setEditing(null);
             const text = change.reservation ? '수정했습니다.' : '정정했습니다.';
             tell({ ok: true, text: ended ?? text });
         },
-        onError: (err, change) =>
-            tell({ ok: false, text: unsure(err, change.reservation ? '수정' : '정정') }),
+        onError: (err, change) => {
+            // 기존 주문은 취소되고 새 주문은 실패했을 수도 있다. 그러면 실패한 새 주문이 온다.
+            if (change.order && err instanceof ApiError && err.order) {
+                putOrder(queryClient, err.order, change.order.id);
+            }
+            const why = unsure(err, change.reservation ? '수정' : '정정');
+            tell({ ok: false, text: `${nameOf(change)}: ${why}` });
+        },
         onSettled: refresh,
     });
-    const busy = cancel.isPending || resting || cancelAll.isPending || amend.isPending;
+    /** 다른 줄은 취소 하나를 기다리는 동안에도 누를 수 있다. 그 줄만 잠근다(`isCanceling`). */
+    const busy = resting || cancelAll.isPending || amend.isPending;
 
     return (
         <>
@@ -442,13 +670,13 @@ export function Waiting({
                     {notice.text}
                 </p>
             )}
-            {shown === 0 && empty && (
+            {rows === 0 && empty && (
                 <p className="py-4 text-center text-xs text-neutral-500">{empty}</p>
             )}
-            {shown > 0 && (
+            {rows > 0 && (
                 <ul className="divide-line divide-y">
                     {orders.map((o) => {
-                        const key = `order-${o.id}`;
+                        const key = orderKey(o);
                         const rest = o.quantity - o.filledQuantity;
                         return (
                             <li key={key} className="py-2">
@@ -469,7 +697,8 @@ export function Waiting({
                                     editLabel={o.limitPrice && !o.amending ? '정정' : null}
                                     editing={editing === key}
                                     onEdit={() => setEditing(editing === key ? null : key)}
-                                    onCancel={() => !isFresh() && cancel.mutate({ order: o })}
+                                    onCancel={() => !isFresh() && cancel.mutate([{ order: o }])}
+                                    canceling={isCanceling({ order: o })}
                                     onPick={onPick && (() => onPick(o.symbol, o.broker))}
                                     busy={busy}
                                 />
@@ -484,6 +713,7 @@ export function Waiting({
                                         filled={o.chainFilled ?? o.filledQuantity}
                                         submitLabel="정정하기"
                                         busy={busy}
+                                        sending={amend.isPending}
                                         onSubmit={(value, quantity) =>
                                             amend.mutate({ order: o, value, quantity })
                                         }
@@ -493,7 +723,7 @@ export function Waiting({
                         );
                     })}
                     {outside.map((o) => {
-                        const key = `outside-${o.broker}-${o.orderId}`;
+                        const key = outsideKey(o);
                         const { price, how } = outsideOrderText(o);
                         return (
                             <li key={key} className="py-2">
@@ -512,7 +742,8 @@ export function Waiting({
                                     editLabel={o.type === 'limit' ? '정정' : null}
                                     editing={editing === key}
                                     onEdit={() => setEditing(editing === key ? null : key)}
-                                    onCancel={() => !isFresh() && cancel.mutate({ outside: o })}
+                                    onCancel={() => !isFresh() && cancel.mutate([{ outside: o }])}
+                                    canceling={isCanceling({ outside: o })}
                                     onPick={onPick && (() => onPick(o.symbol, o.broker))}
                                     busy={busy}
                                 />
@@ -524,6 +755,7 @@ export function Waiting({
                                         priceOnly
                                         submitLabel="정정하기"
                                         busy={busy}
+                                        sending={amend.isPending}
                                         onSubmit={(value, quantity) =>
                                             amend.mutate({ outside: o, value, quantity })
                                         }
@@ -533,7 +765,7 @@ export function Waiting({
                         );
                     })}
                     {reservations.map((r) => {
-                        const key = `reservation-${r.id}`;
+                        const key = reservationKey(r.id);
                         const pct = r.triggerPct == null ? null : Number(r.triggerPct);
                         return (
                             <li key={key} className="py-2">
@@ -572,7 +804,10 @@ export function Waiting({
                                     editLabel="수정"
                                     editing={editing === key}
                                     onEdit={() => setEditing(editing === key ? null : key)}
-                                    onCancel={() => !isFresh() && cancel.mutate({ reservation: r })}
+                                    onCancel={() =>
+                                        !isFresh() && cancel.mutate([{ reservation: r }])
+                                    }
+                                    canceling={isCanceling({ reservation: r })}
                                     onPick={onPick && (() => onPick(r.symbol, r.broker))}
                                     busy={busy}
                                 />
@@ -598,6 +833,7 @@ export function Waiting({
                                         filled={r.filledQuantity}
                                         submitLabel="수정하기"
                                         busy={busy}
+                                        sending={amend.isPending}
                                         onSubmit={(value, quantity) =>
                                             amend.mutate({
                                                 reservation: r,
@@ -635,7 +871,7 @@ export function Waiting({
                     ))}
                 </ul>
             )}
-            {cancelable > 1 && !brief && (
+            {(targets.length > 1 || cancelAll.isPending) && !brief && (
                 <button
                     type="button"
                     disabled={busy}
@@ -647,7 +883,7 @@ export function Waiting({
                     {cancelAll.isPending
                         ? '취소하는 중…'
                         : all.armed
-                          ? `한 번 더 누르면 ${cancelable}건 모두 취소${
+                          ? `한 번 더 누르면 ${targets.length}건 모두 취소${
                                 included.length > 0 ? ` (${included.join(', ')})` : ''
                             }`
                           : '전체 취소'}
@@ -670,6 +906,7 @@ function WaitingRow({
     editing = false,
     onEdit,
     onCancel,
+    canceling = false,
     onPick,
     busy,
     brief = false,
@@ -690,6 +927,8 @@ function WaitingRow({
     onEdit?: () => void;
     /** 여기서 취소할 수 없는 것이면 없다. */
     onCancel?: () => void;
+    /** 취소하고 있다. 목록에서 사라질 때까지 이 줄은 누를 수 없다. */
+    canceling?: boolean;
     onPick?: () => void;
     busy: boolean;
 }) {
@@ -735,26 +974,33 @@ function WaitingRow({
             {editLabel && (
                 <button
                     type="button"
-                    disabled={busy}
+                    disabled={busy || canceling}
                     onClick={onEdit}
                     aria-label={`${name} ${editing ? '닫기' : editLabel}`}
-                    className={`${button} bg-fill text-neutral-200`}
+                    className={`${button} bg-fill text-neutral-200 ${canceling ? 'invisible' : ''}`}
                 >
                     {editing ? '닫기' : editLabel}
                 </button>
             )}
             {/* 고치는 중에는 숨긴다. "닫기" 옆의 "취소"는 고치기를 그만두는 버튼으로 읽힌다. */}
-            {!editing && onCancel && (
-                <button
-                    type="button"
-                    disabled={busy}
-                    onClick={onCancel}
-                    aria-label={`${name} 취소`}
-                    className={`${button} bg-red-500/10 text-red-400`}
-                >
-                    취소
-                </button>
-            )}
+            {/* "취소 중"은 버튼의 폭 그대로다. 누른 자리에서 바뀌고, 옆 글자가 줄을 바꾸지 않는다. */}
+            {(canceling || !editing) &&
+                onCancel &&
+                (canceling ? (
+                    <span className="flex min-h-11 min-w-12 shrink-0 items-center justify-center text-xs text-neutral-400">
+                        취소 중
+                    </span>
+                ) : (
+                    <button
+                        type="button"
+                        disabled={busy}
+                        onClick={onCancel}
+                        aria-label={`${name} 취소`}
+                        className={`${button} bg-red-500/10 text-red-400`}
+                    >
+                        취소
+                    </button>
+                ))}
         </div>
     );
 }
@@ -776,6 +1022,7 @@ function EditForm({
     priceOnly = false,
     submitLabel,
     busy,
+    sending,
     onSubmit,
 }: {
     /** 가격이나 %. 장 시작, 장 마감 예약은 고칠 것이 수량뿐이라 null이다. */
@@ -789,6 +1036,8 @@ function EditForm({
     priceOnly?: boolean;
     submitLabel: string;
     busy: boolean;
+    /** 고친 것을 보내고 있다. */
+    sending: boolean;
     onSubmit: (value: number | null, quantity: QuantityChange | null) => void;
 }) {
     const [valueText, setValueText] = useState(field?.value ?? '');
@@ -811,8 +1060,7 @@ function EditForm({
     const more = nextQuantity > from;
     const sooner = toward != null && change * toward >= SOONER_CHANGE;
     const ask = far || more || sooner;
-    const { armed, press, disarm } = useConfirm(save);
-    useEffect(() => disarm(), [disarm, valueText, quantityText]);
+    const { armed, press } = useConfirm(save, [valueText, quantityText].join('|'));
     return (
         <div className="mt-2 grid grid-cols-2 gap-2">
             {field && (
@@ -863,7 +1111,7 @@ function EditForm({
                 onClick={ask ? press : save}
                 className="bg-ink text-page col-span-2 min-h-11 rounded text-sm font-semibold disabled:opacity-40"
             >
-                {busy ? '처리 중…' : armed ? `한 번 더 누르면 ${submitLabel}` : submitLabel}
+                {sending ? '처리 중…' : armed ? `한 번 더 누르면 ${submitLabel}` : submitLabel}
             </button>
         </div>
     );

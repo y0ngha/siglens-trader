@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { vi, describe, it, expect, beforeEach } from 'vitest';
@@ -1054,6 +1054,118 @@ describe('SettingsPage', () => {
             const msg = screen.getByRole('status');
             expect(msg.textContent).toMatch(/오류/);
         });
+    });
+
+    /** 저장한 값을 돌려주는 서버. `refuse`에 있는 칸은 거절한다. */
+    const liveConfig = (refuse: string[] = []) => {
+        const values: Record<string, unknown> = {};
+        mockedApi.getConfig.mockImplementation(async () => ({
+            ...mockConfig,
+            config: [
+                ...mockConfig.config.filter((c) => !(c.key in values)),
+                ...Object.entries(values).map(([key, value]) => ({ key, value, updatedAt: '' })),
+            ],
+        }));
+        mockedApi.updateConfig.mockImplementation(async (body) => {
+            const { key, value } = body as { key: string; value: unknown };
+            if (refuse.includes(key)) {
+                throw new ApiError(400, JSON.stringify({ error: `${key} 범위를 벗어났습니다` }));
+            }
+            values[key] = value;
+        });
+    };
+    const typeRisk = async (label: string, value: string) => {
+        const input = await screen.findByLabelText(label);
+        fireEvent.change(input, { target: { value } });
+        return input;
+    };
+
+    it('worst: 여러 칸을 한 번에 저장해도 저장됐다고 말하고 버튼이 사라진다', async () => {
+        liveConfig();
+        renderWithQuery(<SettingsPage />);
+        const rsi = await typeRisk('매수 기준 RSI(2)', '8');
+        const days = await typeRisk('최대 보유 거래일', '7');
+        const trades = await typeRisk('일일 최대 거래 횟수', '15');
+        fireEvent.click(screen.getByRole('button', { name: '저장' }));
+        expect(await screen.findByRole('button', { name: '저장 중…' })).toBeDisabled();
+        expect(await screen.findByText('설정이 저장되었습니다')).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: /^저장/ })).not.toBeInTheDocument();
+        expect([rsi, days, trades].map((i) => (i as HTMLInputElement).value)).toEqual([
+            '8',
+            '7',
+            '15',
+        ]);
+    });
+
+    it('worst: 하나만 거절되면 그 칸만 적은 그대로 남기고 무엇이 왜 안 됐는지 말한다', async () => {
+        liveConfig(['mr_max_hold_days']);
+        renderWithQuery(<SettingsPage />);
+        await typeRisk('매수 기준 RSI(2)', '8');
+        const days = await typeRisk('최대 보유 거래일', '99');
+        fireEvent.click(screen.getByRole('button', { name: '저장' }));
+        expect(
+            await screen.findByText('오류: 최대 보유 거래일: mr_max_hold_days 범위를 벗어났습니다'),
+        ).toBeInTheDocument();
+        expect(days).toHaveValue(99);
+        // 남은 것은 그 칸 하나다. 다시 누르면 그것만 보낸다.
+        mockedApi.updateConfig.mockClear();
+        fireEvent.click(screen.getByRole('button', { name: '저장' }));
+        await waitFor(() => expect(mockedApi.updateConfig).toHaveBeenCalledTimes(1));
+    });
+
+    it('worst: 저장하는 사이 다시 고친 칸은 지우지 않는다', async () => {
+        liveConfig();
+        let release!: () => void;
+        const save = mockedApi.updateConfig.getMockImplementation()!;
+        mockedApi.updateConfig.mockImplementation(async (body) => {
+            await new Promise<void>((resolve) => (release = resolve));
+            return save(body);
+        });
+        renderWithQuery(<SettingsPage />);
+        const rsi = await typeRisk('매수 기준 RSI(2)', '8');
+        fireEvent.click(screen.getByRole('button', { name: '저장' }));
+        await screen.findByRole('button', { name: '저장 중…' });
+        await typeRisk('매수 기준 RSI(2)', '9');
+        release();
+        await screen.findByText('설정이 저장되었습니다');
+        expect(rsi).toHaveValue(9);
+        expect(screen.getByRole('button', { name: '저장' })).toBeEnabled();
+    });
+
+    it('worst: 연달아 켜고 끄다 앞의 것이 실패했으면 그렇다고 말한다. 늦게 온 "저장되었습니다"가 덮지 않는다', async () => {
+        liveConfig(['mr_weekend_entry_block']);
+        const save = mockedApi.updateConfig.getMockImplementation()!;
+        let release!: () => void;
+        const later = new Promise<void>((resolve) => (release = resolve));
+        mockedApi.updateConfig.mockImplementation(async (body) => {
+            if ((body as { key: string }).key === 'idx_track_enabled') await later;
+            return save(body);
+        });
+        renderWithQuery(<SettingsPage />);
+        const first = '휴장 전날 신규 매수 금지';
+        fireEvent.click(await screen.findByRole('button', { name: `${first} 비활성화` }));
+        fireEvent.click(screen.getByRole('button', { name: '지수 저가 마감 비활성화' }));
+        const failed = '오류: mr_weekend_entry_block 범위를 벗어났습니다';
+        expect(await screen.findByText(failed)).toBeInTheDocument();
+        const reads = mockedApi.getConfig.mock.calls.length;
+        release();
+        // 뒤의 것까지 끝나 다시 읽었다. 실패한 것은 되돌아오고, 된 것은 그대로다.
+        await waitFor(() => expect(mockedApi.getConfig.mock.calls.length).toBeGreaterThan(reads));
+        await screen.findByRole('button', { name: `${first} 비활성화` });
+        await screen.findByRole('button', { name: '지수 저가 마감 활성화' });
+        expect(screen.getByRole('status')).toHaveTextContent(failed);
+        // 다음 것을 누르면 앞의 말은 지운다.
+        fireEvent.click(screen.getByRole('button', { name: '지수 저가 마감 활성화' }));
+        expect(await screen.findByText('저장되었습니다')).toBeInTheDocument();
+    });
+
+    it('worst: 설정을 바꾸면 상태도 바로 다시 읽는다. 다른 화면은 거기서 자동매매가 꺼졌는지 본다', async () => {
+        liveConfig();
+        renderWithQuery(<SettingsPage />);
+        await screen.findByRole('button', { name: '지수 저가 마감 비활성화' });
+        await waitFor(() => expect(mockedApi.getStatus).toHaveBeenCalledTimes(1));
+        fireEvent.click(screen.getByRole('button', { name: '지수 저가 마감 비활성화' }));
+        await waitFor(() => expect(mockedApi.getStatus).toHaveBeenCalledTimes(2));
     });
 
     it('shows success when all risk field saves succeed', async () => {

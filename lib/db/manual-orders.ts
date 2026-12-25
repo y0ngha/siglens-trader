@@ -557,6 +557,24 @@ async function recentManualOrders(tx: DbOrTx, limit: number): Promise<RecentManu
     return [...shown.filter((o) => !hidden.has(o.id)), ...ended];
 }
 
+/**
+ * 목록의 한 줄처럼 읽는다. 정정의 답에 싣는다: 화면이 목록을 다시 읽기 전에 그 줄에 바로 넣고, 이어서 고칠 때 `chainFilled`를 돌려보낸다.
+ * 수량과 앞 주문의 체결은 한 순간의 것이어야 한다: 정정하는 사이 체결된 3주가 `chainFilled`에만 있고 수량에서는 빠지지 않았으면, 그 줄을 보고
+ * 고친 만큼을 더 산다.
+ */
+export const getListedOrder = (db: Db, id: number): Promise<RecentManualOrder | undefined> =>
+    db.transaction(
+        async (tx) => {
+            const order = await getManualOrder(tx, id);
+            if (!order) return undefined;
+            const originalId = originalIdOf(order);
+            const original = originalId == null ? undefined : await getManualOrder(tx, originalId);
+            const amending = original != null && isLiveManualOrder(original);
+            return { ...order, amending, chainFilled: await chainFilled(tx, order) };
+        },
+        { isolationLevel: 'repeatable read' },
+    );
+
 /** 정정으로 생긴 주문의 `client_order_id`. 앞부분이 원주문과 잇는 표시다. 거절된 뒤 다시 정정할 수 있어 끝은 매번 다르다. */
 const replacementPrefix = (originalId: number) => `amend-${originalId}-`;
 export const replacementKey = (originalId: number) =>

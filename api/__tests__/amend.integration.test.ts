@@ -636,6 +636,31 @@ describe.each(fakes)('$broker: 대기 중인 지정가의 정정', (fake) => {
         expect(fake.resting()).toEqual([['매수', 2, 97]]);
     });
 
+    it('worst: 정정의 답은 목록의 그 줄과 같다. 화면은 다시 읽기 전에 그것을 보고 이어서 고친다', async () => {
+        const first = await place();
+        fake.fill(1, 2);
+        for (const change of [{ limitPrice: 96 }, { limitPrice: 97 }, { limitPrice: 97, to: 5 }]) {
+            const [seen] = await live();
+            const { body } = await amend(seen?.id ?? first.id, {
+                ...change,
+                filled: seen?.chainFilled,
+            });
+            const [row] = await live();
+            const answer = JSON.parse(JSON.stringify(body.order)) as typeof row;
+            for (const key of [
+                'id',
+                'quantity',
+                'filledQuantity',
+                'limitPrice',
+                'status',
+            ] as const) {
+                expect([key, answer![key]]).toEqual([key, row![key]]);
+            }
+            expect(answer!.chainFilled ?? answer!.filledQuantity).toBe(row!.chainFilled);
+            expect(answer!.amending ?? false).toBe(row!.amending);
+        }
+    });
+
     it('worst: 취소하는 바로 그때 체결된 것도 뺀다', async () => {
         const { id } = await place();
         fake.onCancel(() => fake.fill(1, 2));
@@ -1245,6 +1270,42 @@ describe('토스는 정정을 접수한 뒤에 확정하거나 거부한다', ()
             expect((await waiting()).map(([, quantity]) => quantity)).toEqual([3]);
         },
     );
+
+    it('worst: 정정이 확정되는 사이 3주가 체결됐으면 답도 남은 7주다. 10주로 답하면 그 줄을 고친 만큼 더 산다', async () => {
+        const id = await placed();
+        const original = toss.state.orders[0]!;
+        // 새 주문을 먼저 묻고 원주문을 묻는다. 그 사이에 원주문이 체결되고 정정이 확정된다.
+        toss.state.settleAfter = 1;
+        msw.use(
+            http.get(`${toss.BASE}/api/v1/orders/${original.orderId}`, () => {
+                if (original.filled === 0) toss.fill(original, 3);
+                return undefined;
+            }),
+        );
+        const { body } = await amend(id);
+        msw.resetHandlers();
+        expect(body).toMatchObject({
+            pending: false,
+            order: { quantity: 7, filledQuantity: 0, chainFilled: 3, amending: false },
+        });
+        const [row] = await live();
+        expect(row).toMatchObject({ id: body.order.id, quantity: 7, chainFilled: 3 });
+        // 그 답을 보고 바로 8주로 바꾼다. 앞의 3주는 그 뒤의 체결이 아니다.
+        const next = { action: 'amend', id: body.order.id, limitPrice: 96, quantity: 8, filled: 3 };
+        expect((await call(ordersPOST, next)).status).toBe(200);
+        expect(await waiting()).toEqual([['pending', 8, 96]]);
+    });
+
+    it('worst: 확정되기 전의 답에는 확인 중이라고 적혀 있다. 화면이 그 줄을 바로 고치게 두지 않는다', async () => {
+        const id = await placed();
+        toss.state.settleAfter = Infinity;
+        const { body } = await amend(id);
+        expect(body).toMatchObject({ pending: true, order: { amending: true, chainFilled: 0 } });
+        toss.state.settleAfter = 0;
+        await waiting();
+        const next = await amend((await live())[0]!.id, 97);
+        expect(next.body).toMatchObject({ pending: false, order: { amending: false } });
+    });
 
     it('worst: 앞서 낸 정정이 확정되기 전에는 다시 고치지 않는다. 몇 주가 남았는지 아직 모른다', async () => {
         const id = await placed();

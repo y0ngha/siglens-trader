@@ -10,6 +10,16 @@ export class ApiError extends Error {
         this.name = 'ApiError';
     }
 
+    /** 서버가 오류에 실어 보낸 지금의 주문("이미 체결된 주문입니다" 같은 답). */
+    get order(): ManualOrder | null {
+        try {
+            const { order } = JSON.parse(this.body) as { order?: ManualOrder | null };
+            return typeof order?.id === 'number' ? order : null;
+        } catch {
+            return null;
+        }
+    }
+
     /** Server-supplied `{ error }` message when present, else the raw body. */
     get displayMessage(): string {
         try {
@@ -406,6 +416,8 @@ export interface AccountHolding {
     avgPrice: number;
     currentPrice: number;
     botQuantity: number;
+    /** 봇 몫 가운데 아직 포지션에 오르지 않은 것: 결과를 확인하는 중인 봇 매수. */
+    botUnbooked?: number;
     /** 수동으로 팔 수 있는 수량(봇 몫 제외). */
     manualQuantity: number;
     /** 내 몫의 평단. 봇과 섞여 셀 수 없으면 null이다. */
@@ -687,7 +699,7 @@ export const api = {
         quantity: number;
         /** 없으면 시장가. */
         limitPrice?: number;
-        /** 이 주문의 번호(UUID). 답을 받지 못해 같은 번호로 다시 보내면 서버가 또 내지 않고 앞의 주문을 돌려준다. */
+        /** 이 주문의 번호(UUID). 답을 받지 못해 같은 번호로 다시 보내면 서버가 또 내지 않고 앞의 주문을 돌려준다. 앞의 것이 예약이었어도 그렇다. */
         requestId?: string;
     }) =>
         /** `duplicate`면 이번에 낸 것이 아니라 같은 번호로 앞에서 나간 주문이다. */
@@ -750,6 +762,8 @@ export const api = {
         validDays?: number;
         /** 손절과 익절을 묶는 번호. 하나가 체결되면 서버가 나머지를 그만큼 줄인다. */
         groupId?: string;
+        /** 시각 예약이면 화면이 적은 그 장의 개장이나 마감. 그사이 장이 열리거나 닫혔으면 서버가 걸지 않는다. */
+        expects?: string;
         /** 이 예약의 번호(UUID). 같은 번호로 다시 보내면 하나 더 걸지 않고 앞에서 건 것을 돌려준다. */
         requestId?: string;
     }) =>
@@ -758,11 +772,15 @@ export const api = {
             body: JSON.stringify(order),
         }),
     /** `pending`이면 증권사에 걸린 주문의 취소가 아직 확정되지 않았다. 답의 `quantity`는 취소된 수량이다. */
+    /** `pending`이면 증권사에 걸어 둔 그 예약의 주문(`placedId`)이 아직 끝나지 않았다. */
     cancelCondition: (id: number) =>
-        fetchJson<{ order: ConditionalOrder; pending?: boolean }>('/conditions', {
-            method: 'POST',
-            body: JSON.stringify({ action: 'cancel', id }),
-        }),
+        fetchJson<{ order: ConditionalOrder; pending?: boolean; placedId?: number | null }>(
+            '/conditions',
+            {
+                method: 'POST',
+                body: JSON.stringify({ action: 'cancel', id }),
+            },
+        ),
     amendCondition: (
         id: number,
         changes: {

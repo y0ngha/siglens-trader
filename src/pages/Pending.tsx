@@ -7,6 +7,7 @@ import { EmptyState } from '@/components/EmptyState';
 import { ErrorMessage } from '@/components/ErrorMessage';
 import { LoadingSkeleton } from '@/components/LoadingSkeleton';
 import { errorText, failureText, sideLabel, usd } from '@/lib/trade';
+import { refreshMine } from '@/lib/refresh';
 import { useConfirm } from '@/lib/useConfirm';
 
 function timeRemaining(expiresAt: string): string {
@@ -34,53 +35,41 @@ export function PendingPage() {
         refetchInterval: 10_000,
     });
 
-    // 결과는 다음 것을 누를 때까지 둔다. 시간으로 지우면 못 보고 지나간다.
+    // 답이 올 때까지 그 줄을 두고 "처리 중"이라고 적는다. 미리 지우면 어떻게 됐는지 모르는 몇 초 동안 화면이 비어 있다.
+    const settled = {
+        // 결과는 다음 것을 누를 때까지 둔다. 시간으로 지우면 못 보고 지나간다.
+        onMutate: () => setFeedback(null),
+        // 승인하면 봇의 포지션과 계좌가 바뀐다.
+        onSettled: () => void refreshMine(queryClient, ['pending']),
+    };
+    const drop = (id: number) =>
+        queryClient.setQueryData<PendingOrder[]>(['pending'], (old) =>
+            old?.filter((o) => o.id !== id),
+        );
     const approveMutation = useMutation({
+        ...settled,
         mutationFn: (id: number) => api.approveOrder(id),
-        onMutate: async (id) => {
-            setFeedback(null);
-            await queryClient.cancelQueries({ queryKey: ['pending'] });
-            const previous = queryClient.getQueryData<PendingOrder[]>(['pending']);
-            queryClient.setQueryData<PendingOrder[]>(['pending'], (old) =>
-                old?.filter((o) => o.id !== id),
-            );
-            return { previous };
-        },
-        onSuccess: ({ accepted, message }) =>
+        onSuccess: ({ accepted, message }, id) => {
+            drop(id);
             setFeedback({
                 type: 'success',
                 message: accepted
                     ? `주문을 냈습니다. ${message ?? '아직 체결 전입니다.'}`
                     : '체결됐습니다',
-            }),
-        onError: (err, _id, context) => {
-            if (context?.previous) {
-                queryClient.setQueryData(['pending'], context.previous);
-            }
-            setFeedback({ type: 'error', message: failureText(err, '승인하지 못했습니다') });
+            });
         },
-        onSettled: () => queryClient.invalidateQueries({ queryKey: ['pending'] }),
+        onError: (err) =>
+            setFeedback({ type: 'error', message: failureText(err, '승인하지 못했습니다') }),
     });
-
     const rejectMutation = useMutation({
+        ...settled,
         mutationFn: (id: number) => api.rejectOrder(id),
-        onMutate: async (id) => {
-            setFeedback(null);
-            await queryClient.cancelQueries({ queryKey: ['pending'] });
-            const previous = queryClient.getQueryData<PendingOrder[]>(['pending']);
-            queryClient.setQueryData<PendingOrder[]>(['pending'], (old) =>
-                old?.filter((o) => o.id !== id),
-            );
-            return { previous };
+        onSuccess: (_, id) => {
+            drop(id);
+            setFeedback({ type: 'success', message: '거부했습니다' });
         },
-        onSuccess: () => setFeedback({ type: 'success', message: '거부했습니다' }),
-        onError: (err, _id, context) => {
-            if (context?.previous) {
-                queryClient.setQueryData(['pending'], context.previous);
-            }
-            setFeedback({ type: 'error', message: `거부하지 못했습니다: ${errorText(err)}` });
-        },
-        onSettled: () => queryClient.invalidateQueries({ queryKey: ['pending'] }),
+        onError: (err) =>
+            setFeedback({ type: 'error', message: `거부하지 못했습니다: ${errorText(err)}` }),
     });
 
     if (isLoading) return <LoadingSkeleton />;
@@ -109,6 +98,8 @@ export function PendingPage() {
                 {orders?.map((order) => {
                     const isExpired = new Date(order.expiresAt) < new Date();
                     const isMutating = approveMutation.isPending || rejectMutation.isPending;
+                    const isMine = ({ isPending, variables }: typeof approveMutation) =>
+                        isPending && variables === order.id;
 
                     return (
                         <li key={order.id} className="border-line bg-card rounded-lg border p-4">
@@ -172,7 +163,7 @@ export function PendingPage() {
                                     text={
                                         isExpired
                                             ? '만료됨'
-                                            : approveMutation.isPending
+                                            : isMine(approveMutation)
                                               ? '처리 중…'
                                               : `${sideLabel(order.side)} 승인`
                                     }
@@ -186,7 +177,10 @@ export function PendingPage() {
                                     className="bg-fill-strong hover:bg-fill-press min-h-[44px] flex-1 rounded-lg px-4 py-2 text-sm font-medium text-neutral-200 transition-colors disabled:opacity-50"
                                     aria-label={`${order.symbol} 거부`}
                                 >
-                                    {rejectMutation.isPending ? '처리 중…' : '거부'}
+                                    {rejectMutation.isPending &&
+                                    rejectMutation.variables === order.id
+                                        ? '처리 중…'
+                                        : '거부'}
                                 </button>
                             </div>
                         </li>

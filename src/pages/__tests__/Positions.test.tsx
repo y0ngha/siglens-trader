@@ -1,10 +1,10 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { vi, describe, it, expect, beforeEach } from 'vitest';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
 import { PositionsPage } from '../Positions';
-import { api, ApiError } from '@/lib/api';
+import { api, ApiError, type AccountHolding } from '@/lib/api';
 
 vi.mock('@/lib/api', async (orig) => ({
     ...(await orig<typeof import('@/lib/api')>()),
@@ -257,9 +257,11 @@ describe('PositionsPage', () => {
         expect(await screen.findByText('AAPL 포지션을 청산했습니다')).toBeInTheDocument();
     });
 
-    it('주문은 나갔는데 아직 체결 전이면 그렇게 말한다', async () => {
+    it('주문은 나갔는데 아직 체결 전이면 그렇게 말한다. 그 줄은 남는다', async () => {
         const user = userEvent.setup();
-        mockedApi.getPositions.mockResolvedValue(mockPositions);
+        mockedApi.getPositions
+            .mockResolvedValueOnce(mockPositions)
+            .mockReturnValue(new Promise(() => {}));
         mockedApi.closePosition.mockResolvedValue({
             accepted: true,
             message: '지금까지 2주 체결됐습니다.',
@@ -270,6 +272,8 @@ describe('PositionsPage', () => {
         expect(
             await screen.findByText('TSLA 매도 주문을 냈습니다. 지금까지 2주 체결됐습니다.'),
         ).toBeInTheDocument();
+        // 아직 봇의 주식이다.
+        await waitFor(() => expect(screen.getByLabelText('TSLA 포지션 청산')).toBeEnabled());
     });
 
     it('봇이 언제 파는지 적는다. 규칙을 모르면 비운다', async () => {
@@ -333,25 +337,38 @@ describe('PositionsPage', () => {
         expect(screen.getByLabelText('AAPL 포지션 청산')).toBeInTheDocument();
     });
 
-    it('optimistically removes the position while the close is pending', async () => {
+    const close = async (symbol: string) => {
         const user = userEvent.setup();
+        await user.click(await screen.findByLabelText(`${symbol} 포지션 청산`));
+        await user.click(screen.getByLabelText(`${symbol} 포지션 청산`));
+    };
+
+    it('worst: 답이 올 때까지 "청산 중"이라고 적는다. 미리 지우면 실패했을 때 되살아난다. 다른 줄은 누를 수 있다', async () => {
         mockedApi.getPositions.mockResolvedValue(mockPositions);
-        // Never resolves: the row must disappear from the optimistic update alone.
         mockedApi.closePosition.mockReturnValue(new Promise(() => {}));
-
         renderWithQuery(<PositionsPage />);
+        await close('AAPL');
+        const button = screen.getByLabelText('AAPL 포지션 청산');
+        await waitFor(() => expect(button).toHaveTextContent('청산 중…'));
+        expect(button).toBeDisabled();
+        await close('TSLA');
+        await waitFor(() => expect(screen.getAllByText('청산 중…')).toHaveLength(2));
+        expect(mockedApi.closePosition.mock.calls).toEqual([[1], [2]]);
+    });
 
-        await waitFor(() => {
-            expect(screen.getByLabelText('AAPL 포지션 청산')).toBeInTheDocument();
-        });
-
-        // Two-step: click 청산, then confirm
-        await user.click(screen.getByLabelText('AAPL 포지션 청산'));
-        await user.click(screen.getByLabelText('AAPL 포지션 청산'));
-
-        await waitFor(() => {
-            expect(screen.queryByLabelText('AAPL 포지션 청산')).not.toBeInTheDocument();
-        });
+    it('worst: 청산했으면 목록을 다시 읽기를 기다리지 않고 바로 지운다. 계좌도 다시 읽는다', async () => {
+        mockedApi.getPositions
+            .mockResolvedValueOnce(mockPositions)
+            .mockReturnValue(new Promise(() => {}));
+        mockedApi.closePosition.mockResolvedValue({});
+        renderWithQuery(<PositionsPage />);
+        await close('AAPL');
+        expect(await screen.findByText('AAPL 포지션을 청산했습니다')).toBeInTheDocument();
+        await waitFor(() =>
+            expect(screen.queryByLabelText('AAPL 포지션 청산')).not.toBeInTheDocument(),
+        );
+        expect(screen.getByLabelText('TSLA 포지션 청산')).toBeEnabled();
+        expect(mockedApi.getAccounts).toHaveBeenCalledTimes(2);
     });
 
     it('restores the position and shows an error when close fails', async () => {
@@ -370,10 +387,31 @@ describe('PositionsPage', () => {
         await user.click(screen.getByLabelText('AAPL 포지션 청산'));
 
         await waitFor(() => {
-            expect(screen.getByText(/^청산하지 못했습니다: /)).toBeInTheDocument();
+            expect(screen.getByText(/^AAPL: 청산하지 못했습니다: /)).toBeInTheDocument();
         });
         // Rolled back: the position is visible again.
         expect(screen.getByLabelText('AAPL 포지션 청산')).toBeInTheDocument();
+    });
+
+    it('worst: 겹쳐 청산한 것 가운데 앞의 것이 실패했으면, 뒤의 성공이 그 말을 덮지 않는다', async () => {
+        const user = userEvent.setup();
+        mockedApi.getPositions.mockResolvedValue(mockPositions);
+        let refuse!: (err: Error) => void;
+        let accept!: (value: object) => void;
+        mockedApi.closePosition
+            .mockReturnValueOnce(new Promise((_, no) => (refuse = no)))
+            .mockReturnValueOnce(new Promise((ok) => (accept = ok as never)));
+        renderWithQuery(<PositionsPage />);
+        for (const symbol of ['AAPL', 'TSLA']) {
+            await user.click(await screen.findByLabelText(`${symbol} 포지션 청산`));
+            await user.click(screen.getByLabelText(`${symbol} 포지션 청산`));
+        }
+        await act(async () => refuse(new ApiError(409, '{"error":"진행 중인 매도가 있습니다"}')));
+        const failed = /^AAPL: 청산하지 못했습니다: 진행 중인 매도가 있습니다/;
+        expect(screen.getByText(failed)).toBeInTheDocument();
+        await act(async () => accept({}));
+        expect(screen.getByText(failed)).toBeInTheDocument();
+        expect(screen.queryByText('TSLA 포지션을 청산했습니다')).not.toBeInTheDocument();
     });
 
     it('worst: 주문이 나갔는지 모르면 청산하지 못했다고 하지 않는다. 다시 누르면 두 번 판다', async () => {
@@ -388,11 +426,11 @@ describe('PositionsPage', () => {
         };
         renderWithQuery(<PositionsPage />);
         await close(new ApiError(502, JSON.stringify({ error: unknown })));
-        expect(await screen.findByText(unknown)).toBeInTheDocument();
+        expect(await screen.findByText(`AAPL: ${unknown}`)).toBeInTheDocument();
         await close(new TypeError('Failed to fetch'));
         expect(
             await screen.findByText(
-                '답을 받지 못했습니다. 주문이 나갔을 수 있으니 증권사 앱에서 확인하세요.',
+                'AAPL: 답을 받지 못했습니다. 주문이 나갔을 수 있으니 증권사 앱에서 확인하세요.',
             ),
         ).toBeInTheDocument();
         expect(screen.queryByText(/청산하지 못했습니다/)).not.toBeInTheDocument();
@@ -427,7 +465,7 @@ describe('PositionsPage', () => {
             manual: number,
             botQuantity = 0,
             manualAvgPrice: number | null = 100,
-        ) => ({
+        ): AccountHolding => ({
             symbol,
             quantity: manual + botQuantity,
             avgPrice: 100,
@@ -436,7 +474,7 @@ describe('PositionsPage', () => {
             manualQuantity: Math.floor(manual),
             manualAvgPrice,
         });
-        const account = (broker: string, holdings: ReturnType<typeof held>[] | null) => ({
+        const account = (broker: string, holdings: AccountHolding[] | null) => ({
             broker,
             cash: 0,
             holdings,
@@ -487,7 +525,11 @@ describe('PositionsPage', () => {
                 { ...mockPositions[0]!, broker: 'meritz', quantity: 10 },
             ]);
             mockedApi.getAccounts.mockResolvedValue([
-                account('meritz', [held('AAPL', 5, 14, null), held('MSFT', 0, 7, null)]),
+                account('meritz', [
+                    { ...held('AAPL', 5, 14, null), botUnbooked: 4 },
+                    { ...held('MSFT', 0, 7, null), botUnbooked: 7 },
+                    { ...held('KO', 0, 2, null), botUnbooked: 0 },
+                ]),
             ]);
             renderWithQuery(<PositionsPage />);
             const waiting = await screen.findAllByText('봇 매수의 결과를 확인하는 중입니다.');

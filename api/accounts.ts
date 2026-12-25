@@ -15,6 +15,8 @@ import { getBuyingPower, getHoldings } from '../lib/trading/account.js';
  */
 interface BotStake {
     quantity: number;
+    /** 그 가운데 포지션에 오른 것. */
+    booked: number;
     /** 봇이 산 값의 합. 아직 포지션이 되지 않은 매수가 있으면 모른다(NaN). */
     cost: number;
 }
@@ -24,11 +26,14 @@ async function botStakes(db: ReturnType<typeof getDb>): Promise<Map<string, BotS
         getOpenPositions(db),
         getBotClaimedBuyQuantities(db, new Date(Date.now() - 7 * 24 * 60 * 60 * 1000)),
     ]);
-    const out = new Map([...claimed].map(([s, quantity]) => [s, { quantity, cost: NaN }]));
+    const out = new Map(
+        [...claimed].map(([s, quantity]) => [s, { quantity, booked: 0, cost: NaN }]),
+    );
     for (const p of positions) {
-        const before = out.get(p.symbol) ?? { quantity: 0, cost: 0 };
+        const before = out.get(p.symbol) ?? { quantity: 0, booked: 0, cost: 0 };
         out.set(p.symbol, {
             quantity: before.quantity + p.quantity,
+            booked: before.booked + p.quantity,
             cost: before.cost + p.quantity * Number(p.avgPrice),
         });
     }
@@ -79,6 +84,7 @@ async function handler(req: Request): Promise<Response> {
                                       avgPrice: h.avgPrice,
                                       currentPrice: h.currentPrice,
                                       botQuantity: bot,
+                                      botUnbooked: Math.max(0, bot - (stake?.booked ?? 0)),
                                       manualQuantity: Math.floor(h.quantity - bot + 1e-9),
                                       manualAvgPrice: manualAvgPrice(h, stake),
                                   };

@@ -8,11 +8,14 @@ import {
     type OrderCondition,
     type Quote,
 } from '@/lib/api';
+import { BasisChoice, PercentChips } from '@/components/PercentChips';
 import { LevelChips } from '@/components/PriceLadder';
 import { CARD } from '@/components/Panel';
 import { SheetHead } from '@/components/Sheet';
-import { Chip, ChipRow, Choices, Row, Stepper } from '@/components/Stepper';
+import { Chip, ChipRow, Row, Stepper } from '@/components/Stepper';
 import { once } from '@/lib/once';
+import { putReservation, refreshMine, TRADING } from '@/lib/refresh';
+import { useBasis } from '@/lib/useBasis';
 import { useConfirm } from '@/lib/useConfirm';
 import {
     endedText,
@@ -24,8 +27,6 @@ import {
     partnerGroup,
     planExit,
     priceText,
-    readExitBasis,
-    rememberExitBasis,
     reservedText,
     routeText,
     sameSide,
@@ -212,6 +213,7 @@ export function StopTargetForm({
                         // 답을 받지 못해 다시 누른 것이면 앞에서 건 예약이 온다. 짝은 그것의 묶음에 들어가야 한다.
                         groupId = order.groupId ?? groupId;
                     }
+                    putReservation(queryClient, order);
                     const sold = Math.min(filled, order.filledQuantity ?? 0);
                     done.push({ side, order, asked: sold + quantity });
                 }
@@ -263,31 +265,31 @@ export function StopTargetForm({
             if (!mounted.current)
                 onDone({ ok: false, text: `${symbol} 손절, 익절: ${text}` }, false);
         },
-        onSettled: () => {
-            // 익절은 정규장이면 바로 주문된다. 그사이 체결됐을 수도 있다.
-            for (const key of ['conditions', 'manual-orders', 'accounts']) {
-                void queryClient.invalidateQueries({ queryKey: [key] });
-            }
-        },
+        // 익절은 정규장이면 바로 주문된다. 그사이 체결됐을 수도 있다.
+        onSettled: () => void refreshMine(queryClient, TRADING),
     });
-    const { armed, press, disarm } = useConfirm(() =>
-        submit.mutate({
-            plans,
-            draft,
-            quantity,
-            known: exits ?? [],
-            text: `${verb === '바꾸기' ? '바꿨습니다' : '걸었습니다'}. ${symbol} ${quantity}주, ${summary}.`,
-        }),
-    );
     // 확인한 것과 다른 조건이 걸리면 안 된다. 그사이 걸어 둔 것이 바뀌어도(무엇을 옮기는지가 달라진다) 다시 확인받는다.
-    // 목록은 화면이 다시 그려질 때마다 새 배열이라 내용으로 견준다. 그러지 않으면 시세가 올 때마다 확인이 풀린다.
-    const placed = exits
-        ?.map((o) => [o.id, o.triggerPrice, o.triggerPct, o.quantity].join(':'))
-        .join();
-    useEffect(
-        () => disarm(),
+    const placed = exits?.map((o) => [o.id, o.triggerPrice, o.triggerPct, o.quantity].join(':'));
+    const { armed, press } = useConfirm(
+        () =>
+            submit.mutate({
+                plans,
+                draft,
+                quantity,
+                known: exits ?? [],
+                text: `${verb === '바꾸기' ? '바꿨습니다' : '걸었습니다'}. ${symbol} ${quantity}주, ${summary}.`,
+            }),
         // 장이 열리면 익절이 지금 주문된다.
-        [disarm, draft, qtyText, broker, symbol, placed, problem, summary, quote?.marketOpen],
+        JSON.stringify([
+            broker,
+            symbol,
+            draft,
+            qtyText,
+            placed,
+            problem,
+            summary,
+            quote?.marketOpen,
+        ]),
     );
 
     const half = Math.floor(maxQuantity / 2);
@@ -451,10 +453,9 @@ function ExitArea({
     quote: Parameters<typeof routeText>[2];
     onText: (text: string) => void;
 }) {
-    const [basis, setBasis] = useState(() => readExitBasis(side));
+    const [basis, setBasis] = useBasis(side);
     const label = EXIT_NAME[side];
     const from = basis === 'avg' ? avgPrice : price;
-    const basisName = basis === 'avg' ? '평단' : '현재가';
     const isSet = at != null && at > 0;
     const gain = isSet && signed((at / avgPrice - 1) * 100, 1);
     return (
@@ -496,41 +497,21 @@ function ExitArea({
                 label={`${label} 가격 고르기`}
                 value={text}
                 // 배지와 +, - 버튼의 %를 무엇에서 재는가.
-                lead={
-                    <Choices
-                        small
-                        label={`${label} 기준`}
-                        options={[
-                            ['now', '현재가'],
-                            ['avg', '평단'],
-                        ]}
-                        value={basis}
-                        onChange={(next) => {
-                            rememberExitBasis(side, next);
-                            setBasis(next);
-                        }}
-                    />
-                }
+                lead={<BasisChoice label={`${label} 기준`} value={basis} onChange={setBasis} />}
             >
-                {from != null &&
-                    PRESETS[side].map((pct) => {
-                        const to = priceText(from * (1 + pct / 100));
-                        return (
-                            <Chip
-                                key={pct}
-                                label={`${basisName} ${signed(pct, 0)}%`}
-                                active={text === to}
-                                // 현재가가 이미 지난 비율은 걸 수 없다(걸면 곧바로 팔린다).
-                                disabled={
-                                    price != null &&
-                                    (side === 'stop' ? Number(to) >= price : Number(to) <= price)
-                                }
-                                onClick={() => onText(to)}
-                            >
-                                {signed(pct, 0)}%
-                            </Chip>
-                        );
-                    })}
+                {from != null && (
+                    <PercentChips
+                        basis={basis}
+                        from={from}
+                        percents={PRESETS[side]}
+                        text={text}
+                        // 현재가가 이미 지난 비율은 걸 수 없다(걸면 곧바로 팔린다).
+                        isBlocked={(to) =>
+                            price != null && (side === 'stop' ? to >= price : to <= price)
+                        }
+                        onPick={onText}
+                    />
+                )}
                 <LevelChips
                     levels={levelsFor(side, levels, price)}
                     chosen={at}

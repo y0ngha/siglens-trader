@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react';
 import type { ModelId } from '@y0ngha/siglens-core';
-import { useQuery } from '@tanstack/react-query';
-import { api, ApiError } from '@/lib/api';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { api } from '@/lib/api';
+import { refreshMine } from '@/lib/refresh';
+import { errorText } from '@/lib/trade';
 import { useConfirm } from '@/lib/useConfirm';
 import { useOptimisticMutation } from '@/lib/useOptimisticMutation';
 import { ErrorMessage } from '@/components/ErrorMessage';
@@ -231,7 +233,13 @@ export function SettingsPage() {
     const updateMutation = useOptimisticMutation<unknown, ConfigData>({
         mutationFn: (body) => api.updateConfig(body),
         queryKey: ['config'],
+        // 자동매매를 껐는지, 봇 모드가 무엇인지는 상태에도 실려 온다. 다른 화면은 그것을 본다.
+        also: ['status'],
         updater: applyConfigOptimistic,
+        // 연달아 바꾸다 앞의 것이 실패했으면 그 말을 지우지 않는다.
+        onSuccess: () =>
+            setSaveMessage((said) => (said?.startsWith('오류') ? said : '저장되었습니다')),
+        onError: (err) => setSaveMessage(`오류: ${errorText(err)}`),
     });
 
     const [saveMessage, setSaveMessage] = useState<string | null>(null);
@@ -250,6 +258,40 @@ export function SettingsPage() {
 
     // Local state for risk inputs (to allow typing without immediate API calls)
     const [riskOverrides, setRiskOverrides] = useState<Record<string, string>>({});
+
+    const queryClient = useQueryClient();
+    const saveRisk = useMutation({
+        mutationFn: async ({ entries }: { entries: [string, string][]; invalid: string[] }) => {
+            const failures = await Promise.all(
+                entries.map(([key, value]) =>
+                    api.updateConfig({ type: 'config', key, value: Number(value) }).then(
+                        () => null,
+                        (err: unknown) => [key, `${riskFieldLabel(key)}: ${errorText(err)}`],
+                    ),
+                ),
+            );
+            void refreshMine(queryClient, ['status']);
+            // 새 값을 읽은 뒤에 적은 것을 지운다. 먼저 지우면 앞의 값이 잠깐 보인다.
+            await queryClient.invalidateQueries({ queryKey: ['config'] });
+            return failures.filter((failure) => failure != null);
+        },
+        onSuccess: (failures, { entries, invalid }) => {
+            const failed = failures.map(([key]) => key);
+            // 실패한 칸과, 저장하는 사이 다시 고친 칸은 적은 그대로 둔다.
+            const isSaved = (key: string, value: string) =>
+                !failed.includes(key) && entries.some(([k, v]) => k === key && v === value);
+            setRiskOverrides((prev) =>
+                Object.fromEntries(Object.entries(prev).filter(([k, v]) => !isSaved(k, v))),
+            );
+            const problems = [
+                ...(invalid.length > 0 ? [`${invalid.join(', ')}에 숫자를 입력하세요`] : []),
+                ...failures.map(([, text]) => text),
+            ];
+            setSaveMessage(
+                problems.length > 0 ? `오류: ${problems.join(' / ')}` : '설정이 저장되었습니다',
+            );
+        },
+    });
 
     const setTrading = (value: boolean) =>
         mutate({ type: 'config', key: 'trading_enabled', value });
@@ -356,21 +398,9 @@ export function SettingsPage() {
         return String(val);
     }
 
-    function mutate(body: unknown, opts?: { showMessage?: boolean }) {
-        const showMessage = opts?.showMessage ?? true;
-        if (showMessage) setSaveMessage(null);
-        updateMutation.mutate(body, {
-            onSuccess: () => {
-                if (showMessage) setSaveMessage('저장되었습니다');
-            },
-            onError: (err) => {
-                if (showMessage) {
-                    setSaveMessage(
-                        `오류: ${err instanceof ApiError ? err.displayMessage : (err as Error).message}`,
-                    );
-                }
-            },
-        });
+    function mutate(body: unknown) {
+        setSaveMessage(null);
+        updateMutation.mutate(body);
     }
 
     function handleRemoveSymbol(id: number) {
@@ -396,7 +426,7 @@ export function SettingsPage() {
      * shown by the field itself) instead of being dropped. Fields that do send are only
      * cleared from `riskOverrides` on success, so a failed field keeps what the operator
      * typed instead of reverting (C5), and the failure message is the server's own text
-     * (`ApiError.displayMessage`), not a generic "N개 항목 저장에 실패" count.
+     * (`errorText`), not a generic "N개 항목 저장에 실패" count.
      */
     function handleSaveRisk() {
         const entries = Object.entries(riskOverrides);
@@ -419,47 +449,10 @@ export function SettingsPage() {
             return;
         }
 
-        let doneCount = 0;
-        let failCount = 0;
-        const failMessages: string[] = [];
-        const total = validEntries.length;
-
-        const finalize = () => {
-            if (doneCount + failCount !== total) return;
-            const parts: string[] = [];
-            if (invalidEntries.length > 0) {
-                parts.push(
-                    `${invalidEntries.map(([key]) => riskFieldLabel(key)).join(', ')}에 숫자를 입력하세요`,
-                );
-            }
-            parts.push(...failMessages);
-            setSaveMessage(
-                parts.length > 0 ? `오류: ${parts.join(' / ')}` : '설정이 저장되었습니다',
-            );
-        };
-
-        for (const [key, val] of validEntries) {
-            updateMutation.mutate(
-                { type: 'config', key, value: Number(val) },
-                {
-                    onSuccess: () => {
-                        doneCount++;
-                        setRiskOverrides((prev) => {
-                            const next = { ...prev };
-                            delete next[key];
-                            return next;
-                        });
-                        finalize();
-                    },
-                    onError: (err) => {
-                        failCount++;
-                        const message = err instanceof ApiError ? err.displayMessage : err.message;
-                        failMessages.push(`${riskFieldLabel(key)}: ${message}`);
-                        finalize();
-                    },
-                },
-            );
-        }
+        saveRisk.mutate({
+            entries: validEntries,
+            invalid: invalidEntries.map(([key]) => riskFieldLabel(key)),
+        });
     }
 
     const hasRiskChanges = Object.keys(riskOverrides).length > 0;
@@ -1019,10 +1012,11 @@ export function SettingsPage() {
                 <div className="flex items-center gap-2">
                     <button
                         type="button"
+                        disabled={saveRisk.isPending}
                         onClick={handleSaveRisk}
-                        className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-500"
+                        className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-500 disabled:opacity-50"
                     >
-                        저장
+                        {saveRisk.isPending ? '저장 중…' : '저장'}
                     </button>
                     <button
                         type="button"

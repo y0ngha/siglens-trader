@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { api, ApiError, brokerLabel } from '@/lib/api';
+import { refreshMine } from '@/lib/refresh';
 import { decimalInput, signedUsd, usd } from '@/lib/trade';
 
 /** 이보다 적은 돈은 지수 ETF 한 묶음에만 쓴다. 서버의 `CASH_BRACKET_LEV_USD`, `CASH_BRACKET_ETF_USD`와 같다. */
@@ -93,7 +94,7 @@ export function BotBudgets({
                     failed.push(`${brokerLabel(broker)}: ${why}`);
                 }
             }
-            void queryClient.invalidateQueries({ queryKey: ['status'] });
+            void refreshMine(queryClient, ['status']);
             // 새 값을 읽은 뒤에 비운다. 먼저 비우면 앞의 금액이 잠깐 보인다.
             await queryClient.invalidateQueries({ queryKey: ['config'] });
             forget(done);

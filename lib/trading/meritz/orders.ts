@@ -1,6 +1,11 @@
 import { meritzFetch, meritzList, MeritzApiError, RATE_LIMIT } from './client.js';
 import { holdingExchange, US_MARKET } from './account.js';
-import { tradingDayEnd, type ExtendedPrice, type SessionWindow } from '../../market-session.js';
+import {
+    sessionAt,
+    tradingDayEnd,
+    type ExtendedPrice,
+    type SessionWindow,
+} from '../../market-session.js';
 import { parseDecimal } from '../../validation.js';
 import {
     delay,
@@ -30,6 +35,12 @@ const POLL_INTERVAL_MS = 1500;
 /** 주문구분코드. 봇은 시장가만 내고, 지정가는 매매 화면의 수동 주문만 쓴다. */
 const ORDER_CLS_MARKET = '05';
 const ORDER_CLS_LIMIT = '01';
+/**
+ * 주문조건코드. "8"은 명세에 없지만 메리츠 앱에서 데이장에 낸 주문은 모두 이 코드였고, 다른 장의 주문은 모두 "0"이었다(실계좌의 석 달 치,
+ * 2026-12-24).
+ */
+const COND_NONE = '0';
+const COND_DAY_MARKET = '8';
 /**
  * 호가유형코드(주문 목록의 행) → 주문 방식, 취소할 때 그대로 돌려줘야 하는 주문구분코드, 가격을 정한 주문인가. 가격 칸의 값만 보면 안
  * 된다: 시장가 행에 0이 온다고 스펙이 말하지 않는다. 지정가로 읽으면 번호를 잃은 시장가를 목록에서 찾지 못해 한 번 더 낸다.
@@ -283,7 +294,7 @@ function toOrderRows(raws: OrderRowRaw[]): OrderRow[] {
             amendOf: kind === '1' ? targetOf(r) : null,
             type: how.type,
             cls: how.cls,
-            cond: r.oder_cond_cls_code || '0',
+            cond: r.oder_cond_cls_code || COND_NONE,
             limitPrice: how.priced ? positiveOrNull(r.ovrs_stck_oder_prc) : null,
             resting: parseDecimal(r.ncnt_qty, quantity - filled),
             isUs: (r.ovrs_stck_mrkt_tr_cls_code ?? US_MARKET) === US_MARKET,
@@ -555,7 +566,10 @@ async function executeOrder(
                     ovrs_stck_symb_iscd: symbol.toUpperCase(),
                     ovrs_exch_vndr_idno: exchange,
                     oder_cls_code: limitPrice == null ? ORDER_CLS_MARKET : ORDER_CLS_LIMIT,
-                    oder_cond_cls_code: '0',
+                    oder_cond_cls_code:
+                        limitPrice != null && sessionAt(new Date()).kind === 'day'
+                            ? COND_DAY_MARKET
+                            : COND_NONE,
                     odqt: quantity,
                     ovrs_stck_oder_prc: priceText,
                 },

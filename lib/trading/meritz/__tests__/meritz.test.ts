@@ -1204,6 +1204,25 @@ describe('meritz orders', () => {
             },
         );
 
+        it.each([
+            ['데이장(01:00 ET)', '2026-12-22T06:00:00Z', '8'],
+            ['데이장이 시작하는 때(20:00 ET)', '2026-12-22T01:00:00Z', '8'],
+            ['프리장', '2026-12-22T09:00:00Z', '0'],
+            ['정규장', '2026-12-22T15:00:00Z', '0'],
+            ['애프터장', '2026-12-22T22:00:00Z', '0'],
+            ['주말', '2026-12-26T15:00:00Z', '0'],
+        ])('주문 조건 코드: %s에 낸 지정가', async (_name, now, cond) => {
+            vi.setSystemTime(new Date(now));
+            state.onOrder = () => {};
+            state.holdings = [{ symbol: 'AAPL', exch: 'OQ', qty: '5' }];
+            const { executeBuyOrder, executeSellOrder } = await orders();
+            await executeBuyOrder('AAPL', 1, 'c1', 150);
+            await executeSellOrder('AAPL', 1, 'c2', 151);
+            for (const path of [BUY, SELL]) {
+                expect(callsTo(path)[0]!.body).toMatchObject({ oder_cond_cls_code: cond });
+            }
+        });
+
         it('취소는 원주문의 구분(지정가 01)을 그대로 보낸다', async () => {
             const o = seedOrder({ limit: 150 });
             const { cancelOrder, getOrder } = await orders();

@@ -1,5 +1,5 @@
 import { BrowserRouter, Routes, Route, NavLink } from 'react-router';
-import { lazy, Suspense } from 'react';
+import { lazy, Suspense, useEffect } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, type SessionUser } from '@/lib/api';
 import { setTheme, useTheme } from '@/lib/theme';
@@ -43,6 +43,12 @@ export function App() {
         staleTime: 5 * 60_000,
         retry: false,
     });
+    const queryClient = useQueryClient();
+    // 앞 사람의 것은 남기지 않는다. 로그인 화면으로 바뀐 뒤에 지운다: 화면이 떠 있는 동안 지우면 그 화면이 다시 만든다.
+    useEffect(() => {
+        if (user !== null) return;
+        queryClient.removeQueries({ predicate: ({ queryKey }) => queryKey[0] !== 'me' });
+    }, [user, queryClient]);
 
     if (isPending) {
         return (
@@ -138,8 +144,7 @@ function LogoutButton() {
     const queryClient = useQueryClient();
     const logout = useMutation({
         mutationFn: () => api.logout(),
-        // Clear rather than invalidate — nothing cached should survive a user change.
-        onSettled: () => queryClient.clear(),
+        onSuccess: () => queryClient.setQueryData(['me'], null),
     });
 
     return (
@@ -149,7 +154,7 @@ function LogoutButton() {
             disabled={logout.isPending}
             className="min-h-11 shrink-0 rounded-md px-2 text-xs whitespace-nowrap text-neutral-400 transition-colors hover:text-neutral-200 disabled:opacity-50"
         >
-            로그아웃
+            {logout.isError ? '로그아웃 실패, 다시 누르기' : '로그아웃'}
         </button>
     );
 }

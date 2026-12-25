@@ -153,26 +153,38 @@ describe('PendingPage', () => {
         expect(screen.getByText('오류: Connection refused')).toBeInTheDocument();
     });
 
-    it('shows loading state on approve button while mutation is pending', async () => {
+    it('worst: 답이 올 때까지 누른 줄에만 "처리 중"이라고 적는다. 그 줄은 사라지지 않고, 다른 줄은 잠시 누를 수 없다', async () => {
         mockedApi.getPending.mockResolvedValue(mockOrders);
         mockedApi.approveOrder.mockReturnValue(new Promise(() => {}));
-
         renderWithQuery(<PendingPage />);
-
-        await waitFor(() => {
-            expect(screen.getByText('AAPL')).toBeInTheDocument();
-        });
-
+        await screen.findByText('AAPL');
         await approve('AAPL');
-
-        await waitFor(() => {
-            expect(screen.getAllByText('처리 중…').length).toBeGreaterThanOrEqual(1);
-        });
+        await waitFor(() =>
+            expect(screen.getByLabelText('AAPL 승인')).toHaveTextContent('처리 중…'),
+        );
+        expect(screen.getByLabelText('AAPL 거부')).toHaveTextContent('거부');
+        for (const name of ['TSLA 승인', 'TSLA 거부']) {
+            expect(screen.getByLabelText(name)).toBeDisabled();
+            expect(screen.getByLabelText(name)).not.toHaveTextContent('처리 중');
+        }
     });
 
-    // --- Optimistic update tests ---
+    it('승인했으면 목록을 다시 읽기를 기다리지 않고 바로 지운다', async () => {
+        mockedApi.getPending
+            .mockResolvedValueOnce(mockOrders)
+            .mockReturnValue(new Promise(() => {}));
+        mockedApi.approveOrder.mockResolvedValue({});
+        renderWithQuery(<PendingPage />);
+        await screen.findByText('AAPL');
+        await approve('AAPL');
+        await waitFor(() => expect(screen.queryByText('AAPL')).not.toBeInTheDocument());
+        expect(screen.getByText('체결됐습니다')).toBeInTheDocument();
+        expect(screen.getByLabelText('TSLA 승인')).toBeEnabled();
+    });
 
-    it('removes order from list immediately after approve (optimistic update)', async () => {
+    // --- 결과가 나온 뒤의 목록 ---
+
+    it('승인한 것은 목록에서 사라진다', async () => {
         // First call returns both, subsequent refetch after mutation returns only TSLA
         mockedApi.getPending.mockResolvedValueOnce(mockOrders).mockResolvedValue([mockOrders[1]]);
         mockedApi.approveOrder.mockResolvedValue({});
@@ -192,7 +204,7 @@ describe('PendingPage', () => {
         expect(screen.getByText('TSLA')).toBeInTheDocument();
     });
 
-    it('removes order from list immediately after reject (optimistic update)', async () => {
+    it('거부한 것은 목록에서 사라진다', async () => {
         const user = humanUser();
         // First call returns both, subsequent refetch after mutation returns only AAPL
         mockedApi.getPending.mockResolvedValueOnce(mockOrders).mockResolvedValue([mockOrders[0]]);

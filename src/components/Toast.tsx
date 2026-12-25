@@ -38,7 +38,7 @@ export function Toast({
     }, [message]);
     const button = 'min-h-12 shrink-0 px-3';
     return (
-        <div className="border-line-strong bg-card fixed inset-x-3 top-[calc(0.5rem+env(safe-area-inset-top))] z-50 mx-auto flex max-w-md items-center rounded-lg border pl-3 text-sm shadow-lg">
+        <div className="border-line-strong bg-card flex items-center rounded-lg border pl-3 text-sm shadow-lg">
             <p
                 role={failed ? 'alert' : 'status'}
                 className={`min-w-0 flex-1 py-2 break-keep ${failed ? 'text-red-400' : 'text-green-400'}`}

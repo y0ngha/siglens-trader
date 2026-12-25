@@ -48,7 +48,7 @@ function renderForm(over: Partial<Props> & { first?: ExitDraft } = {}) {
     );
     const view = render(wrap());
     const rerender = (next: Partial<Props>) => view.rerender(wrap(next));
-    return { invalidate, rerender, unmount: view.unmount };
+    return { client, invalidate, rerender, unmount: view.unmount };
 }
 const submitButton = () =>
     screen.getByRole('button', { name: /걸기|바꾸기|정하세요|바꾼 것이 없|거는 중/ });
@@ -118,7 +118,10 @@ describe('StopTargetForm', () => {
                 true,
             ),
         );
-        expect(invalidate).toHaveBeenCalledWith({ queryKey: ['conditions'] });
+        expect(invalidate).toHaveBeenCalledWith({
+            queryKey: ['conditions'],
+            refetchType: 'active',
+        });
     });
 
     it('worst: 고른 뒤 평단이 바뀌어도 거는 가격은 확인한 그대로다', async () => {
@@ -211,7 +214,7 @@ describe('StopTargetForm', () => {
             ),
         );
         // 정규장이면 바로 주문되고, 이미 지난 값이면 체결된다.
-        expect(invalidate).toHaveBeenCalledWith({ queryKey: ['accounts'] });
+        expect(invalidate).toHaveBeenCalledWith({ queryKey: ['accounts'], refetchType: 'active' });
     });
 
     it('하나만 걸 수도 있다. 나중에 반대쪽과 짝이 될 수 있게 묶음 번호는 갖는다', async () => {
@@ -321,7 +324,26 @@ describe('StopTargetForm', () => {
         expect(await screen.findByRole('alert')).toHaveTextContent(
             '손절만 걸렸습니다. 나머지는 실패했습니다: 예약은 50개까지 걸 수 있습니다.',
         );
-        expect(invalidate).toHaveBeenCalledWith({ queryKey: ['conditions'] });
+        expect(invalidate).toHaveBeenCalledWith({
+            queryKey: ['conditions'],
+            refetchType: 'active',
+        });
+    });
+
+    it('worst: 걸린 것은 목록을 다시 읽기 전에 들어 있다. 뒤의 것이 실패해도 그렇다', async () => {
+        const stop = { id: 5, status: 'active', resolvedAt: null } as never;
+        mockedApi.createCondition
+            .mockResolvedValueOnce({ order: stop })
+            .mockRejectedValueOnce(new ApiError(409, '예약은 50개까지 걸 수 있습니다.'));
+        const user = humanUser();
+        const { client } = renderForm();
+        client.setQueryData(['conditions'], []);
+        await user.click(screen.getByRole('button', { name: '평단 -3%' }));
+        await user.click(screen.getByRole('button', { name: '평단 +5%' }));
+        await user.click(submitButton());
+        await user.click(submitButton());
+        await screen.findByRole('alert');
+        expect(client.getQueryData(['conditions'])).toEqual([stop]);
     });
 
     it('worst: 처음부터 실패하면 사유만 보여준다(ApiError가 아닌 오류도)', async () => {
@@ -675,7 +697,10 @@ describe('StopTargetForm', () => {
                     true,
                 ),
             );
-            expect(invalidate).toHaveBeenCalledWith({ queryKey: ['conditions'] });
+            expect(invalidate).toHaveBeenCalledWith({
+                queryKey: ['conditions'],
+                refetchType: 'active',
+            });
         });
 
         it('worst: 바꾸는 사이 목록이 새 가격으로 다시 읽혀도, 무엇을 바꿨는지 확인한 그대로 말한다', async () => {
