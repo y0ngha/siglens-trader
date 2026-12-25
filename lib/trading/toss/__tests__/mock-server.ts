@@ -25,6 +25,8 @@ export interface FakeOrder {
     filledPrice: number | null;
     orderedAt: string;
     canceledAt: string | null;
+    /** 일부만 체결되고 끝났는데 상태가 `PARTIAL_FILLED`로 남았다. 명세는 종료 묶음에 이 상태를 넣어 두었다(실제로 본 적은 없다). */
+    isOver?: boolean;
     /** 접수된 취소나 정정이 확정되면 할 일. */
     settle?: () => void;
 }
@@ -76,7 +78,8 @@ export const orderCalls = () => state.calls.filter((c) => c.method === 'POST');
 
 const fail = (status: number, code: string, message: string) =>
     HttpResponse.json({ error: { code, message } }, { status });
-const isOpen = (o: FakeOrder) =>
+export const isOpen = (o: FakeOrder) =>
+    !o.isOver &&
     ['PENDING', 'PARTIAL_FILLED', 'PENDING_CANCEL', 'PENDING_REPLACE'].includes(o.status);
 const remaining = (o: FakeOrder) => (isOpen(o) ? o.quantity - o.filled : 0);
 const held = (symbol: string) =>
@@ -302,7 +305,7 @@ export const handlers = [
         }
         const price = body.orderType === 'LIMIT' ? readPrice(body.price) : null;
         if (price == null) return fail(400, 'invalid-request', '지정가가 필요합니다.');
-        if (!['PENDING', 'PARTIAL_FILLED'].includes(o.status)) return ended(o);
+        if (o.isOver || !['PENDING', 'PARTIAL_FILLED'].includes(o.status)) return ended(o);
         const next = newOrder({ symbol: o.symbol, side: o.side, quantity: o.quantity - o.filled });
         next.price = price;
         next.status = 'PENDING_REPLACE';
@@ -329,7 +332,7 @@ export const handlers = [
     api('post', '/api/v1/orders/:id/cancel', ({ id }) => {
         const o = byId(id);
         if (!o) return notFound();
-        if (!['PENDING', 'PARTIAL_FILLED'].includes(o.status)) return ended(o);
+        if (o.isOver || !['PENDING', 'PARTIAL_FILLED'].includes(o.status)) return ended(o);
         const settle = () => {
             if (o.status !== 'PENDING_CANCEL') return;
             o.status = 'CANCELED';

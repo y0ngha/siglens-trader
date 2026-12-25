@@ -400,7 +400,10 @@ async function amend(id: number, body: Record<string, unknown>): Promise<Respons
             '증권사에 걸린 주문의 취소가 아직 확정되지 않아 고치지 않았습니다. 잠시 뒤 다시 시도하세요.';
         return json({ error }, 409);
     }
-    if (amended.status === 'failed') return json({ error: amended.note }, 409);
+    if (amended.status === 'failed') {
+        // 앞의 주문은 이미 거뒀고 오늘은 더 낼 장이 없다. 그대로 걸려 있는 줄 알면 안 된다.
+        return json({ error: `고치지 못했고 이 예약은 끝났습니다. ${amended.note}` }, 409);
+    }
     return viewOf(db, amended, now);
 }
 

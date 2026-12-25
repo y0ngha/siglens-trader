@@ -401,6 +401,8 @@ export async function sendQueued(
             brokerOrderId: outcome.orderId || undefined,
             rejectReason: unresolvable ? 'no-order-id' : outcome.rejectReason,
             resolvedAt: open ? undefined : new Date(),
+            // 내자마자 취소돼 있으면 증권사가 거둔 것이다. 사람이 그사이 취소했을 수는 없다.
+            wasCanceled: false,
         });
         if (side === 'sell' && status === 'filled') {
             await waitUpTo(cancelExitsIfSoldOut(db, row.broker, symbol), SETTLE_WAIT_MS);

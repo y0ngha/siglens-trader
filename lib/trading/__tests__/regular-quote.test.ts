@@ -151,7 +151,7 @@ describe('readRegularQuote: 봉과 오늘의 체결을 함께 읽는다', () => 
             () => new Promise(() => {}),
             async () => trade,
         );
-        await vi.advanceTimersByTimeAsync(700);
+        await vi.advanceTimersByTimeAsync(1200);
         expect(await read).toMatchObject({ price: 111, previousClose: null });
         // 봉이 바로 왔으면 기다리던 시계를 남기지 않는다.
         await readRegularQuote(
@@ -159,6 +159,17 @@ describe('readRegularQuote: 봉과 오늘의 체결을 함께 읽는다', () => 
             async () => trade,
         );
         expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('worst: 체결이 늦게 왔으면 봉은 남은 만큼만 기다린다. 처음부터 1.2초다', async () => {
+        vi.useFakeTimers({ now: midday });
+        const slow = () => new Promise<typeof trade>((ok) => setTimeout(() => ok(trade), 1100));
+        let answer: unknown;
+        void readRegularQuote(() => new Promise(() => {}), slow).then((q) => (answer = q));
+        await vi.advanceTimersByTimeAsync(1199);
+        expect(answer).toBeUndefined();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(answer).toMatchObject({ price: 111 });
     });
 
     it('체결을 못 읽었거나, 오늘 체결이 없는데 봉까지 못 읽었으면 던진다', async () => {

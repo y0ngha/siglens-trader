@@ -49,8 +49,8 @@ export function regularQuoteOf(
     };
 }
 
-/** 오늘 체결을 읽은 뒤 봉을 더 기다리는 시간. */
-const BARS_WAIT_MS = 700;
+/** 봉은 묻기 시작한 때부터 이만큼만 기다린다. 부르는 곳은 증권사 하나를 1.5초까지만 기다린다: 그 전에 가격이라도 주어야 한다. */
+const BARS_WAIT_MS = 1200;
 
 /**
  * 봉과 오늘의 마지막 체결을 함께 읽어 정규장의 시세를 만든다. 오늘 체결을 읽었으면 봉이 늦거나 실패해도(초당 호출 한도) 그 가격은 준다: 손절은
@@ -70,7 +70,7 @@ export async function readRegularQuote(
     const soon = Promise.race([
         bars.catch(() => []),
         new Promise<DailyBar[]>((resolve) => {
-            timer = setTimeout(() => resolve([]), BARS_WAIT_MS);
+            timer = setTimeout(() => resolve([]), now.getTime() + BARS_WAIT_MS - Date.now());
         }),
     ]).finally(() => clearTimeout(timer));
     return regularQuoteOf(await soon, trade, now);

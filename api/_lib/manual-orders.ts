@@ -36,7 +36,7 @@ import { kstDate, tradingDayEnd } from '../../lib/market-session.js';
 import { sleep } from '../../lib/sleep.js';
 import { dateOrNull, limitPriceText } from '../../lib/trading/_util.js';
 import { cancelOrder, getHoldings, getSellableQuantity } from '../../lib/trading/account.js';
-import { getOrder, listBrokerOrders } from '../../lib/trading/orders.js';
+import { getOrder, listBrokerOrders, listOpenOrders } from '../../lib/trading/orders.js';
 import {
     OrderNotFoundError,
     UnknownOutcomeError,
@@ -642,12 +642,21 @@ async function refreshOne(db: Db, row: ManualOrder): Promise<boolean> {
         }
         return false;
     }
-    // 메리츠는 끝난 주문을 끝났다고 말하지 않는다. 말해 주는 곳이 아직 걸려 있다고 하면 정말 걸려 있는 것이다: 닫으면 같은 예약을 하나 더 내
-    // 둘 다 체결된다.
-    if (overdue && !latest.resolvedAt && order.broker === 'meritz') {
+    if (overdue && !latest.resolvedAt && !(await isStillResting(order))) {
         await updateManualOrder(db, order.id, closedUnfilled(latest));
     }
     return true;
+}
+
+/**
+ * 하루가 지났는데 끝났다고 하지 않는 주문이 정말 걸려 있는가. 걸려 있는데 닫으면 같은 예약을 하나 더 내 둘 다 체결되고, 끝났는데 두면 남은 주식을
+ * 아무도 지키지 않는다(토스의 명세는 일부만 체결되고 끝난 주문이 `PARTIAL_FILLED`로 남을 수 있다고 한다). 대기 목록이 답이다. 메리츠는 끝난 것을
+ * 말하지 않아 시각으로만 안다. 목록을 못 읽으면 던진다: 다음 조회가 다시 본다.
+ */
+async function isStillResting({ broker, brokerOrderId }: ManualOrder): Promise<boolean> {
+    if (broker === 'meritz') return false;
+    const open = await runWithBroker(broker, () => listOpenOrders());
+    return open.some((o) => o.orderId === brokerOrderId);
 }
 
 /** 그날이 끝나 사라진 당일 주문. 그때까지 체결된 것은 남는다. */

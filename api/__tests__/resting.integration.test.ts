@@ -28,6 +28,7 @@ import {
     BASE,
     callsTo,
     handlers,
+    remainingOf,
     resetState,
     state as meritz,
     trade,
@@ -280,9 +281,7 @@ const cron = async (handler: (req: Request) => Promise<Response>) => {
 };
 const rest = () => cron(restingCron);
 const watch = () => cron(conditionsCron);
-const live = (o: FakeOrder) =>
-    o.date === meritz.today &&
-    o.qty - o.fills.reduce((n, f) => n + f.qty, 0) - o.cancelQty - (o.amendedQty ?? 0) > 0;
+const live = (o: FakeOrder) => o.date === meritz.today && remainingOf(o) > 0;
 /** 지금 메리츠 앱의 정정/취소 화면에 보이는 주문. */
 const atMeritz = () =>
     meritz.orders.filter(live).map((o) => [o.side === '1' ? '매도' : '매수', o.limit, o.qty]);
@@ -626,6 +625,41 @@ describe('정규장 밖에서도 지정가는 걸려 있다', () => {
         expect(meritz.orders.map((o) => o.cond)).toEqual(['8', '0']);
     });
 
+    it.each([
+        ['DFD', { reason: 'DFD' }],
+        ['자동취소', { stat: '3', cancelQty: HELD }],
+    ] as const)(
+        'worst: 메리츠가 받자마자 거뒀으면(%s) 사람이 취소한 것이 아니다. 예약은 살아 있고 다시 건다',
+        async (_name, dropped) => {
+            await clock(22, '21:00');
+            ctx.outside = 52.6;
+            meritz.onOrder = (o: FakeOrder) => Object.assign(o, dropped);
+            const { status, body } = await target();
+            expect([status, body.order.status, body.order.state]).toEqual([
+                200,
+                'active',
+                'scheduled',
+            ]);
+            accept();
+            await clock(22, '21:01');
+            await rest();
+            expect(await reservation(body.order.id)).toMatchObject({ state: 'placed' });
+        },
+    );
+
+    it('지금 내는 30일 지정가를 받자마자 거뒀으면 나가지 못한 것이다. 예약으로 남기지 않는다', async () => {
+        await clock(22, '21:00');
+        ctx.outside = 52.6;
+        meritz.onOrder = (o: FakeOrder) => Object.assign(o, { reason: 'DFD' });
+        const { status, body } = await target({ triggerPrice: 52.7, direct: true });
+        expect([status, body.error]).toEqual([409, '증권사가 받자마자 취소했습니다.']);
+        accept();
+        await clock(22, '21:01');
+        await rest();
+        expect(sentToMeritz()).toHaveLength(1);
+        expect((await reservations()).map((r) => r.status)).toEqual(['failed']);
+    });
+
     describe('애프터장에 건 "오늘만"은 그 장이 마지막이다', () => {
         const failed = {
             status: 'failed',
@@ -667,7 +701,10 @@ describe('정규장 밖에서도 지정가는 걸려 있다', () => {
             const { body } = await target({ validDays: 1 });
             refuse();
             const { status, body: amended } = await amend(body.order.id, { triggerPrice: 54 });
-            expect([status, amended.error]).toEqual([409, failed.note]);
+            // 걸려 있던 주문은 거둔 뒤다. 그대로 걸려 있는 줄 알면 안 된다.
+            const error = `고치지 못했고 이 예약은 끝났습니다. ${failed.note}`;
+            expect([status, amended.error]).toEqual([409, error]);
+            expect(atMeritz()).toEqual([]);
             expect(await reservation(body.order.id)).toMatchObject(failed);
         });
 

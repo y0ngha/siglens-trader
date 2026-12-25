@@ -83,8 +83,11 @@ interface Venue {
     fill: (id: string, quantity: number) => void;
     /** 사람이 이 증권사의 앱에서 취소했다. */
     takeBack: (id: string) => void;
-    /** 증권사가 스스로 거뒀다. 메리츠는 취소 주문 없이 거두고, `DFD`라고 적거나 자동취소라고 적는다. */
-    drop: (which: (o: Resting) => boolean) => void;
+    /**
+     * 증권사가 스스로 거뒀다. 메리츠는 취소 주문 없이 거두고, `DFD`라고 적거나 자동취소라고 적는다. `isPartialLeft`면 토스가 일부 체결된 것을
+     * 취소됐다고 하지 않고 `PARTIAL_FILLED`인 채로 끝낸다.
+     */
+    drop: (which: (o: Resting) => boolean, isPartialLeft?: boolean) => void;
     refusal: (kind: 'closed' | 'busy') => Response;
     /** 새 주문이 접수됐다. */
     onOrder: (then: (o: Resting) => void) => void;
@@ -96,7 +99,7 @@ const reply = (status: number, body?: object) =>
     body ? HttpResponse.json(body, { status }) : new HttpResponse('Bad Gateway', { status });
 const kst = (ms: number) => new Date(ms + 9 * 3_600_000).toISOString();
 
-const tossOpen = (o: toss.FakeOrder) => /^(PENDING|PARTIAL)/.test(o.status);
+const tossOpen = toss.isOpen;
 const tossView = (o: toss.FakeOrder): Resting => ({
     id: o.orderId,
     side: o.side === 'BUY' ? 'buy' : 'sell',
@@ -139,10 +142,11 @@ const venues: Venue[] = [
                 status: 'CANCELED',
                 canceledAt: new Date().toISOString(),
             }),
-        drop: (which) => {
+        drop: (which, isPartialLeft) => {
             const canceledAt = new Date().toISOString();
             for (const o of toss.state.orders.filter((x) => tossOpen(x) && which(tossView(x)))) {
-                Object.assign(o, { status: 'CANCELED', canceledAt });
+                const isLeft = isPartialLeft && o.filled > 0;
+                Object.assign(o, isLeft ? { isOver: true } : { status: 'CANCELED', canceledAt });
             }
         },
         refusal: (kind) =>
@@ -402,6 +406,7 @@ describe('어느 장에서 무엇이 어떤 순서로 일어나도 지정가 예
                     ? (['day-over', 'day-over', 'regular-end', 'never'] as const)
                     : (['day-over', 'day-over', 'regular-end', 'day-end'] as const),
             );
+            const isPartialLeft = chance(0.5);
             log.push(`받지 않는 장: ${[...closedIn].join(', ') || '없음'}, 거두는 때: ${dropsAt}`);
 
             /** 이날 정규장의 봉에 이 가격을 넣는다. */
@@ -506,6 +511,15 @@ describe('어느 장에서 무엇이 어떤 순서로 일어나도 지정가 예
                     if (r.note?.startsWith('증권사에서 주문이 취소돼') && !takenBack.has(r.id)) {
                         fail(`${when}: 아무도 취소하지 않은 예약 ${r.id}이 끝났다`);
                     }
+                    // 지정가를 받지 않았다고 끝내는 것은 그날 더 낼 장이 없을 때뿐이다.
+                    const endedAt = new Date(r.resolvedAt ?? now);
+                    const hasMore =
+                        openSession(endedAt)?.kind === 'regular' ||
+                        nextOpening(endedAt).start < Date.parse(String(r.expiresAt));
+                    const isEnded = r.status === 'failed' && r.note?.includes('지정가를 받지');
+                    if (caps.has(r.id) && isEnded && hasMore) {
+                        fail(`${when}: 다음 장이 있는 예약 ${r.id}을 끝냈다: ${r.note}`);
+                    }
                     if (r.startsAt && r.startsAt >= new Date(r.expiresAt).toISOString()) {
                         fail(`${when}: 예약 ${r.id}이 끝난 뒤(${r.startsAt})에 나간다고 한다`);
                     }
@@ -577,6 +591,10 @@ describe('어느 장에서 무엇이 어떤 순서로 일어나도 지정가 예
                             `  예약 ${condition} ${side} ${quantity}주 ${triggerPrice} ${validDays}일 → ${status} ${body.error ?? describeOrder(body.order)}`,
                         );
                         if (body.order) caps.set(body.order.id, quantity);
+                        // 이 장에서 받지 않아도 30일이면 다음 장이 남아 있다.
+                        if (validDays === 30 && /받지 않았습니다/.test(body.error ?? '')) {
+                            fail('다음 장이 있는데 걸지 못했다고 한다');
+                        }
                     };
                     if (kind === '익절' || kind === '짝') {
                         await place('sell', 'price_gte', pick([1.02, 1.05, 1.1]));
@@ -701,7 +719,7 @@ describe('어느 장에서 무엇이 어떤 순서로 일어나도 지정가 예
                 const drop = async (at: number, which: (o: Resting) => boolean) => {
                     if (at < now || at > to) return;
                     await clock(at);
-                    venue.drop(which);
+                    venue.drop(which, isPartialLeft);
                 };
                 for (let session = openSession(new Date(now)); session && session.start <= to; ) {
                     const { kind, start, end } = session;
@@ -796,7 +814,7 @@ describe('어느 장에서 무엇이 어떤 순서로 일어나도 지정가 예
                 const row = rows.find((o) => o.conditionId === r.id && o.resolvedAt == null);
                 const order = live.find((o) => o.id === row?.brokerOrderId);
                 // 하루가 끝났는데 토스가 아직 걸려 있다고 한다(`never`). 하나 더 내지 않고 확인 중이라고 한다.
-                if (r.state === 'checking' && order) continue;
+                if (r.state === 'checking' && order && now >= lastCall(order.placedAt)) continue;
                 if (r.state === 'placed') {
                     if (!order) fail(`예약 ${r.id}은 걸려 있다는데 증권사에 없다`);
                     if (order!.limit !== cents(Number(r.triggerPrice))) {
@@ -906,6 +924,55 @@ describe('하루가 끝날 때: 토스는 19:50에 거뒀다고 말하고, 메�
         await ticks(23, ['12:01']);
         expect((await find(id)).status).toBe('triggered');
         expect(toss.state.orders).toHaveLength(1);
+    });
+
+    describe('worst: 토스가 일부만 체결되고 끝난 주문을 끝났다고 하지 않는다. 나머지를 지키지 않으면 안 된다', () => {
+        it('익절: 하루가 지났고 대기 목록에 없으면 나머지를 다시 건다', async () => {
+            await begin('toss', 22, '14:00');
+            const { id } = await target();
+            venue.fill(toss.state.orders[0]!.orderId, 40);
+            await ticks(22, ['19:49']);
+            venue.drop(() => true, true);
+            await ticks(22, ['19:55', '20:04']);
+            expect(toss.state.orders).toHaveLength(1);
+            await ticks(22, ['20:05']);
+            expect(await find(id)).toMatchObject({ state: 'placed', quantity: 60 });
+            expect(toss.state.orders.map((o) => o.quantity)).toEqual([100, 60]);
+        });
+
+        it('손절: 다음 날 나머지를 판다', async () => {
+            await begin('toss', 22, '15:58');
+            const { id } = await target({ condition: 'price_lte', triggerPrice: 95 });
+            const today: DayBar = ['2026-12-22', 100, 101, 94, 94];
+            venue.tape(94, [today, days[1]!]);
+            toss.state.onOrder = (o) =>
+                void Object.assign(o, { filled: 40, status: 'PARTIAL_FILLED', isOver: true });
+            await cron(conditionsCron);
+            toss.state.onOrder = () => {};
+            await ticks(22, ['20:06']);
+            await at(23, '09:35');
+            venue.tape(80, [['2026-12-23', 82, 83, 79, 80], today]);
+            await cron(conditionsCron);
+            expect((await find(id)).status).toBe('triggered');
+            expect(venue.held()).toBe(0);
+        });
+
+        it('대기 목록을 못 읽었으면 닫지 않고 다음 분에 다시 본다', async () => {
+            await begin('toss', 22, '14:00');
+            const { id } = await target();
+            venue.fill(toss.state.orders[0]!.orderId, 40);
+            await ticks(22, ['19:49']);
+            venue.drop(() => true, true);
+            msw.use(
+                http.get(`${toss.BASE}/api/v1/orders`, () => reply(503), { once: true }),
+                http.get(`${toss.BASE}/api/v1/orders`, () => reply(503), { once: true }),
+                http.get(`${toss.BASE}/api/v1/orders`, () => reply(503), { once: true }),
+            );
+            await ticks(22, ['20:05']);
+            expect((await find(id)).state).toBe('checking');
+            await ticks(22, ['20:06']);
+            expect((await find(id)).state).toBe('placed');
+        });
     });
 
     it('메리츠: 20:00까지 걸려 있다. 끝났다고 말하지 않으므로 늦은 체결을 5분 기다렸다가 다시 낸다', async () => {
