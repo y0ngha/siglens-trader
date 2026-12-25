@@ -924,33 +924,49 @@ export function splitRows(quantity: number, from: number, to: number, count: num
         };
     });
 }
-/** 회차를 읽는다. 걸 수 없으면 `problem`이다. 회차가 현재가 양쪽에 걸치면 일부는 걸자마자 나간다. */
+/**
+ * 회차를 읽는다. 걸 수 없으면 `problem`이다. 무엇을 거는지(`condition`)는 가격을 정한 그때의 현재가(`setAt`)로 읽는다: 손절로 적은 회차를
+ * 시세가 모두 지나쳤다고 익절로 걸면, 팔아야 할 때 팔리지 않는다. 가격이 빠졌거나 그때부터 현재가 양쪽에 걸쳤으면 null이다.
+ */
 export function readSplits(
     rows: SplitRow[],
     price: number | null,
+    setAt: number | null = price,
 ): {
     tranches: { price: number; quantity: number }[];
-    condition: 'price_gte' | 'price_lte';
+    condition: 'price_gte' | 'price_lte' | null;
     problem: string | null;
 } {
     const tranches = rows.map((r) => ({ price: Number(r.price), quantity: Number(r.quantity) }));
-    const above = price != null && tranches.every((t) => t.price > price);
-    const below = price != null && tranches.every((t) => t.price < price);
+    const isPriced = tranches.every((t) => t.price > 0);
+    const readAt = (now: number | null) =>
+        now == null || !isPriced
+            ? null
+            : tranches.every((t) => t.price > now)
+              ? 'price_gte'
+              : tranches.every((t) => t.price < now)
+                ? 'price_lte'
+                : null;
+    const today = readAt(price);
+    const condition = readAt(setAt) ?? today;
     return {
         tranches,
-        condition: above ? 'price_gte' : 'price_lte',
+        condition,
         problem:
             price == null
                 ? '시세를 읽지 못해 예약할 수 없습니다'
-                : tranches.some((t) => !(t.price > 0))
+                : !isPriced
                   ? '마지막 가격이나 회차마다 가격을 입력하세요'
                   : tranches.reduce((sum, t) => sum + t.quantity, 0) < rows.length
                     ? `${rows.length}번에 나누려면 ${rows.length}주 이상이어야 합니다`
                     : tranches.some((t) => !(t.quantity >= 1))
                       ? '회차마다 1주 이상 입력하세요'
-                      : above || below
-                        ? null
-                        : '가격이 모두 현재가보다 높거나, 모두 낮아야 합니다',
+                      : condition == null
+                        ? '가격이 모두 현재가보다 높거나, 모두 낮아야 합니다'
+                        : // 걸쳐 있으면 일부는 걸자마자 나간다.
+                          condition !== today
+                          ? `회차는 모두 현재가보다 ${condition === 'price_gte' ? '높아야' : '낮아야'} 합니다`
+                          : null,
     };
 }
 

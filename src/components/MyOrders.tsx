@@ -72,7 +72,6 @@ import {
     usd,
     whereText,
     withoutReserved,
-    type BasisOf,
     type Side,
 } from '@/lib/trade';
 
@@ -1096,13 +1095,11 @@ function EditForm({
         !isWatched &&
         (!isValueSame || goesAsLimit({ side, condition, state: state ?? null, atMarket }));
     const presets = pricePresets(action, [], price);
-    const basisOf: BasisOf = action === 'breakout' ? 'buy' : action;
     /** 두 칸에 같은 것. */
     const shared = {
         how: condition && (goesLimit ? '지정가' : '시장가'),
         shares: sells ? nextQuantity : undefined,
         avgPrice: myAvgPrice(holding),
-        basisOf,
     };
     return (
         <div className="mt-2 flex flex-col gap-1.5">
@@ -1113,6 +1110,7 @@ function EditForm({
                     name={condition ? priceRole({ side, condition }) : priced.label}
                     value={valueText}
                     price={price}
+                    basisOf={action === 'breakout' ? 'buy' : action}
                     presets={[
                         {
                             ...presets,
@@ -1127,12 +1125,14 @@ function EditForm({
                 <PercentField
                     {...shared}
                     name={priceRole({ side, condition })}
-                    basis={daily.basis}
-                    value={pct}
-                    at={isStale ? null : dailyPrice(daily.basis, value, quote)}
-                    isOpen={quote?.marketOpen === true}
+                    daily={{
+                        basis: daily.basis,
+                        value: pct,
+                        at: isStale ? null : dailyPrice(daily.basis, value, quote),
+                        isOpen: quote?.marketOpen === true,
+                        onChange: setPct,
+                    }}
                     percents={presets.percents}
-                    onChange={setPct}
                 />
             )}
             {!priceOnly && (

@@ -1113,6 +1113,14 @@ describe('TradePage: 화면', () => {
         await close();
         await open('매수');
         expect(quantity()).toHaveValue('3');
+        // 나누는 중에 적은 수량도 적은 것이다.
+        await user.click(popup().getByRole('radio', { name: '나눠서' }));
+        await user.clear(quantity());
+        await user.type(quantity(), '8');
+        await close();
+        await open('매수');
+        expect(popup().getByRole('radio', { name: '한 번에' })).toBeChecked();
+        expect(quantity()).toHaveValue('8');
         await close();
         // 보던 종목이 바뀌면 처음부터다.
         await user.click(await screen.findByRole('radio', { name: /가상계좌/ }));

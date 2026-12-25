@@ -8,33 +8,39 @@ import {
     type ChartData,
     type ConditionalOrder,
     type ManualOrder,
+    type OrderCondition,
     type Quote,
     type TriggerBasis,
 } from '@/lib/api';
 import { OrderBook } from '@/components/OrderBook';
-import {
-    FIELD_CARD,
-    PercentField,
-    PriceChips,
-    PriceField,
-    QuantityField,
-    TradeHead,
-} from '@/components/PriceField';
+import { FIELD_CARD, PriceField, QuantityField, TradeHead } from '@/components/PriceField';
 import { Choices } from '@/components/Stepper';
 import type { ToastMessage } from '@/components/Toast';
 import { once } from '@/lib/once';
-import { isClosing, planOrder, planSpecial, type Special } from '@/lib/order-plan';
+import { isClosing, planOrder, planSpecial } from '@/lib/order-plan';
 import { sendingKey } from '@/lib/query-client';
 import { putOrder, putReservation, refreshMine, TRADING } from '@/lib/refresh';
+import {
+    readSplitForm,
+    sharesOf,
+    startSplit,
+    typedQuantity,
+    withEnd,
+    withFirst,
+    withLeft,
+    withQuantity,
+    withQuote,
+    withRow,
+    type SplitForm,
+} from '@/lib/split-form';
 import { useConfirm } from '@/lib/useConfirm';
 import {
-    canSplitFrom,
+    dailyPrice,
     decimalInput,
     describeCondition,
     describeReservation,
     errorText,
     exitHints,
-    FIRST_SPLITS,
     firstPercent,
     integerInput,
     isNoAnswer,
@@ -52,7 +58,6 @@ import {
     readPrice,
     readReservation,
     roleTone,
-    readSplits,
     reasonText,
     reservedTexts,
     restsAtBroker,
@@ -63,9 +68,6 @@ import {
     signed,
     signedPct,
     signedUsd,
-    splitEnd,
-    splitRows,
-    splitStart,
     toDailyPct,
     tone,
     usd,
@@ -84,13 +86,30 @@ const KINDS = [
 ] as const;
 const SPLIT_COUNTS = Array.from({ length: MAX_SPLITS - 1 }, (_, i) => i + 2);
 
-/** 주문칸에 적은 것 전부. 창을 닫거나 탭을 옮겨 칸이 사라져도 이어 적게 부모가 들고 있는다. */
+/** 종가나 시가에서 재는 동안 정한 것. */
+interface DailyForm {
+    basis: TriggerBasis;
+    /** 몇 %. 아직 정하지 않았으면 null이고, 하려던 일(`aim`)의 첫 배지다. */
+    pct: DailyPct | null;
+    aim: PriceReading | null;
+}
+const pctOf = (side: Side, { pct, aim }: DailyForm) => pct ?? toDailyPct(firstPercent(side, aim));
+const conditionOf = ({ isUp }: DailyPct) => (isUp ? 'price_gte' : 'price_lte');
+const readingOf = (side: Side, condition: OrderCondition): PriceReading =>
+    restsAtBroker({ side, condition }) ? 'limit' : 'stop';
+
+/**
+ * 주문칸에 적은 것 전부. 창을 닫거나 탭을 옮겨 칸이 사라져도 이어 적게 부모가 들고 있는다.
+ *
+ * 종가에서 재거나(`daily`) 나누는(`split`) 동안 정한 것은 따로 둔다. 가격과 수량에 덮어쓰면, 되돌아왔을 때 적어 둔 손절이 지금 파는 지정가가
+ * 되고 1주가 3주가 된다.
+ */
 export interface OrderForm {
     side: Side;
     kind: Kind | null;
-    /** 가격 하나로 정할 수 없는 방식. null이면 시장가나 지정가다. */
-    special: Special | null;
-    /** 적은 가격. 나눠 걸면 첫 가격이다. */
+    /** 시장가를 장 시작이나 장 마감에 낸다. null이면 지금이다(정규장이 닫혀 있으면 장 시작). */
+    when: 'at_open' | 'at_close' | null;
+    /** 적은 가격. */
     atText: string | null;
     /** 가격칸에 저절로 채운 현재가. 직접 적은 가격과 가른다. */
     autoText: string | null;
@@ -98,26 +117,17 @@ export interface OrderForm {
     reads: PriceReading | null;
     /** 그 가격을 어떻게 정했는가. 방향을 바꾸거나 시세를 늦게 받으면 이것으로 다시 읽는다. */
     source: PriceSource;
+    daily: DailyForm | null;
+    split: SplitForm | null;
     quantityText: string;
-    /** 나눠 거는 중에 적은 수량이다. 횟수보다 적어도 올려 보여주지 않는다. */
-    isOwnShort: boolean;
-    /** 종가나 시가에서 몇 %. 아직 정하지 않았으면 null이고, 그 일의 첫 배지다. */
-    pct: DailyPct | null;
     /**
-     * 고른 유효 기간. 방식마다 따로고, 방향을 바꾸거나 주문이 나가면 잊는다: 앞에서 고른 "오늘만"이 다음 손절에 옮아 가면 오늘 밤에 손절이
-     * 사라진다.
+     * 고른 유효 기간. 하는 일(걸어 두는 지정가, 지켜보는 손절)마다 따로고, 방향을 바꾸거나 주문이 나가면 잊는다: 앞에서 고른 "오늘만"이 손절에
+     * 옮아 가면 오늘 밤에 손절이 사라진다.
      */
-    days: Partial<Record<PriceReading | Special, number>>;
-    splits: number;
-    /** 나눠 걸기의 마지막 가격. 정하지 않았으면 null이고, 첫 가격과 횟수를 따라간다. */
-    splitEndText: string | null;
-    /** 첫 가격을 정한 그때의 현재가. 마지막 가격을 이것으로 센다. */
-    splitBase: number | null;
-    edited: SplitRow[] | null;
+    days: Partial<Record<PriceReading, number>>;
     /** 마지막으로 넣은, 차트나 분석에서 고른 가격. */
     start: OrderStart | null;
 }
-
 type NewOrder = Omit<Parameters<typeof api.placeOrder>[0], 'requestId'>;
 type NewReservation = Omit<Parameters<typeof api.createCondition>[0], 'requestId'>;
 /**
@@ -215,16 +225,21 @@ export function OrderPanel({
     const [first] = useState<Partial<OrderForm>>(saved ?? {});
     const [side, setSide] = useState(first.side ?? firstSide);
     const [chosenKind, setKind] = useState<Kind | null>(first.kind ?? (start ? 'limit' : null));
+    const [split, setSplit] = useState(first.split ?? null);
+    const single: Kind = chosenKind ?? 'market';
+    /** 보이는 방식. 나누는 동안은 지정가다. */
+    const kind = split ? 'limit' : single;
     // 시장가는 정규장에서만 바로 나간다. 처음 받은 시세로 지금 낼 수 있는 쪽을 골라 두고, 그 뒤로는 저절로 바꾸지 않는다 —
     // 가격을 적는 사이 장이 열려 지정가가 시장가로 바뀌면, 같은 버튼이 다른 주문을 낸다.
-    const kind: Kind = chosenKind ?? 'market';
     useEffect(() => {
         if (chosenKind === null && quote) setKind(quote.marketOpen ? 'market' : 'limit');
     }, [chosenKind, quote]);
-    const [special, setSpecial] = useState(first.special ?? null);
-    const splitting = special === 'split';
-    /** 종가나 시가에서 재는 중이면 그 기준. */
-    const dailyBasis = special === 'open' || special === 'prev_close' ? special : null;
+    const [when, setWhen] = useState(first.when ?? null);
+    const [daily, setDaily] = useState(first.daily ?? null);
+    /** 가격 하나로 정할 수 없는 방식으로 내는 중이면 그것. */
+    const special = split ? 'split' : single === 'market' ? when : (daily?.basis ?? null);
+    /** 가격 하나를 적는 칸이 보이는가. */
+    const isPriceShown = kind === 'limit' && special === null;
     const [atText, setAtText] = useState(
         () => first.atText ?? (start ? priceText(start.price) : null),
     );
@@ -240,14 +255,7 @@ export function OrderPanel({
         setSource(by);
     };
     const [quantityText, setQuantityText] = useState(first.quantityText ?? '1');
-    const [isOwnShort, setOwnShort] = useState(first.isOwnShort ?? false);
-    const [pct, setPct] = useState(first.pct ?? null);
     const [days, setDays] = useState(first.days ?? {});
-    const [splits, setSplits] = useState(first.splits ?? FIRST_SPLITS);
-    const [splitEndText, setSplitEndText] = useState(first.splitEndText ?? null);
-    const [splitBase, setSplitBase] = useState(first.splitBase ?? null);
-    // 회차를 직접 고친 것. 첫 가격, 마지막 가격, 횟수, 수량을 바꾸면 다시 고르게 나눈다.
-    const [edited, setEdited] = useState(first.edited ?? null);
     const [applied, setApplied] = useState(first.start === undefined ? start : first.start);
     const [notice, setNotice] = useState<Notice | null>(null);
 
@@ -255,37 +263,29 @@ export function OrderPanel({
         () => ({
             side,
             kind: chosenKind,
-            special,
+            when,
             atText,
             autoText,
             reads,
             source,
+            daily,
+            split,
             quantityText,
-            isOwnShort,
-            pct,
             days,
-            splits,
-            splitEndText,
-            splitBase,
-            edited,
             start: applied,
         }),
         [
             side,
             chosenKind,
-            special,
+            when,
             atText,
             autoText,
             reads,
             source,
+            daily,
+            split,
             quantityText,
-            isOwnShort,
-            pct,
             days,
-            splits,
-            splitEndText,
-            splitBase,
-            edited,
             applied,
         ],
     );
@@ -301,6 +301,7 @@ export function OrderPanel({
 
     const splitRef = useRef<HTMLElement>(null);
     const footRef = useRef<HTMLDivElement>(null);
+    const splitting = split != null;
     const wasSplitting = useRef(splitting);
     // 회차는 누른 곳 아래, 붙어 있는 주문 버튼 뒤에 생긴다. 보이는 데까지 넘긴다.
     useEffect(() => {
@@ -319,33 +320,35 @@ export function OrderPanel({
         if (typedFor.current === account.broker) return;
         typedFor.current = account.broker;
         setQuantityText('1');
-        setOwnShort(false);
-        setEdited(null);
+        setSplit((now) => now && { ...now, quantityText: null, edited: null });
     }, [account.broker]);
 
     /** 지금 거래되는 가격: 정규장 밖이면 그 장의 가격, 아니면 정규장 가격. */
     const price = quote?.extended?.price ?? quote?.price ?? null;
+    const marketOpen = quote?.marketOpen === true;
     const avgPrice = myAvgPrice(holding);
-    // 가격칸은 처음 한 번만 현재가로 채운다 — 시세를 따라 움직이면 누르는 순간의 가격이 본 가격과 다르다. 나눠 걸면 첫 가격이라, 현재가가
-    // 아니라 거기서 떨어진 가격이다. 종가에서 재는 동안에는 안 보이는 칸이라, 다시 보일 때 그때의 가격으로 채운다.
+    // 가격칸은 처음 한 번만 현재가로 채운다 — 시세를 따라 움직이면 누르는 순간의 가격이 본 가격과 다르다. 안 보이는 동안에는 채우지 않고, 다시
+    // 보일 때 그때의 가격으로 채운다.
     useEffect(() => {
-        if (kind !== 'limit' || dailyBasis || atText !== null || price == null) return;
-        const text = priceText(splitting ? splitStart(side, reads, price) : price);
+        if (!isPriceShown || atText !== null || price == null) return;
+        const text = priceText(price);
         setAutoText(text);
         setAtText(text);
-        setSplitBase(price);
-        setReading(splitting ? null : 'limit', 'typed');
-    }, [kind, dailyBasis, atText, price, splitting, side, reads]);
-    // 시세를 모르는 채로 나누기 시작했으면 처음 받은 시세로 센다.
+        setReading('limit', 'typed');
+    }, [isPriceShown, atText, price]);
+    // 시세를 모르거나 안 보이는 채로 정한 가격은 시세를 받고 보일 때 읽는다. 안 보이는 동안 읽어 두면, 그사이 시세가 움직여 고른 뜻과 달라진다.
     useEffect(() => {
-        if (splitting && splitBase == null && price != null) setSplitBase(price);
-    }, [splitting, splitBase, price]);
-    /** 읽은 것이 화면에 보이는가. 안 보이는 동안(시장가, 나눠 걸기) 읽어 두면, 그사이 시세가 움직여 고른 뜻과 달라진다. */
-    const isReadShown = kind === 'limit' && special === null;
-    // 시세를 모르거나 안 보이는 채로 정한 가격은 시세를 받고 보일 때 읽는다.
+        if (isPriceShown && reads === null) setReads(readBy(source, side, Number(atText), price));
+    }, [isPriceShown, reads, source, side, atText, price]);
+    // 시세를 모르는 채로 나누기 시작했거나 가격을 정했으면 처음 받은 시세로 센다.
     useEffect(() => {
-        if (isReadShown && reads === null) setReads(readBy(source, side, Number(atText), price));
-    }, [isReadShown, reads, source, side, atText, price]);
+        if (split && price != null) setSplit(withQuote(split, price));
+    }, [split, price]);
+
+    // 장이 닫히면 "다음 장"은 화면에서도 "장 시작"이다. 남겨 두면 그 장이 열린 뒤에 하루 더 뒤로 밀린다.
+    useEffect(() => {
+        if (quote && !marketOpen && when === 'at_open') setWhen(null);
+    }, [quote, marketOpen, when]);
 
     // 떠 있는 채로 뒤의 차트나 분석에서 다른 가격을 골랐다. 나눠 거는 중이면 첫 가격만 바꾼다. 방향이 다르면 새 주문이다: 고른 것은 "이
     // 가격에 매수"인데 매도 칸에 가격만 넣으면 반대로 나간다.
@@ -353,48 +356,40 @@ export function OrderPanel({
         if (!start || applied === start) return;
         isWritten.current = true;
         setApplied(start);
+        const text = priceText(start.price);
+        if (split && side === firstSide) return setSplit(withFirst(split, text, price));
+        setQuantityText(typedQuantity({ split, quantityText }));
+        setSplit(null);
         setKind('limit');
-        setAtText(priceText(start.price));
+        setWhen(null);
+        setDaily(null);
+        setAtText(text);
         setAutoText(null);
-        setSplitBase(price);
-        setEdited(null);
-        const isFirst = splitting && side === firstSide;
-        setReading(isFirst ? null : start.reads, 'picked');
-        if (isFirst) return;
-        setSpecial(null);
+        setReading(start.reads, 'picked');
         if (side === firstSide) return;
         setSide(firstSide);
         setDays({});
-    }, [start, applied, side, firstSide, splitting, price]);
+    }, [start, applied, side, firstSide, split, quantityText, price]);
 
     const label = sideLabel(side);
     const at = Number(atText) || 0;
-    const endText = splitEndText ?? splitEnd(side, at, splitBase, splits);
-    /**
-     * 나누려면 회차마다 한 주는 있어야 한다. 올려서 보여주기만 하고 적은 수량은 그대로 둔다: 한 번에 내기로 돌아왔을 때 1주가 3주로 바뀌어
-     * 있으면 안 된다.
-     */
-    const shownQuantity =
-        splitting && !isOwnShort && Number(quantityText) < splits ? String(splits) : quantityText;
-    const typedQuantity = Number(shownQuantity) || 0;
-    const rows = splitting
-        ? (edited ?? splitRows(typedQuantity, at, Number(endText), splits))
-        : null;
+    const parts = split && readSplitForm(side, split, quantityText, price);
+    /** 수량 칸에 보이는 것. 나누려면 회차마다 한 주는 있어야 한다. 올려서 보여주기만 하고 밖에 적은 수량은 그대로 둔다. */
+    const shownQuantity = parts ? parts.quantityText : quantityText;
     // 나눠 걸면 회차의 합이 보내는 수량이다. 수량 칸을 따로 믿으면 확인한 것보다 많이 나갈 수 있다.
-    const quantity = rows ? sharesOf(rows) : typedQuantity;
-    const split = rows && readSplits(rows, price);
-    const tranches = split && split.problem == null ? split.tranches : null;
-    const editRow = (index: number, change: Partial<SplitRow>) => {
-        const next = rows!.map((r, i) => (i === index ? { ...r, ...change } : r));
-        setEdited(next);
-        setQuantityText(String(sharesOf(next)));
-        setOwnShort(true);
-    };
+    const quantity = parts ? sharesOf(parts.rows) : Number(quantityText) || 0;
+    const tranches = parts && parts.problem == null ? parts.tranches : null;
+    const dailyPct = daily && pctOf(side, daily);
+    /** 지금 하는 일: 걸어 두는 지정가인가, 지켜보는 손절이나 돌파 매수인가. 시세를 모르는 채로 적은 가격은 적은 그대로 나가는 지정가다. */
+    const condition = parts ? parts.condition : dailyPct && conditionOf(dailyPct);
+    const readAs: PriceReading =
+        (condition
+            ? readingOf(side, condition)
+            : parts
+              ? readPicked(side, parts.first, split!.base)
+              : reads) ?? 'limit';
     // 팔려고 거는 예약은 남아 있어야 하는 것(손절, 나눠 파는 익절)이라 30일로 시작한다. 지정가 하나는 당일 주문이다.
-    // 시세를 모르는 채로 적은 가격은 아직 읽지 못했다. 지금 내면 적은 그대로 나가는 지정가다.
-    const readAs = reads ?? 'limit';
-    const daysOf = special ?? readAs;
-    const chosenDays = days[daysOf] ?? (side === 'sell' && daysOf !== 'limit' ? 30 : 1);
+    const chosenDays = days[readAs] ?? (side === 'sell' && (special || readAs === 'stop') ? 30 : 1);
     const plan = special
         ? null
         : planOrder({
@@ -418,11 +413,10 @@ export function OrderPanel({
     const cash = account.cash == null ? null : account.cash + (isDirect ? reservedCash : 0);
     // 보유를 못 읽었으면 0주가 아니라 모르는 것이다. 막지 않고, 낼 때 서버가 다시 확인한다.
     const holdingsUnknown = side === 'sell' && account.holdings == null;
+    const owned = account.holdings == null ? null : (holding?.manualQuantity ?? 0);
     const max =
         side === 'sell'
-            ? holdingsUnknown
-                ? null
-                : Math.max(0, (holding?.manualQuantity ?? 0) - (isDirect ? pendingSell : 0))
+            ? owned && Math.max(0, owned - (isDirect ? pendingSell : 0))
             : buyPrice && cash != null
               ? Math.floor(cash / buyPrice)
               : null;
@@ -436,11 +430,14 @@ export function OrderPanel({
     // 걸어 두는 매수는 현금으로 막지 않는다. 나갈 때의 가격과 현금은 지금 알 수 없다.
     const overMax = max != null && quantity > max && (isDirect || side === 'sell');
 
-    const dailyPct = pct ?? toDailyPct(firstPercent(side, reads));
-    const dailyCondition = dailyPct.isUp ? 'price_gte' : 'price_lte';
     const reading =
-        special && !splitting
-            ? readReservation({ when: special, pct: signedPct(dailyPct), price, quote })
+        special && special !== 'split'
+            ? readReservation({
+                  when: special,
+                  pct: dailyPct ? signedPct(dailyPct) : 0,
+                  price,
+                  quote,
+              })
             : null;
     const reservation = plan ? plan.reservation : (reading?.reservation ?? null);
     /** 무엇이 어떻게 되는가: 가격 아래 한 줄과 내는 버튼. */
@@ -449,12 +446,7 @@ export function OrderPanel({
               broker: account.broker,
               side,
               special,
-              // 회차의 가격이 빠졌거나 현재가 양쪽에 걸쳤으면 방향을 아직 모른다.
-              condition: !splitting
-                  ? dailyCondition
-                  : split!.problem == null
-                    ? split!.condition
-                    : null,
+              condition,
               days: chosenDays,
               quote,
           })
@@ -480,7 +472,7 @@ export function OrderPanel({
         (!plan && price == null ? '시세를 읽지 못해 예약할 수 없습니다' : null) ??
         reading?.problem ??
         quantityProblem ??
-        split?.problem ??
+        parts?.problem ??
         null;
 
     const amountPrice = !plan ? (reading?.at ?? null) : kind === 'limit' ? at : price;
@@ -501,7 +493,7 @@ export function OrderPanel({
         plan || isTimed
             ? null
             : tranches
-              ? { side, condition: split!.condition }
+              ? { side, condition: condition! }
               : reservation && { side, ...reservation };
     const resting = planned != null && restsAtBroker(planned);
     const validDays = plan?.validDays ?? chosenDays;
@@ -549,8 +541,7 @@ export function OrderPanel({
         triggerPct: reservation.triggerPct?.toString() ?? null,
     };
     const summary = tranches
-        ? // 지정가인지 시장가인지까지 적는다. 확인하는 사이 가격이 회차를 모두 지나치면 손절로 건 것이 익절이 된다.
-          `${resting ? '' : `가격이 ${split!.condition === 'price_gte' ? '오르면' : '내리면'} `}${what} ${inParts}${resting ? '지정가' : '시장가'} ${label}, 평균 ${usd(amount! / quantity)}`
+        ? `${resting ? '' : `가격이 ${condition === 'price_gte' ? '오르면' : '내리면'} `}${what} ${inParts}${resting ? '지정가' : '시장가'} ${label}, 평균 ${usd(amount! / quantity)}`
         : isStop
           ? `${what} ${usd(at)} ${plan.name}`
           : plan && kind === 'limit'
@@ -630,7 +621,6 @@ export function OrderPanel({
             }
             if (result.ok) {
                 setQuantityText('1');
-                setEdited(null);
                 setDays({});
                 // 지금 내겠다고 고른 것은 나간 주문의 것이다. 남으면 이어서 손절을 걸려고 내린 가격이 바로 파는 주문이 된다.
                 setSource('picked');
@@ -678,27 +668,11 @@ export function OrderPanel({
             );
             const isWaiting = created.some((o) => o.status === 'active');
             if (failure) {
-                // 걸린 회차는 지우고 남은 것만 둔다. 그대로 두면 다시 누를 때 두 번 걸린다. 나누는 기준도 남은 것에 맞춘다: 앞의 첫 가격으로
-                // 두면, 횟수나 수량을 바꾸는 순간 이미 건 회차가 다시 생긴다.
-                const left = sent.rows!.slice(created.length);
-                const rest = {
-                    atText: left[0]!.price,
-                    autoText: null,
-                    splits: Math.max(2, left.length),
-                    splitEndText: left.length > 1 ? left.at(-1)!.price : null,
-                    splitBase: price,
-                    edited: left,
-                    quantityText: String(sharesOf(left)),
-                    isOwnShort: true,
-                };
-                setAtText(rest.atText);
-                setAutoText(rest.autoText);
-                setSplits(rest.splits);
-                setSplitEndText(rest.splitEndText);
-                setSplitBase(rest.splitBase);
-                setEdited(rest.edited);
+                // 걸린 회차는 지우고 남은 것만 둔다. 그대로 두면 다시 누를 때 두 번 걸린다.
+                const left = withLeft(sent.rows!.slice(created.length), price);
+                const rest = { split: left, quantityText: left.quantityText! };
+                setSplit(rest.split);
                 setQuantityText(rest.quantityText);
-                setOwnShort(rest.isOwnShort);
                 if (!isUnknown(failure)) giveBack({ ...sent.form, ...rest });
                 const others = isUnknown(failure)
                     ? '그다음 것은 답을 받지 못해 걸렸을 수 있으니 대기 목록을 확인하세요.'
@@ -719,13 +693,11 @@ export function OrderPanel({
                     ? `앞에서 이미 건 예약입니다. ${symbol} ${first.quantity}주 ${describeReservation(first)}.`
                     : `예약했습니다. ${sent.summary}.${first ? ` ${earlier.length}건은 앞에서 이미 건 것입니다(${earlier.map(describeReservation).join(', ')}).` : ''}`;
             // 다음 주문은 처음부터다. 가격칸은 지금 가격으로 다시 채워진다.
-            setSpecial(null);
+            setWhen(null);
+            setDaily(null);
+            setSplit(null);
             setAtText(null);
             setReading(null, 'typed');
-            setPct(null);
-            setSplits(FIRST_SPLITS);
-            setSplitEndText(null);
-            setEdited(null);
             setDays({});
             setQuantityText('1');
             tell(
@@ -760,8 +732,7 @@ export function OrderPanel({
                     parts: tranches.map((t) => ({
                         ...base,
                         validDays,
-                        // 방향은 고친 회차에서 읽는다. 첫 가격 칸은 고치기 전의 것일 수 있다.
-                        condition: split!.condition,
+                        condition: condition!,
                         quantity: t.quantity,
                         triggerPrice: t.price,
                     })),
@@ -777,7 +748,8 @@ export function OrderPanel({
                         },
                     ],
                 }),
-        ...(plan && {
+        // 지금 내는 시장가와 장 시작, 다음 장은 같은 것이다: 답을 잃은 사이 장이 열리고 닫히면 하나가 다른 하나가 된다.
+        ...((plan || special === 'at_open') && {
             asked: {
                 ...base,
                 quantity,
@@ -787,17 +759,41 @@ export function OrderPanel({
         }),
     };
     const { armed, press } = useConfirm(
-        () => (isReserved ? reserve : place).mutate({ form, summary, rows, ...request }),
-        // 확인하는 사이 나가는 것이 달라지면 다시 확인받는다: 시세가 적은 가격을 지나쳤다, 장이 열려 예약이던 것이 지금 나간다.
-        JSON.stringify([request, summary, doing.action, doing.name, doing.text, problem]),
+        () =>
+            (isReserved ? reserve : place).mutate({
+                form,
+                summary,
+                rows: parts && parts.rows,
+                ...request,
+            }),
+        // 확인하는 사이 나가는 것이 달라지면 다시 확인받는다: 시세가 적은 가격을 지나쳤다, 장이 열려 예약이던 것이 지금 나간다, 장이 닫혀
+        // "오늘만"이 다음 장이 됐다.
+        JSON.stringify([request, summary, doing.action, doing.name, doing.text, lasts, problem]),
     );
 
+    /** 나누기를 그만둔다. 그 안에서 적은 수량은 가지고 나온다. */
+    const leaveSplit = () => {
+        setQuantityText(typedQuantity({ split, quantityText }));
+        setSplit(null);
+    };
+    /** 저절로 채운 가격은 다시 보일 때 그때의 시세로 채운다. 직접 정한 가격은 둔다. */
+    const refill = () => {
+        if (atText === autoText) setAtText(null);
+    };
     const putPrice = (text: string, next: PriceReading | null, by: PriceSource) => {
+        if (split) return setSplit(withFirst(split, text, price));
         setAtText(text);
         setAutoText(null);
-        setSplitBase(price);
-        setEdited(null);
-        setReading(splitting ? null : next, by);
+        setReading(next, by);
+    };
+    /** 가격 하나로 낸다. */
+    const toPrice = (text: string, next: PriceReading | null, by: PriceSource) => {
+        setKind('limit');
+        setWhen(null);
+        setDaily(null);
+        setAtText(text);
+        setAutoText(null);
+        setReading(next, by);
     };
     const typePrice = (text: string) =>
         putPrice(text, readPrice(side, Number(text), price), 'typed');
@@ -806,11 +802,7 @@ export function OrderPanel({
         text: string,
         next = readPicked(side, Number(text), price),
         by: PriceSource = 'picked',
-    ) => {
-        setKind('limit');
-        if (!splitting) setSpecial(null);
-        putPrice(text, next, by);
-    };
+    ) => (split ? putPrice : toPrice)(text, next, by);
     /** 지정가라고 고른 것. 현재가를 지나친 가격이면 지금 내겠다는 것이고, 아니면 걸어 두는 여느 지정가다. */
     const limitSource = (value: number): PriceSource =>
         readPicked(side, value, price) === 'limit' ? 'picked' : 'now';
@@ -831,86 +823,89 @@ export function OrderPanel({
         const isBack = reads === 'limit' && !isPast(side, to, at || price || 0);
         putPrice(text, isBack ? 'limit' : picked, 'picked');
     };
-    /** 방식을 바꾼다. 저절로 채운 가격은 바꾼 방식에 맞게 지금 시세로 다시 채운다. 직접 정한 가격은 둔다. */
-    const changeSpecial = (next: Special | null) => {
-        setSpecial(next);
-        if (atText === autoText) setAtText(null);
-    };
     const changeKind = (next: Kind) => {
         // 나누거나, 종가에서 재거나, 장 마감을 고른 채로 고른 것을 또 눌러도 그대로다.
-        if (special && next === kind) return;
+        if (next === kind) return;
         setKind(next);
-        changeSpecial(null);
+        setWhen(null);
+        setDaily(null);
+        leaveSplit();
+        refill();
     };
     /** 종가나 시가에서 잰다. null이면 현재가나 평단에서 재는 가격으로 돌아간다. */
     const changeDaily = (basis: TriggerBasis | null) => {
-        // 보이던 것에서 이어 간다: 손절로 적거나 나누던 것이면 손절의 첫 배지다. 나누던 것은 첫 가격을 정한 그때의 시세로 본다. 시장가에서는
-        // 보이던 가격이 없다. 앞에서 적어 둔 손절을 따라가면 고르지 않은 쪽에서 시작한다.
-        if (kind === 'market') setReads(null);
-        else if (splitting) setReads(readPicked(side, at, splitBase));
-        if (basis) setKind('limit');
-        changeSpecial(basis);
-    };
-    const changeEnd = (text: string | null) => {
-        setSplitEndText(text);
-        setEdited(null);
-    };
-    /** 한 번에 내거나 나눈다. 나누면 바로 걸 수 있게 채운다: 보이던 가격에서 시작하고, 없으면 그 일의 첫 배지에서 시작한다. */
-    const changeSplit = (on: boolean) => {
-        if (on === splitting) return;
-        if (!on) return changeSpecial(null);
-        const own = dailyBasis
-            ? (reading?.at ?? 0)
-            : kind === 'market' || atText === autoText
-              ? 0
-              : at;
-        /** 하려던 일. 시장가에서는 보이던 가격이 없다. */
-        const aim: PriceReading | null = dailyBasis
-            ? restsAtBroker({ side, condition: dailyCondition })
-                ? 'limit'
-                : 'stop'
-            : kind === 'market'
+        if (!basis) {
+            setDaily(null);
+            return refill();
+        }
+        if (daily && split?.firstText == null) {
+            // 손대지 않은 나누기는 없던 것이다. 나누기 전에 정한 %에서 기준만 바꾼다.
+            setDaily({ ...daily, basis });
+            return leaveSplit();
+        }
+        // 보이던 것에서 이어 간다: 손절로 적거나 나누던 것이면 손절의 첫 배지다. 시장가에서는 보이던 가격이 없다. 앞에서 적어 둔 손절을 따라가면
+        // 고르지 않은 쪽에서 시작한다.
+        const aim = parts
+            ? readPicked(side, parts.first, split!.base)
+            : single === 'market'
               ? null
               : reads;
-        const isUsable = canSplitFrom(side, own, aim, price);
+        setDaily({ basis, pct: null, aim });
         setKind('limit');
-        setSpecial('split');
-        // 그대로 쓸 수 없으면 비운다. 같은 일의 첫 배지로 채워진다.
-        if (!isUsable) setAtText(null);
-        else if (dailyBasis) {
-            setAtText(priceText(own));
-            setAutoText(null);
+        setWhen(null);
+        leaveSplit();
+    };
+    /** 지금 한 번에 내려던 것에서 나누기 시작한다. */
+    const splitFrom = (
+        next: Side,
+        reads: PriceReading | null,
+        daily: DailyForm | null,
+        kept?: Pick<SplitForm, 'count' | 'quantityText'>,
+    ) => {
+        const common = { ...kept, side: next, price, owned: next === 'sell' ? owned : null };
+        if (single === 'market') return startSplit({ ...common, from: null, aim: null });
+        if (!daily) {
+            // 저절로 채운 현재가는 정한 가격이 아니다.
+            return startSplit({ ...common, from: atText === autoText ? null : atText, aim: reads });
         }
-        setReads(isUsable ? null : aim);
-        setSplitBase(price);
-        changeEnd(null);
-        setOwnShort(false);
-        // 가진 것보다 많이 나눌 수는 없다.
-        if (side === 'sell' && max != null) setSplits(Math.max(2, Math.min(splits, max)));
+        const pct = pctOf(next, daily);
+        const at = dailyPrice(daily.basis, signedPct(pct), quote);
+        return startSplit({
+            ...common,
+            from: at == null ? null : priceText(at),
+            aim: readingOf(next, conditionOf(pct)),
+        });
+    };
+    /** 한 번에 내거나 나눈다. 첫 가격을 고치지 않고 돌아오면 나누기 전 그대로고, 고쳤으면 그 가격 하나로 낸다. */
+    const changeSplit = (on: boolean) => {
+        if (on === splitting) return;
+        if (on) return setSplit(splitFrom(side, reads, daily));
+        if (split!.firstText != null && parts!.first > 0) {
+            toPrice(split!.firstText, readPicked(side, parts!.first, split!.base), 'picked');
+        } else {
+            refill();
+        }
+        leaveSplit();
     };
     const changeSide = (next: Side) => {
-        setSide(next);
-        setDays({});
         // 지금 내겠다고 고른 것은 앞의 방향 이야기다.
         const by = source === 'now' ? 'picked' : source;
         const isAuto = atText === autoText;
-        // 저절로 채운 첫 가격은 그 방향의 것이다(매도 +5%, 매수 -3%).
-        if (isAuto && splitting) {
-            setAtText(null);
-            setEdited(null);
-        }
-        setReading(isAuto ? 'limit' : isReadShown ? readBy(by, next, at, price) : null, by);
+        const read = isAuto ? 'limit' : readBy(by, next, at, price);
+        const nextDaily = daily && { ...daily, aim: null };
+        setSide(next);
+        setDays({});
+        setReading(isAuto || isPriceShown ? read : null, by);
+        setDaily(nextDaily);
+        // 첫 가격을 고치지 않았으면 그 방향의 것으로 다시 나눈다.
+        if (split && split.firstText == null) setSplit(splitFrom(next, read, nextDaily, split));
     };
-    const changeQuantity = (text: string) => {
-        setQuantityText(text);
-        setOwnShort(splitting);
-        setEdited(null);
-    };
-    // 나누는 기준을 바꾸면 고친 회차는 지우고 처음부터 고르게 나눈다.
-    const changeSplits = (count: number) => {
-        setSplits(count);
-        setOwnShort(false);
-        setEdited(null);
+    const changeQuantity = (text: string) =>
+        split ? setSplit(withQuantity(split, text)) : setQuantityText(text);
+    const changeCount = (count: number) => {
+        // 나누는 중에 적은 수량이 새 횟수보다 적으면 올려서 보여준다.
+        setQuantityText(typedQuantity({ split, quantityText }));
+        setSplit({ ...split!, count, quantityText: null, edited: null });
     };
     const changePct = (quote?.extended ?? quote)?.changePct;
     /** 창에서는 바탕 위의 상자, 호가창 옆에서는 줄로 나눈 칸이다. */
@@ -936,37 +931,56 @@ export function OrderPanel({
             : [pricePresets('buy', levels, price), pricePresets('breakout', [], price)];
     /** 적은 가격이 하는 일. 가격칸의 이름이 되므로 아래에 또 적지 않는다. */
     const role = plan && kind === 'limit' && roleTone(plan.name) ? plan.name : null;
-    /** 가격칸 하나: 지정가의 가격이나, 나눠 걸기의 첫 가격. */
-    const priceField = (label: string, value: string) => (
+    const priceLabel = split ? '첫 가격' : '가격';
+    const priceField = (
         <PriceField
-            label={label}
-            name={role ?? label}
-            value={value}
+            label={priceLabel}
+            name={
+                dailyPct && !split
+                    ? priceRole({ side, condition: condition! })
+                    : (role ?? priceLabel)
+            }
+            value={parts ? parts.firstText : kind === 'limit' ? (atText ?? '') : null}
             placeholder={price != null ? priceText(price) : undefined}
             // 나눠 걸면 회차마다 가격이 다르다. 손익은 평균으로 아래에 적는다.
-            shares={plan && side === 'sell' ? quantity : undefined}
+            shares={!split && side === 'sell' ? quantity : undefined}
             presets={presets}
             onType={typePrice}
             onStep={stepPrice}
             onPick={pickPrice}
+            daily={
+                daily && dailyPct && !split
+                    ? {
+                          basis: daily.basis,
+                          value: dailyPct,
+                          at: reading!.at,
+                          isOpen: marketOpen,
+                          onChange: (pct) => setDaily({ ...daily, pct }),
+                      }
+                    : null
+            }
             onDaily={changeDaily}
             {...reference}
         />
     );
+    const session = quote && sessionOf(quote);
+    /** 하루짜리가 오늘의 일이 아닌가: 모두 닫혀 있거나, 정규장에서만 되는 것인데 정규장이 끝났다. */
+    const isNextDay =
+        session === 'closed' ||
+        (session === 'after' && (readAs === 'stop' || (daily != null && !split)));
     const daysChoice = (
         <Choices
             small={!book}
             label="유효 기간"
             options={[
-                [1, quote && sessionOf(quote) === 'closed' ? '하루만' : '오늘만'],
+                [1, isNextDay ? '하루만' : '오늘만'],
                 [30, '30일'],
             ]}
             value={chosenDays}
-            onChange={(value) => setDays({ ...days, [daysOf]: value })}
+            onChange={(value) => setDays({ ...days, [readAs]: value })}
         />
     );
     /** 시장가를 언제 내는가. 정규장이 닫혀 있으면 "지금"이 곧 장 시작이다. */
-    const marketOpen = quote?.marketOpen === true;
     const whenChoice = (
         <Choices
             small={!book}
@@ -976,11 +990,9 @@ export function OrderPanel({
                 ['at_close', '장 마감'] as const,
                 ...(marketOpen ? [['at_open', '다음 장'] as const] : []),
             ]}
-            value={
-                special === 'at_close' || (special === 'at_open' && marketOpen) ? special : 'now'
-            }
+            value={when ?? 'now'}
             disabled={isClosing(quote) ? ['at_close'] : undefined}
-            onChange={(when) => setSpecial(when === 'now' ? null : when)}
+            onChange={(next) => setWhen(next === 'now' ? null : next)}
         />
     );
     /**
@@ -1018,32 +1030,7 @@ export function OrderPanel({
         // 호가창 옆에서는 바로 위가 방향이다. 줄로 가르지 않는다.
         <section className={book ? 'flex flex-col gap-2' : area}>
             <Choices label="주문 방식" options={KINDS} value={kind} onChange={changeKind} />
-            {kind === 'market' ? (
-                <PriceChips
-                    label="가격"
-                    value={null}
-                    presets={presets}
-                    onPick={pickPrice}
-                    onDaily={changeDaily}
-                    {...reference}
-                />
-            ) : dailyBasis ? (
-                <PercentField
-                    name={priceRole({ side, condition: dailyCondition })}
-                    basis={dailyBasis}
-                    value={dailyPct}
-                    at={reading!.at}
-                    isOpen={marketOpen}
-                    shares={side === 'sell' ? quantity : undefined}
-                    percents={presets.flatMap(({ percents }) => percents)}
-                    onChange={setPct}
-                    onBasis={changeDaily}
-                    avgPrice={avgPrice}
-                    basisOf={basisOf}
-                />
-            ) : (
-                priceField(splitting ? '첫 가격' : '가격', atText ?? '')
-            )}
+            {priceField}
             {how}
         </section>
     );
@@ -1063,7 +1050,9 @@ export function OrderPanel({
                         ]}
                         value={splitting ? 'split' : 'once'}
                         // 한 주는 나눌 수 없다.
-                        disabled={side === 'sell' && max != null && max < 2 ? ['split'] : undefined}
+                        disabled={
+                            side === 'sell' && owned != null && owned < 2 ? ['split'] : undefined
+                        }
                         onChange={(next) => changeSplit(next === 'split')}
                     />
                 }
@@ -1090,8 +1079,10 @@ export function OrderPanel({
             </div>
         </section>
     );
+    const editRow = (index: number, change: Partial<SplitRow>) =>
+        setSplit(withRow(split!, parts!.rows, index, change, price));
     /** 나눠 거는 회차. 누른 곳 아래에 새로 생기므로 상자 하나로 따로 둔다. */
-    const splitArea = rows && (
+    const splitArea = parts && (
         <section ref={splitRef} className={`scroll-mt-(--head) ${area}`}>
             <div className="@container -my-1.5">
                 <div className="flex flex-wrap items-center justify-between gap-x-3">
@@ -1103,25 +1094,25 @@ export function OrderPanel({
                         fluid
                         label="횟수"
                         options={SPLIT_COUNTS.map((count) => [count, `${count}번`] as const)}
-                        value={splits}
+                        value={split!.count}
                         disabled={
                             side === 'sell' && max != null
                                 ? SPLIT_COUNTS.filter((count) => count > max)
                                 : undefined
                         }
-                        onChange={changeSplits}
+                        onChange={changeCount}
                     />
                 </div>
             </div>
             <PriceField
                 label="마지막 가격"
-                value={endText}
-                start={at}
-                onType={changeEnd}
+                value={parts.endText}
+                start={parts.first}
+                onType={(text) => setSplit(withEnd(split!, text, price))}
                 {...reference}
             />
             <ol className="space-y-1" aria-label="회차">
-                {rows.map((row, i) => (
+                {parts.rows.map((row, i) => (
                     <li key={i} className="flex items-center gap-1.5 text-xs">
                         <span className="w-3 shrink-0 text-neutral-500">{i + 1}</span>
                         <SmallInput
@@ -1304,8 +1295,6 @@ export function OrderPanel({
         </div>
     );
 }
-
-const sharesOf = (rows: SplitRow[]) => rows.reduce((sum, r) => sum + (Number(r.quantity) || 0), 0);
 
 /** 줄이기와 늘리기 버튼이 없는 좁은 칸. */
 function SmallInput({

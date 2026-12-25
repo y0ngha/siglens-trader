@@ -96,12 +96,6 @@ interface Reference {
     /** 고른 기준을 무엇과 같이 기억하는가. */
     basisOf: BasisOf;
 }
-function useReference({ price, avgPrice, basisOf }: Reference) {
-    const [chosen, setBasis] = useBasis(basisOf);
-    const basis: ExitBasis = avgPrice == null ? 'now' : chosen;
-    return { basis, setBasis, from: basis === 'avg' ? avgPrice : price };
-}
-
 /** 무엇에서 잴지 고르는 칸. 배지 줄의 맨 앞이다. */
 function BasisChoices({
     label,
@@ -133,87 +127,6 @@ function BasisChoices({
     );
 }
 
-interface ChipsProps {
-    label: string;
-    /** 지금 적혀 있는 가격. 시장가면 없다. */
-    value: string | null;
-    presets: PricePresets[];
-    onPick: (text: string) => void;
-    /** 종가나 시가를 골랐다. 그때부터는 가격이 아니라 %로 정한다(`PercentField`). 없으면 그 둘은 고를 수 없는 칸이다. */
-    onDaily?: (basis: TriggerBasis) => void;
-}
-/** 가격을 대신 적어 주는 한 줄: 무엇에서 잴지, 몇 %, 분석이 낸 가격. 가격칸 없이도 쓴다(시장가에서 누르면 그 가격의 지정가가 된다). */
-export function PriceChips({
-    label,
-    value,
-    presets,
-    onPick,
-    onDaily,
-    ...reference
-}: ChipsProps & Reference) {
-    return (
-        <Chips
-            {...{ label, value, presets, onPick, onDaily, reference }}
-            {...useReference(reference)}
-        />
-    );
-}
-function Chips({
-    label,
-    value,
-    presets,
-    onPick,
-    onDaily,
-    reference: { avgPrice, basisOf },
-    basis,
-    setBasis,
-    from,
-}: ChipsProps & { reference: Reference } & ReturnType<typeof useReference>) {
-    return (
-        <ChipRow
-            // 매수와 매도는 다른 배지들이다. 넘겨 둔 자리를 물려받지 않는다.
-            key={basisOf}
-            label={`${label} 고르기`}
-            value={value}
-            wide={onDaily != null}
-            lead={
-                <BasisChoices
-                    label={label}
-                    value={basis}
-                    hasAvg={avgPrice != null}
-                    onPrice={setBasis}
-                    onDaily={onDaily}
-                />
-            }
-        >
-            {presets.map(({ percents, levels, isBlocked }, i) => (
-                <Fragment key={i}>
-                    {from != null &&
-                        percents.map((pct) => {
-                            const to = priceText(from * (1 + pct / 100));
-                            return (
-                                <Chip
-                                    key={pct}
-                                    label={`${BASIS_NAMES[basis]} ${signed(pct, 0)}%`}
-                                    active={value === to}
-                                    disabled={isBlocked?.(Number(to))}
-                                    onClick={() => onPick(to)}
-                                >
-                                    {signed(pct, 0)}%
-                                </Chip>
-                            );
-                        })}
-                    <LevelChips
-                        levels={levels}
-                        chosen={value ? Number(value) : null}
-                        onPick={(picked) => onPick(priceText(picked))}
-                    />
-                </Fragment>
-            ))}
-        </ChipRow>
-    );
-}
-
 /** 이 가격에 팔면 평단에서 얼마인가. 수량을 아직 적지 않았으면 %만이다. */
 function Gain({ at, avgPrice, shares }: { at: number; avgPrice: number; shares: number }) {
     const pct = (at / avgPrice - 1) * 100;
@@ -237,9 +150,29 @@ function RoleName({ name, how }: { name: string; how?: string }) {
     );
 }
 
+/** 종가나 시가에서 잴 때 가격 대신 정하는 것: 몇 %. 그 가격은 날마다 달라진다. */
+interface Daily {
+    basis: TriggerBasis;
+    value: DailyPct;
+    /** 지금 아는 기준으로 센 가격. 모르면 null이다. */
+    at: number | null;
+    /** 정규장이 열려 있는가. */
+    isOpen: boolean;
+    onChange: (value: DailyPct) => void;
+}
+interface FieldName {
+    /** 보이는 이름. 적은 가격이 하는 일이면 색이 있다(`roleTone`). */
+    name: string;
+    /** 그 가격에서 나가는 방식(시장가, 지정가). 다른 데서 말하지 않을 때만 적는다. */
+    how?: string;
+}
+
 /**
- * 가격 하나를 정하는 칸: 이름과 손익, −값+, 배지 한 줄. 사고파는 가격, 손절, 익절, 정정이 모두 이것을 쓴다. 같은 것을 정할 때는 어디서나 같은
- * 자리에 같은 것이 있고, +와 −는 고른 기준에서 1%씩 움직인다.
+ * 가격 하나를 정하는 칸: 이름과 손익, −값+, 배지 한 줄(무엇에서 잴지, 몇 %, 분석이 낸 가격). 사고파는 가격, 손절, 익절, 정정이 모두 이것을
+ * 쓴다. 같은 것을 정할 때는 어디서나 같은 자리에 같은 것이 있고, +와 −는 고른 기준에서 1%씩 움직인다.
+ *
+ * 시장가면 가격 없이 배지만 놓고(누르면 그 가격의 지정가가 된다), 종가나 시가를 고르면 가격 자리에서 %를 정한다. 셋이 한 칸이어야 기준을 누른
+ * 버튼이 그대로 남는다: 다른 칸으로 갈아 끼우면 자판과 화면 읽기의 초점이 사라진다.
  */
 export function PriceField({
     label,
@@ -253,165 +186,214 @@ export function PriceField({
     onType,
     onStep = onType,
     onPick = onType,
+    daily,
     onDaily,
     ...reference
-}: Reference & {
-    /** 입력칸의 이름. */
-    label: string;
-    /** 보이는 이름. 적은 가격이 하는 일이면 색이 있다(`roleTone`). */
-    name?: string;
-    /** 그 가격에서 나가는 방식(시장가, 지정가). 다른 데서 말하지 않을 때만 적는다. */
-    how?: string;
-    value: string;
-    placeholder?: string;
-    /** 비었을 때 +, −가 움직이기 시작하는 가격. 없으면 현재가다. */
-    start?: number;
-    /** 이 가격에 팔릴 수량. 사는 가격이거나 이 가격 하나로 손익을 셀 수 없으면 없다. */
-    shares?: number;
-    presets?: PricePresets[];
-    onType: (text: string) => void;
-    onStep?: (text: string) => void;
-    onPick?: (text: string) => void;
-    onDaily?: ChipsProps['onDaily'];
-}) {
-    const base = useReference(reference);
-    const { price, avgPrice } = reference;
+}: Reference &
+    Partial<FieldName> & {
+        /** 입력칸의 이름. */
+        label: string;
+        /** 적힌 가격. 시장가면 null이다. */
+        value: string | null;
+        placeholder?: string;
+        /** 비었을 때 +, −가 움직이기 시작하는 가격. 없으면 현재가다. */
+        start?: number;
+        /** 이 가격에 팔릴 수량. 사는 가격이거나 이 가격 하나로 손익을 셀 수 없으면 없다. */
+        shares?: number;
+        presets?: PricePresets[];
+        onType: (text: string) => void;
+        onStep?: (text: string) => void;
+        onPick?: (text: string) => void;
+        /** 종가나 시가에서 재는 중이면 가격 대신 이것이다. */
+        daily?: Daily | null;
+        /** 종가나 시가를 골랐다(null이면 다시 현재가나 평단에서 재는 가격이다). 없으면 그 둘은 고를 수 없는 칸이다. */
+        onDaily?: (basis: TriggerBasis | null) => void;
+    }) {
+    const { price, avgPrice, basisOf } = reference;
+    const [chosen, setBasis] = useBasis(basisOf);
+    const basis: ExitBasis = avgPrice == null ? 'now' : chosen;
+    const from = basis === 'avg' ? avgPrice : price;
     const at = Number(value) || 0;
     const away = at > 0 && price ? at / price - 1 : null;
     const hasGain = avgPrice != null && shares != null;
     return (
         <>
-            <Row
-                tall={hasGain}
-                name={<RoleName {...{ name, how }} />}
-                hint={
-                    <>
-                        {hasGain && at > 0 && <Gain {...{ at, avgPrice, shares }} />}
-                        {away != null && (
-                            <span className={Math.abs(away) >= FAR_PRICE ? 'text-yellow-500' : ''}>
-                                {at === price ? '현재가' : `현재가에서 ${signed(away * 100, 1)}%`}
-                            </span>
-                        )}
-                    </>
-                }
-            >
-                <Stepper
-                    label={label}
-                    decimal
-                    value={value}
-                    placeholder={placeholder}
-                    onChange={onType}
-                    onStep={(direction) => {
-                        const now = at || start || price;
-                        // 시세를 못 읽어도 적은 가격에서는 움직인다.
-                        if (now) onStep(priceText(stepPercent(now, base.from ?? now, direction)));
-                    }}
-                />
-            </Row>
+            {daily ? (
+                <PercentRow {...{ name, how, daily, shares, avgPrice }} />
+            ) : (
+                value != null && (
+                    <Row
+                        tall={hasGain}
+                        name={<RoleName {...{ name, how }} />}
+                        hint={
+                            <>
+                                {hasGain && at > 0 && <Gain {...{ at, avgPrice, shares }} />}
+                                {away != null && (
+                                    <span
+                                        className={
+                                            Math.abs(away) >= FAR_PRICE ? 'text-yellow-500' : ''
+                                        }
+                                    >
+                                        {at === price
+                                            ? '현재가'
+                                            : `현재가에서 ${signed(away * 100, 1)}%`}
+                                    </span>
+                                )}
+                            </>
+                        }
+                    >
+                        <Stepper
+                            label={label}
+                            decimal
+                            value={value}
+                            placeholder={placeholder}
+                            onChange={onType}
+                            onStep={(direction) => {
+                                const now = at || start || price;
+                                // 시세를 못 읽어도 적은 가격에서는 움직인다.
+                                if (now) {
+                                    onStep(priceText(stepPercent(now, from ?? now, direction)));
+                                }
+                            }}
+                        />
+                    </Row>
+                )
+            )}
             {presets && (
-                <Chips {...{ label, value, presets, onPick, onDaily, reference }} {...base} />
+                <ChipRow
+                    // 매수와 매도는 다른 배지들이다. 넘겨 둔 자리를 물려받지 않는다.
+                    key={basisOf}
+                    label={`${daily ? '퍼센트' : label} 고르기`}
+                    value={daily ? String(signedPct(daily.value)) : value}
+                    wide={onDaily != null}
+                    lead={
+                        <BasisChoices
+                            label={label}
+                            value={daily ? daily.basis : basis}
+                            hasAvg={avgPrice != null}
+                            onPrice={(next) => {
+                                setBasis(next);
+                                if (daily) onDaily!(null);
+                            }}
+                            onDaily={onDaily}
+                        />
+                    }
+                >
+                    {daily ? (
+                        <PercentChips
+                            daily={daily}
+                            percents={presets.flatMap(({ percents }) => percents)}
+                        />
+                    ) : (
+                        presets.map(({ percents, levels, isBlocked }, i) => (
+                            <Fragment key={i}>
+                                {from != null &&
+                                    percents.map((pct) => {
+                                        const to = priceText(from * (1 + pct / 100));
+                                        return (
+                                            <Chip
+                                                key={pct}
+                                                label={`${BASIS_NAMES[basis]} ${signed(pct, 0)}%`}
+                                                active={value === to}
+                                                disabled={isBlocked?.(Number(to))}
+                                                onClick={() => onPick(to)}
+                                            >
+                                                {signed(pct, 0)}%
+                                            </Chip>
+                                        );
+                                    })}
+                                <LevelChips
+                                    levels={levels}
+                                    chosen={value ? Number(value) : null}
+                                    onPick={(picked) => onPick(priceText(picked))}
+                                />
+                            </Fragment>
+                        ))
+                    )}
+                </ChipRow>
             )}
         </>
     );
 }
 
-/**
- * 종가나 시가에서 몇 %를 정하는 칸. 가격칸과 같은 자리에 같은 것이 있고, 적는 것만 가격이 아니라 %다: 그 가격은 날마다 달라진다. 오르면(+)
- * 인지 내리면(-)인지는 배지와 +, -로 바꾼다.
- */
-export function PercentField({
+/** 종가나 시가에서 몇 %. 가격칸과 같은 모양이고, 오르면(+)인지 내리면(-)인지는 +, −와 배지로 바꾼다. */
+function PercentRow({
     name,
     how,
-    basis,
-    value,
-    at,
-    isOpen,
+    daily: { basis, value, at, isOpen, onChange },
     shares,
-    percents,
-    onChange,
-    onBasis,
     avgPrice,
-    basisOf,
-}: Omit<Reference, 'price'> & {
-    name: string;
-    how?: string;
-    basis: TriggerBasis;
-    value: DailyPct;
-    /** 지금 아는 기준으로 센 가격. 모르면 null이다. */
-    at: number | null;
-    /** 정규장이 열려 있는가. */
-    isOpen: boolean;
-    /** 이 가격에 팔릴 수량. 사는 것이면 없다. */
+    isPlaced = false,
+}: FieldName & {
+    daily: Daily;
     shares?: number;
-    percents: readonly number[];
-    onChange: (value: DailyPct) => void;
-    /** 기준을 바꾼다(null이면 현재가나 평단에서 재는 가격으로). 없으면 이미 걸어 둔 예약이라 기준도 방향도 그대로다. */
-    onBasis?: (basis: TriggerBasis | null) => void;
+    avgPrice: number | null;
+    /** 이미 걸어 둔 예약이다. 방향은 바꿀 수 없다: 손절을 고치다가 익절이 되면 안 된다. */
+    isPlaced?: boolean;
 }) {
-    const [, setPriceBasis] = useBasis(basisOf);
-    const pct = signedPct(value);
     const hasGain = avgPrice != null && shares != null;
-    const label = '퍼센트';
+    return (
+        <Row
+            tall={hasGain}
+            name={<RoleName {...{ name, how }} />}
+            hint={
+                <>
+                    {hasGain && at != null && <Gain {...{ at, avgPrice, shares }} />}
+                    {at != null
+                        ? `지금 기준 ${usd(at)}`
+                        : basis === 'open' && !isOpen
+                          ? '시가는 개장 때 정해짐'
+                          : `${BASIS_NAMES[basis]} 확인 중`}
+                </>
+            }
+        >
+            <Stepper
+                label="퍼센트"
+                decimal
+                sign={value.isUp ? '+' : '-'}
+                unit="%"
+                value={value.text}
+                onChange={(text) => onChange({ ...value, text })}
+                onStep={(direction) => {
+                    const next = toDailyPct(stepDaily(signedPct(value), direction));
+                    if (!isPlaced || next.isUp === value.isUp) onChange(next);
+                }}
+            />
+        </Row>
+    );
+}
+const PercentChips = ({
+    daily: { basis, value, onChange },
+    percents,
+}: {
+    daily: Daily;
+    percents: readonly number[];
+}) =>
+    percents.map((pct) => (
+        <Chip
+            key={pct}
+            label={`${BASIS_NAMES[basis]} ${signed(pct, 0)}%`}
+            active={pct === signedPct(value)}
+            onClick={() => onChange(toDailyPct(pct))}
+        >
+            {signed(pct, 0)}%
+        </Chip>
+    ));
+/** 걸어 둔 % 예약을 고치는 칸. 새로 걸 때와 같은 모양이고, 기준과 방향은 그대로다. */
+export function PercentField({
+    percents,
+    ...field
+}: FieldName & {
+    daily: Daily;
+    shares?: number;
+    avgPrice: number | null;
+    percents: readonly number[];
+}) {
     return (
         <>
-            <Row
-                tall={hasGain}
-                name={<RoleName {...{ name, how }} />}
-                hint={
-                    <>
-                        {hasGain && at != null && <Gain {...{ at, avgPrice, shares }} />}
-                        {at != null
-                            ? `지금 기준 ${usd(at)}`
-                            : basis === 'open' && !isOpen
-                              ? '시가는 개장 때 정해짐'
-                              : `${BASIS_NAMES[basis]} 확인 중`}
-                    </>
-                }
-            >
-                <Stepper
-                    label={label}
-                    decimal
-                    sign={value.isUp ? '+' : '-'}
-                    unit="%"
-                    value={value.text}
-                    onChange={(text) => onChange({ ...value, text })}
-                    onStep={(direction) => {
-                        const next = toDailyPct(stepDaily(pct, direction));
-                        // 걸어 둔 손절을 고치다가 익절이 되면 안 된다.
-                        if (onBasis || next.isUp === value.isUp) onChange(next);
-                    }}
-                />
-            </Row>
-            <ChipRow
-                key={basisOf}
-                label={`${label} 고르기`}
-                value={String(pct)}
-                wide
-                lead={
-                    onBasis && (
-                        <BasisChoices
-                            label="가격"
-                            value={basis}
-                            hasAvg={avgPrice != null}
-                            onPrice={(next) => {
-                                setPriceBasis(next);
-                                onBasis(null);
-                            }}
-                            onDaily={onBasis}
-                        />
-                    )
-                }
-            >
-                {percents.map((preset) => (
-                    <Chip
-                        key={preset}
-                        label={`${BASIS_NAMES[basis]} ${signed(preset, 0)}%`}
-                        active={preset === pct}
-                        onClick={() => onChange(toDailyPct(preset))}
-                    >
-                        {signed(preset, 0)}%
-                    </Chip>
-                ))}
+            <PercentRow {...field} isPlaced />
+            <ChipRow label="퍼센트 고르기" value={String(signedPct(field.daily.value))}>
+                <PercentChips daily={field.daily} percents={percents} />
             </ChipRow>
         </>
     );

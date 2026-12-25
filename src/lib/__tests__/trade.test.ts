@@ -432,6 +432,33 @@ describe('나눠 걸기', () => {
         expect(readSplits(rows, 180)).toMatchObject({ condition: 'price_gte', problem: null });
     });
 
+    it('worst: 무엇을 거는지는 가격을 정한 그때의 시세로 읽는다. 시세가 회차를 지나쳤다고 손절이 익절이 되지 않는다', () => {
+        const stops = [
+            { price: '190', quantity: '1' },
+            { price: '185', quantity: '3' },
+        ];
+        const passed = { condition: 'price_lte', problem: '회차는 모두 현재가보다 낮아야 합니다' };
+        expect(readSplits(stops, 188, 200)).toMatchObject(passed);
+        expect(readSplits(stops, 180, 200)).toMatchObject(passed);
+        expect(readSplits(stops, 199, 200)).toMatchObject({ ...passed, problem: null });
+        expect(readSplits(stops, 200, 180)).toMatchObject({
+            condition: 'price_gte',
+            problem: '회차는 모두 현재가보다 높아야 합니다',
+        });
+        // 그때부터 걸쳐 있었거나 그때의 시세를 모르면 지금 시세로 읽는다.
+        expect(readSplits(stops, 180, 188)).toMatchObject({ condition: 'price_gte' });
+        expect(readSplits(stops, 200, null)).toMatchObject({ condition: 'price_lte' });
+        // 시세를 못 읽는 동안에도 무엇을 걸던 것인지는 안다.
+        expect(readSplits(stops, null, 200)).toMatchObject({ condition: 'price_lte' });
+    });
+
+    it('수량이 모자라도 무엇을 거는지는 안다. 가격이 빠졌으면 모른다', () => {
+        const row = (price: string, quantity: string) => ({ price, quantity });
+        expect(readSplits([row('190', '1'), row('185', '')], 200).condition).toBe('price_lte');
+        expect(readSplits([row('190', '1'), row('', '1')], 200).condition).toBeNull();
+        expect(readSplits([row('190', '1'), row('210', '1')], 200).condition).toBeNull();
+    });
+
     it.each([
         [
             '가격이 빈 회차',

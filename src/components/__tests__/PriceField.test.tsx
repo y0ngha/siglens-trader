@@ -5,7 +5,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Waiting } from '../MyOrders';
 import { OrderPanel } from '../OrderPanel';
-import { PercentField, PriceChips, PriceField, QuantityField } from '../PriceField';
+import { PercentField, PriceField, QuantityField } from '../PriceField';
 import { StopTargetForm } from '../StopTargetForm';
 import { api, type Account, type ManualOrder, type Quote } from '@/lib/api';
 import { memoryStorage } from '@/lib/__tests__/memory-storage';
@@ -178,19 +178,21 @@ describe('PriceField', () => {
     });
 });
 
-it('PriceChips: 가격칸 없이도 기준과 배지를 고른다(시장가에서 누르면 그 가격의 지정가가 된다)', () => {
+it('시장가면 가격 없이 기준과 배지만 있다. 누르면 그 가격이다', () => {
     const onPick = vi.fn();
     render(
-        <PriceChips
+        <PriceField
             label="가격"
             value={null}
             price={200}
             avgPrice={180}
             basisOf="buy"
             presets={[{ percents: [-5], levels: [] }]}
+            onType={vi.fn()}
             onPick={onPick}
         />,
     );
+    expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
     press('현재가 -5%');
     fireEvent.click(screen.getByRole('radio', { name: '평단' }));
     press('평단 -5%');
@@ -230,28 +232,44 @@ describe('QuantityField', () => {
     });
 });
 
-describe('PercentField: 종가나 시가에서 몇 %', () => {
-    type Props = Partial<Parameters<typeof PercentField>[0]>;
-    const onBasis = vi.fn();
-    beforeEach(() => onBasis.mockReset());
-    function Harness({ first = 5, ...props }: Props & { first?: number }) {
-        const [value, setValue] = useState<DailyPct>(() => toDailyPct(first));
+describe('종가나 시가에서 몇 %', () => {
+    type Props = Partial<Parameters<typeof PriceField>[0]>;
+    type Daily = NonNullable<Props['daily']>;
+    const onDaily = vi.fn();
+    beforeEach(() => onDaily.mockReset());
+    function useDaily(first: number, over: Partial<Daily> = {}): Daily {
+        const [value, onChange] = useState<DailyPct>(() => toDailyPct(first));
+        return { basis: 'prev_close', at: 210, isOpen: true, value, onChange, ...over };
+    }
+    function Harness({
+        first = 5,
+        over,
+        ...props
+    }: Props & { first?: number; over?: Partial<Daily> }) {
         return (
-            <PercentField
+            <PriceField
+                label="가격"
                 name="익절"
-                basis="prev_close"
-                value={value}
-                at={210}
-                isOpen
-                shares={3}
-                percents={[5, 10, -3]}
-                onChange={setValue}
-                onBasis={onBasis}
+                value="195.00"
+                price={200}
                 avgPrice={180}
                 basisOf="target"
+                shares={3}
+                presets={[
+                    { percents: [5, 10], levels: [] },
+                    { percents: [-3], levels: [] },
+                ]}
+                onType={vi.fn()}
+                daily={useDaily(first, over)}
+                onDaily={onDaily}
                 {...props}
             />
         );
+    }
+    /** 걸어 둔 % 예약을 고치는 칸. */
+    function Placed({ first }: { first: number }) {
+        const daily = useDaily(first);
+        return <PercentField name="손절" daily={daily} avgPrice={180} percents={[-3, -5]} />;
     }
     const field = () => screen.getByRole<HTMLInputElement>('textbox', { name: '퍼센트' });
     const shown = () => field().parentElement!.textContent!.replace('%', `${field().value}%`);
@@ -263,6 +281,8 @@ describe('PercentField: 종가나 시가에서 몇 %', () => {
         expect(screen.getByText('+$90.00 (+16.7%)')).toBeInTheDocument();
         expect(screen.getByText('지금 기준 $210.00')).toBeInTheDocument();
         expect(shown()).toBe('+5%');
+        // 가격은 그동안 보이지 않는다.
+        expect(screen.queryByRole('textbox', { name: '가격' })).not.toBeInTheDocument();
         expect(screen.getByRole('button', { name: '종가 +5%' })).toHaveAttribute(
             'aria-pressed',
             'true',
@@ -273,6 +293,8 @@ describe('PercentField: 종가나 시가에서 몇 %', () => {
         const user = userEvent.setup();
         render(<Harness first={-3} />);
         expect(shown()).toBe('-3%');
+        // 화면을 읽을 때도 방향이 들린다.
+        expect(field()).toHaveAccessibleDescription('-3%');
         await user.click(field().parentElement!);
         expect(field()).toHaveFocus();
         await user.keyboard('12.5');
@@ -294,27 +316,29 @@ describe('PercentField: 종가나 시가에서 몇 %', () => {
         render(<Harness />);
         expect(screen.getByRole('radio', { name: '종가' })).toBeChecked();
         fireEvent.click(screen.getByRole('radio', { name: '시가' }));
-        expect(onBasis).toHaveBeenLastCalledWith('open');
+        expect(onDaily).toHaveBeenLastCalledWith('open');
         fireEvent.click(screen.getByRole('radio', { name: '평단' }));
-        expect(onBasis).toHaveBeenLastCalledWith(null);
+        expect(onDaily).toHaveBeenLastCalledWith(null);
         expect(readExitBasis('target')).toBe('avg');
     });
 
     it('worst: 이미 건 예약이면 기준도 방향도 바꿀 수 없다', () => {
-        render(<Harness first={-1} name="손절" onBasis={undefined} percents={[-3, -5]} />);
+        render(<Placed first={-1} />);
         expect(screen.queryByRole('radio')).not.toBeInTheDocument();
         press('퍼센트 늘리기');
         expect(shown()).toBe('-1%');
         press('퍼센트 줄이기');
         expect(shown()).toBe('-2%');
+        press('종가 -5%');
+        expect(shown()).toBe('-5%');
     });
 
     it('기준을 모르면 가격과 손익을 지어내지 않는다', () => {
-        const { rerender } = render(<Harness at={null} />);
+        const { rerender } = render(<Harness over={{ at: null }} />);
         expect(screen.getByText('종가 확인 중')).toBeInTheDocument();
-        rerender(<Harness at={null} basis="open" />);
+        rerender(<Harness over={{ at: null, basis: 'open' }} />);
         expect(screen.getByText('시가 확인 중')).toBeInTheDocument();
-        rerender(<Harness at={null} basis="open" isOpen={false} />);
+        rerender(<Harness over={{ at: null, basis: 'open', isOpen: false }} />);
         expect(screen.getByText('시가는 개장 때 정해짐')).toBeInTheDocument();
         expect(screen.queryByText(/\$/)).not.toBeInTheDocument();
     });

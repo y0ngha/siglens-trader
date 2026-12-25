@@ -40,6 +40,8 @@ export function Stepper({
                 {sign}
                 <input
                     aria-label={label}
+                    // 부호와 단위는 입력칸 밖에 있어, 화면을 읽을 때 숫자만 들린다.
+                    aria-description={unit && `${sign ?? ''}${value}${unit}`}
                     inputMode={decimal ? 'decimal' : 'numeric'}
                     value={value}
                     placeholder={placeholder}
