@@ -629,30 +629,49 @@ describe('정규장 밖에서도 지정가는 걸려 있다', () => {
         ['DFD', { reason: 'DFD' }],
         ['자동취소', { stat: '3', cancelQty: HELD }],
     ] as const)(
-        'worst: 메리츠가 받자마자 거뒀으면(%s) 사람이 취소한 것이 아니다. 예약은 살아 있고 다시 건다',
+        'worst: 메리츠가 받자마자 거뒀으면(%s) 사람이 취소한 것이 아니라 이 장에서는 받지 않는 것이다. 다음 장에 다시 낸다',
         async (_name, dropped) => {
             await clock(22, '21:00');
             ctx.outside = 52.6;
             meritz.onOrder = (o: FakeOrder) => Object.assign(o, dropped);
             const { status, body } = await target();
-            expect([status, body.order.status, body.order.state]).toEqual([
-                200,
-                'active',
-                'scheduled',
-            ]);
+            expect(status).toBe(200);
+            expect(body.order).toMatchObject({
+                status: 'active',
+                state: 'scheduled',
+                startsAt: '2026-12-23T09:01:00.000Z',
+                note: '증권사가 지정가를 받지 않았습니다: 받자마자 취소됐습니다',
+            });
             accept();
             await clock(22, '21:01');
             await rest();
-            expect(await reservation(body.order.id)).toMatchObject({ state: 'placed' });
+            // 매 분 두드리지 않는다.
+            expect(sentToMeritz()).toHaveLength(1);
+            await clock(23, '04:01');
+            await rest();
+            expect(await reservation(body.order.id)).toMatchObject({ state: 'placed', note: null });
         },
     );
+
+    it('worst: 정규장에서 받자마자 거둔 익절은 앱이 지켜보다 값이 닿으면 시장가로 판다', async () => {
+        meritz.onOrder = (o: FakeOrder) => void (o.limit != null && (o.reason = 'DFD'));
+        const { body } = await target();
+        expect(body.order).toMatchObject({ status: 'active', state: 'watching' });
+        meritz.onOrder = (o: FakeOrder) => void o.fills.push({ qty: o.qty, price: 53.6 });
+        await minute(22, '11:01', 53.6);
+        expect(sentToMeritz().at(-1)).toEqual(['매도', '시장가', HELD]);
+        expect((await reservation(body.order.id)).status).toBe('triggered');
+    });
 
     it('지금 내는 30일 지정가를 받자마자 거뒀으면 나가지 못한 것이다. 예약으로 남기지 않는다', async () => {
         await clock(22, '21:00');
         ctx.outside = 52.6;
         meritz.onOrder = (o: FakeOrder) => Object.assign(o, { reason: 'DFD' });
         const { status, body } = await target({ triggerPrice: 52.7, direct: true });
-        expect([status, body.error]).toEqual([409, '증권사가 받자마자 취소했습니다.']);
+        expect([status, body.error]).toEqual([
+            409,
+            '증권사가 지정가를 받지 않았습니다: 받자마자 취소됐습니다',
+        ]);
         accept();
         await clock(22, '21:01');
         await rest();
@@ -1243,6 +1262,26 @@ describe('기간의 끝', () => {
         expect(sentToMeritz()).toHaveLength(1);
         // 정규장 앞뒤에만 도는 감시 크론이나 화면을 기다리지 않는다.
         expect((await getConditionalOrder(db, body.order.id))!.status).toBe('expired');
+    });
+
+    it('끝나는 바로 그 순간에는 끝난 것이다. 1분 뒤에 낸다고 하지 않는다', async () => {
+        const over = { quantity: 100, validDays: 1 };
+        const { body: sl } = await stop(over);
+        const { body: pct } = await target({
+            ...over,
+            triggerPrice: undefined,
+            triggerBasis: 'prev_close',
+            triggerPct: 50,
+        });
+        await clock(22, '15:59');
+        expect((await reservation(sl.order.id)).status).toBe('active');
+        await clock(22, '16:00');
+        for (const { order } of [sl, pct]) {
+            expect(await reservation(order.id)).toMatchObject({
+                status: 'expired',
+                startsAt: null,
+            });
+        }
     });
 
     it('오늘까지인 손절을 애프터장에 고치면 다음 정규장의 것이 된다. 고쳤다고 답하고 곧바로 끝내지 않는다', async () => {

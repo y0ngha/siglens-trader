@@ -41,6 +41,20 @@ const isLive = (q: LivePriceDetail) =>
     isWhole(q) &&
     (!isEtRegularSessionOpen(new Date()) || (q.at != null && Date.now() - q.at <= QUIET_MS));
 
+/** `q`에 빠진 시가와 전일 종가를 `other`에서 채운다. 둘은 그 장이 끝날 때까지 그대로다. */
+const patched = (q: LivePriceDetail, other: LivePriceDetail): LivePriceDetail => ({
+    ...q,
+    previousClose: q.previousClose ?? other.previousClose,
+    ...(q.open == null &&
+        other.open != null && {
+            open: other.open,
+            // 고가와 저가는 지금 가격까지 넓힌다.
+            dayHigh: other.dayHigh && Math.max(other.dayHigh, q.price!),
+            dayLow: other.dayLow && Math.min(other.dayLow, q.price!),
+            volume: other.volume,
+        }),
+});
+
 /**
  * 답이 왔다고 끝내지 않는다. 한 곳의 시세가 멈춰 있으면(어제든 오늘 아침이든 정상 응답으로 온다) 다른 곳은 지금 가격을 아는데도 손절이 나가지
  * 않는다. 방금의 온전한 답을 받거나 두 곳이 오늘의 같은 체결을 말할 때까지 차례로 묻고, 정규장 중에는 가장 최근에 체결된 것을 쓴다.
@@ -48,16 +62,18 @@ const isLive = (q: LivePriceDetail) =>
 async function pick(answers: AsyncIterable<LivePriceDetail>): Promise<LivePriceDetail | null> {
     const now = new Date();
     const openedAt = isEtRegularSessionOpen(now) ? regularSession(now).start : null;
+    const isTodays = (q: LivePriceDetail) => openedAt == null || (q.at ?? 0) >= openedAt;
     let best: LivePriceDetail | null = null;
     for await (const quote of answers) {
         if (best?.price == null) {
             best = quote;
         } else if (quote.price != null) {
-            const gap = (quote.at ?? 0) - (best.at ?? 0);
-            const isSame = openedAt == null || Math.abs(gap) <= SAME_MS;
-            if (isSame ? isWhole(quote) && !isWhole(best) : gap > 0) best = quote;
-            // 멈춘 것이 아니라 한산한 것이다.
-            if (isSame && isWhole(best) && (best.at ?? 0) >= (openedAt ?? 0)) return best;
+            const gap: number = openedAt == null ? 0 : (quote.at ?? 0) - (best.at ?? 0);
+            // 어제의 답에서는 채우지 않는다. 그 전일 종가는 그저께의 것이다.
+            if (gap > SAME_MS) best = isTodays(best) ? patched(quote, best) : quote;
+            else if (isTodays(quote)) best = patched(best, quote);
+            // 두 곳이 같은 체결을 말하면 멈춘 것이 아니라 한산한 것이다.
+            if (Math.abs(gap) <= SAME_MS && isWhole(best) && isTodays(best)) return best;
         }
         if (isLive(best)) return best;
     }

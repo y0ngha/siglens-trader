@@ -114,22 +114,49 @@ describe('regularQuote: 화면과 예약이 보는 시세', () => {
         });
 
         it.each([['시가', 'open'] as const, ['전일 종가', 'previousClose'] as const])(
-            '%s가 빠졌으면 다음 곳에 마저 묻는다. 거기에 그것이 기준인 %가 걸려 있을 수 있다',
+            '%s가 빠졌으면 다음 곳에 마저 물어 채운다. 거기에 그것이 기준인 %가 걸려 있을 수 있다. 가격은 더 최근 것이다',
             async (_name, missing) => {
-                answers(m.quote, { toss: quote(90, { [missing]: null }), meritz: quote(89) });
-                expect(await ask()).toEqual({ source: 'meritz', ...quote(89) });
+                for (const at of [ago(1), ago(4)]) {
+                    answers(m.quote, {
+                        toss: quote(90, { [missing]: null }),
+                        meritz: quote(89, at),
+                    });
+                    expect(await ask()).toMatchObject({
+                        source: 'toss',
+                        price: 90,
+                        open: 101,
+                        previousClose: 100,
+                    });
+                }
+                expect(m.fmp).not.toHaveBeenCalled();
             },
         );
 
-        it('worst: 빠진 것이 있어도 지금 가격이 묵은 온전한 답보다 낫다', async () => {
+        it('채운 시가는 그날의 고가와 저가 안에 있다. 지금 가격까지 넓힌다', async () => {
+            const bare = { open: null, dayHigh: null, dayLow: null, volume: null };
+            answers(m.quote, { toss: quote(90, bare), meritz: quote(89, ago(3)) });
+            expect(await ask()).toMatchObject({ price: 90, open: 101, dayHigh: 103, dayLow: 90 });
+            answers(m.quote, { toss: quote(120, bare), meritz: quote(89, ago(3)) });
+            expect(await ask()).toMatchObject({ dayHigh: 120, dayLow: 99 });
+        });
+
+        it('worst: 어제의 답으로는 채우지 않는다. 어제 답의 전일 종가는 그저께의 것이다', async () => {
+            const bare = quote(90, { open: null, previousClose: null });
+            answers(m.quote, { toss: yesterdays, meritz: bare });
+            m.fmp.mockResolvedValue({ source: 'fmp_quote', price: null });
+            expect(await ask()).toEqual({ source: 'meritz', ...bare });
+            answers(m.quote, { toss: bare, meritz: yesterdays });
+            expect(await ask()).toEqual({ source: 'toss', ...bare });
+        });
+
+        it('worst: 빠진 것이 있어도 지금 가격이 묵은 온전한 답보다 낫다. 빠진 것은 거기서 채운다', async () => {
             const partial = quote(90, { open: null, previousClose: null });
-            fmp(99, ago(60));
-            for (const old of [yesterdays, quote(99, ago(60))]) {
-                answers(m.quote, { toss: old, meritz: partial });
-                expect(await ask()).toEqual({ source: 'meritz', ...partial });
-                answers(m.quote, { toss: partial, meritz: old });
-                expect(await ask()).toEqual({ source: 'toss', ...partial });
-            }
+            const old = quote(99, ago(60));
+            answers(m.quote, { toss: old, meritz: partial });
+            expect(await ask()).toMatchObject({ source: 'meritz', price: 90, previousClose: 100 });
+            answers(m.quote, { toss: partial, meritz: old });
+            expect(await ask()).toMatchObject({ source: 'toss', price: 90, previousClose: 100 });
+            expect(m.fmp).not.toHaveBeenCalled();
         });
 
         it('시각을 모르는 답으로 아는 답을 덮지 않는다', async () => {
@@ -142,8 +169,12 @@ describe('regularQuote: 화면과 예약이 보는 시세', () => {
             vi.setSystemTime(NOW + 300 * MINUTE);
             answers(m.quote, { toss: quote(90), meritz: quote(89) });
             expect(await ask()).toMatchObject({ source: 'toss' });
-            answers(m.quote, { toss: quote(90, { open: null }), meritz: quote(89, ago(30)) });
-            expect(await ask()).toMatchObject({ source: 'meritz' });
+            expect(asked(m.quote)).toEqual(['toss']);
+            // 마지막 장의 종가다. 어느 곳의 시각이 더 늦은지는 뜻이 없다.
+            for (const at of [ago(30), ago(-30)]) {
+                answers(m.quote, { toss: quote(90, { open: null }), meritz: quote(89, at) });
+                expect(await ask()).toMatchObject({ source: 'toss', price: 90, open: 101 });
+            }
             expect(m.fmp).not.toHaveBeenCalled();
         });
     });
@@ -185,17 +216,22 @@ describe('botQuote: 봇이 보는 시세', () => {
     });
 
     it.each([
-        ['어제에 멈췄다: 어제 종가를 오늘 종가로 읽는다', yesterdays],
-        ['오늘 아침에 멈췄다', quote(99, { at: NOW - 60 * MINUTE })],
-        ['전일 종가가 없다: 오늘의 손실을 산 값에서부터 센다', quote(99, { previousClose: null })],
-        ['오늘 봉이 없다: 고가와 저가를 모른다', quote(99, { open: null })],
-    ])('worst: 온전하지 않은 답으로는 메우지 않는다. %s', async (_name, bad) => {
+        ['어제에 멈췄다: 어제 종가를 오늘 종가로 읽는다', yesterdays, 90],
+        ['오늘 아침에 멈췄다', quote(99, { at: NOW - 60 * MINUTE }), 90],
+        [
+            '전일 종가가 없다: 오늘의 손실을 산 값에서부터 센다',
+            quote(99, { previousClose: null }),
+            99,
+        ],
+        ['오늘 봉이 없다: 고가와 저가를 모른다', quote(99, { open: null }), 99],
+    ])('worst: 온전하지 않은 답으로는 메우지 않는다. %s', async (_name, bad, price) => {
         const failed = { source: 'fmp_quote', price: null, reason: 'request_failed' };
         m.fmp.mockResolvedValue(failed);
         answers(m.quote, { toss: bad, meritz: bad });
         expect(await ask()).toEqual(failed);
+        // 다른 곳에서 채워 온전해졌으면 쓴다.
         answers(m.quote, { toss: bad, meritz: quote(90) });
-        expect(await ask()).toMatchObject({ source: 'meritz', price: 90 });
+        expect(await ask()).toMatchObject({ price, open: 101, previousClose: 100 });
     });
 
     it('worst: 증권사도 못 주면 FMP가 왜 실패했는지를 남긴다', async () => {

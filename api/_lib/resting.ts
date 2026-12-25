@@ -206,8 +206,6 @@ async function restQueued(
         }
         return why;
     }
-    // 받자마자 거뒀다. 지금 내는 것이면 나가지 못한 것이다: 예약으로 남기면 1분 뒤 직접 건 주문을 거두고 나간다.
-    if (isDirect && order?.status === 'canceled') return '증권사가 받자마자 취소했습니다.';
     // 주문을 내지 못했으면(팔 주식이 없다, 다른 주문이 묶고 있다) 까닭을 적는다. 증권사 앱에 왜 없는지 화면이 말해야 한다.
     const note = order ? null : (error ?? `HTTP ${res.status}`);
     if (note !== fresh.note) await noteCondition(db, o.id, note);

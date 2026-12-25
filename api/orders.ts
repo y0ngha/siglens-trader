@@ -67,6 +67,8 @@ const MAX_PRICE = 1_000_000;
 const DEFAULT_LIST = 30;
 const MAX_LIST = 200;
 const CHECK_APP = '다시 누르지 말고 증권사 앱에서 체결 여부를 확인하세요.';
+/** 지정가를 받자마자 증권사가 거뒀을 때의 사유. */
+const DROPPED_AT_ONCE = '받자마자 취소됐습니다';
 /** 현금을 견줄 때의 반올림 오차(USD). */
 const CENT = 0.005;
 
@@ -382,6 +384,10 @@ export async function sendQueued(
         );
     }
 
+    // 지정가를 받자마자 거뒀다(메리츠의 `DFD`). 사람이 그사이 취소했을 수는 없다: 이 장에서는 받지 않는 것이다.
+    if (limitPrice != null && outcome.status === 'canceled') {
+        outcome = { ...outcome, status: 'rejected' as const, rejectReason: DROPPED_AT_ONCE };
+    }
     const filledQuantity =
         outcome.filledQuantity ?? (outcome.status === 'filled' ? quantity : undefined);
     // "체결"인데 체결 수량이 0이면 읽지 못한 것이다 — 0주 체결로 닫으면 그 주식이 수동 몫에서 영영 빠진다.
@@ -401,8 +407,6 @@ export async function sendQueued(
             brokerOrderId: outcome.orderId || undefined,
             rejectReason: unresolvable ? 'no-order-id' : outcome.rejectReason,
             resolvedAt: open ? undefined : new Date(),
-            // 내자마자 취소돼 있으면 증권사가 거둔 것이다. 사람이 그사이 취소했을 수는 없다.
-            wasCanceled: false,
         });
         if (side === 'sell' && status === 'filled') {
             await waitUpTo(cancelExitsIfSoldOut(db, row.broker, symbol), SETTLE_WAIT_MS);

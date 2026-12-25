@@ -642,21 +642,24 @@ async function refreshOne(db: Db, row: ManualOrder): Promise<boolean> {
         }
         return false;
     }
-    if (overdue && !latest.resolvedAt && !(await isStillResting(order))) {
-        await updateManualOrder(db, order.id, closedUnfilled(latest));
+    if (overdue && !latest.resolvedAt) {
+        await runWithBroker(order.broker, () => closeUnlessResting(db, latest));
     }
     return true;
 }
 
 /**
- * 하루가 지났는데 끝났다고 하지 않는 주문이 정말 걸려 있는가. 걸려 있는데 닫으면 같은 예약을 하나 더 내 둘 다 체결되고, 끝났는데 두면 남은 주식을
- * 아무도 지키지 않는다(토스의 명세는 일부만 체결되고 끝난 주문이 `PARTIAL_FILLED`로 남을 수 있다고 한다). 대기 목록이 답이다. 메리츠는 끝난 것을
- * 말하지 않아 시각으로만 안다. 목록을 못 읽으면 던진다: 다음 조회가 다시 본다.
+ * 하루가 지났는데 끝났다고 하지 않는 주문을 닫는다. 정말 걸려 있는데 닫으면 같은 예약을 하나 더 내 둘 다 체결되고, 끝났는데 두면 남은 주식을
+ * 아무도 지키지 않는다(토스의 명세는 일부만 체결되고 끝난 주문이 `PARTIAL_FILLED`로 남을 수 있다고 한다). 대기 목록이 답이다. 목록에 없으면 두 번
+ * 묻는 사이 체결된 것일 수 있어 한 번 더 본다. 메리츠는 끝난 것을 말하지 않아 시각으로만 안다. 못 읽으면 던진다: 다음 조회가 다시 본다.
  */
-async function isStillResting({ broker, brokerOrderId }: ManualOrder): Promise<boolean> {
-    if (broker === 'meritz') return false;
-    const open = await runWithBroker(broker, () => listOpenOrders());
-    return open.some((o) => o.orderId === brokerOrderId);
+async function closeUnlessResting(db: Db, seen: ManualOrder): Promise<void> {
+    let order = seen;
+    if (order.broker !== 'meritz') {
+        if ((await listOpenOrders()).some((o) => o.orderId === order.brokerOrderId)) return;
+        order = await syncManualOrder(db, order);
+    }
+    if (!order.resolvedAt) await updateManualOrder(db, order.id, closedUnfilled(order));
 }
 
 /** 그날이 끝나 사라진 당일 주문. 그때까지 체결된 것은 남는다. */

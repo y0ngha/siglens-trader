@@ -254,6 +254,8 @@ const isCanceledByApp = ({ rejectReason, cancelRequestedAt, resolvedAt }: Manual
         resolvedAt.getTime() - cancelRequestedAt.getTime() <= BY_APP_MS);
 
 const MINUTE_MS = 60_000;
+/** 낸 지 이만큼 안에 취소됐으면 사람이 한 것일 수 없다. 증권사가 받자마자 거뒀거나, 일부만 체결하고 나머지를 거뒀다. */
+const INSTANT_MS = 5000;
 /**
  * 이때 취소됐으면 증권사가 당일 주문을 거둔 것일 수 있는가. 넓게 잡으면 사람이 거둔 주문을 다시 건다.
  *
@@ -272,8 +274,9 @@ function isCleanup(
     const close = tradingDayOf(createdAt).end;
     if (limitPrice == null) return at >= close - MINUTE_MS;
     if (wasCanceled) return false;
-    if (at >= ordersEndAt(broker, createdAt) - MINUTE_MS) return true;
-    return createdAt.getTime() < close && at >= close - MINUTE_MS && at <= close + 30 * MINUTE_MS;
+    const placedAt = createdAt.getTime();
+    if (at - placedAt < INSTANT_MS || at >= ordersEndAt(broker, createdAt) - MINUTE_MS) return true;
+    return placedAt < close && at >= close - MINUTE_MS && at <= close + 30 * MINUTE_MS;
 }
 
 /** 앱 밖에서 사람이 거둔 주문이면 예약에 적을 말. 앱이 취소했거나, 증권사가 스스로 거뒀거나, 장이 끝나 사라진 것이면 null. */

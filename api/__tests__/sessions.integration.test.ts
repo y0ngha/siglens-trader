@@ -975,6 +975,43 @@ describe('하루가 끝날 때: 토스는 19:50에 거뒀다고 말하고, 메�
         });
     });
 
+    it('worst: 하루를 넘겨 걸려 있던 것이 두 번 묻는 사이 체결됐으면 닫지 않고 체결로 적는다. 하나 더 내면 두 번 판다', async () => {
+        await begin('toss', 22, '17:00');
+        const { id } = await target();
+        msw.use(
+            http.get(
+                `${toss.BASE}/api/v1/orders`,
+                ({ request }) => {
+                    venue.fill(toss.state.orders[0]!.orderId, 100);
+                    return getResponse(toss.handlers, request.clone());
+                },
+                { once: true },
+            ),
+        );
+        await ticks(22, ['20:05', '20:06']);
+        expect((await find(id)).status).toBe('triggered');
+        expect(toss.state.orders).toHaveLength(1);
+    });
+
+    it('worst: 토스가 일부만 체결하고 나머지를 바로 거뒀으면 사람이 취소한 것이 아니다. 나머지를 다시 건다', async () => {
+        await begin('toss', 22, '14:00');
+        const now = Date.now();
+        toss.state.onOrder = (o) => toss.fill(o, 40);
+        const { id } = await target();
+        toss.state.onOrder = () => {};
+        Object.assign(toss.state.orders[0]!, {
+            status: 'CANCELED',
+            canceledAt: new Date(now + 800).toISOString(),
+        });
+        await ticks(22, ['14:01']);
+        expect(await find(id)).toMatchObject({ status: 'active', state: 'placed', quantity: 60 });
+        // 사람이 증권사 앱에서 취소하는 데는 이보다 오래 걸린다.
+        await at(22, '14:02');
+        venue.takeBack(toss.state.orders[1]!.orderId);
+        await ticks(22, ['14:03']);
+        expect((await find(id)).status).toBe('canceled');
+    });
+
     it('메리츠: 20:00까지 걸려 있다. 끝났다고 말하지 않으므로 늦은 체결을 5분 기다렸다가 다시 낸다', async () => {
         await begin('meritz', 22, '19:55');
         const { id, state } = await target();
