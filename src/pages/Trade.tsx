@@ -438,7 +438,8 @@ export function TradePage() {
     const orderPanel = (opened: Opened, inSheet: boolean) =>
         symbol && (
             <OrderPanel
-                key={`${symbol}:${opened.id}`}
+                // 계좌나 종목을 바꾸면 바로 새 칸이다. 앞의 칸이 새 계좌로 한 번 더 그려지면, 거절돼 되돌아온 수량이 새 계좌의 것이 된다.
+                key={`${place}:${opened.id}`}
                 account={account}
                 symbol={symbol}
                 holding={holding}

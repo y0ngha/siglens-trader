@@ -877,8 +877,8 @@ const SPLIT_GAP = 0.03;
 /** 현재가에 이만큼 가까운 가격은 걸어 두는 것이 아니라 지금 내는 것이다. 시세가 한 칸 오갈 때마다 말이 바뀌지 않게 넉넉히 본다. */
 export const NEAR = 0.001;
 /**
- * 적어 둔 가격에서 나눠 걸 수 있는가: 현재가에서 떨어져 있고, 하려던 일의 쪽에 있다(시세를 모르는 채 적어 무엇인지 모르면 어느 쪽이든).
- * 현재가나 지금 낼 가격에서 나누면 첫 회차가 걸자마자 나가고, 시세가 이미 지나친 손절에서 나누면 회차가 모두 익절이 된다.
+ * 적어 둔 가격에서 나눠 걸 수 있는가: 현재가에서 떨어져 있고, 하려던 일의 쪽에 있다. 현재가나 지금 낼 가격에서 나누면 첫 회차가 걸자마자
+ * 나가고, 시세가 이미 지나친 손절에서 나누면 회차가 모두 익절이 된다.
  */
 export const canSplitFrom = (
     side: Side,
@@ -888,8 +888,7 @@ export const canSplitFrom = (
 ): boolean =>
     at > 0 &&
     (price == null ||
-        (Math.abs(at / price - 1) >= NEAR &&
-            (reads == null || isPast(side, at, price) === (reads === 'stop'))));
+        (Math.abs(at / price - 1) >= NEAR && isPast(side, at, price) === (reads === 'stop')));
 /** 나눠 걸기의 첫 가격을 정하지 않았을 때: 하려던 일의 첫 배지(익절 +5%, 저가 매수와 손절 -3%). */
 export const splitStart = (side: Side, reads: PriceReading | null, price: number): number =>
     price * (1 + firstPercent(side, reads) / 100);

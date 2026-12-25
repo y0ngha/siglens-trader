@@ -3,6 +3,7 @@ import {
     FIRST_SPLITS,
     priceText,
     readPicked,
+    readPrice,
     readSplits,
     splitEnd,
     splitRows,
@@ -22,7 +23,7 @@ export interface SplitForm {
     aim: PriceReading | null;
     /** 첫 가격을 정한 그때의 현재가. 첫 배지와 마지막 가격을 이것으로 센다: 시세를 따라 다시 세면 고르지 않은 가격이 저절로 움직인다. */
     base: number | null;
-    /** 첫 가격이나 마지막 가격을 정한 그때의 현재가. 손절인지 익절인지는 이것으로 읽는다. */
+    /** 첫 가격이나 마지막 가격을 정한 그때의(모르면 그 앞의) 현재가. 손절인지 익절인지는 이것으로 읽는다. */
     setAt: number | null;
     /** 고친 마지막 가격. 없으면 첫 가격과 횟수를 따라간다. */
     endText: string | null;
@@ -74,7 +75,7 @@ export const withFirst = (form: SplitForm, text: string, price: number | null): 
 export const withEnd = (form: SplitForm, text: string, price: number | null): SplitForm => ({
     ...form,
     endText: text,
-    setAt: price,
+    setAt: price ?? form.setAt,
     edited: null,
 });
 export const withQuantity = (form: SplitForm, text: string): SplitForm => ({
@@ -91,43 +92,44 @@ export function withRow(
     price: number | null,
 ): SplitForm {
     const next = rows.map((row, i) => (i === index ? { ...row, ...change } : row));
-    const setAt = change.price != null ? price : (form.edited ?? form).setAt;
+    const { setAt } = form.edited ?? form;
     return {
         ...form,
-        edited: { rows: next, setAt },
+        edited: { rows: next, setAt: change.price != null ? (price ?? setAt) : setAt },
         ...(change.quantity != null && { quantityText: String(sharesOf(next)) }),
     };
 }
 /**
- * 일부만 걸렸다. 남은 회차가 새 출발점이다: 앞의 기준으로 다시 나누면 이미 건 회차가 또 걸린다. 무엇을 거는지는 보낸 때 그대로다: 답을 기다리는
- * 사이 시세가 지나쳤다고 남은 손절이 익절이 되면 안 된다.
+ * 일부만 걸렸다. 남은 회차가 새 출발점이다: 앞의 기준으로 다시 나누면 이미 건 회차가 또 걸린다. 무엇을 거는지는 보낸 그때(`price`) 그대로다: 답을
+ * 기다리는 사이 시세가 지나쳤다고 남은 손절이 익절이 되면 안 된다.
  */
-export function withLeft(form: SplitForm, left: SplitRow[]): SplitForm {
-    const { setAt } = form.edited ?? form;
-    return {
-        ...form,
-        count: Math.max(2, left.length),
-        firstText: left[0]!.price,
-        base: setAt,
-        setAt,
-        endText: left.length > 1 ? left.at(-1)!.price : null,
-        quantityText: String(sharesOf(left)),
-        edited: { rows: left, setAt },
-    };
-}
+export const withLeft = (form: SplitForm, left: SplitRow[], price: number | null): SplitForm => ({
+    ...form,
+    count: Math.max(2, left.length),
+    firstText: left[0]!.price,
+    base: price,
+    setAt: price,
+    endText: left.length > 1 ? left.at(-1)!.price : null,
+    quantityText: String(sharesOf(left)),
+    edited: { rows: left, setAt: price },
+});
 /**
- * 시세를 모르는 채로 정한 것은 처음 받은 시세로 센다. 시작한 가격도 그때 다시 본다: 시세가 없는 동안 손절에서 나누기 시작했는데 그사이 시세가
- * 지나쳤으면, 그 가격에서는 익절로 나뉜다.
+ * 시세를 모르는 채로 정한 것은 처음 받은 시세로 세고 읽는다. 시작한 가격에서 나눌 수 없으면(현재가 옆이거나, 시세가 없는 동안 손절을 지나쳤다)
+ * 하려던 일의 첫 배지에서 다시 시작한다: 그대로 두면 손절이 익절로 나뉜다.
  */
 export function withQuote(side: Side, form: SplitForm, price: number): SplitForm {
-    const { base, setAt, edited, from, aim } = form;
-    if (base != null && setAt != null && edited?.setAt !== null) return form;
+    const { firstText, from, edited } = form;
+    if (form.base != null) return form;
+    const aim = form.aim ?? (from == null ? null : readPrice(side, Number(from), price));
+    if (firstText == null && from != null && !canSplitFrom(side, Number(from), aim, price)) {
+        return startSplit({ ...form, side, from: null, aim, price, owned: null });
+    }
     return {
         ...form,
-        from: base != null || canSplitFrom(side, Number(from), aim, price) ? from : null,
-        base: base ?? price,
-        setAt: setAt ?? price,
-        edited: edited && { ...edited, setAt: edited.setAt ?? price },
+        aim,
+        base: price,
+        setAt: price,
+        edited: edited && { ...edited, setAt: price },
     };
 }
 

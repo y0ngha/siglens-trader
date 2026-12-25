@@ -2062,7 +2062,7 @@ describe('OrderPanel: 예약', () => {
             expect(submitButton()).toHaveTextContent(/^매수 예약$/);
         });
 
-        it('주문이 나가면 다른 방식에 남겨 둔 것도 잊는다. 답을 기다리는 동안 고른 것은 남는다', async () => {
+        it('주문이 나가면 다른 방식에 남겨 둔 것도 잊는다', async () => {
             renderPanel({ holding, firstSide: 'sell' });
             choose('장 마감');
             choose('지정가');
@@ -2074,14 +2074,8 @@ describe('OrderPanel: 예약', () => {
             // 종가에서 몇 %를 남겨 둔 채 시장가로 냈다.
             choose('종가');
             choose('시장가');
-            let answer!: () => void;
-            mocked.placeOrder.mockReturnValueOnce(
-                new Promise((ok) => (answer = () => ok({ order: order({ side: 'sell' }) }))),
-            );
             await press();
-            choose('장 마감');
-            await act(async () => answer());
-            expect(whens()).toEqual(['지금', '장 마감*', '다음 장']);
+            await waitFor(() => expect(mocked.placeOrder).toHaveBeenCalledTimes(2));
             choose('지정가');
             expect(screen.queryByLabelText('퍼센트')).not.toBeInTheDocument();
         });
@@ -3002,7 +2996,7 @@ describe('OrderPanel: 예약', () => {
             expect(how()).toBe('손절 $198.00까지 내리면 시장가로 팝니다');
         });
 
-        it('worst: 답을 기다리는 동안 다른 주문을 적기 시작했으면 남은 회차로 덮지 않는다. 매수 회차가 손절 매도로 바뀐다', async () => {
+        it('worst: 보내는 동안에는 고칠 수 없다. 그사이 매도로 바꾸면 남은 매수 회차가 손절 매도가 된다', async () => {
             let refuse!: (err: Error) => void;
             mocked.createCondition
                 .mockResolvedValueOnce(placed)
@@ -3011,20 +3005,36 @@ describe('OrderPanel: 예약', () => {
             split('3', '190', '170', '3');
             await press();
             await waitFor(() => expect(mocked.createCondition).toHaveBeenCalledTimes(2));
-            choose('매도');
-            goBack();
-            choose('시장가');
-            set('수량', '2');
+            const controls = () =>
+                (['radio', 'textbox', 'button'] as const).flatMap((role) =>
+                    screen.getAllByRole(role),
+                );
+            expect(controls().length).toBeGreaterThan(20);
+            for (const control of controls()) expect(control).toBeDisabled();
             await act(async () => refuse(new ApiError(409, '{"error":"거부"}')));
-            expect(await screen.findByRole('alert')).toHaveTextContent(
-                '3건 중 1건만 예약했습니다.',
-            );
-            expect(summary()).toBe('토스에서 NVDA 2주 시장가 매도');
-            expect(screen.queryByRole('list', { name: '회차' })).not.toBeInTheDocument();
+            expect(rows()).toEqual(['180.00 1', '170.00 1']);
+            expect(screen.getByRole('radio', { name: '매도' })).toBeEnabled();
+            expect(screen.getByLabelText('첫 가격')).toBeEnabled();
         });
 
         describe('시세를 못 읽는 동안', () => {
             const lost = { ...quote, price: null };
+
+            it('worst: 무엇인지 모르는 채 나누기 시작한 가격도 시세가 오면 읽는다. 종가로 바꿔도 하던 일이 손절이다', () => {
+                const { rerender } = renderPanel({
+                    holding: mine,
+                    firstSide: 'sell',
+                    quote: lost,
+                });
+                choose('지정가');
+                set('가격', '190');
+                special('split');
+                rerender({ quote });
+                expect(how()).toBe('손절 회차마다 그 가격까지 내리면 시장가로 팝니다');
+                choose('종가');
+                expect(screen.getByLabelText('퍼센트')).toHaveValue('3');
+                expect(submitButton()).toHaveTextContent(/^손절 걸기$/);
+            });
 
             it('worst: 고친 첫 가격은 시세가 오면 읽는다. 모르는 채로 지정가라고 정하면 손절이 지금 파는 주문이 된다', () => {
                 const { rerender } = renderPanel({ holding: mine, firstSide: 'sell' });
@@ -3271,8 +3281,11 @@ describe('OrderPanel: 예약', () => {
             // 부모에게도 남은 것을 돌려준다.
             expect(onForm).toHaveBeenCalledWith(
                 expect.objectContaining({
-                    split: expect.objectContaining({ firstText: '180.00', count: 2 }),
-                    quantityText: '6',
+                    split: expect.objectContaining({
+                        firstText: '180.00',
+                        count: 2,
+                        quantityText: '6',
+                    }),
                 }),
                 true,
             );

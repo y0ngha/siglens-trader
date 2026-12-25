@@ -1219,8 +1219,8 @@ describe('TradePage: 화면', () => {
         });
     });
 
-    describe('답이 오기 전에 창을 닫았다', () => {
-        const start = async () => {
+    describe('답이 오기 전이다', () => {
+        const sending = async () => {
             let settle!: { ok: (value: unknown) => void; fail: (err: unknown) => void };
             mockedApi.placeOrder.mockReturnValue(
                 new Promise((ok, fail) => (settle = { ok: ok as never, fail })),
@@ -1230,9 +1230,35 @@ describe('TradePage: 화면', () => {
             await user.type(popup().getByRole('textbox', { name: '수량' }), '5');
             await user.click(popup().getByRole('button', { name: '매수' }));
             await user.click(popup().getByRole('button', { name: /^한 번 더 누르면/ }));
-            await user.click(popup().getByRole('button', { name: '닫기' }));
             return { user, settle };
         };
+        /** 창을 닫았다. */
+        const start = async () => {
+            const sent = await sending();
+            await sent.user.click(popup().getByRole('button', { name: '닫기' }));
+            return sent;
+        };
+
+        it('worst: 창의 머리에 있는 매수, 매도까지 잠긴다. 창은 닫을 수 있다', async () => {
+            const { settle } = await sending();
+            const radios = popup().getAllByRole('radio');
+            expect(radios.map((radio) => radio.textContent)).toEqual(
+                expect.arrayContaining(['매수', '매도', '시장가', '지정가']),
+            );
+            for (const radio of radios) expect(radio).toBeDisabled();
+            expect(popup().getByRole('button', { name: '닫기' })).toBeEnabled();
+            await act(async () => settle.fail(new ApiError(409, '{"error":"거부"}')));
+            expect(popup().getByRole('radio', { name: '매도' })).toBeEnabled();
+            expect(popup().getByRole('textbox', { name: '수량' })).toHaveValue('5');
+        });
+
+        it('worst: 그사이 계좌를 바꿨다. 거절된 수량이 다른 계좌의 창에 들어오지 않는다', async () => {
+            const { user, settle } = await sending();
+            await user.click(screen.getByRole('radio', { name: /가상계좌/ }));
+            await act(async () => settle.fail(new ApiError(409, '{"error":"거부"}')));
+            await user.click(screen.getByRole('button', { name: '매수' }));
+            expect(popup().getByRole('textbox', { name: '수량' })).toHaveValue('1');
+        });
 
         it('worst: 다시 연 창은 1주로 시작하고, 앞 주문의 답을 기다리는 중이라고 말한다', async () => {
             const { user } = await start();

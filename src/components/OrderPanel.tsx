@@ -153,6 +153,8 @@ interface Pressed {
      */
     asked?: object;
     rows: SplitRow[] | null;
+    /** 그때의 현재가. */
+    price: number | null;
 }
 
 /**
@@ -630,9 +632,9 @@ export function OrderPanel({
             if (result.ok) {
                 setQuantityText('1');
                 setDays({});
-                // 보이지 않게 남겨 둔 것도 앞 주문의 것이다. 보이는 것은 그사이 고른 다음 주문의 것이라 둔다.
-                if (single === 'limit') setWhen(null);
-                else setDaily(null);
+                // 다른 방식에 남겨 둔 것도 앞 주문의 것이다.
+                setWhen(null);
+                setDaily(null);
                 // 지금 내겠다고 고른 것은 나간 주문의 것이다. 남으면 이어서 손절을 걸려고 내린 가격이 바로 파는 주문이 된다.
                 setSource('picked');
             } else {
@@ -680,14 +682,13 @@ export function OrderPanel({
             const isWaiting = created.some((o) => o.status === 'active');
             if (failure) {
                 // 걸린 회차는 지우고 남은 것만 둔다. 그대로 두면 다시 누를 때 두 번 걸린다.
-                const left = withLeft(sent.form.split!, sent.rows!.slice(created.length));
-                const rest = { split: left, quantityText: left.quantityText! };
-                // 답을 기다리는 동안 다른 주문을 적기 시작했으면 건드리지 않는다. 매도로 바꿔 둔 칸에 매수 회차를 넣으면 손절로 나간다.
-                if (split && side === sent.form.side) {
-                    setSplit(rest.split);
-                    setQuantityText(rest.quantityText);
-                }
-                if (!isUnknown(failure)) giveBack({ ...sent.form, ...rest });
+                const left = withLeft(
+                    sent.form.split!,
+                    sent.rows!.slice(created.length),
+                    sent.price,
+                );
+                setSplit(left);
+                if (!isUnknown(failure)) giveBack({ ...sent.form, split: left });
                 const others = isUnknown(failure)
                     ? '그다음 것은 답을 받지 못해 걸렸을 수 있으니 대기 목록을 확인하세요.'
                     : `나머지는 실패했습니다: ${errorText(failure)}`;
@@ -778,6 +779,7 @@ export function OrderPanel({
                 form,
                 summary,
                 rows: parts && parts.rows,
+                price,
                 ...request,
             }),
         // 확인하는 사이 나가는 것이 달라지면 다시 확인받는다: 시세가 적은 가격을 지나쳤다, 장이 열려 예약이던 것이 지금 나간다, 장이 닫혀
@@ -920,6 +922,8 @@ export function OrderPanel({
             ]}
             value={side}
             onChange={changeSide}
+            // 창에서는 머리에 있어 `fieldset`의 밖이다.
+            disabled={isSending ? ['buy', 'sell'] : undefined}
         />
     );
     // 얼마에 팔지는 익절과 같은 물음이다. 거기서 고른 기준을 같이 쓴다.
@@ -1166,7 +1170,10 @@ export function OrderPanel({
 
     return (
         <div>
-            <div
+            {/* 보내는 동안에는 고칠 수 없다. 그사이 적은 것이 답에 지워지거나 앞 주문의 남은 회차에 덮이면, 고르지 않은 것이 나간다. */}
+            <fieldset
+                disabled={isSending}
+                className="min-w-0"
                 onPointerDownCapture={startWriting}
                 onClickCapture={startWriting}
                 onChangeCapture={startWriting}
@@ -1202,7 +1209,7 @@ export function OrderPanel({
                         {areas}
                     </div>
                 )}
-            </div>
+            </fieldset>
             {/* 주문 버튼과 그 결과는 늘 보여야 한다. 다른 탭의 매도 / 매수 버튼과 같은 자리에 붙는다. */}
             <div
                 ref={footRef}

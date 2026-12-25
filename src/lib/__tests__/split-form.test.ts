@@ -122,36 +122,75 @@ describe('나누는 동안 고친다', () => {
         });
     });
 
-    it('시세를 모르는 채로 고친 회차도 처음 받은 시세로 읽는다. 아는 것은 건드리지 않는다', () => {
+    it('시세를 모르는 채로 정한 것은 처음 받은 시세로 읽는다. 아는 것은 건드리지 않는다', () => {
         const form = start({ price: null });
         const edited = withRow(form, [{ price: '210', quantity: '1' }], 0, { price: '190' }, null);
         const known = withQuote('sell', edited, 200);
         expect(read(known).condition).toBe('price_lte');
         expect(read(known, { price: 180 }).condition).toBe('price_lte');
         expect(withQuote('sell', known, 180)).toBe(known);
-        expect(withQuote('sell', start(), 180)).toEqual(start());
-        // 나누던 중에 시세를 못 읽는 동안 고친 회차만 새 시세로 읽는다.
-        const other = start();
-        const lost = withRow(other, read(other).rows, 0, { price: '215' }, null);
-        const back = withQuote('sell', lost, 212);
-        expect(back).toMatchObject({ base: 200, setAt: 200 });
-        expect(back.edited!.setAt).toBe(212);
+    });
+
+    it('worst: 시세를 못 읽는 동안 고친 것은 앞에서 알던 시세로 읽는다. 돌아온 시세로 읽으면 지나친 손절이 익절이 된다', () => {
+        const stops = start({ from: '190', aim: 'stop' });
+        const ended = withEnd(stops, '180', null);
+        const edited = withRow(stops, read(stops).rows, 1, { price: '181' }, null);
+        const again = withRow(edited, edited.edited!.rows, 2, { price: '180' }, null);
+        for (const form of [ended, edited, again]) {
+            expect(withQuote('sell', form, 178)).toBe(form);
+            expect(read(form, { price: 178 })).toMatchObject({
+                firstText: '190',
+                condition: 'price_lte',
+                problem: expect.stringMatching(/현재가/),
+            });
+        }
     });
 
     it('worst: 시세가 없는 동안 손절에서 나누기 시작했는데 그사이 시세가 지나쳤으면 첫 배지의 손절이다. 그 가격에서 나누면 익절이 된다', () => {
-        const lost = start({ from: '190', aim: 'stop', price: null });
+        const lost = start({ from: '190', aim: 'stop', price: null, count: 4, quantityText: '8' });
         expect(read(lost, { price: null }).firstText).toBe('190');
-        expect(rowsOf(withQuote('sell', lost, 200))).toEqual(['190.00 1', '184.00 1', '178.00 1']);
-        const passed = withQuote('sell', lost, 188);
-        expect(rowsOf(passed, { price: 188 })).toEqual(['182.36 1', '176.72 1', '171.08 1']);
-        expect(read(passed, { price: 188 })).toMatchObject({
-            condition: 'price_lte',
-            problem: null,
-        });
-        // 시세를 모르는 채 적어 무엇인지 모르는 가격은 그대로 두고 읽는다.
+        expect(rowsOf(withQuote('sell', lost, 200))[0]).toBe('190.00 2');
+        // 회차를 고쳐 두었어도 그렇다. 첫 가격과 1회 가격이 달라지면 안 된다.
+        const edited = withRow(lost, read(lost, { price: null }).rows, 1, { price: '181' }, null);
+        for (const form of [lost, edited]) {
+            const passed = withQuote('sell', form, 188);
+            expect(rowsOf(passed, { price: 188 })).toEqual([
+                '182.36 2',
+                '176.72 2',
+                '171.08 2',
+                '165.44 2',
+            ]);
+            expect(read(passed, { price: 188 })).toMatchObject({
+                condition: 'price_lte',
+                problem: null,
+            });
+        }
+    });
+
+    it('시세가 없는 동안 첫 가격을 고쳤으면 그 가격 그대로 읽는다', () => {
+        const lost = withFirst(start({ from: '190', aim: 'stop', price: null }), '185', null);
+        for (const [price, condition] of [
+            [188, 'price_lte'],
+            [180, 'price_gte'],
+        ] as const) {
+            const form = withQuote('sell', lost, price);
+            expect(read(form, { price })).toMatchObject({ firstText: '185', condition });
+        }
+    });
+
+    it('시세를 모르는 채 적은 가격은 시세가 오면 한 번에 낼 때와 같이 읽는다', () => {
         const unknown = start({ from: '190', aim: null, price: null });
-        expect(rowsOf(withQuote('sell', unknown, 200))[0]).toBe('190.00 1');
-        expect(rowsOf(withQuote('sell', unknown, 180))[0]).toBe('190.00 1');
+        for (const [price, aim, first] of [
+            [200, 'stop', '190'],
+            [180, 'limit', '190'],
+            // 1% 안쪽은 지금 내는 지정가다. 거기서 나누면 걸자마자 나가니 여느 첫 배지에서 시작한다.
+            [191, 'limit', '200.55'],
+            [190, 'limit', '199.50'],
+        ] as const) {
+            const form = withQuote('sell', unknown, price);
+            expect(read(form, { price }).firstText).toBe(first);
+            expect(firstReading('sell', form)).toBe(aim);
+        }
     });
 
     it('worst: 일부만 걸렸으면 남은 회차가 새 출발점이다', () => {
@@ -159,7 +198,7 @@ describe('나누는 동안 고친다', () => {
             { price: '216.00', quantity: '2' },
             { price: '222.00', quantity: '1' },
         ];
-        const form = withLeft(start(), left);
+        const form = withLeft(start(), left, 200);
         expect(rowsOf(form)).toEqual(['216.00 2', '222.00 1']);
         // 그 뒤에 시세가 지나쳐도 걸던 것은 익절이다.
         expect(read(form, { price: 230 }).condition).toBe('price_gte');
@@ -170,7 +209,7 @@ describe('나누는 동안 고친다', () => {
         ]);
         expect(typedQuantity({ split: form, quantityText: '9' })).toBe('3');
         // 하나만 남았으면 마지막 가격은 다시 센다.
-        const last = withLeft(start(), left.slice(1));
+        const last = withLeft(start(), left.slice(1), 200);
         expect(rowsOf(last)).toEqual(['222.00 1']);
         expect(rowsOf({ ...last, quantityText: '4', edited: null })).toEqual([
             '222.00 2',
@@ -182,14 +221,22 @@ describe('나누는 동안 고친다', () => {
 it('worst: 일부만 걸리는 사이 시세가 지나쳐도 남은 것은 보낸 때 그대로다. 남은 손절이 익절로 바뀌면 안 된다', () => {
     const stops = start({ aim: 'stop' });
     const { rows } = read(stops);
-    expect(read(withLeft(stops, rows.slice(1)), { price: 150 })).toMatchObject({
+    expect(read(withLeft(stops, rows.slice(1), 200), { price: 150 })).toMatchObject({
         condition: 'price_lte',
         problem: '회차는 모두 현재가보다 낮아야 합니다',
     });
-    // 회차를 고쳤으면 고친 그때의 것이다.
-    const edited = withRow(start(), read(start()).rows, 0, { price: '180' }, 230);
-    const left = withLeft(edited, edited.edited!.rows.slice(1));
-    expect(left).toMatchObject({ base: 230, setAt: 230, edited: { setAt: 230 } });
+    // 가격을 정할 때는 현재가에 걸쳐 있었어도, 시세가 모두 지나친 뒤에 보냈으면 보낸 것은 손절이다.
+    const mixed = withRow(start(), read(start()).rows, 0, { price: '180' }, 200);
+    expect(read(mixed, { price: 230 })).toMatchObject({ condition: 'price_lte', problem: null });
+    const left = withLeft(mixed, mixed.edited!.rows.slice(1), 230);
+    expect(rowsOf(left)).toEqual(['216.00 1', '222.00 1']);
+    // 횟수를 바꿔 다시 나눠도 그렇다.
+    for (const form of [left, { ...left, count: 3, quantityText: null, edited: null }]) {
+        expect(read(form, { price: 230 })).toMatchObject({
+            condition: 'price_lte',
+            problem: null,
+        });
+    }
 });
 
 it('첫 가격이 무엇을 하려던 것인지는 정한 그때의 시세로 읽는다. 지웠으면 시작할 때 하려던 일이다', () => {
