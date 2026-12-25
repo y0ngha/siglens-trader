@@ -134,6 +134,7 @@ export interface OrderForm {
     /** 마지막으로 넣은, 차트나 분석에서 고른 가격. */
     start: OrderStart | null;
 }
+
 type NewOrder = Omit<Parameters<typeof api.placeOrder>[0], 'requestId'>;
 type NewReservation = Omit<Parameters<typeof api.createCondition>[0], 'requestId'>;
 /**
