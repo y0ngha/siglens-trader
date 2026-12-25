@@ -49,7 +49,7 @@ vi.mock('../../lib/market-session', async (orig) => ({
     sessionAt: () => m.session(),
 }));
 vi.mock('../_lib/extended-price', () => ({
-    extendedPrice: (...a: unknown[]) => m.extended(...a),
+    outsidePrice: (...a: unknown[]) => m.extended(...a),
 }));
 vi.mock('../_lib/regular-quote', () => ({
     regularQuote: (...a: unknown[]) => m.quote(...a),
@@ -211,6 +211,7 @@ describe('GET /api/quote', () => {
             waiting: false,
             marketOpen: true,
             session: 'regular',
+            tradesAt: null,
             opensAt: expect.any(String),
             closesAt: expect.any(String),
             monthUntil: expect.any(String),
@@ -219,7 +220,6 @@ describe('GET /api/quote', () => {
         });
         expect(m.quote).toHaveBeenCalledWith('AAPL');
         expect(m.name).toHaveBeenCalledWith('AAPL');
-        expect(m.extended).not.toHaveBeenCalled();
     });
 
     it.each([
@@ -259,6 +259,22 @@ describe('GET /api/quote', () => {
             vi.useRealTimers();
         },
     );
+
+    it('모두 닫혀 있으면 다음에 열리는 장(데이장)의 시작을 준다. 정규장은 그날 밤이다', async () => {
+        vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-25T05:35:00Z') });
+        m.session.mockReturnValue({ kind: 'closed' });
+        m.quote.mockResolvedValue({ source: 'toss', price: 38.09, previousClose: 38.64 });
+        m.extended.mockResolvedValue({ price: 38.23, volume: null, at: 1, source: 'toss' });
+        expect(await (await quoteGET(get('/api/quote?symbol=SQQQ'))).json()).toMatchObject({
+            session: 'closed',
+            // 증권사 앱이 보여주는 마지막 가격이다. 정규장 종가와 섞지 않는다.
+            price: 38.09,
+            extended: { price: 38.23 },
+            tradesAt: '2026-12-28T01:00:00.000Z',
+            opensAt: '2026-12-28T14:30:00.000Z',
+        });
+        vi.useRealTimers();
+    });
 
     describe('장이 열렸는데 오늘 체결이 아직 없을 때', () => {
         const openedAt = Date.parse('2026-12-22T14:30:00Z');
@@ -336,7 +352,7 @@ describe('GET /api/quote', () => {
                 },
                 extendedFailed: false,
             });
-            expect(m.extended).toHaveBeenCalledWith('AAPL', after);
+            expect(m.extended).toHaveBeenCalledWith('AAPL', expect.any(Date));
         });
 
         it('체결이 없는 것과 못 읽은 것을 가른다', async () => {

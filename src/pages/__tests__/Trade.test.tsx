@@ -393,6 +393,38 @@ describe('TradePage: 계좌와 종목', () => {
             expect(popup().getByRole('alert')).toHaveTextContent('어제 종가입니다.');
         });
 
+        it('모두 닫혀 있으면 마지막 애프터장의 가격이 크게 보이고, 언제 다시 열리는지는 정규장이 아니라 데이장이다', async () => {
+            vi.useFakeTimers({
+                toFake: ['Date'],
+                now: new Date(2026, 11, 25, 14, 35),
+            });
+            await open({
+                session: 'closed',
+                price: 38.09,
+                changePct: -1.42,
+                tradesAt: new Date(2026, 11, 28, 10, 0).toISOString(),
+                opensAt: new Date(2026, 11, 28, 23, 30).toISOString(),
+                extended: {
+                    price: 38.23,
+                    change: 0.14,
+                    changePct: 0.37,
+                    volume: null,
+                    at: new Date(2026, 11, 25, 6, 59).getTime(),
+                    source: 'toss',
+                },
+            });
+            await waitFor(() =>
+                expect(screen.getByTestId('quote-price')).toHaveTextContent('$38.23'),
+            );
+            expect(
+                screen.getByText(
+                    (_t, el) => el?.textContent === '장 마감, 12. 28. 10:00 데이장 개장',
+                ),
+            ).toBeInTheDocument();
+            expect(screen.getByText('애프터장 06:59')).toBeInTheDocument();
+            expect(screen.getByTestId('regular-session')).toHaveTextContent(/^정규장\$38\.09/);
+        });
+
         it('아직 체결이 없는 것과 못 읽은 것을 가른다. 가격은 정규장 종가다', async () => {
             await open({ session: 'day', extended: null });
             expect(await screen.findByText('아직 체결 없음', { exact: false })).toBeInTheDocument();

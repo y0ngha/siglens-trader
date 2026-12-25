@@ -625,12 +625,24 @@ describe('예약이 어디에 있는가', () => {
         const tp = { side: 'sell', condition: 'price_gte' } as const;
         const sl = { side: 'sell', condition: 'price_lte' } as const;
         const at = (quote: Parameters<typeof routeText>[2]) => routeText('meritz', tp, quote, now);
-        expect(at({ marketOpen: true })).toBe('지금 메리츠에 지정가로 주문됩니다.');
-        // 서버는 개장 1분 뒤에 낸다.
-        expect(at({ marketOpen: false, opensAt: opens })).toBe(
+        for (const session of ['day', 'pre', 'regular', 'after'] as const) {
+            expect(at({ marketOpen: session === 'regular', session })).toBe(
+                '지금 메리츠에 지정가로 주문됩니다.',
+            );
+        }
+        // 모두 닫혀 있으면 정규장이 아니라 다음에 열리는 데이장이고, 서버는 1분 뒤에 낸다.
+        const closed = { marketOpen: false, session: 'closed', tradesAt: opens } as const;
+        expect(at({ ...closed, opensAt: '2030-01-01T00:00:00Z' })).toBe(
             '23:31에 메리츠에 지정가로 주문됩니다.',
         );
         expect(at(undefined)).toBe('장이 열리면 메리츠에 지정가로 주문됩니다.');
+        // 시가나 전일 종가에서 센 것은 그 값이 정해지는 정규장부터다.
+        const pct = { ...tp, triggerBasis: 'open' } as const;
+        const pre = { marketOpen: false, session: 'pre', opensAt: opens } as const;
+        expect(routeText('meritz', pct, pre, now)).toBe('23:35에 메리츠에 지정가로 주문됩니다.');
+        expect(routeText('meritz', pct, { marketOpen: true }, now)).toBe(
+            '1분 안에 메리츠에 지정가로 주문됩니다.',
+        );
         expect(routeText('meritz', sl, { marketOpen: true }, now)).toBe(
             '이 앱이 지켜보다 시장가로 주문합니다. 메리츠 앱에는 보이지 않습니다.',
         );
@@ -648,6 +660,11 @@ describe('예약이 어디에 있는가', () => {
         [
             { state: 'scheduled', note: '팔 수 있는 INTC 주식이 없습니다.' },
             '아직 메리츠에 주문되지 않았습니다: 팔 수 있는 INTC 주식이 없습니다.',
+        ],
+        [
+            // 이 장에서 받지 않았으면 다음 장에 다시 낸다.
+            { state: 'scheduled', startsAt: opens, note: '지금은 받지 않습니다' },
+            '아직 메리츠에 주문되지 않았습니다: 지금은 받지 않습니다. 23:30에 다시 냅니다.',
         ],
         [{ condition: 'price_lte', state: 'watching' }, '이 앱이 지켜봅니다.'],
         [

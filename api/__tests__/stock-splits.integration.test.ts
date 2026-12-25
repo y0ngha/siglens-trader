@@ -1812,15 +1812,25 @@ describe('예약을 걸고 고칠 때 (실제 API)', () => {
         expect(await orders()).toHaveLength(error ? 0 : 1);
     });
 
-    it('목록을 못 읽으면 장이 닫혀 있을 때만 다시 하라고 한다. 장중에 손절을 못 걸게 하지 않는다', async () => {
+    it('목록을 못 읽었다고 예약을 못 걸게 하지 않는다. 분할이었으면 반영할 때 취소하고 알린다', async () => {
+        await seenThursday(1000);
         ctx.splits = new Error('FMP 429');
         clock('17', '21:00');
-        expect(await stop()).toMatchObject({
-            status: 409,
-            body: { error: '주식 분할인지 확인하지 못했습니다. 잠시 뒤 다시 시도하세요.' },
-        });
-        clock('18', '09:35');
-        expect((await stop()).status).toBe(200);
+        ctx.quotes.AAPL = { ...quote(1000), at: et('17', '16:00').getTime() };
+        expect((await stop({ triggerPrice: 900 })).status).toBe(200);
+        // 만든 시각은 DB의 시계로 적힌다.
+        await db.update(schema.conditionalOrders).set({ createdAt: et('17', '21:00') });
+        clock('18', '09:31');
+        ctx.splits = [TEN_FOR_ONE];
+        ctx.quotes.AAPL = quote(100);
+        await cron(conditionsCron);
+        expect((await orders()).map(([, , status]) => status)).toEqual(['canceled']);
+        expect(ctx.mail).toHaveBeenCalledTimes(1);
+        expect(meritz.orders).toEqual([]);
+        clock('18', '10:35');
+        ctx.splits = new Error('FMP 429');
+        ctx.quotes.AAPL = quote(100);
+        expect((await stop({ triggerPrice: 90 })).status).toBe(200);
     });
 
     it('worst: 분할한 날 아침 새 가격을 보고 5주를 50주로 고쳐도 500주가 되지 않는다. 고칠 수는 없어도 취소는 된다', async () => {

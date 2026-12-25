@@ -53,6 +53,11 @@ const LOST_SUBMIT_MS = 5 * 60 * 1000;
 /** 증권사가 적은 주문 시각이 우리 기록과 이만큼 안이면 같은 주문일 수 있다. reconcile이 봇 주문을 찾을 때와 같다. */
 const LOST_BEFORE_MS = 2 * 60 * 1000;
 const LOST_AFTER_MS = 10 * 60 * 1000;
+/**
+ * 하루가 끝났는데 증권사가 끝났다고 말하지 않는 주문을 이만큼 더 두고 본다. 마지막 순간의 체결이 늦게 보일 수 있다. 곧바로 끝난 것으로 닫으면
+ * 그 체결을 잃고, 이어서 열리는 데이장에 같은 예약을 한 번 더 낸다.
+ */
+const LATE_FILL_MS = 5 * 60 * 1000;
 
 /** `needs_review`로 끝난 봇 주문을 아직 장부에 오르지 않은 것으로 보는 기간 — 보유 동기화(`positions/sync.ts`)와 같은 7일. */
 const BOT_CLAIM_LOOKBACK_MS = 7 * 24 * 60 * 60 * 1000;
@@ -613,7 +618,7 @@ async function refreshOne(db: Db, row: ManualOrder): Promise<boolean> {
         : await inOrderQueue(row.broker, row.symbol, () => adoptLost(db, row));
     if (!order?.brokerOrderId || order.resolvedAt) return order != null;
     // 주문은 모두 당일 유효다. 그 거래일이 지났는데도 브로커가 끝났다고 말하지 않으면 끝난 것으로 닫는다.
-    const overdue = Date.now() >= tradingDayEnd(order.createdAt);
+    const overdue = Date.now() >= tradingDayEnd(order.createdAt) + LATE_FILL_MS;
     let latest: ManualOrder;
     try {
         latest = await runWithBroker(order.broker, () => syncManualOrder(db, order));

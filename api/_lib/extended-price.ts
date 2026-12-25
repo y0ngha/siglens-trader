@@ -1,6 +1,11 @@
 import { configuredBrokers, runWithBroker } from '../../lib/broker-context.js';
 import { fetchAftermarketTrade } from '../../lib/data/live-price.js';
-import { sessionAt, type ExtendedPrice, type SessionWindow } from '../../lib/market-session.js';
+import {
+    lastRegularSession,
+    openSession,
+    type ExtendedPrice,
+    type SessionWindow,
+} from '../../lib/market-session.js';
 import { getExtendedPrice } from '../../lib/trading/orders.js';
 import { withDeadline } from '../cron/_analysis-io.js';
 
@@ -62,10 +67,21 @@ export function extendedPrice(
     return quote;
 }
 
-/** 지금 거래되는 가격: 정규장 밖이고 그 장에서 체결이 있었으면 그 가격, 아니면 정규장 가격(`regular`) 그대로다. */
+/** 정규장 밖에서 지금 보는 가격이 나온 장: 열려 있는 장, 모두 닫혀 있으면 마지막 애프터장. 정규장이 열려 있으면 null. */
+export function outsideSession(now: Date): SessionWindow | null {
+    // 정규장이 끝나는 순간 애프터장이 열린다.
+    const session = openSession(now) ?? openSession(new Date(lastRegularSession(now).end))!;
+    return session.kind === 'regular' ? null : session;
+}
+
+/** 정규장 밖에서 지금 거래되는 가격(`outsideSession`). 정규장이거나 그 장에 체결이 없으면 null. */
+export async function outsidePrice(symbol: string, now: Date): Promise<ExtendedQuote | null> {
+    const session = outsideSession(now);
+    return session && extendedPrice(symbol, session);
+}
+
+/** 지금 거래되는 가격: 정규장 밖에서 마지막으로 체결된 것이 있으면 그 가격, 아니면 정규장 가격(`regular`) 그대로다. */
 export async function tradedPrice(symbol: string, regular: number, now: Date): Promise<number> {
-    const session = sessionAt(now);
-    if (!('start' in session)) return regular;
-    const outside = await extendedPrice(symbol, session).catch(() => null);
+    const outside = await outsidePrice(symbol, now).catch(() => null);
     return outside?.price ?? regular;
 }

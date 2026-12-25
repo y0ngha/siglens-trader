@@ -51,12 +51,28 @@ describe('tradedPrice: 지금 거래되는 가격', () => {
         const { tradedPrice } = await import('../_lib/extended-price');
         return tradedPrice('NVDA', 100, new Date(utc));
     };
-    it('정규장이거나 닫혀 있으면 정규장 가격, 정규장 밖이면 그 장의 가격', async () => {
+    it('정규장이면 정규장 가격, 정규장 밖이면 그 장의 가격', async () => {
         answers({ toss: price(110, 1) });
         expect(await at('2026-12-22T17:00:00Z')).toBe(100);
-        expect(await at('2026-12-26T17:00:00Z')).toBe(100);
         expect(m.broker).not.toHaveBeenCalled();
         expect(await at('2026-12-22T12:00:00Z')).toBe(110);
+    });
+    it.each([
+        ['주말', '2026-12-20T17:00:00Z', '2026-12-18T21:00', '2026-12-19T01:00'],
+        [
+            '성탄절: 조기 마감한 날의 애프터장',
+            '2026-12-25T17:00:00Z',
+            '2026-12-24T18:00',
+            '2026-12-24T22:00',
+        ],
+    ])('모두 닫혀 있으면 마지막 애프터장의 가격이다: %s', async (_name, now, start, end) => {
+        answers({ toss: price(110, 1) });
+        expect(await at(now)).toBe(110);
+        expect(m.broker.mock.calls[0]![1]).toEqual({
+            kind: 'after',
+            start: Date.parse(`${start}:00Z`),
+            end: Date.parse(`${end}:00Z`),
+        });
     });
     it('그 장의 체결이 없거나 못 읽으면 정규장 가격이다', async () => {
         answers({});

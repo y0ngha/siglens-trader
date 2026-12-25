@@ -11,11 +11,11 @@ import {
 } from './_lib/manual-orders.js';
 import {
     amendReservation,
-    quoteToRest,
+    readyToRest,
     rest,
-    REST_AFTER_MS,
     restAtOnce,
     restsAtBroker,
+    restsFrom,
     whereIs,
     type Whereabouts,
 } from './_lib/resting.js';
@@ -41,15 +41,17 @@ import {
     getReservationFills,
     getReservationOrders,
     isLiveManualOrder,
+    type ManualOrder,
 } from '../lib/db/manual-orders.js';
 import { configuredBrokers, runWithBroker } from '../lib/broker-context.js';
-import { regularSession } from '../lib/market-session.js';
+import { openSession, tradingDayEnd } from '../lib/market-session.js';
 import { UnknownOutcomeError } from '../lib/trading/types.js';
 
 /**
  * 예약 주문(조건 주문) — 앱을 닫아도 유효한 **수동 주문**의 예약.
  *
- * - 익절과 싸게 사는 매수는 증권사에 **지정가로 걸어 둔다**: 정규장이면 지금, 아니면 다음 개장에(`_lib/resting.ts`).
+ * - 익절과 싸게 사는 매수는 증권사에 **지정가로 걸어 둔다**: 열려 있는 장이면 지금, 닫혀 있으면 다음에 열리는 장(데이장)에
+ *   (`_lib/resting.ts`).
  * - 손절과 돌파 매수는 증권사에 그런 주문이 없어(메리츠) 서버가 지켜보다 시장가로 낸다(`cron/conditions.ts`, 1분마다).
  * - 장 시작 · 장 마감 예약은 그 시각에 시장가로 나간다.
  *
@@ -94,7 +96,7 @@ const BAD_PCT = `비율은 ${PCT_MIN}%에서 ${PCT_MAX}% 사이로 입력하세�
 /** 화면에 주는 예약: 살아 있으면 지금 어디에 있는지 함께 말한다. 끝난 예약이면 `state`가 null이다. */
 type ReservationView = ConditionalOrder & {
     state: Whereabouts | null;
-    /** `scheduled`가 증권사로 나가는 때(다음 개장 1분 뒤), `watching`이 지켜보기 시작하는 때(다음 개장). 이미 지났으면 null. */
+    /** `scheduled`가 증권사로 나가는 때, `watching`이 지켜보기 시작하는 때(다음 정규장). 이미 지났으면 null. */
     startsAt: string | null;
     /**
      * 이 예약이 지금까지 체결한 수량. `quantity`는 남은 수량이고, 걸려 있으면 그 주문에 남은 수량이다: 건 뒤에 일부를 팔았으면 예약한
@@ -106,28 +108,30 @@ type ReservationView = ConditionalOrder & {
 };
 
 /** 시각 예약의 만료는 그 장의 개장이나 마감에서 센 것이다(`create`). */
-function startsAt(o: ConditionalOrder, state: Whereabouts | null, now: Date): string | null {
+function startsAt(
+    o: ConditionalOrder,
+    orders: readonly ManualOrder[],
+    state: Whereabouts | null,
+    now: Date,
+): string | null {
     if (state !== 'scheduled' && state !== 'watching') return null;
     const at =
         o.condition === 'at_open'
             ? o.expiresAt.getTime() - (AT_OPEN_MINUTES - 1) * MINUTE_MS
             : o.condition === 'at_close'
               ? o.expiresAt.getTime() - AT_CLOSE_MINUTES * MINUTE_MS
-              : isEtRegularSessionOpen(now)
-                ? now.getTime()
-                : nextSession(now, 'open').getTime() +
-                  // 시가 · 전일 종가 대비 %는 그날의 기준을 믿을 수 있을 때부터다.
-                  (o.triggerBasis != null
-                      ? OPEN_SETTLE_MINUTES * MINUTE_MS
-                      : state === 'scheduled'
-                        ? REST_AFTER_MS
-                        : 0);
+              : state === 'scheduled'
+                ? restsFrom(o, orders, now)
+                : isEtRegularSessionOpen(now)
+                  ? now.getTime()
+                  : nextSession(now, 'open').getTime() +
+                    // 시가 · 전일 종가 대비 %는 그날의 기준을 믿을 수 있을 때부터다.
+                    (o.triggerBasis == null ? 0 : OPEN_SETTLE_MINUTES * MINUTE_MS);
     return at > now.getTime() ? new Date(at).toISOString() : null;
 }
 
 async function viewsOf(db: Db, rows: ConditionalOrder[], now: Date): Promise<ReservationView[]> {
-    const since = isEtRegularSessionOpen(now) ? new Date(regularSession(now).start) : now;
-    const sent = await getReservationOrders(db, since);
+    const sent = await getReservationOrders(db, new Date(openSession(now)?.start ?? now));
     const filled = await getReservationFills(
         db,
         rows.map((o) => o.id),
@@ -140,7 +144,7 @@ async function viewsOf(db: Db, rows: ConditionalOrder[], now: Date): Promise<Res
             ...o,
             quantity: live ? live.quantity - live.filledQuantity : o.quantity,
             state,
-            startsAt: startsAt(o, state, now),
+            startsAt: startsAt(o, orders, state, now),
             filledQuantity: filled.get(o.id) ?? 0,
             atMarket: orders.some((x) => x.resolvedAt == null && x.limitPrice == null),
         };
@@ -155,6 +159,22 @@ const ALREADY_ENDED: Record<string, string> = {
     expired: '앞에서 건 예약은 기간이 끝났습니다. 새로 걸려면 한 번 더 누르세요.',
     failed: '앞에서 건 예약은 주문을 내지 못하고 끝났습니다. 새로 걸려면 한 번 더 누르세요.',
 };
+
+/**
+ * 가격 예약의 끝. "오늘만"인 지정가를 정규장이 끝난 뒤 애프터장에 걸면 그날이 끝날 때까지다: 지금 증권사에 걸리는데 다음 날 장까지 이어지면
+ * 오늘만이 아니다.
+ */
+const expiryOf = (
+    o: Pick<ConditionalOrder, 'side' | 'condition'> & { triggerBasis: unknown },
+    validDays: unknown,
+    now: Date,
+): Date =>
+    validDays !== 30 &&
+    o.triggerBasis == null &&
+    restsAtBroker(o) &&
+    openSession(now)?.kind === 'after'
+        ? new Date(tradingDayEnd(now))
+        : priceExpiry(validDays, now);
 
 async function create(body: Record<string, unknown>): Promise<Response> {
     const db = getDb();
@@ -242,7 +262,7 @@ async function create(body: Record<string, unknown>): Promise<Response> {
             ? new Date(nextSession(now, 'open').getTime() + AT_OPEN_MINUTES * MINUTE_MS)
             : timed
               ? close
-              : priceExpiry(validDays, now);
+              : expiryOf({ side, condition, triggerBasis }, validDays, now);
     if ((await getActiveConditionalOrders(db)).length >= MAX_ACTIVE_CONDITIONS) {
         return json({ error: `예약은 ${MAX_ACTIVE_CONDITIONS}개까지 걸 수 있습니다.` }, 409);
     }
@@ -267,10 +287,10 @@ async function create(body: Record<string, unknown>): Promise<Response> {
             expiresAt,
             requestId: requestId as string | undefined,
         });
-    // 화면이 "지금"이라고 적은 지정가다. 누르는 사이 장이 닫혔으면 여느 예약이다: 다음 개장에 나간다.
+    // 화면이 "지금"이라고 적은 지정가다. 누르는 사이 장이 닫혔으면 여느 예약이다: 다음에 열리는 장에 나간다.
     const isNow =
         body.direct === true &&
-        isEtRegularSessionOpen(now) &&
+        openSession(now) != null &&
         triggerBasis === null &&
         restsAtBroker({ side, condition });
     if (isNow) {
@@ -284,8 +304,8 @@ async function create(body: Record<string, unknown>): Promise<Response> {
         const quote = await regularQuote(symbol);
         // 밤에 건 예약이 다음 날 분할을 만나도 견줄 가격이 있어야 한다.
         await markPrice(db, symbol, quote);
-        const usable = quoteToRest(order, quote, now);
-        if (usable) await rest(db, order, usable, now);
+        const ready = await readyToRest(db, order, quote, now);
+        if (ready) await rest(db, order, ready.quote, now);
     } catch (err) {
         console.warn('[conditions] 예약한 뒤의 일을 마치지 못함', symbol, String(err));
     }
@@ -331,14 +351,14 @@ async function amend(id: number, body: Record<string, unknown>): Promise<Respons
         splitRefusal(db, row.symbol, row.side, now),
     );
     if (refusal) return json({ error: refusal }, 409);
-    // 오늘까지인 예약을 장이 끝난 뒤에(오늘 주문은 애프터장까지 살아 있다) 고쳤으면 다음 장의 것이다. 끝난 날짜 그대로 두면 고쳤다고
-    // 답하고 곧바로 만료된다.
+    // 오늘까지인 예약을 정규장이 끝난 뒤에(오늘 주문은 애프터장까지 살아 있다) 고쳤다. 끝난 시각 그대로 두면 고쳤다고 답하고 곧바로
+    // 만료된다.
     const isOver = !timed && row.expiresAt <= now;
     const changes = {
         quantity,
         triggerPrice,
         groupId,
-        expiresAt: validDays !== undefined || isOver ? priceExpiry(validDays ?? 1, now) : undefined,
+        expiresAt: validDays !== undefined || isOver ? expiryOf(row, validDays, now) : undefined,
         setAt: now,
         ...(triggerPct === undefined
             ? {}
@@ -368,7 +388,8 @@ async function amend(id: number, body: Record<string, unknown>): Promise<Respons
             );
         }
     }
-    const amended = await amendReservation(db, row, changes, filled, quote, now);
+    const ready = await readyToRest(db, row, quote, now);
+    const amended = await amendReservation(db, row, changes, filled, ready, now);
     if (amended === 'gone') return tooLate();
     if (amended === 'busy') {
         const error =

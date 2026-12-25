@@ -110,6 +110,26 @@ export function regularSession(now: Date): SessionWindow {
     };
 }
 
+/** 지금 열려 있는 장. 닫혀 있으면 null. */
+export function openSession(now: Date): SessionWindow | null {
+    const session = sessionAt(now);
+    if ('start' in session) return session;
+    return session.kind === 'regular' ? regularSession(now) : null;
+}
+
+/** 다음에 열리는 장. 지금 장에 이어지는 장이거나, 그 뒤가 닫혀 있으면 다음 거래일의 데이장이다. */
+export function nextOpening(now: Date): SessionWindow {
+    const open = openSession(now);
+    const following = open && openSession(new Date(open.end));
+    if (following) return following;
+    for (let day = now; ; ) {
+        // 26시간 뒤는 서머타임이 바뀌는 날에도 다음 날 새벽이다.
+        day = new Date(etDayStart(day).getTime() + 26 * HOUR_MS);
+        const evening = openSession(new Date(etDayStart(day).getTime() - 4 * HOUR_MS));
+        if (evening && evening.start > now.getTime()) return evening;
+    }
+}
+
 /** `at`보다 앞에 끝난 마지막 정규장. */
 export function lastRegularSession(at: Date): SessionWindow {
     for (let t = at.getTime(); ; t -= 24 * HOUR_MS) {
@@ -131,6 +151,10 @@ export function tradingDayEnd(at: Date): number {
     }
     return end;
 }
+
+/** `at`이 속한 거래일의 정규장. 전날 저녁에 여는 데이장은 다음 날의 것이다. */
+export const tradingDayOf = (at: Date): SessionWindow =>
+    regularSession(new Date(tradingDayEnd(at)));
 
 /** KST 달력 날짜 `YYYY-MM-DD`: 증권사 주문 목록의 기준. */
 export const kstDate = (d: Date) => new Date(d.getTime() + 9 * HOUR_MS).toISOString().slice(0, 10);

@@ -19,7 +19,14 @@ const quote = (over: Partial<Quote> = {}): Quote => ({
     ...over,
 });
 const PRE = quote({ marketOpen: false, session: 'pre' });
-const CLOSED = quote({ marketOpen: false, session: 'closed' });
+const DAY = quote({ marketOpen: false, session: 'day' });
+/** 성탄절 연휴. 다음에 열리는 것은 28일 10:00의 데이장이고, 정규장은 그날 밤이다. */
+const CLOSED = quote({
+    marketOpen: false,
+    session: 'closed',
+    tradesAt: new Date(2026, 11, 28, 10, 0).toISOString(),
+    opensAt: new Date(2026, 11, 28, 23, 30).toISOString(),
+});
 const make = (over: Partial<Parameters<typeof planOrder>[0]> = {}) => {
     const input = {
         broker: 'meritz',
@@ -75,26 +82,24 @@ describe('planOrder: 적은 가격이 무엇을 하는지 정한다', () => {
         },
     );
 
-    it('프리장, 데이장에서도 오늘만이면 지금 낸다. 30일은 정규장이 열릴 때 증권사에 걸린다', () => {
-        for (const session of ['pre', 'day', 'after'] as const) {
-            const today = make({ at: 110, quote: { ...PRE, session } });
-            expect([said(today), today.reservation]).toEqual([
-                '익절 메리츠에 지정가로 걸립니다',
-                null,
-            ]);
+    it('지정가는 프리장, 데이장, 애프터장에서도 지금 낸다. 30일이어도 정규장을 기다리지 않는다', () => {
+        for (const now of [PRE, DAY, { ...PRE, session: 'after' as const }]) {
+            for (const days of [1, 30]) {
+                const waits = make({ at: 110, days, quote: now });
+                expect(said(waits)).toBe('익절 메리츠에 지정가로 걸립니다');
+                expect(waits.isNow).toBe(false);
+                const near = make({ at: 100, days, quote: now });
+                expect([said(near), near.isNow]).toEqual(['지금 지정가로 팝니다', true]);
+                expect(near.reservation).toEqual(
+                    days === 1 ? null : { condition: 'price_gte', triggerPrice: 100 },
+                );
+            }
         }
-        const month = make({ at: 110, days: 30, quote: PRE });
-        expect(said(month)).toBe('익절 23:31에 메리츠에 지정가로 걸립니다');
-        expect(month).toMatchObject({ validDays: 30, action: '익절 걸기' });
-        // 지금 팔릴 가격이어도 30일이면 예약이다. 정규장이 열려야 나간다.
-        const near = make({ at: 100, days: 30, quote: PRE });
-        expect([said(near), near.action]).toEqual(['23:31에 지정가로 팝니다', '매도 예약']);
-        expect([near.isNow, make({ at: 100, quote: PRE }).isNow]).toEqual([false, true]);
     });
 
-    it('장이 닫혀 있으면 증권사가 받지 않는다. 앱이 맡아 두었다가 다음 개장에 낸다', () => {
+    it('장이 모두 닫혀 있으면 증권사가 받지 않는다. 앱이 맡아 두었다가 정규장이 아니라 다음에 열리는 데이장에 낸다', () => {
         const waits = make({ at: 110, quote: CLOSED });
-        expect(said(waits)).toBe('익절 23:31에 메리츠에 지정가로 걸립니다');
+        expect(said(waits)).toBe('익절 12. 28. 10:01에 메리츠에 지정가로 걸립니다');
         expect(waits).toMatchObject({
             reservation: { condition: 'price_gte', triggerPrice: 110 },
             validDays: 1,
@@ -102,17 +107,23 @@ describe('planOrder: 적은 가격이 무엇을 하는지 정한다', () => {
         });
         // 지금 가격에 내려던 것도 같은 지정가다. 손절(price_lte)로 걸면 열리자마자 시장가로 나간다.
         const atOnce = make({ at: 99.5, days: 30, quote: CLOSED });
-        expect(said(atOnce)).toBe('23:31에 지정가로 팝니다');
+        expect(said(atOnce)).toBe('12. 28. 10:01에 지정가로 팝니다');
         expect(atOnce).toMatchObject({
             reservation: { condition: 'price_gte', triggerPrice: 99.5 },
             validDays: 30,
             action: '매도 예약',
+            isNow: false,
         });
+        // 언제 열리는지 모르면 시각을 지어내지 않는다.
+        const unknown = make({ at: 99.5, quote: { ...CLOSED, tradesAt: undefined } });
+        expect(said(unknown)).toBe('장이 열리면 지정가로 팝니다');
     });
 
     it.each([
         ['정규장', quote(), '', null, '매도'],
+        // 시장가는 정규장에서만 받는다. 데이장이 먼저 열려도 정규장을 기다린다.
         ['프리장', PRE, '23:31에 시장가로 팝니다', { condition: 'at_open' }, '매도 예약'],
+        ['휴장', CLOSED, '12. 28. 23:31에 시장가로 팝니다', { condition: 'at_open' }, '매도 예약'],
         [
             '언제 여는지 모른다',
             { ...CLOSED, opensAt: undefined },
@@ -190,18 +201,25 @@ describe('planOrder: 적은 가격이 무엇을 하는지 정한다', () => {
         },
     );
 
-    it('worst: 시세를 모르면 지금 내는 지정가뿐이고, 그렇다고 말한다', () => {
+    it('worst: 시세를 몰라도 지정가는 적은 그대로 나가고, 그렇다고 말한다. 기간과 장을 가리지 않는다', () => {
         const none = { quote: undefined, price: null };
         const plan = make({ at: 90, ...none });
         expect(said(plan)).toBe('지금 시세를 모른 채 지정가로 팝니다');
         expect(plan).toMatchObject({ reservation: null, flip: null, problem: null });
         expect(make({ kind: 'market', ...none }).problem).toContain('시세를 읽지 못했습니다');
-        // 시세를 잃은 손절은 이미 지났는지 알 수 없다. 30일로 고른 것을 당일 주문으로 바꿔 내지도 않는다.
-        for (const over of [{ reads: 'stop' as const }, { days: 30 }, { quote: CLOSED }]) {
-            const blocked = make({ at: 90, ...none, ...over });
-            expect(blocked.problem).toBe('시세를 읽지 못해 걸 수 없습니다');
-            expect(blocked.reservation).not.toBeNull();
-        }
+        // 30일로 고른 것을 당일 주문으로 바꿔 내지 않는다.
+        expect(make({ at: 90, ...none, days: 30 })).toMatchObject({
+            reservation: { condition: 'price_gte', triggerPrice: 90 },
+            validDays: 30,
+            problem: null,
+        });
+        const asleep = make({ at: 90, ...none, quote: CLOSED });
+        expect(said(asleep)).toBe('12. 28. 10:01에 시세를 모른 채 지정가로 팝니다');
+        expect(asleep).toMatchObject({ validDays: 1, problem: null });
+        // 시세를 잃은 손절은 이미 지났는지 알 수 없다.
+        const stop = make({ at: 90, ...none, reads: 'stop' });
+        expect(stop.problem).toBe('시세를 읽지 못해 걸 수 없습니다');
+        expect(stop.reservation).not.toBeNull();
     });
 
     it('가격을 적지 않았으면 그렇다고 한다', () => {

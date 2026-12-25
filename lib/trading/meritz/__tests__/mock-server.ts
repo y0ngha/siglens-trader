@@ -290,7 +290,9 @@ function limitPrice(body: Record<string, unknown>): number | null {
     return /^\d+(\.\d{1,4})?$/.test(text) && Number(text) > 0 ? Number(text) : null;
 }
 
-const remainingOf = (o: FakeOrder) => o.qty - filled(o) - o.cancelQty - (o.amendedQty ?? 0);
+/** 아직 걸려 있는 수량. 거부된 주문(상태 1 · 2)은 아무것도 묶지 않는다. */
+const remainingOf = (o: FakeOrder) =>
+    ['1', '2'].includes(o.stat) ? 0 : o.qty - filled(o) - o.cancelQty - (o.amendedQty ?? 0);
 
 /** 지금 가격이 `price`가 됐다. 걸려 있는 지정가 가운데 닿은 것이 그 지정가에 체결된다. */
 export function trade(symbol: string, price: number): void {

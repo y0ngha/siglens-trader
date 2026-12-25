@@ -1082,6 +1082,7 @@ describe('OrderPanel: 지정가', () => {
             ...quote,
             marketOpen: false,
             session: 'closed',
+            tradesAt: new Date(2026, 11, 28, 10, 0).toISOString(),
             opensAt: new Date(2026, 11, 28, 23, 30).toISOString(),
             closesAt: new Date(2026, 11, 29, 6, 0).toISOString(),
         };
@@ -1120,11 +1121,11 @@ describe('OrderPanel: 지정가', () => {
             expect(reread).toHaveBeenCalledWith({ queryKey: ['quote'] });
         });
 
-        it('worst: 닫힌 장의 지정가는 증권사가 받지 않는다. 다음 개장에 거는 예약이 된다', async () => {
+        it('worst: 닫힌 장의 지정가는 증권사가 받지 않는다. 다음에 열리는 데이장에 거는 예약이 된다', async () => {
             renderPanel({ quote: closed });
             set('가격', '190');
-            expect(how()).toBe('저가 매수 12. 28. 23:31에 토스에 지정가로 걸립니다');
-            expect(screen.getByRole('radio', { name: '다음 장만' })).toBeChecked();
+            expect(how()).toBe('저가 매수 12. 28. 10:01에 토스에 지정가로 걸립니다');
+            expect(screen.getByRole('radio', { name: '하루만' })).toBeChecked();
             expect(summary()).toBe('토스에서 NVDA 1주 $190.00 지정가 매수');
             await press();
             expect(mocked.placeOrder).not.toHaveBeenCalled();
@@ -1137,17 +1138,27 @@ describe('OrderPanel: 지정가', () => {
             );
         });
 
+        it('시세를 못 읽어도 닫힌 장의 지정가는 걸 수 있다. 적은 그대로 나간다고 말한다', async () => {
+            renderPanel({ quote: { ...closed, price: null, change: null, changePct: null } });
+            set('가격', '38.3');
+            expect(how()).toBe('12. 28. 10:01에 시세를 모른 채 지정가로 삽니다');
+            await press();
+            expect(mocked.createCondition).toHaveBeenCalledWith(
+                expect.objectContaining({ condition: 'price_lte', triggerPrice: 38.3 }),
+            );
+        });
+
         it('프리장이면 지정가는 지금 낸다. 증권사가 받는 시간이다', async () => {
-            renderPanel({ quote: { ...closed, session: 'pre' } });
+            renderPanel({ quote: { ...closed, session: 'pre', tradesAt: null } });
             set('가격', '190');
             expect(how()).toBe('저가 매수 토스에 지정가로 걸립니다');
             await press();
             expect(mocked.placeOrder).toHaveBeenCalledWith(
                 expect.objectContaining({ limitPrice: 190 }),
             );
-            // 30일이면 정규장이 열릴 때 증권사로 간다.
+            // 30일이어도 정규장을 기다리지 않는다.
             choose('30일');
-            expect(how()).toBe('저가 매수 12. 28. 23:31에 토스에 지정가로 걸립니다');
+            expect(how()).toBe('저가 매수 토스에 지정가로 걸립니다');
         });
     });
 
@@ -1502,9 +1513,17 @@ describe('OrderPanel: 예약', () => {
             expect(summary()).toBe('4주까지 살 수 있습니다');
         });
 
-        it('정규장이 아니면 다음 개장의 일이다. 지금의 대기로 막지 않고, 서버에도 알리지 않는다', async () => {
-            const pre: Quote = { ...quote, marketOpen: false, session: 'pre' };
-            renderPanel({ holding, firstSide: 'sell', pendingSell: 3, quote: pre });
+        it('프리장과 데이장에서도 지금 나가는 것이다', async () => {
+            const day: Quote = { ...quote, marketOpen: false, session: 'day' };
+            renderPanel({ holding, firstSide: 'sell', quote: day });
+            now30('200', '3');
+            await press();
+            expect(mocked.createCondition.mock.calls[0]![0]).toMatchObject({ direct: true });
+        });
+
+        it('장이 모두 닫혀 있으면 다음에 열릴 때의 일이다. 지금의 대기로 막지 않고, 서버에도 알리지 않는다', async () => {
+            const closed: Quote = { ...quote, marketOpen: false, session: 'closed' };
+            renderPanel({ holding, firstSide: 'sell', pendingSell: 3, quote: closed });
             now30('200', '3');
             await press();
             expect(mocked.createCondition.mock.calls[0]![0]).not.toHaveProperty('direct');

@@ -892,7 +892,7 @@ export function OrderPanel({
             small={small}
             label="유효 기간"
             options={[
-                [1, quote && sessionOf(quote) === 'closed' ? '다음 장만' : '오늘만'],
+                [1, quote && sessionOf(quote) === 'closed' ? '하루만' : '오늘만'],
                 [30, '30일'],
             ]}
             value={chosenDays}

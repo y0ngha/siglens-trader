@@ -1,7 +1,7 @@
 import { isEtRegularSessionOpen, minutesUntilUsMarketClose } from '@y0ngha/siglens-core';
 import { activeBroker, configuredBrokers } from '../../lib/broker-context.js';
 import { fetchStockSplits } from '../../lib/data/fmp-splits.js';
-import type { LivePriceDetail } from '../../lib/data/live-price.js';
+import { fetchLivePriceDetail, type LivePriceDetail } from '../../lib/data/live-price.js';
 import type { Db } from '../../lib/db/index.js';
 import {
     heldBefore,
@@ -25,7 +25,14 @@ import {
     type AppliedSplit,
     type PriceMark,
 } from '../../lib/db/stock-splits.js';
-import { etDateOf, etDayStart, etMinutesOfDay, regularSession } from '../../lib/market-session.js';
+import {
+    etDateOf,
+    etDayStart,
+    etMinutesOfDay,
+    lastRegularSession,
+    regularSession,
+    sessionAt,
+} from '../../lib/market-session.js';
 import { createEmailDispatcher } from '../../lib/notification/dispatch.js';
 import { makeEmailGate } from '../../lib/notification/gate.js';
 import {
@@ -39,8 +46,11 @@ import {
 } from '../../lib/strategy/stock-split.js';
 import { getHoldings } from '../../lib/trading/account.js';
 import { splitPaperHolding } from '../../lib/trading/paper.js';
+import { sleep } from '../../lib/sleep.js';
 import { withDeadline } from '../cron/_analysis-io.js';
 import { readDigestHour } from './digest-hour.js';
+import { extendedPrice } from './extended-price.js';
+import { regularQuote } from './regular-quote.js';
 import { nextSession } from './session.js';
 
 /**
@@ -67,6 +77,16 @@ const HOLD_MS = HOUR_MS / 2;
 const NEAR_CLOSE_MINUTES = 30;
 /** 예약을 걸 때 분할 목록을 기다리는 시간. */
 const LIST_WAIT_MS = 3000;
+/**
+ * FMP는 분당 호출 한도를 넘으면 분이 바뀌고 몇 초 뒤까지 모두 거절한다(2026-12-25 실측: 매 분 48초부터 8초까지). 크론은 매 분 같은 때
+ * 돌아 늘 그 사이에 걸릴 수 있어, 그때를 넘겨 한 번 더 묻는다.
+ */
+const LIST_RETRY_MS = 8000;
+export const listedSplits = (symbol: string) =>
+    fetchStockSplits(symbol).catch(async () => {
+        await sleep(LIST_RETRY_MS);
+        return fetchStockSplits(symbol);
+    });
 
 type Quote = Pick<LivePriceDetail, 'price' | 'at' | 'previousClose'>;
 
@@ -90,14 +110,6 @@ const changesShares = (split: AppliedSplit) => Number(split.shareFactor) !== 1;
 const dayStart = (day: Date) => etDayStart(day).getTime() - 4 * HOUR_MS;
 const listedStart = (s: StockSplit) => dayStart(new Date(`${s.date}T17:00:00Z`));
 
-/** `at` 앞의 마지막 정규장이 끝난 시각. */
-function closeBefore(at: Date): Date {
-    for (let days = 1; ; days++) {
-        const close = nextSession(new Date(at.getTime() - days * DAY_MS), 'close');
-        if (close < at) return close;
-    }
-}
-
 /** 바로 앞 장에서 본 가격인가. */
 const isLastSession = (at: Date, now: Date) => etDateOf(nextSession(at, 'open')) === etDateOf(now);
 /** 바로 앞 장의 끝 무렵에 본 가격인가. */
@@ -120,19 +132,29 @@ async function explain(
     now: Date,
 ): Promise<StockSplit | 'unsure' | null> {
     try {
-        const near = (await fetchStockSplits(symbol)).filter(
+        const near = (await listedSplits(symbol)).filter(
             (s) =>
                 s.date >= dayAfter(mark.at, -LISTED_EARLY_DAYS) &&
                 s.date <= dayAfter(now, LISTED_LATE_DAYS),
         );
-        const certain = near.filter(
-            (s) =>
-                (s.date > etDateOf(mark.at) && s.date <= etDateOf(now)) ||
-                (previousClose != null && splitBehind(mark.price, previousClose, [s]) != null),
-        );
-        const split = splitBehind(mark.price, price, certain);
+        /** 전일 종가까지 새 기준으로 와 있으면 날짜만 다르게 적힌 것이다. */
+        const certain = (before: number | null | undefined) =>
+            splitBehind(
+                mark.price,
+                price,
+                near.filter(
+                    (s) =>
+                        (s.date > etDateOf(mark.at) && s.date <= etDateOf(now)) ||
+                        (before != null && splitBehind(mark.price, before, [s]) != null),
+                ),
+            );
+        const split = certain(previousClose);
         if (split || !splitBehind(mark.price, price, near)) return split;
-        return (await recentSplit(db, symbol, now)) ? null : 'unsure';
+        // 분할 당일에 전일 종가를 바꿔 주는 것을 확인한 곳은 FMP뿐이다. 증권사의 것이 늦으면 진짜 폭락으로 읽혀 손절이 나간다.
+        const { previousClose: listed } = await fetchLivePriceDetail(symbol, { log: false });
+        return (
+            certain(listed) ?? ((await recentSplit(db, symbol, now)) ? null : ('unsure' as const))
+        );
     } catch (err) {
         console.warn('[splits] 분할인지 확인하지 못함', symbol, String(err));
         return 'unsure';
@@ -468,15 +490,54 @@ export async function isAwaitingSplit(db: Db, symbol: string, mixed = false): Pr
     return (await settleSplitsByHoldings(db, holdings, now, symbol)).has(symbol);
 }
 
-/** 이 무렵으로 목록에 적혔는데 아직 장부에 반영하지 않은 분할이 있는가. 목록을 제때 못 읽으면 던진다. */
-export async function isSplitPending(db: Db, symbol: string, now: Date): Promise<boolean> {
+/** 분할 목록을 읽는 법. 화면은 `quickly`로 묻고, 크론은 FMP가 거절하는 때를 넘겨 다시 묻는다(`listedSplits`). */
+type ReadSplits = (symbol: string) => Promise<StockSplit[]>;
+const quickly: ReadSplits = (symbol) => withDeadline(fetchStockSplits(symbol), LIST_WAIT_MS);
+
+/** 이 무렵으로 목록에 적혔는데 아직 장부에 반영하지 않은 분할이 있는가. 목록을 못 읽으면 던진다. */
+export async function isSplitPending(
+    db: Db,
+    symbol: string,
+    now: Date,
+    read: ReadSplits = quickly,
+): Promise<boolean> {
     if (await recentSplit(db, symbol, now)) return false;
     const next = isEtRegularSessionOpen(now) ? now : nextSession(now, 'open');
     // 목록의 날짜는 하루 다르기도 하다. 앞 장의 날짜부터 다음 장의 이튿날까지 본다.
-    const from = etDateOf(closeBefore(next));
+    const from = etDateOf(new Date(lastRegularSession(next).start));
     const to = dayAfter(next, LISTED_LATE_DAYS);
-    const listed = await withDeadline(fetchStockSplits(symbol), LIST_WAIT_MS);
-    return listed.some((s) => s.date >= from && s.date <= to && isJump(1, priceFactor(s)));
+    return (await read(symbol)).some(
+        (s) => s.date >= from && s.date <= to && isJump(1, priceFactor(s)),
+    );
+}
+
+/**
+ * 정규장이 열리기 전에(데이장, 프리장) 이 종목의 지정가를 내면 안 되는가. 분할은 그날의 데이장부터 새 기준인데, 예약을 새 기준으로 바꾸는 것은
+ * 정규장의 첫 체결을 본 뒤다(`settleSplits`). 옛 기준의 가격으로 내면 곧바로 체결될 수 있다.
+ *
+ * 이 장의 체결이 앞 장에서 우리가 본 가격에서 분할만큼 벌어졌으면 정규장을 기다린다. 가까우면 기준이 그대로인 것이라 목록을 묻지 않는다: FMP가
+ * 답하지 않는다고 주문이 밀리면 안 된다. 체결이나 적어 둔 가격이 없으면 이 무렵으로 적힌 분할이 있는지 본다. 읽지 못했으면 던진다.
+ */
+export async function mayBeSplit(
+    db: Db,
+    symbol: string,
+    now: Date,
+    read: ReadSplits = quickly,
+): Promise<boolean> {
+    const session = sessionAt(now);
+    // 애프터장은 정규장과 같은 날이다.
+    if (session.kind !== 'day' && session.kind !== 'pre') return false;
+    const latest = await extendedPrice(symbol, session);
+    // 예약이 걸린 종목의 가격은 장중에 매 분, 밤에 건 것은 걸 때 적는다.
+    const mark = (await getPriceMarks(db, [symbol])).get(symbol);
+    if (latest && mark && mark.at.getTime() >= lastRegularSession(now).start) {
+        return isJump(mark.price, latest.price);
+    }
+    if (await isSplitPending(db, symbol, now, read)) return true;
+    if (!latest) return false;
+    const { price: close } = await regularQuote(symbol);
+    if (close == null) throw new Error('마지막 종가를 읽지 못했습니다');
+    return isJump(close, latest.price);
 }
 
 const NEAR_SPLIT = '주식 분할 전후입니다. 예약은 개장 30분 뒤부터 걸거나 고칠 수 있습니다.';
@@ -504,9 +565,9 @@ export async function splitRefusal(
         if (open && now.getTime() >= regularSession(now).start + HOLD_MS) return null;
         return (await isSplitPending(db, symbol, now)) ? NEAR_SPLIT : null;
     } catch (err) {
+        // 확인 하나가 실패했다고 예약을 못 걸게 하지 않는다. 분할이었으면 증권사에 내기 전에 다시 보고(`mayBeSplit`), 장부에 반영할 때
+        // 그 무렵에 정한 예약을 취소하고 알린다.
         console.warn('[splits] 예약을 받아도 되는지 확인하지 못함', symbol, String(err));
-        // 장중에는 화면의 가격이 새 기준이다. 확인 하나가 실패했다고 손절을 못 걸게 하지 않는다. 장이 닫혀 있으면 어차피 다음
-        // 장에야 나가니 다시 하게 한다.
-        return open ? null : '주식 분할인지 확인하지 못했습니다. 잠시 뒤 다시 시도하세요.';
+        return null;
     }
 }

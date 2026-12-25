@@ -20,7 +20,7 @@ import { conditionalOrders, manualOrders, stockSplits } from './schema.js';
 import { settleConditionGroup, type ConditionalOrder } from './conditional-orders.js';
 import { brokerScope } from './broker-scope.js';
 import { activeBroker } from '../broker-context.js';
-import { regularSession, tradingDayEnd } from '../market-session.js';
+import { sessionAt, tradingDayEnd, tradingDayOf } from '../market-session.js';
 
 /** 결말이 아직 정해지지 않은 상태 — 조회 때 브로커에 다시 묻는다. */
 export const MANUAL_OPEN_STATUSES = ['submitted', 'pending', 'partial', 'error'] as const;
@@ -253,29 +253,37 @@ const isCanceledByApp = ({ rejectReason, cancelRequestedAt, resolvedAt }: Manual
         !resolvedAt ||
         resolvedAt.getTime() - cancelRequestedAt.getTime() <= BY_APP_MS);
 
-/** 증권사가 마감에 거둔 당일 주문의 시각이 마감보다 조금 앞설 수 있다. */
-const CLOSE_STAMP_MS = 60_000;
-/** 정규장이 끝난 뒤 이만큼은 증권사가 당일 주문을 정리하는 때일 수 있다. */
-const AFTER_CLOSE_MS = 30 * 60_000;
-
+const MINUTE_MS = 60_000;
 /**
- * 앱 밖에서 사람이 거둔 주문이면 예약에 적을 말. 앱이 취소했거나, 증권사가 스스로 거뒀거나, 그날이 끝나 사라진 것이면 null.
+ * 당일 주문이 이때 취소됐으면 증권사가 정리한 것일 수 있는가. 정리하는 때는 장이 끝날 무렵이고, 적힌 시각은 그보다 조금 앞설 수 있다.
  *
- * `wasCanceled`는 취소 주문이 있었는지다(메리츠). 말해 주지 않는 증권사면 없다: 그때 정규장이 끝난 뒤의 취소는 당일 주문이 사라진 것과
- * 가를 수 없다. 취소 주문이 있었다고 해도 마감 무렵의 것은 증권사가 정리한 것일 수 있어 사람의 것으로 보지 않는다.
+ * `wasCanceled`는 취소 주문이 있었는지다(메리츠). 말해 주지 않는 증권사(토스)면 없다. 있었다고 해도 장이 끝날 무렵의 것은 증권사가 낸 것일
+ * 수 있다.
  */
+function isCleanup({ createdAt }: ManualOrder, at: number, wasCanceled?: boolean): boolean {
+    const over = tradingDayEnd(createdAt);
+    // 토스의 애프터장은 10분 먼저 끝난다(19:50 ET, 장 운영 정보 2026-12-25).
+    if (at >= over - (wasCanceled ? 1 : 15) * MINUTE_MS) return true;
+    const isEndOf = (end: number, minutes = 30) =>
+        at >= end - MINUTE_MS && at <= end + minutes * MINUTE_MS;
+    // 메리츠는 데이장에 낸 주문을 정규장까지 둔다(실계좌에서 확인, 2026-12-17). 토스가 그런지는 모른다. 한국 저녁이라 사람이 거두기 쉬운
+    // 때여서 5분만 본다: 사람이 거둔 것을 다시 걸면 안 된다.
+    const placed = sessionAt(createdAt);
+    if (placed.kind === 'day' && !wasCanceled && isEndOf(placed.end, 5)) return true;
+    const close = tradingDayOf(createdAt).end;
+    // 애프터장에 낸 것은 그날이 끝날 때까지다. 그 앞에 낸 것은, 취소 주문이 있었다고 하지 않으면 마감 뒤에 사라진 것과 가를 수 없다.
+    return createdAt.getTime() < close && (wasCanceled ? isEndOf(close) : at >= close - MINUTE_MS);
+}
+
+/** 앱 밖에서 사람이 거둔 주문이면 예약에 적을 말. 앱이 취소했거나, 증권사가 스스로 거뒀거나, 장이 끝나 사라진 것이면 null. */
 function takenBack(order: ManualOrder, wasCanceled?: boolean): string | null {
     // 새 주문이 무엇인지 모르는 정정이다. 아는 정정이면 예약이 따라간다.
     if (order.status === 'replaced') return '증권사에서 주문이 정정돼 이 예약은 끝냈습니다.';
     const canceled = order.status === 'canceled' || order.status === 'partial';
     if (!canceled || wasCanceled === false || isCanceledByApp(order)) return null;
-    const at = order.resolvedAt!.getTime();
-    const close = regularSession(order.createdAt).end;
-    const isAfterHours =
-        at > close + AFTER_CLOSE_MS && at < tradingDayEnd(order.createdAt) - CLOSE_STAMP_MS;
-    return at < close - CLOSE_STAMP_MS || (wasCanceled && isAfterHours)
-        ? '증권사에서 주문이 취소돼 이 예약도 끝냈습니다.'
-        : null;
+    return isCleanup(order, order.resolvedAt!.getTime(), wasCanceled)
+        ? null
+        : '증권사에서 주문이 취소돼 이 예약도 끝냈습니다.';
 }
 
 const RATE_LIMITED = '증권사가 바빠 받지 않았습니다. 1분 뒤 다시 냅니다.';
