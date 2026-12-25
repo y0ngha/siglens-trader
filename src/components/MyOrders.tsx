@@ -17,7 +17,8 @@ import {
     type OutsideOrder,
     type OutsideOrders,
 } from '@/lib/api';
-import { Stepper } from '@/components/Stepper';
+import { PriceField } from '@/components/PriceField';
+import { Row, Stepper } from '@/components/Stepper';
 import {
     dropOrder,
     dropOutside,
@@ -29,6 +30,7 @@ import {
 } from '@/lib/refresh';
 import { APPEAR_MS, useConfirm } from '@/lib/useConfirm';
 import { FIRST_PAGE, useConditions, useManualOrders, useOutsideOrders } from '@/lib/useMyOrders';
+import { isOldQuote, useQuote, useStale } from '@/lib/useQuote';
 import {
     briefReservation,
     brokerReservationText,
@@ -37,13 +39,17 @@ import {
     endedText,
     errorText,
     exitsOf,
+    goesAsLimit,
     hasNoStop,
     isLiveOrder,
+    isMet,
     isNoAnswer,
+    myAvgPrice,
     myShare,
     orderStatus,
     outsideOrderText,
-    priceStep,
+    pricePresets,
+    priceRole,
     priceText,
     reasonText,
     recentEvents,
@@ -62,6 +68,7 @@ import {
     usd,
     whereText,
     withoutReserved,
+    type Side,
 } from '@/lib/trade';
 
 const ALL = 200;
@@ -704,6 +711,7 @@ export function Waiting({
                                 />
                                 {editing === key && (
                                     <EditForm
+                                        of={{ ...o, accounts }}
                                         field={{
                                             label: '가격',
                                             value: priceText(Number(o.limitPrice)),
@@ -749,6 +757,7 @@ export function Waiting({
                                 />
                                 {editing === key && (
                                     <EditForm
+                                        of={{ ...o, accounts }}
                                         field={{ label: '가격', value: priceText(o.limitPrice!) }}
                                         toward={o.side === 'buy' ? 1 : -1}
                                         quantity={o.quantity - o.filledQuantity}
@@ -773,10 +782,8 @@ export function Waiting({
                                     symbol={r.symbol}
                                     side={r.side}
                                     what={reservedAction(r)}
-                                    // 바로 아래 칸의 익절과 같은 색이다.
-                                    whatTone={
-                                        brief && restsAtBroker(r) ? 'text-green-400' : undefined
-                                    }
+                                    // 가격칸의 익절과 같은 색이다.
+                                    whatTone={restsAtBroker(r) ? 'text-green-400' : undefined}
                                     quantity={r.quantity}
                                     brief={brief}
                                     main={brief ? briefReservation(r) : describeReservation(r)}
@@ -813,6 +820,7 @@ export function Waiting({
                                 />
                                 {editing === key && (
                                     <EditForm
+                                        of={{ ...r, accounts }}
                                         field={
                                             pct != null
                                                 ? {
@@ -1015,6 +1023,7 @@ const SOONER_CHANGE = 0.01;
  * 체결되는 쪽으로 움직일 때만 확인을 또 받는다.
  */
 function EditForm({
+    of: { symbol, broker, side, condition, state, atMarket, accounts },
     field,
     toward,
     quantity,
@@ -1025,6 +1034,13 @@ function EditForm({
     sending,
     onSubmit,
 }: {
+    /** 고치는 것. 예약이면 `condition`이 있다. */
+    of: {
+        symbol: string;
+        broker: string;
+        side: Side;
+        accounts: Account[];
+    } & Partial<Pick<ConditionalOrder, 'condition' | 'state' | 'atMarket'>>;
     /** 가격이나 %. 장 시작, 장 마감 예약은 고칠 것이 수량뿐이라 null이다. */
     field: { label: string; value: string; step?: number } | null;
     /** 지정가가 어느 쪽으로 움직이면 바로 체결될 수 있나: 매수는 위(1), 매도는 아래(-1). 예약은 서버가 막아 준다. */
@@ -1058,32 +1074,66 @@ function EditForm({
     // 잘못 친 숫자가 그대로 나가지 않게: 가격이 크게 바뀌거나 수량이 늘면 두 번 누른다.
     const far = Math.abs(change) >= BIG_CHANGE;
     const more = nextQuantity > from;
-    const sooner = toward != null && change * toward >= SOONER_CHANGE;
+    // 보고 있는 종목이 아닐 수 있다. 시세를 못 읽거나 묵었으면 모르는 것으로 둔다. 그래도 고칠 수는 있다.
+    const { data: quote, dataUpdatedAt } = useQuote(symbol);
+    const isStale = useStale(dataUpdatedAt, symbol) || isOldQuote(dataUpdatedAt);
+    const price = isStale ? null : (quote?.extended?.price ?? quote?.price ?? null);
+    /** 바꾼 가격이 바로 체결될 값인가. */
+    const reaches =
+        toward != null && price != null && change !== 0 && (value - price) * toward >= 0;
+    // 화면의 시세보다 실제 값이 먼저 움직였을 수 있어, 닿지 않아도 많이 옮겼으면 묻는다.
+    const sooner = reaches || (toward != null && change * toward >= SOONER_CHANGE);
     const ask = far || more || sooner;
     const { armed, press } = useConfirm(save, [valueText, quantityText].join('|'));
+    const holding = accounts
+        .find((a) => a.broker === broker)
+        ?.holdings?.find((h) => h.symbol === symbol);
+    const sells = side === 'sell';
+    const isWatched = condition != null && !restsAtBroker({ side, condition });
+    const action = isWatched ? (sells ? 'stop' : 'breakout') : sells ? 'target' : 'buy';
+    // 증권사가 받지 않아 시장가로 나갈 익절도 있다. 가격을 고치면 지정가로 다시 낸다.
+    const goesLimit =
+        condition != null &&
+        !isWatched &&
+        (change !== 0 || goesAsLimit({ side, condition, state: state ?? null, atMarket }));
     return (
-        <div className="mt-2 grid grid-cols-2 gap-2">
-            {field && (
-                <div>
-                    <p className="text-2xs mb-0.5 text-neutral-500">{field.label}</p>
+        <div className="mt-2 flex flex-col gap-1.5">
+            {field && !field.step && (
+                <PriceField
+                    label={field.label}
+                    name={condition ? priceRole({ side, condition }) : field.label}
+                    how={condition && (goesLimit ? '지정가' : '시장가')}
+                    value={valueText}
+                    shares={sells ? nextQuantity : undefined}
+                    price={price}
+                    avgPrice={myAvgPrice(holding)}
+                    basisOf={action === 'breakout' ? 'buy' : action}
+                    presets={[
+                        {
+                            ...pricePresets(action, [], price),
+                            // 예약은 걸자마자 나갈 가격을 서버가 받지 않는다.
+                            isBlocked: (to) => condition != null && isMet(condition, to, price),
+                        },
+                    ]}
+                    onType={setValueText}
+                />
+            )}
+            {field?.step && (
+                <Row name={field.label}>
                     <Stepper
                         label={field.label}
                         decimal
                         value={valueText}
                         onChange={setValueText}
                         onStep={(direction) => {
-                            const step = field.step ?? priceStep(value || Number(field.value));
-                            const next = Math.max(step, value + direction * step);
-                            setValueText(
-                                field.step ? String(Math.round(next * 100) / 100) : priceText(next),
-                            );
+                            const next = Math.max(field.step!, value + direction * field.step!);
+                            setValueText(String(Math.round(next * 100) / 100));
                         }}
                     />
-                </div>
+                </Row>
             )}
             {!priceOnly && (
-                <div>
-                    <p className="text-2xs mb-0.5 text-neutral-500">수량</p>
+                <Row name="수량">
                     <Stepper
                         label="바꿀 수량"
                         value={quantityText}
@@ -1092,16 +1142,19 @@ function EditForm({
                             setQuantityText(String(Math.max(1, nextQuantity + direction)))
                         }
                     />
-                </div>
+                </Row>
             )}
             {/* 자리는 늘 둔다. +를 누르는 순간 생기면 버튼이 손가락 밑에서 밀려난다. */}
-            <p className="col-span-2 min-h-5 text-xs text-yellow-500">
+            <p className="min-h-5 text-xs text-yellow-500">
                 {valid && ask && (
                     <>
                         {far &&
                             `지금 걸린 가격보다 ${Math.round(Math.abs(change) * 100)}% ${change > 0 ? '높습니다' : '낮습니다'}. `}
                         {more && `수량을 ${from}주에서 ${nextQuantity}주로 늘립니다. `}
-                        {sooner && '현재가를 지나면 바로 체결됩니다.'}
+                        {sooner &&
+                            (reaches
+                                ? '바로 체결되는 가격입니다.'
+                                : '현재가를 지나면 바로 체결됩니다.')}
                     </>
                 )}
             </p>
@@ -1109,7 +1162,9 @@ function EditForm({
                 type="button"
                 disabled={!valid || busy}
                 onClick={ask ? press : save}
-                className="bg-ink text-page col-span-2 min-h-11 rounded text-sm font-semibold disabled:opacity-40"
+                className={`min-h-11 rounded-lg text-sm font-semibold disabled:opacity-40 ${
+                    sells ? 'bg-red-500 text-white' : 'text-on-buy bg-green-500'
+                } ${armed ? 'ring-ink ring-2' : ''}`}
             >
                 {sending ? '처리 중…' : armed ? `한 번 더 누르면 ${submitLabel}` : submitLabel}
             </button>

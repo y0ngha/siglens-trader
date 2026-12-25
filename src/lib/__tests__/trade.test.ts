@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+    isMet,
+    readBy,
     botExitFacts,
     brokerReservationText,
     clockText,
@@ -17,6 +19,7 @@ import {
     isLiveOrder,
     isNoAnswer,
     levelsFor,
+    myAvgPrice,
     myShare,
     orderStart,
     orderStatus,
@@ -397,6 +400,14 @@ describe('내 몫', () => {
     ])('%s', (_name, h, [quantity, avgPrice, blended]) => {
         expect(myShare(h)).toEqual({ quantity, avgPrice, blended });
     });
+    it.each([
+        ['내 평단을 안다', held({}), 50],
+        ['worst: 봇의 주식이 섞여 셀 수 없다', held({ manualAvgPrice: null }), null],
+        ['worst: 증권사가 평단을 주지 않았다', held({ botQuantity: 0, avgPrice: 0 }), null],
+        ['보유가 없다', undefined, null],
+    ])('손익을 셀 평단: %s', (_name, h, expected) => {
+        expect(myAvgPrice(h)).toBe(expected);
+    });
 });
 
 describe('시각', () => {
@@ -626,29 +637,23 @@ describe('예약이 어디에 있는가', () => {
         const sl = { side: 'sell', condition: 'price_lte' } as const;
         const at = (quote: Parameters<typeof routeText>[2]) => routeText('meritz', tp, quote, now);
         for (const session of ['day', 'pre', 'regular', 'after'] as const) {
-            expect(at({ marketOpen: session === 'regular', session })).toBe(
-                '지금 메리츠에 지정가로 주문됩니다.',
-            );
+            expect(at({ marketOpen: session === 'regular', session })).toBe('지금 메리츠로 주문');
         }
         // 모두 닫혀 있으면 정규장이 아니라 다음에 열리는 데이장이고, 서버는 1분 뒤에 낸다.
         const closed = { marketOpen: false, session: 'closed', tradesAt: opens } as const;
-        expect(at({ ...closed, opensAt: '2030-01-01T00:00:00Z' })).toBe(
-            '23:31에 메리츠에 지정가로 주문됩니다.',
-        );
-        expect(at(undefined)).toBe('장이 열리면 메리츠에 지정가로 주문됩니다.');
+        expect(at({ ...closed, opensAt: '2030-01-01T00:00:00Z' })).toBe('23:31에 메리츠로 주문');
+        expect(at(undefined)).toBe('장이 열리면 메리츠로 주문');
         // 시가나 전일 종가에서 센 것은 그 값이 정해지는 정규장부터다.
         const pct = { ...tp, triggerBasis: 'open' } as const;
         const pre = { marketOpen: false, session: 'pre', opensAt: opens } as const;
-        expect(routeText('meritz', pct, pre, now)).toBe('23:35에 메리츠에 지정가로 주문됩니다.');
-        expect(routeText('meritz', pct, { marketOpen: true }, now)).toBe(
-            '1분 안에 메리츠에 지정가로 주문됩니다.',
-        );
+        expect(routeText('meritz', pct, pre, now)).toBe('23:35에 메리츠로 주문');
+        expect(routeText('meritz', pct, { marketOpen: true }, now)).toBe('1분 안에 메리츠로 주문');
+        const watched = '정규장에서 앱이 감시';
         expect(routeText('meritz', sl, { marketOpen: true }, now)).toBe(
-            '이 앱이 지켜보다 시장가로 주문합니다. 메리츠 앱에는 보이지 않습니다.',
+            `${watched}(메리츠 앱에는 없음)`,
         );
-        expect(routeText('paper', sl, { marketOpen: true }, now)).toBe(
-            '이 앱이 지켜보다 시장가로 주문합니다.',
-        );
+        // 가상계좌에는 열어 볼 앱이 없다.
+        expect(routeText('paper', sl, { marketOpen: true }, now)).toBe(watched);
     });
 
     it.each([
@@ -1053,6 +1058,37 @@ describe('분석이 낸 가격', () => {
     });
 });
 
+describe('readBy: 가격을 어떻게 정했는지에 따라 읽는다', () => {
+    it.each([
+        // 현재가 바로 아래의 매도.
+        ['typed', 'sell', 99.5, 100, 'limit'],
+        ['picked', 'sell', 99.5, 100, 'stop'],
+        ['now', 'sell', 99.5, 100, 'limit'],
+        // 멀리 지나쳤으면 직접 적은 것도 손절이다. 지금 내겠다고 골랐으면 지금 낸다.
+        ['typed', 'sell', 95, 100, 'stop'],
+        ['now', 'sell', 95, 100, 'limit'],
+        ['typed', 'buy', 105, 100, 'stop'],
+        ['picked', 'buy', 100.5, 100, 'stop'],
+        // 시세를 모르면 아직 읽지 않는다.
+        ['typed', 'sell', 95, null, null],
+        ['picked', 'sell', 95, null, null],
+    ] as const)('%s %s $%d, 현재가 %s → %s', (source, side, at, now, expected) => {
+        expect(readBy(source, side, at, now)).toBe(expected);
+    });
+});
+
+describe('isMet: 걸자마자 나갈 조건', () => {
+    it.each([
+        ['price_lte', 99, 100, false],
+        ['price_lte', 100, 100, true],
+        ['price_gte', 101, 100, false],
+        ['price_gte', 100, 100, true],
+        ['price_gte', 1, null, false],
+    ] as const)('%s $%d, 현재가 %s → %s', (condition, at, now, expected) => {
+        expect(isMet(condition, at, now)).toBe(expected);
+    });
+});
+
 describe('orderStart: 고른 가격으로 주문칸을 열 때', () => {
     it.each([
         ['buy', 90, 100, 'limit'],
@@ -1061,10 +1097,13 @@ describe('orderStart: 고른 가격으로 주문칸을 열 때', () => {
         ['sell', 90, 100, 'stop'],
         // 차트에서 고른 가격은 거기까지 가면 하려는 것이다. 바로 아래여도 그렇다.
         ['sell', 99.8, 100, 'stop'],
-        // 현재가 그대로이거나 현재가를 모르면 지정가다.
         ['buy', 100, 100, 'limit'],
         ['sell', 100, 100, 'limit'],
-        ['buy', 110, null, 'limit'],
+        // 화면에 현재가와 같게 보이는 가격은 현재가다. 손절로 걸면 걸자마자 나간다.
+        ['sell', 38.23, 38.2301, 'limit'],
+        ['buy', 0.5123, 0.51228, 'limit'],
+        // 현재가를 모르면 읽지 않는다. 시세가 오면 그때 읽는다.
+        ['buy', 110, null, null],
     ] as const)('%s %d, 현재가 %s → %s', (side, price, now, reads) => {
         expect(orderStart(side, price, now)).toEqual({ price, reads });
     });
@@ -1134,7 +1173,7 @@ describe('손절, 익절칸', () => {
         });
     });
 
-    it('고른 기준은 쪽마다 남는다. 고른 적이 없거나 저장소를 못 쓰면 현재가다', () => {
+    it('고른 기준은 쪽마다 남는다. 고른 적이 없으면 현재가다. 저장소를 못 써도 지금 화면에서는 고른 대로다', () => {
         vi.stubGlobal('localStorage', memoryStorage());
         expect(readExitBasis('stop')).toBe('now');
         rememberExitBasis('stop', 'avg');
@@ -1143,8 +1182,16 @@ describe('손절, 익절칸', () => {
             throw new Error('denied');
         };
         vi.stubGlobal('localStorage', { getItem: denied, setItem: denied });
-        rememberExitBasis('stop', 'avg');
-        expect(readExitBasis('stop')).toBe('now');
+        expect(readExitBasis('target')).toBe('now');
+        rememberExitBasis('target', 'avg');
+        expect(readExitBasis('target')).toBe('avg');
+        // 저장 공간이 차면 읽히기는 하는데 옛것이다.
+        vi.stubGlobal('localStorage', { getItem: () => 'now', setItem: denied });
+        expect(readExitBasis('target')).toBe('avg');
+        // 저장할 수 있게 되면 저장한 것이 먼저다.
+        vi.stubGlobal('localStorage', memoryStorage());
+        rememberExitBasis('target', 'now');
+        expect(readExitBasis('target')).toBe('now');
         vi.unstubAllGlobals();
     });
 });

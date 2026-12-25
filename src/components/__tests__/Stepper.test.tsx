@@ -87,50 +87,49 @@ describe('ChipRow: 옆으로 넘기는 배지들', () => {
             return names.indexOf(this.textContent ?? '') * 100;
         });
         const view = render(row(value, value, lead));
-        return { ...view, group: screen.getByRole('group', { name: '가격' }) };
+        const scroller = screen.getByRole('button', { name: '가' }).parentElement!;
+        return { ...view, scroller };
     };
 
     it('적힌 값이 바뀌어 고른 것이 가려지면 보이는 데까지 넘긴다. 이미 보이면 그대로 둔다', () => {
-        const { group, rerender } = setup('마');
+        const { scroller, rerender } = setup('마');
         // 끝(500)과 여백 12까지 보이려면 212를 넘긴다.
-        expect(group.scrollLeft).toBe(212);
+        expect(scroller.scrollLeft).toBe(212);
         rerender(row('라'));
-        expect(group.scrollLeft).toBe(212);
+        expect(scroller.scrollLeft).toBe(212);
         rerender(row('가'));
-        expect(group.scrollLeft).toBeLessThanOrEqual(0);
+        expect(scroller.scrollLeft).toBeLessThanOrEqual(0);
     });
 
-    it('왼쪽에 남는 것이 있으면 그 밑으로 들어간 것도 가려진 것이다', () => {
-        const lead = <span>기준</span>;
-        const { group, rerender } = setup('마', lead);
-        expect(group.scrollLeft).toBe(212);
-        rerender(row('다', '다', lead));
-        // 200에 있는 것이 폭 100인 기준의 오른쪽에서 시작한다.
-        expect(group.scrollLeft).toBe(100);
+    it('배지를 정하는 것(기준)은 배지를 넘겨도 제자리에 있다', () => {
+        const { scroller } = setup('마', <span>기준</span>);
+        const group = screen.getByRole('group', { name: '가격' });
+        expect(group).toHaveTextContent('기준가나다라마');
+        expect(scroller).not.toHaveTextContent('기준');
+        expect(scroller.scrollLeft).toBe(212);
     });
 
     it('worst: 시세가 오가며 고른 것이 됐다가 아니게 돼도, 손으로 넘겨 둔 자리는 그대로다', () => {
-        const { group, rerender } = setup('마');
-        group.scrollLeft = 40;
+        const { scroller, rerender } = setup('마');
+        scroller.scrollLeft = 40;
         // 적힌 가격은 그대로인데 "현재가 -3%"의 가격이 움직였다가 돌아온다.
         rerender(row('마', null));
-        expect(group.scrollLeft).toBe(40);
+        expect(scroller.scrollLeft).toBe(40);
         rerender(row('마', '마'));
-        expect(group.scrollLeft).toBe(40);
+        expect(scroller.scrollLeft).toBe(40);
     });
 });
 
 describe('Row와 Stepper', () => {
-    it('이름, 사정, 사이의 버튼, 조작하는 것을 한 줄에 놓는다', () => {
+    it('이름, 사정, 조작하는 것을 한 줄에 놓는다', () => {
         const onStep = vi.fn();
         const onChange = vi.fn();
         render(
-            <Row name="수량" hint="최대 3주" aside={<button type="button">절반</button>}>
+            <Row name="수량" hint="최대 3주">
                 <Stepper label="수량" value="2" onChange={onChange} onStep={onStep} />
             </Row>,
         );
         expect(screen.getByText('최대 3주')).toBeInTheDocument();
-        expect(screen.getByRole('button', { name: '절반' })).toBeInTheDocument();
         fireEvent.click(screen.getByRole('button', { name: '수량 줄이기' }));
         fireEvent.click(screen.getByRole('button', { name: '수량 늘리기' }));
         expect(onStep.mock.calls).toEqual([[-1], [1]]);

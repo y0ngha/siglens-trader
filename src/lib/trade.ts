@@ -131,7 +131,7 @@ export const restsAtBroker = ({ side, condition }: Reserved) =>
 /**
  * 지정가로 나가는가. 걸 수 있는 예약이어도 증권사가 오늘 받지 않았으면(`watching`) 서버가 지켜보다 시장가로 낸다(`atMarket`).
  */
-const goesAsLimit = (o: Reserved & Pick<ConditionalOrder, 'state' | 'atMarket'>) =>
+export const goesAsLimit = (o: Reserved & Pick<ConditionalOrder, 'state' | 'atMarket'>) =>
     restsAtBroker(o) && o.state !== 'watching' && !o.atMarket;
 
 /** 그때 무엇이 나가는지까지: "$53.50 지정가", "$50.00 이하가 되면 시장가". */
@@ -180,11 +180,10 @@ export const AFTER_OPEN_MS = 60_000;
 /** 시가 · 전일 종가 대비 %는 그날의 기준을 믿을 수 있을 때부터다(`OPEN_SETTLE_MINUTES`). */
 const BASIS_AFTER_OPEN_MS = 5 * 60_000;
 
-/** 앱이 지켜보는 예약은 증권사 앱에 없다. 가상계좌에는 열어 볼 앱이 없다. */
-export const absentText = (broker: string) =>
-    broker === 'paper' ? '' : `${brokerLabel(broker)} 앱에는 보이지 않습니다.`;
-
-/** 지금 걸면 어떻게 되는가. 걸기 전에 적는다: 익절은 증권사에 주문되고 손절은 이 앱에만 있다. */
+/**
+ * 지금 걸면 어디에 어떻게 있게 되는가. 걸기 전에 적는다: 익절은 증권사에 주문되고, 손절은 이 앱에만 있다. 증권사 앱에 없는 손절을 있는 줄 알면 안
+ * 된다. 건 뒤에는 목록이 같은 말로 적는다(`whereText`).
+ */
 export function routeText(
     broker: string,
     o: Reserved & { triggerBasis?: TriggerBasis | null },
@@ -193,15 +192,16 @@ export function routeText(
 ): string {
     const name = brokerLabel(broker);
     if (!restsAtBroker(o)) {
-        return ['이 앱이 지켜보다 시장가로 주문합니다.', absentText(broker)].join(' ').trim();
+        // 가상계좌에는 열어 볼 앱이 없다.
+        return `정규장에서 앱이 감시${broker === 'paper' ? '' : `(${name} 앱에는 없음)`}`;
     }
     // 지정가는 열려 있는 장이면 어디서나 걸린다. 시가나 전일 종가에서 센 것은 그 값이 정해지는 정규장부터다.
     const isOpen = o.triggerBasis ? quote?.marketOpen : quote && sessionOf(quote) !== 'closed';
-    if (isOpen) return `${o.triggerBasis ? '1분 안에' : '지금'} ${name}에 지정가로 주문됩니다.`;
+    if (isOpen) return `${o.triggerBasis ? '1분 안에' : '지금'} ${name}로 주문`;
     const opening = o.triggerBasis ? quote?.opensAt : quote?.tradesAt;
     const wait = o.triggerBasis ? BASIS_AFTER_OPEN_MS : AFTER_OPEN_MS;
     const at = opening ? `${clockText(Date.parse(opening) + wait, now)}에` : '장이 열리면';
-    return `${at} ${name}에 지정가로 주문됩니다.`;
+    return `${at} ${name}로 주문`;
 }
 /** 지금 30일로 걸면 언제까지인가. */
 export const monthText = (quote: Pick<Quote, 'monthUntil'> | undefined) =>
@@ -272,6 +272,17 @@ const exitName = (o: Pick<ConditionalOrder, 'condition'>) =>
 /** 무엇을 하는 예약인가: 매수, 손절, 익절, 매도. */
 export const reservedAction = (o: Pick<ConditionalOrder, 'side' | 'condition'>) =>
     o.side === 'buy' ? '매수' : exitName(o);
+/** 그 가격에서 하려는 일. 가격칸의 이름이 된다. */
+export const priceRole = (o: Pick<ConditionalOrder, 'side' | 'condition'>) =>
+    o.side === 'sell' ? exitName(o) : restsAtBroker(o) ? '저가 매수' : '돌파 매수';
+const ROLE_TONES: Record<string, string> = {
+    손절: 'text-red-400',
+    익절: 'text-green-400',
+    '저가 매수': 'text-green-400',
+    '돌파 매수': 'text-green-400',
+};
+/** 그 일의 색. 가격이 하는 일의 이름이 아니면 없다. */
+export const roleTone = (name: string): string | undefined => ROLE_TONES[name];
 export const reservationName = (o: Pick<ConditionalOrder, 'side' | 'condition'>) =>
     `${reservedAction(o)} 예약`;
 
@@ -408,7 +419,7 @@ export const isPast = (side: Side, at: number, now: number) =>
     side === 'buy' ? at > now : at < now;
 /** 현재가를 이만큼 넘게 지나친 가격은 지금 내려는 것이 아니라 거기까지 가면 내려는 것이다. */
 const STOP_GAP = 0.01;
-/** 적은 가격을 지금 시세로 읽는다. 시세나 가격을 모르면 null이다. */
+/** 직접 적은 가격을 지금 시세로 읽는다. 시세나 가격을 모르면 null이다. */
 export const readPrice = (side: Side, at: number, now: number | null): PriceReading | null =>
     now == null || !(at > 0)
         ? null
@@ -416,19 +427,46 @@ export const readPrice = (side: Side, at: number, now: number | null): PriceRead
           ? 'stop'
           : 'limit';
 
+/**
+ * 고른 가격(차트, 배지, +와 −)을 읽는다. 거기까지 가면 하려는 것이라, 현재가에 가까워도 지나친 쪽이면 손절이나 돌파 매수다: 지정가로 내면 그
+ * 가격까지 기다리지 않고 바로 체결된다. 화면에 현재가와 같게 보이는 가격은 현재가다.
+ */
+export const readPicked = (side: Side, at: number, now: number | null): PriceReading | null =>
+    now == null || !(at > 0) ? null : isPast(side, at, Number(priceText(now))) ? 'stop' : 'limit';
+
+/**
+ * 가격을 어떻게 정했는가. 같은 가격도 이것에 따라 다르게 읽는다.
+ * - `typed`: 직접 적었다. 현재가를 1%까지 지나친 가격은 지금 내려는 것이다.
+ * - `picked`: 골랐다(차트, 배지, +와 −). 지나치기만 해도 거기까지 가면 하려는 것이다.
+ * - `now`: 현재가를 지나친 가격을 보고도 지금 내겠다고 골랐다(바꾸기, 호가).
+ */
+export type PriceSource = 'typed' | 'picked' | 'now';
+/** 정한 가격을 지금 시세로 읽는다. 시세를 모르면 null이고, 시세가 오면 다시 읽는다. */
+export const readBy = (
+    source: PriceSource,
+    side: Side,
+    at: number,
+    now: number | null,
+): PriceReading | null =>
+    source === 'now'
+        ? 'limit'
+        : source === 'picked'
+          ? readPicked(side, at, now)
+          : readPrice(side, at, now);
+
 /** 고른 가격으로 주문칸을 열 때의 시작. */
 export interface OrderStart {
     price: number;
-    reads: PriceReading;
+    reads: PriceReading | null;
 }
-/**
- * 차트에서 고른 가격은 거기까지 가면 하려는 것이다. 현재가에 가까워도, 지나친 쪽이면 손절이나 돌파 매수로 시작한다: 지정가로 내면 그 가격까지
- * 기다리지 않고 바로 체결된다.
- */
 export const orderStart = (side: Side, price: number, now: number | null): OrderStart => ({
     price,
-    reads: now != null && isPast(side, price, now) ? 'stop' : 'limit',
+    reads: readPicked(side, price, now),
 });
+
+/** 이 조건이 지금 가격에서 이미 맞는가. 걸면 기다리지 않고 바로 나간다. */
+export const isMet = (condition: OrderCondition, at: number, now: number | null) =>
+    now != null && (condition === 'price_lte' ? at >= now : at <= now);
 /** 그 가격들 가운데 이 일에 쓸 것만: 매수는 지지와 진입, 손절은 지지와 손절, 익절은 저항과 목표. */
 export function levelsFor(
     action: LevelAction,
@@ -444,6 +482,29 @@ export function levelsFor(
     );
     return action === 'target' ? above : below;
 }
+
+/** 가격을 대신 적어 주는 것: 기준(현재가, 평단)에서 몇 %와 분석이 낸 가격. */
+export interface PricePresets {
+    percents: readonly number[];
+    levels: PriceLevel[];
+    /** 고를 수 없는 가격인가. */
+    isBlocked?: (price: number) => boolean;
+}
+const PERCENTS: Record<LevelAction | 'breakout', readonly number[]> = {
+    buy: [-3, -5, -10],
+    breakout: [3, 5],
+    stop: [-3, -5, -10],
+    target: [5, 10, 20],
+};
+/** 이 일에 쓸 가격들. 주문, 손절, 익절, 정정이 같이 쓴다. */
+export const pricePresets = (
+    action: LevelAction | 'breakout',
+    levels: ChartData['levels'],
+    price: number | null,
+): PricePresets => ({
+    percents: PERCENTS[action],
+    levels: action === 'breakout' ? [] : levelsFor(action, levels, price),
+});
 
 /** 산 가격에 이보다 가까우면 팔 가격이 아니다. 저항을 뚫을 때 사면 그 저항이 바로 아래의 "손절"로 나온다. */
 const EXIT_GAP = 0.01;
@@ -489,6 +550,12 @@ export function myShare(
         avgPrice: h.manualAvgPrice ?? h.avgPrice,
         blended: h.manualAvgPrice == null,
     };
+}
+
+/** 내 평단. 보유가 없거나, 봇의 주식이 섞여 내 손익도 평단 대비 %도 셀 수 없으면 null이다. */
+export function myAvgPrice(h: Parameters<typeof myShare>[0] | undefined): number | null {
+    const mine = h && myShare(h);
+    return mine && !mine.blended && mine.avgPrice > 0 ? mine.avgPrice : null;
 }
 
 export type ExitSide = 'stop' | 'target';
@@ -917,22 +984,31 @@ export function readRegularOnly(): boolean {
 }
 export const rememberRegularOnly = (on: boolean) => store(REGULAR_ONLY_KEY, on ? 'on' : 'off');
 
+/** 저장소를 못 쓰는 기기(비공개 탭 등)에서 고른 기준. 화면을 닫을 때까지만 간다. */
+const unsavedBasis = new Map<BasisOf, ExitBasis>();
 /** 배지의 %를 무엇에서 재는가. 쪽마다 이 기기에 남는다. 고른 적이 없으면 현재가다. */
 export function readExitBasis(of: BasisOf): ExitBasis {
     try {
-        return localStorage.getItem(`${BASIS_KEY}:${of}`) === 'avg' ? 'avg' : 'now';
+        // 저장 공간이 차면 읽히기는 하는데 옛것이다.
+        const saved = unsavedBasis.get(of) ?? localStorage.getItem(`${BASIS_KEY}:${of}`);
+        return saved === 'avg' ? 'avg' : 'now';
     } catch {
-        return 'now';
+        return unsavedBasis.get(of) ?? 'now';
     }
 }
-export const rememberExitBasis = (of: BasisOf, basis: ExitBasis) =>
-    store(`${BASIS_KEY}:${of}`, basis);
+export function rememberExitBasis(of: BasisOf, basis: ExitBasis): void {
+    if (store(`${BASIS_KEY}:${of}`, basis)) unsavedBasis.delete(of);
+    else unsavedBasis.set(of, basis);
+}
 
-function store(key: string, value: string): void {
+/** 이 기기에 적는다. 적었는지 돌려준다. */
+function store(key: string, value: string): boolean {
     try {
         localStorage.setItem(key, value);
+        return true;
     } catch {
         // 비공개 탭 등 저장소를 못 쓰는 경우: 다음에 열 때 기억하지 못할 뿐이다.
+        return false;
     }
 }
 

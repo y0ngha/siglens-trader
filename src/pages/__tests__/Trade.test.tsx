@@ -713,7 +713,7 @@ describe('TradePage: 화면', () => {
             expect(quantity()).toHaveValue('3');
             await user.click(screen.getByRole('button', { name: 'buy 130' }));
             expect(popup().getByRole('textbox', { name: '가격' })).toHaveValue('130.00');
-            expect(popup().getByTestId('order-how')).toHaveTextContent('돌파 매수');
+            expect(popup().getByTestId('price-role')).toHaveTextContent('돌파 매수');
             expect(quantity()).toHaveValue('3');
         });
 
@@ -1459,6 +1459,10 @@ describe('TradePage: 화면', () => {
         // 매수 예약은 이 창의 것이 아니다.
         const row = popup().getByRole('listitem');
         expect(row).toHaveTextContent('손절 $90.00 시장가 3주');
+        // 거기서 고쳐도 같은 가격칸이다. 평단 $100에서 센다.
+        await user.click(within(row).getByRole('button', { name: /수정$/ }));
+        expect(within(row).getByText('-$30.00 (-10.0%)')).toBeInTheDocument();
+        await user.click(within(row).getByRole('button', { name: /닫기$/ }));
         await user.click(within(row).getByRole('button', { name: /취소$/ }));
         expect(mockedApi.cancelCondition).toHaveBeenCalledWith(7);
     });
@@ -1601,7 +1605,7 @@ describe('TradePage: 화면', () => {
                 await user.click(screen.getByRole('button', { name: picked }));
                 expect(popup().getByRole('radio', { name: side })).toBeChecked();
                 expect(popup().getByRole('textbox', { name: '가격' })).toHaveValue(value);
-                expect(popup().getByTestId('order-how')).toHaveTextContent(does);
+                expect(popup().getByTestId('price-role')).toHaveTextContent(does);
             },
         );
 

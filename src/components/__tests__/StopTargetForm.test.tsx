@@ -70,7 +70,8 @@ describe('StopTargetForm', () => {
     it('어느 계좌의 무엇에 거는지 머리에 적혀 있다', () => {
         renderForm({ broker: 'meritz' });
         const head = screen.getByRole('button', { name: '닫기' }).parentElement;
-        expect(head).toHaveTextContent('메리츠 AAPL 손절, 익절평단 $100.00, 현재가 $104.00');
+        // 주문 창의 머리와 같은 자리에 같은 것이 있다.
+        expect(head).toHaveTextContent('손절, 익절메리츠 AAPL, 평단 $100.00$104.00');
     });
 
     it('배지로 고르면 가격이 채워지고, 두 번 눌러 손절과 익절을 한 짝으로 건다', async () => {
@@ -132,7 +133,7 @@ describe('StopTargetForm', () => {
         expect(submitButton()).toHaveTextContent('한 번 더 누르면 3주 손절 $90.00 걸기');
         rerender({ avgPrice: 90, blended: true });
         expect(submitButton()).toHaveTextContent('한 번 더 누르면 3주 손절 $90.00 걸기');
-        expect(screen.getByText('봇 포함 평단 $90.00, 현재가 $104.00')).toBeInTheDocument();
+        expect(screen.getByText(', 봇 포함 평단 $90.00')).toBeInTheDocument();
         expect(mockedApi.createCondition).not.toHaveBeenCalled();
     });
 
@@ -142,7 +143,7 @@ describe('StopTargetForm', () => {
             .mockResolvedValueOnce({ order: {} as never })
             .mockRejectedValueOnce(new ApiError(409, JSON.stringify({ error: '한도 초과' })));
         renderForm({ maxQuantity: 4 });
-        await user.click(screen.getByRole('button', { name: '절반' }));
+        await user.click(screen.getByRole('button', { name: '50%' }));
         await user.click(screen.getByRole('button', { name: '평단 -5%' }));
         await user.click(screen.getByRole('button', { name: '평단 +10%' }));
         await user.click(submitButton());
@@ -161,33 +162,35 @@ describe('StopTargetForm', () => {
         ]);
     });
 
-    it('익절은 증권사에 주문되고 손절은 이 앱에만 있다는 것, 언제까지인지를 적는다', () => {
+    it('익절은 증권사에 주문되고 손절은 이 앱에만 있다는 것, 언제까지인지를 거는 쪽만 적는다', () => {
         const monthUntil = new Date(2027, 0, 23, 6, 0).toISOString();
         const { rerender } = renderForm({
             broker: 'meritz',
             quote: { marketOpen: true, monthUntil },
         });
-        const stop = screen.getByText(
-            '이 앱이 지켜보다 시장가로 주문합니다. 메리츠 앱에는 보이지 않습니다.',
-        );
-        const target = screen.getByText('지금 메리츠에 지정가로 주문됩니다.');
-        // 거는 쪽에만 보인다. 비어 있는 칸에 보이면 걸려 있는 줄 안다. 자리는 늘 있다: 가격을 적는 순간 창이 커지면 연달아 누르던
-        // 손가락이 다른 배지에 닿는다.
-        for (const text of [stop, target]) expect(text).toHaveClass('invisible');
+        const watched = '손절은 정규장에서 앱이 감시(메리츠 앱에는 없음)';
+        // 아무것도 정하지 않았을 때 보이면 걸려 있는 줄 안다.
+        const notes = submitButton().parentElement!.querySelector('p')!;
+        expect(notes).toBeEmptyDOMElement();
         fireEvent.click(screen.getByRole('button', { name: '평단 -5%' }));
-        expect(stop).not.toHaveClass('invisible');
-        expect(target).toHaveClass('invisible');
+        expect(notes).toHaveTextContent(`1. 23. 06:00까지, ${watched}`);
         fireEvent.click(screen.getByRole('button', { name: '평단 +10%' }));
-        expect(target).not.toHaveClass('invisible');
-        expect(
-            screen.getByText('1. 23. 06:00까지, 손절은 정규장에서만 나갑니다.'),
-        ).toBeInTheDocument();
+        expect(notes).toHaveTextContent(`1. 23. 06:00까지, 익절은 지금 메리츠로 주문, ${watched}`);
+        // 말이 늘어도 버튼이 밀려나지 않게 자리를 비워 둔다.
+        expect(notes).toHaveClass('min-h-9');
         // 장이 닫혀 있으면 언제 주문되는지 시각으로 적는다. 정규장이 아니라 다음에 열리는 데이장이다.
         const tradesAt = new Date(2026, 11, 28, 10, 0).toISOString();
         rerender({ broker: 'meritz', quote: { marketOpen: false, session: 'closed', tradesAt } });
-        expect(screen.getByText(/10:01에 메리츠에 지정가로 주문됩니다\.$/)).toBeInTheDocument();
         // 시세를 아직 못 받았으면 날짜를 지어내지 않는다.
-        expect(screen.getByText(/^30일 동안, 손절은/)).toBeInTheDocument();
+        expect(notes).toHaveTextContent(
+            new RegExp(
+                `^30일 동안, 익절은 .*10:01에 메리츠로 주문, ${watched.replace(/[()]/g, '\\$&')}$`,
+            ),
+        );
+        // 어떻게 나가는지는 이름 옆에 있다.
+        expect(
+            screen.getAllByTestId('price-role').map((e) => e.parentElement!.textContent),
+        ).toEqual(['손절 시장가', '익절 지정가']);
     });
 
     it('익절이 증권사에 주문됐는지, 왜 아직인지를 서버가 말한 대로 알린다', async () => {
@@ -498,9 +501,12 @@ describe('StopTargetForm', () => {
         const box = (label: string) => screen.getByRole('textbox', { name: `${label} 가격` });
         const press = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
         const basis = (label: string, name: string) =>
-            within(screen.getByRole('radiogroup', { name: `${label} 기준` })).getByRole('radio', {
-                name,
-            });
+            within(screen.getByRole('radiogroup', { name: `${label} 가격 기준` })).getByRole(
+                'radio',
+                {
+                    name,
+                },
+            );
 
         it('고른 적이 없으면 현재가다. 이미 손실이 큰 종목도 지금부터 막을 수 있다', () => {
             localStorage.clear();
@@ -575,13 +581,13 @@ describe('StopTargetForm', () => {
         });
     });
 
-    it('수량: 절반과 전부를 오가고, +, -는 팔 수 있는 수량 안에서 움직인다', () => {
+    it('수량: 가진 것의 몇 %를 고르고, +, -는 팔 수 있는 수량 안에서 움직인다', () => {
         renderForm({ maxQuantity: 5 });
         const quantity = screen.getByRole('textbox', { name: '손절, 익절 수량' });
         const press = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
-        press('절반');
+        press('50%');
         expect(quantity).toHaveValue('2');
-        press('전부');
+        press('최대 5주');
         expect(quantity).toHaveValue('5');
         press('손절, 익절 수량 늘리기');
         expect(quantity).toHaveValue('5');
@@ -592,16 +598,16 @@ describe('StopTargetForm', () => {
         expect(quantity).toHaveValue('1');
     });
 
-    it('worst: "전부"는 보유를 따라간다. 사이에 더 사면 그 주식에도 손절이 걸린다', () => {
+    it('worst: "최대"는 보유를 따라간다. 사이에 더 사면 그 주식에도 손절이 걸린다', () => {
         const { rerender } = renderForm({ maxQuantity: 40 });
         const quantity = screen.getByRole('textbox', { name: '손절, 익절 수량' });
-        fireEvent.click(screen.getByRole('button', { name: '절반' }));
+        fireEvent.click(screen.getByRole('button', { name: '50%' }));
         rerender({ maxQuantity: 50 });
         // 고른 절반은 그때의 절반이다.
         expect(quantity).toHaveValue('20');
-        fireEvent.click(screen.getByRole('button', { name: '절반' }));
+        fireEvent.click(screen.getByRole('button', { name: '50%' }));
         expect(quantity).toHaveValue('25');
-        fireEvent.click(screen.getByRole('button', { name: '전부' }));
+        fireEvent.click(screen.getByRole('button', { name: '최대 50주' }));
         rerender({ maxQuantity: 60 });
         expect(quantity).toHaveValue('60');
     });
@@ -615,9 +621,12 @@ describe('StopTargetForm', () => {
         expect(stop).toHaveValue('0.4816');
     });
 
-    it('한 주뿐이면 절반이 없다', () => {
+    it('한 주뿐이면 몇 %를 골라도 한 주다', () => {
         renderForm({ maxQuantity: 1 });
-        expect(screen.queryByRole('button', { name: '절반' })).not.toBeInTheDocument();
+        for (const name of ['10%', '50%', '최대 1주']) {
+            fireEvent.click(screen.getByRole('button', { name }));
+            expect(screen.getByRole('textbox', { name: '손절, 익절 수량' })).toHaveValue('1');
+        }
     });
 
     it('팔 수 있는 수량이 바뀌면(일부 체결) 수량을 그 보유로 맞춘다', async () => {
@@ -675,10 +684,9 @@ describe('StopTargetForm', () => {
             return user;
         };
 
-        it('손절이 이미 있으면 하나 더 걸지 않고 그것을 옮긴다. 누르기 전에 무엇이 바뀌는지 말한다', async () => {
+        it('손절이 이미 있으면 하나 더 걸지 않고 그것을 옮긴다. 누르기 전에 바꾸는 것이라고 말한다', async () => {
             const { invalidate } = renderForm({ exits: [placed()] });
             const user = await put('손절', '95');
-            expect(screen.getByText('걸어 둔 손절을 바꿉니다: $97.00 → $95.00')).toBeVisible();
             await user.click(screen.getByRole('button', { name: '3주 손절 $95.00 바꾸기' }));
             await user.click(screen.getByRole('button', { name: /한 번 더 누르면/ }));
             await waitFor(() =>
@@ -794,7 +802,7 @@ describe('StopTargetForm', () => {
         it('반대쪽을 따로 걸면 먼저 건 것과 짝이 된다', async () => {
             renderForm({ exits: [placed()] });
             const user = await put('익절', '120');
-            expect(screen.queryByText(/바꿉니다/)).not.toBeInTheDocument();
+            expect(submitButton()).toHaveTextContent(/^3주 익절 \$120\.00 걸기$/);
             await user.click(submitButton());
             await user.click(submitButton());
             await waitFor(() => expect(mockedApi.createCondition).toHaveBeenCalledTimes(1));
@@ -829,11 +837,14 @@ describe('StopTargetForm', () => {
             renderForm({ exits: [placed({ quantity: 2 })] });
             const user = await put('손절', '95');
             await user.type(screen.getByRole('textbox', { name: '익절 가격' }), '120');
-            expect(
-                screen.getByText('걸어 둔 손절을 바꿉니다: $97.00 2주 → $95.00 3주'),
-            ).toBeVisible();
+            // 옮기는 것까지 "걸기"라고 하면 손절이 두 개 걸리는 줄 안다.
+            expect(screen.getByText('걸어 둔 손절 2주는 3주가 됩니다.')).toHaveClass(
+                'text-neutral-200',
+            );
             await user.click(submitButton());
-            expect(submitButton()).toHaveTextContent(/손절 \$95\.00, 익절 \$120\.00 걸기$/);
+            expect(submitButton()).toHaveTextContent(
+                /3주 손절 \$95\.00 바꾸고 익절 \$120\.00 걸기$/,
+            );
             await user.click(submitButton());
             await waitFor(() => expect(mockedApi.createCondition).toHaveBeenCalledTimes(1));
             // 수량이 달랐어도 이번에 같이 건 둘은 짝이다. 하나가 나가면 나머지는 취소된다.
@@ -964,7 +975,7 @@ describe('StopTargetForm', () => {
                 expect(submitButton()).toBeDisabled();
 
                 await user.type(box('익절'), '125');
-                expect(screen.getAllByText(/바꿉니다/)).toHaveLength(1);
+                expect(screen.queryByText(/가 됩니다/)).not.toBeInTheDocument();
                 await user.click(screen.getByRole('button', { name: '3주 익절 $125.00 바꾸기' }));
                 await user.click(submitButton());
                 await waitFor(() => expect(onDone).toHaveBeenCalled());
@@ -984,7 +995,7 @@ describe('StopTargetForm', () => {
             it('worst: 절반만 익절하려고 수량을 줄여도, 손대지 않은 손절은 그대로다. 같이 줄면 남은 주식에 손절이 없다', async () => {
                 const user = humanUser();
                 renderForm({ exits: [pair[0]!] });
-                await user.click(screen.getByRole('button', { name: '절반' }));
+                await user.click(screen.getByRole('button', { name: '50%' }));
                 // 손절의 예상 손익은 걸어 둔 3주의 것이다: (97 - 100) × 3.
                 expect(screen.getByText('-$9.00 (-3.0%)')).toBeVisible();
                 expect(submitButton()).toHaveTextContent('걸어 둔 수량은 위에서 수정하세요');
@@ -1008,8 +1019,11 @@ describe('StopTargetForm', () => {
                 renderForm({ exits: pair });
                 await user.type(screen.getByRole('textbox', { name: '손절, 익절 수량' }), '2');
                 await user.type(box('손절'), '96');
-                expect(screen.getByText(/\$97\.00 3주 → \$96\.00 2주/)).toBeVisible();
-                expect(screen.getByText('걸어 둔 익절 $120.50 3주는 그대로입니다.')).toBeVisible();
+                expect(
+                    screen.getByText(
+                        '걸어 둔 손절 3주는 2주가 됩니다. 걸어 둔 익절 $120.50 3주는 그대로입니다.',
+                    ),
+                ).toBeVisible();
                 await user.click(submitButton());
                 await user.click(submitButton());
                 await waitFor(() => expect(onDone).toHaveBeenCalled());
@@ -1047,18 +1061,38 @@ describe('StopTargetForm', () => {
                 expect(submitButton()).toHaveTextContent('바꾼 것이 없습니다');
             });
 
-            it('worst: 손대지 않은 쪽에는 어떻게 걸리는지 적지 않는다. 증권사가 거절해 앱이 지켜보는 익절에 "주문됩니다"라고 하면 안 된다', () => {
+            it('worst: 손대지 않은 쪽에는 어떻게 걸리는지 적지 않는다. 증권사가 거절해 앱이 지켜보는 익절에 "주문"이라고 하면 안 된다', () => {
                 renderForm({ exits: pair, quote: { marketOpen: true } });
-                const target = screen.getByText('지금 토스에 지정가로 주문됩니다.');
-                expect(target).toHaveClass('invisible');
+                expect(screen.queryByText(/로 주문/)).not.toBeInTheDocument();
                 // 고치면 그 가격으로 다시 낸다.
                 fireEvent.click(screen.getByRole('button', { name: '익절 가격 늘리기' }));
-                expect(target).not.toHaveClass('invisible');
+                expect(
+                    screen.getByText(/^30일 동안, 익절은 지금 토스로 주문$/),
+                ).toBeInTheDocument();
+            });
+
+            it('worst: 버튼 위의 칸은 고쳐도 줄이 늘지 않는다. 자라면 위의 +를 덮는다', () => {
+                renderForm({ exits: pair });
+                const foot = submitButton().parentElement!;
+                const count = foot.children.length;
+                fireEvent.click(screen.getByRole('button', { name: '손절 가격 줄이기' }));
+                fireEvent.click(screen.getByRole('button', { name: '익절 가격 늘리기' }));
+                expect(submitButton()).toHaveTextContent(/^3주 손절 .+, 익절 .+ 바꾸기$/);
+                fireEvent.click(screen.getByRole('button', { name: '손절, 익절 수량 줄이기' }));
+                expect(foot.children).toHaveLength(count);
+            });
+
+            it('worst: 증권사가 받지 않아 시장가로 나갈 익절을 지정가라고 적지 않는다. 고치면 지정가로 다시 낸다', () => {
+                renderForm({ exits: [{ ...pair[1]!, state: 'watching' }] });
+                const how = () => screen.getAllByTestId('price-role')[1]!.parentElement;
+                expect(how()).toHaveTextContent('익절 시장가');
+                fireEvent.click(screen.getByRole('button', { name: '익절 가격 늘리기' }));
+                expect(how()).toHaveTextContent('익절 지정가');
             });
 
             it('기준을 바꿔도 걸어 둔 가격은 그대로다. +, -는 거기서부터 움직인다', () => {
                 renderForm({ exits: pair });
-                const group = screen.getByRole('radiogroup', { name: '손절 기준' });
+                const group = screen.getByRole('radiogroup', { name: '손절 가격 기준' });
                 fireEvent.click(within(group).getByRole('radio', { name: '현재가' }));
                 expect(box('손절')).toHaveValue('97.00');
                 expect(submitButton()).toHaveTextContent('바꾼 것이 없습니다');
