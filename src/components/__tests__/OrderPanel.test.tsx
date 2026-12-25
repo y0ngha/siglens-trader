@@ -3017,6 +3017,18 @@ describe('OrderPanel: 예약', () => {
             expect(screen.getByLabelText('첫 가격')).toBeEnabled();
         });
 
+        it('worst: 시장가에서 나누다 종가를 골라도, 앞에서 적어 둔 손절을 따라가지 않는다', () => {
+            renderPanel({ holding: mine, firstSide: 'sell' });
+            choose('지정가');
+            set('가격', '190');
+            choose('시장가');
+            special('split');
+            // 회차가 현재가에 걸쳐 있어 무엇을 거는지 모른다.
+            set('3회 가격', '180');
+            choose('종가');
+            expect(submitButton()).toHaveTextContent(/^익절 걸기$/);
+        });
+
         describe('시세가 없는 동안', () => {
             const lost = { ...quote, price: null };
             const sell = { holding: mine, firstSide: 'sell' as const };

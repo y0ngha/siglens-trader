@@ -864,10 +864,11 @@ export function OrderPanel({
         }
         // 보이던 것에서 이어 간다: 손절로 적거나 나누던 것이면 손절의 첫 배지다. 시장가에서는 보이던 가격이 없다. 앞에서 적어 둔 손절을 따라가면
         // 고르지 않은 쪽에서 시작한다.
-        const aim =
-            !split && single === 'market'
-                ? null
-                : (shownReading ?? readBy(source, side, at, lastPrice));
+        const aim = split
+            ? shownReading
+            : single === 'market'
+              ? null
+              : (reads ?? readBy(source, side, at, lastPrice));
         setDaily({ basis, pct: null, aim: { side, reads: aim } });
         setKind('limit');
         leaveSplit();
