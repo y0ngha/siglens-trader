@@ -30,7 +30,7 @@ import {
 } from '@/lib/refresh';
 import { APPEAR_MS, useConfirm } from '@/lib/useConfirm';
 import { FIRST_PAGE, useConditions, useManualOrders, useOutsideOrders } from '@/lib/useMyOrders';
-import { useQuote, useStale } from '@/lib/useQuote';
+import { isOldQuote, useQuote, useStale } from '@/lib/useQuote';
 import {
     briefReservation,
     brokerReservationText,
@@ -1076,7 +1076,7 @@ function EditForm({
     const more = nextQuantity > from;
     // 보고 있는 종목이 아닐 수 있다. 시세를 못 읽거나 묵었으면 모르는 것으로 둔다. 그래도 고칠 수는 있다.
     const { data: quote, dataUpdatedAt } = useQuote(symbol);
-    const isStale = useStale(dataUpdatedAt, symbol);
+    const isStale = useStale(dataUpdatedAt, symbol) || isOldQuote(dataUpdatedAt);
     const price = isStale ? null : (quote?.extended?.price ?? quote?.price ?? null);
     /** 바꾼 가격이 바로 체결될 값인가. */
     const reaches =

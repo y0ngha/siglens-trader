@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '../api';
-import { useQuote, useStale } from '../useQuote';
+import { isOldQuote, useQuote, useStale } from '../useQuote';
 
 vi.mock('../api', () => ({ api: { getQuote: vi.fn() } }));
 const getQuote = vi.mocked(api.getQuote);
@@ -62,12 +62,14 @@ describe('useStale', () => {
         expect(result.current).toBe(false);
     });
 
-    it('worst: 앞에서 받아 둔 시세로 열리면 연 때가 아니라 받은 때부터 센다', () => {
-        expect(watch(Date.now() - 600_000).result.current).toBe(true);
-        const { result } = watch(Date.now() - 10_000);
+    it('막 연 종목은 받아 둔 시세를 다시 읽는 중이다. 종목을 오갈 때마다 경고가 뜨면 안 된다', () => {
+        const old = Date.now() - 600_000;
+        const { result, rerender } = watch(old);
         expect(result.current).toBe(false);
-        pass(6_000);
+        pass(16_000);
         expect(result.current).toBe(true);
+        rerender({ at: old, symbol: 'AAPL' });
+        expect(result.current).toBe(false);
     });
 
     it('아직 받은 적이 없으면 묵은 것이 아니라 모르는 것이다', () => {
@@ -75,4 +77,15 @@ describe('useStale', () => {
         pass(20_000);
         expect(result.current).toBe(false);
     });
+});
+
+it('isOldQuote: 연 때가 아니라 받은 때부터 센다', () => {
+    const now = Date.now();
+    expect([now - 600_000, now - 15_000, now - 14_000, now].map(isOldQuote)).toEqual([
+        true,
+        true,
+        false,
+        false,
+    ]);
+    expect(isOldQuote(0)).toBe(false);
 });

@@ -1084,6 +1084,26 @@ describe('MyOrders', () => {
                 expect(mocked.amendOrder).not.toHaveBeenCalled();
             });
 
+            it('worst: 앞에서 받아 둔 묵은 시세로 열리면 처음부터 모르는 것으로 둔다. 새로 받으면 그때부터 잰다', async () => {
+                let answer: (q: never) => void = () => {};
+                mocked.getQuote.mockReturnValue(new Promise((ok) => (answer = ok)) as never);
+                mocked.getManualOrders.mockResolvedValue([
+                    order({ side: 'sell', limitPrice: '110' }),
+                ]);
+                const user = renderList();
+                client.setQueryData(
+                    ['quote', 'NVDA'],
+                    { price: 200, extended: null },
+                    {
+                        updatedAt: Date.now() - 600_000,
+                    },
+                );
+                await user.click(await screen.findByRole('button', { name: 'NVDA 매도 5주 정정' }));
+                expect(screen.queryByText(/현재가에서/)).not.toBeInTheDocument();
+                await act(async () => answer({ price: 100, extended: null } as never));
+                expect(await screen.findByText('현재가에서 +10.0%')).toBeInTheDocument();
+            });
+
             it('worst: 새 시세가 한동안 오지 않으면 현재가를 모르는 것으로 둔다. 묵은 가격에서 몇 %라고 하지 않는다', async () => {
                 vi.useFakeTimers({
                     shouldAdvanceTime: true,

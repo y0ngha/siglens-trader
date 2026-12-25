@@ -16,15 +16,19 @@ export const useQuote = (symbol: string | null) =>
         staleTime: 0,
     });
 
-const isOld = (updatedAt: number) => updatedAt > 0 && Date.now() - updatedAt >= STALE_MS;
-/** 새 시세가 한동안 오지 않았는가. `updatedAt`은 마지막으로 받은 때다(`dataUpdatedAt`). 받은 적이 없으면 묵은 것이 아니라 모르는 것이다. */
+/** 받은 지 오래된 시세인가. 셈에 쓰는 칸은 이것을 모르는 시세로 둔다. */
+export const isOldQuote = (updatedAt: number) =>
+    updatedAt > 0 && Date.now() - updatedAt >= STALE_MS;
+
+/**
+ * 새 시세가 한동안 오지 않아 알려야 하는가. `updatedAt`은 마지막으로 받은 때다(`dataUpdatedAt`). 막 연 종목은 앞에서 받아 둔 것을 다시 읽는
+ * 중이라 바로 알리지 않는다: 종목을 오갈 때마다 경고가 떴다 사라진다. 받은 적이 없으면 묵은 것이 아니라 모르는 것이다.
+ */
 export function useStale(updatedAt: number, symbol: string | null): boolean {
-    const [stale, setStale] = useState(() => isOld(updatedAt));
+    const [stale, setStale] = useState(false);
     useEffect(() => {
-        // 앞에서 받아 둔 시세로 열릴 수 있다. 연 때가 아니라 받은 때부터 센다.
-        setStale(isOld(updatedAt));
-        if (updatedAt <= 0) return;
-        const timer = setTimeout(() => setStale(true), updatedAt + STALE_MS - Date.now());
+        setStale(false);
+        const timer = setTimeout(() => setStale(updatedAt > 0), STALE_MS);
         return () => clearTimeout(timer);
     }, [updatedAt, symbol]);
     return stale;
