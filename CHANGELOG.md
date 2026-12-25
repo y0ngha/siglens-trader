@@ -1,5 +1,12 @@
 # Changelog
 
+# [0.59.0](https://github.com/y0ngha/siglens-trader/compare/v0.58.0...v0.59.0) (2026-12-25)
+
+
+### Features
+
+* 사고파는 가격칸을 어디서나 하나로 맞춘다 ([#137](https://github.com/y0ngha/siglens-trader/issues/137)) ([47c4954](https://github.com/y0ngha/siglens-trader/commit/47c495474c6dbdea1bcf79acedab8bdff05c9090))
+
 # [0.58.0](https://github.com/y0ngha/siglens-trader/compare/v0.57.1...v0.58.0) (2026-12-25)
 
 
