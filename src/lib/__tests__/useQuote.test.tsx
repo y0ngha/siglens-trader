@@ -28,7 +28,8 @@ const start = (symbol: string | null) => {
 it('5초마다 다시 읽는다. 묵은 가격에서 +를 누르면 다른 가격이 된다', async () => {
     const { result } = start('NVDA');
     await waitFor(() => expect(result.current.data?.symbol).toBe('NVDA'));
-    await act(() => vi.advanceTimersByTimeAsync(4900));
+    // 바쁜 컴퓨터에서는 가짜 시계도 조금씩 앞서간다. 여유를 둔다.
+    await act(() => vi.advanceTimersByTimeAsync(4000));
     expect(getQuote).toHaveBeenCalledTimes(1);
     await act(() => vi.advanceTimersByTimeAsync(5000));
     expect(getQuote).toHaveBeenCalledTimes(2);

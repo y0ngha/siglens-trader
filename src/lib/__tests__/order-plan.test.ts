@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Quote } from '../api';
-import { planOrder } from '../order-plan';
+import { isClosing, planOrder, planSpecial } from '../order-plan';
 import { readPrice, type PriceReading, type Side } from '../trade';
 
 const NOW = new Date(2026, 11, 23, 20, 0).getTime();
@@ -120,7 +120,7 @@ describe('planOrder: 적은 가격이 무엇을 하는지 정한다', () => {
     });
 
     it.each([
-        ['정규장', quote(), '', null, '매도'],
+        ['정규장', quote(), '지금 시장가로 팝니다', null, '매도'],
         // 시장가는 정규장에서만 받는다. 데이장이 먼저 열려도 정규장을 기다린다.
         ['프리장', PRE, '23:31에 시장가로 팝니다', { condition: 'at_open' }, '매도 예약'],
         ['휴장', CLOSED, '12. 28. 23:31에 시장가로 팝니다', { condition: 'at_open' }, '매도 예약'],
@@ -232,6 +232,131 @@ describe('planOrder: 적은 가격이 무엇을 하는지 정한다', () => {
         );
         expect(names).toEqual(['지금', '지금', '지금']);
         expect(make({ at: 100, price: 99.8, reads: 'limit' }).name).toBe('익절');
+    });
+});
+
+describe('planSpecial: 가격 하나로 정할 수 없는 예약이 하는 일', () => {
+    const special = (over: Partial<Parameters<typeof planSpecial>[0]> = {}) =>
+        planSpecial({
+            broker: 'meritz',
+            side: 'sell',
+            special: 'prev_close',
+            condition: 'price_gte',
+            days: 1,
+            quote: quote(),
+            now: NOW,
+            ...over,
+        });
+    const OPEN = quote({ opensAt: new Date(2026, 11, 24, 23, 30).toISOString() });
+
+    it.each([
+        // 정규장이 아니면 오늘 밤 23:30에 연다.
+        // 하루가 안 남았어도 날짜를 적는다. 23:40에 "23:31에"는 지난 시각으로 읽힌다.
+        ['다음 장', { special: 'at_open', quote: PRE }, '12. 23. 23:31에 시장가로 팝니다'],
+        [
+            '다음 장(시각을 모름)',
+            { special: 'at_open', quote: undefined },
+            '다음 장이 열리면 시장가로 팝니다',
+        ],
+        [
+            '다음 장',
+            { special: 'at_open', quote: OPEN, side: 'buy' },
+            '12. 24. 23:31에 시장가로 삽니다',
+        ],
+        [
+            '장 마감',
+            {
+                special: 'at_close',
+                quote: quote({ closesAt: new Date(2026, 11, 24, 6, 0).toISOString() }),
+            },
+            '05:55에 시장가로 팝니다',
+        ],
+        [
+            // 06:01에 보면 방금 지난 마감과 같은 글자다.
+            '다음 장의 장 마감',
+            {
+                special: 'at_close',
+                quote: { ...PRE, closesAt: new Date(2026, 11, 24, 6, 0).toISOString() },
+            },
+            '12. 24. 05:55에 시장가로 팝니다',
+        ],
+        [
+            '장 마감(시각을 모름)',
+            { special: 'at_close', quote: PRE },
+            '마감 5분 전에 시장가로 팝니다',
+        ],
+    ] as const)('%s', (_name, over, text) => {
+        const plan = special({ condition: null, ...over });
+        expect(said(plan)).toBe(text);
+        expect(plan.problem).toBeNull();
+        expect(plan.action).toBe('side' in over ? '매수 예약' : '매도 예약');
+    });
+
+    it.each([
+        ['정규장, 오늘만', quote(), 1, '1분 안에 메리츠에 지정가로 걸립니다'],
+        ['정규장, 30일', quote(), 30, '날마다 새 종가로 걸립니다'],
+        ['막 열린 정규장', quote({ open: null }), 1, '몇 분 안에 메리츠에 지정가로 걸립니다'],
+        // 기준은 정규장이 열리고 5분 뒤에 안다. 프리장이나 데이장에서 걸리지 않는다.
+        ['프리장, 오늘만', PRE, 1, '23:35에 메리츠에 지정가로 걸립니다'],
+        ['데이장, 30일', DAY, 30, '23:35부터 날마다 새 종가로 걸립니다'],
+        ['닫힘, 하루만', CLOSED, 1, '12. 28. 23:35에 메리츠에 지정가로 걸립니다'],
+        ['닫힘, 30일', CLOSED, 30, '12. 28. 23:35부터 날마다 새 종가로 걸립니다'],
+        ['시세 없음', undefined, 1, '장이 열리면 메리츠에 지정가로 걸립니다'],
+    ] as const)('증권사에 걸리는 %%: %s', (_name, at, days, text) => {
+        expect(said(special({ quote: at, days }))).toBe(text);
+    });
+
+    it('기준과 방향마다 하는 일이 다르다. 이름은 가격칸에 있어 되풀이하지 않는다', () => {
+        const of = (side: Side, condition: 'price_gte' | 'price_lte', days: number) => {
+            const plan = special({ side, condition, days, special: 'open' });
+            return [said(plan), plan.action];
+        };
+        expect(of('sell', 'price_gte', 30)).toEqual(['날마다 새 시가로 걸립니다', '익절 걸기']);
+        expect(of('sell', 'price_lte', 30)).toEqual([
+            '날마다 새 시가로 지켜보다 시장가로 팝니다',
+            '손절 걸기',
+        ]);
+        expect(of('sell', 'price_lte', 1)[0]).toBe('정규장에서 지켜보다 시장가로 팝니다');
+        expect(of('buy', 'price_lte', 30)).toEqual(['날마다 새 시가로 걸립니다', '매수 걸기']);
+        expect(of('buy', 'price_gte', 1)).toEqual([
+            '정규장에서 지켜보다 시장가로 삽니다',
+            '돌파 매수 걸기',
+        ]);
+    });
+
+    it('나눠 걸기는 무엇을 거는지 여기서 말한다. 가격칸의 이름은 "첫 가격"이다', () => {
+        const split = (over: Parameters<typeof special>[0]) =>
+            said(special({ special: 'split', ...over }));
+        expect(split({})).toBe('익절 회차마다 메리츠에 지정가로 걸립니다');
+        expect(split({ quote: DAY })).toBe('익절 회차마다 메리츠에 지정가로 걸립니다');
+        expect(split({ quote: CLOSED })).toBe('익절 12. 28. 10:01에 메리츠에 지정가로 걸립니다');
+        expect(split({ quote: undefined })).toBe('익절 회차마다 메리츠에 지정가로 걸립니다');
+        expect(split({ condition: 'price_lte' })).toBe(
+            '손절 회차마다 그 가격까지 내리면 시장가로 팝니다',
+        );
+        expect(split({ side: 'buy' })).toBe(
+            '돌파 매수 회차마다 그 가격까지 오르면 시장가로 삽니다',
+        );
+        expect(split({ side: 'buy', condition: 'price_lte' })).toBe(
+            '저가 매수 회차마다 메리츠에 지정가로 걸립니다',
+        );
+        // 방향을 아직 모르면 무엇을 거는지 말하지 않는다.
+        expect(split({ condition: null })).toBe('회차마다 따로 걸립니다');
+        expect(special({ special: 'split', condition: null }).action).toBe('매도 예약');
+    });
+
+    it('마감 5분 전부터는 장 마감 예약을 받지 않는다. 닫혀 있으면 다음 장의 마감이다', () => {
+        const closesAt = new Date(2026, 11, 24, 6, 0).toISOString();
+        const left = (minutes: number) => Date.parse(closesAt) - minutes * 60_000;
+        const now = quote({ closesAt });
+        expect(isClosing(now, left(5) - 1)).toBe(false);
+        expect(isClosing(now, left(5))).toBe(true);
+        expect(isClosing(now, left(0))).toBe(true);
+        expect(isClosing(quote(), left(0))).toBe(false);
+        expect(isClosing({ ...CLOSED, closesAt }, left(1))).toBe(false);
+        expect(isClosing(undefined, left(1))).toBe(false);
+        const plan = special({ special: 'at_close', quote: now, now: left(3) });
+        expect(plan.problem).toBe('마감이 5분도 남지 않았습니다');
     });
 });
 

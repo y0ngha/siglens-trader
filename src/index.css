@@ -105,6 +105,8 @@
     --dock: calc(3.25rem + env(safe-area-inset-bottom));
     /* 화면 위에 붙는 것이 서는 자리: 폰은 상태바 바로 아래, 넓은 화면은 위쪽 메뉴 아래다. */
     --top: env(safe-area-inset-top);
+    /* 그 아래에 이어 붙는 종목 머리와 탭의 높이쯤. 넓은 화면의 오른쪽 칸과 창은 따로 넘어가므로 가리지 않는다. */
+    --head: 8rem;
 }
 @media (min-width: 40rem) {
     :root {
@@ -112,8 +114,14 @@
         --top: calc(env(safe-area-inset-top) + 4.3125rem);
     }
 }
+@media (min-width: 64rem) {
+    :root {
+        --head: 0px;
+    }
+}
 dialog {
     --dock: 0px;
+    --head: 0px;
 }
 /* 화면을 덮는 창이 떠 있는 동안 뒤 화면은 멈춘다. 닫았을 때 보던 자리에 있어야 한다. 뒤를 보면서 쓰는 창이면 멈추지 않는다. */
 html:has(dialog:modal) {

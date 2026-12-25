@@ -178,7 +178,7 @@ export function whereText(
 /** 서버가 장 시작 예약과 지정가를 증권사에 내는 때: 장이 열리고 1분 뒤(`REST_AFTER_MS`, `api/cron/conditions.ts`). */
 export const AFTER_OPEN_MS = 60_000;
 /** 시가 · 전일 종가 대비 %는 그날의 기준을 믿을 수 있을 때부터다(`OPEN_SETTLE_MINUTES`). */
-const BASIS_AFTER_OPEN_MS = 5 * 60_000;
+export const BASIS_AFTER_OPEN_MS = 5 * 60_000;
 
 /**
  * 지금 걸면 어디에 어떻게 있게 되는가. 걸기 전에 적는다: 익절은 증권사에 주문되고, 손절은 이 앱에만 있다. 증권사 앱에 없는 손절을 있는 줄 알면 안
@@ -496,6 +496,17 @@ const PERCENTS: Record<LevelAction | 'breakout', readonly number[]> = {
     stop: [-3, -5, -10],
     target: [5, 10, 20],
 };
+/** 이 일의 첫 배지. 종가나 시가에서 재기 시작할 때와 나눠 걸 때의 처음 값이다. */
+export const firstPercent = (side: Side, reads: PriceReading | null): number =>
+    PERCENTS[
+        side === 'sell'
+            ? reads === 'stop'
+                ? 'stop'
+                : 'target'
+            : reads === 'stop'
+              ? 'breakout'
+              : 'buy'
+    ][0]!;
 /** 이 일에 쓸 가격들. 주문, 손절, 익절, 정정이 같이 쓴다. */
 export const pricePresets = (
     action: LevelAction | 'breakout',
@@ -778,47 +789,121 @@ export interface Reservation {
     triggerPct?: number;
 }
 
+/** 종가나 시가에서 잰 %. 부호가 방향(오르면, 내리면)이고, 칸에 치는 것은 숫자뿐이다. */
+export interface DailyPct {
+    isUp: boolean;
+    text: string;
+}
+export const toDailyPct = (pct: number): DailyPct => ({
+    isUp: pct > 0,
+    text: String(Math.abs(pct)),
+});
+export const signedPct = ({ isUp, text }: DailyPct): number =>
+    (isUp ? 1 : -1) * (Number(text) || 0);
+/** 서버가 받는 한계. */
+const MIN_PCT = -90;
+const MAX_PCT = 100;
+/** 종가나 시가에서 잰 %를 1%씩 옮긴다. 정수에 맞추고, 방향이 없는 0은 건너뛴다. */
+export function stepDaily(pct: number, direction: 1 | -1): number {
+    const next = direction > 0 ? Math.floor(pct) + 1 : Math.ceil(pct) - 1;
+    return Math.max(MIN_PCT, Math.min(MAX_PCT, next || direction));
+}
+
 /**
- * 주문칸의 입력을 예약 조건으로 읽는다. `at`은 지금 알 수 있는 발동 가격(모르면 null)이고, `problem`이 있으면 걸 수 없다. 걸자마자 나갈
- * 조건은 받지 않는다.
+ * 종가나 시가의 지금 아는 값. 장이 열려 있으면 오늘 장의 기준이고, 닫혀 있으면 방금 끝난 장의 종가가 다음 장의 전일 종가다. 시가는 열려야
+ * 안다. 열린 직후에는 시세에 어제의 기준이 섞여 있어 모르는 것으로 둔다(그때는 시가가 비어 있다).
  */
-export function readReservation(input: {
+export function dailyBase(
+    basis: TriggerBasis,
+    quote: Pick<Quote, 'price' | 'open' | 'previousClose' | 'marketOpen'> | undefined,
+): number | null {
+    if (!quote) return null;
+    if (!quote.marketOpen) return basis === 'prev_close' ? quote.price : null;
+    return quote.open == null ? null : basis === 'open' ? quote.open : quote.previousClose;
+}
+/** 지금 아는 기준에서 몇 %인 가격. 기준을 모르면 null이다. */
+export function dailyPrice(
+    basis: TriggerBasis,
+    pct: number,
+    quote: Parameters<typeof dailyBase>[1],
+): number | null {
+    const base = dailyBase(basis, quote);
+    // 치는 도중의 -120%도 가격은 0 아래로 가지 않는다.
+    return base == null ? null : Number(priceText(Math.max(0, base * (1 + pct / 100))));
+}
+
+/**
+ * 주문칸의 입력을 예약 조건으로 읽는다. `at`은 지금 아는 기준으로 센 가격(모르면 null)이고, `problem`이 있으면 걸 수 없다. 걸자마자 나갈
+ * 조건은 받지 않는다: 오늘의 기준을 알 때만 견준다. 닫혀 있는 동안의 가격은 다음 장의 것이 아니다.
+ */
+export function readReservation({
+    when,
+    pct,
+    price,
+    quote,
+}: {
     when: When;
-    pctText: string;
-    up: boolean;
+    /** 종가나 시가에서 몇 %. 오르면 +, 내리면 -. */
+    pct: number;
     price: number | null;
-    /** 오늘 장의 시가. 있으면 시세가 오늘 장의 것이다. */
-    open: number | null;
-    previousClose: number | null;
-    marketOpen: boolean;
+    quote: Parameters<typeof dailyBase>[1];
 }): { reservation: Reservation | null; at: number | null; problem: string | null } {
-    const { when, up, price } = input;
-    const fail = (problem: string) => ({ reservation: null, at: null, problem });
     if (when === 'at_open' || when === 'at_close') {
         return { reservation: { condition: when }, at: price, problem: null };
     }
-    const pct = Number(input.pctText);
-    if (!(pct > 0)) return fail('비율(%)을 입력하세요');
-    if (pct > (up ? 100 : 90)) return fail(`${up ? 100 : 90}%까지 넣을 수 있습니다`);
-    const change = up ? pct : -pct;
-    const today = input.marketOpen && input.open != null;
-    const base = today ? (when === 'open' ? input.open : input.previousClose) : null;
-    const at = base == null ? null : Number(priceText(base * (1 + change / 100)));
-    if (at != null && price != null && (up ? price >= at : price <= at)) {
+    const at = dailyPrice(when, pct, quote);
+    const fail = (problem: string) => ({ reservation: null, at, problem });
+    // 서버는 소수 둘째 자리까지 본다.
+    if (Math.round(pct * 100) === 0) return fail('비율(%)을 입력하세요');
+    if (pct > MAX_PCT || pct < MIN_PCT) {
+        return fail(`${pct > 0 ? MAX_PCT : -MIN_PCT}%까지 넣을 수 있습니다`);
+    }
+    const condition = pct > 0 ? 'price_gte' : 'price_lte';
+    if (quote?.marketOpen && at != null && isMet(condition, at, price)) {
         return fail(`이미 ${usd(at)}를 지났습니다. 바로 주문하려면 시장가를 고르세요`);
     }
     return {
-        reservation: {
-            condition: up ? 'price_gte' : 'price_lte',
-            triggerBasis: when,
-            triggerPct: change,
-        },
+        reservation: { condition, triggerBasis: when, triggerPct: pct },
         at,
         problem: null,
     };
 }
 
 export const MAX_SPLITS = 5;
+/** 나눠 걸기의 처음 횟수. */
+export const FIRST_SPLITS = 3;
+/** 회차 사이의 처음 간격: 현재가의 3%. */
+const SPLIT_GAP = 0.03;
+/** 현재가에 이만큼 가까운 가격은 걸어 두는 것이 아니라 지금 내는 것이다. 시세가 한 칸 오갈 때마다 말이 바뀌지 않게 넉넉히 본다. */
+export const NEAR = 0.001;
+/**
+ * 적어 둔 가격에서 나눠 걸 수 있는가: 현재가에서 떨어져 있고, 하려던 일의 쪽에 있다. 현재가나 지금 낼 가격에서 나누면 첫 회차가 걸자마자
+ * 나가고, 시세가 이미 지나친 손절에서 나누면 회차가 모두 익절이 된다.
+ */
+export const canSplitFrom = (
+    side: Side,
+    at: number,
+    reads: PriceReading | null,
+    price: number | null,
+): boolean =>
+    at > 0 &&
+    (price == null ||
+        (Math.abs(at / price - 1) >= NEAR && isPast(side, at, price) === (reads === 'stop')));
+/** 나눠 걸기의 첫 가격을 정하지 않았을 때: 하려던 일의 첫 배지(익절 +5%, 저가 매수와 손절 -3%). */
+export const splitStart = (side: Side, reads: PriceReading | null, price: number): number =>
+    price * (1 + firstPercent(side, reads) / 100);
+/**
+ * 마지막 가격을 정하지 않았을 때: 첫 가격에서 현재가 반대쪽으로 회차마다 3%씩. `price`는 첫 가격을 정한 그때의 현재가다: 지금 시세로 세면,
+ * 시세가 첫 가격을 지나친 순간 회차가 모두 반대쪽으로 뒤집힌다.
+ */
+export function splitEnd(side: Side, first: number, price: number | null, count: number): string {
+    if (!(first > 0) || price == null) return '';
+    // 화면에 현재가와 같게 보이는 가격은 현재가다. 센트 아래의 차이로 방향이 갈리면 안 된다.
+    const now = Number(priceText(price));
+    const isUp = first === now ? side === 'sell' : first > now;
+    const last = first / price + (isUp ? 1 : -1) * SPLIT_GAP * (count - 1);
+    return priceText(price * Math.max(last, 0.01));
+}
 
 /** 나눠 걸기의 한 회차. 입력칸의 글자 그대로다. */
 export interface SplitRow {
@@ -839,33 +924,49 @@ export function splitRows(quantity: number, from: number, to: number, count: num
         };
     });
 }
-/** 회차를 읽는다. 걸 수 없으면 `problem`이다. 회차가 현재가 양쪽에 걸치면 일부는 걸자마자 나간다. */
+/**
+ * 회차를 읽는다. 걸 수 없으면 `problem`이다. 무엇을 거는지(`condition`)는 가격을 정한 그때의 현재가(`setAt`)로 읽는다: 손절로 적은 회차를
+ * 시세가 모두 지나쳤다고 익절로 걸면, 팔아야 할 때 팔리지 않는다. 가격이 빠졌거나 그때부터 현재가 양쪽에 걸쳤으면 null이다.
+ */
 export function readSplits(
     rows: SplitRow[],
     price: number | null,
+    setAt: number | null = price,
 ): {
     tranches: { price: number; quantity: number }[];
-    condition: 'price_gte' | 'price_lte';
+    condition: 'price_gte' | 'price_lte' | null;
     problem: string | null;
 } {
     const tranches = rows.map((r) => ({ price: Number(r.price), quantity: Number(r.quantity) }));
-    const above = price != null && tranches.every((t) => t.price > price);
-    const below = price != null && tranches.every((t) => t.price < price);
+    const isPriced = tranches.every((t) => t.price > 0);
+    const readAt = (now: number | null) =>
+        now == null || !isPriced
+            ? null
+            : tranches.every((t) => t.price > now)
+              ? 'price_gte'
+              : tranches.every((t) => t.price < now)
+                ? 'price_lte'
+                : null;
+    const today = readAt(price);
+    const condition = readAt(setAt) ?? today;
     return {
         tranches,
-        condition: above ? 'price_gte' : 'price_lte',
+        condition,
         problem:
             price == null
                 ? '시세를 읽지 못해 예약할 수 없습니다'
-                : tranches.some((t) => !(t.price > 0))
+                : !isPriced
                   ? '마지막 가격이나 회차마다 가격을 입력하세요'
                   : tranches.reduce((sum, t) => sum + t.quantity, 0) < rows.length
                     ? `${rows.length}번에 나누려면 ${rows.length}주 이상이어야 합니다`
                     : tranches.some((t) => !(t.quantity >= 1))
                       ? '회차마다 1주 이상 입력하세요'
-                      : above || below
-                        ? null
-                        : '가격이 모두 현재가보다 높거나, 모두 낮아야 합니다',
+                      : condition == null
+                        ? '가격이 모두 현재가보다 높거나, 모두 낮아야 합니다'
+                        : // 걸쳐 있으면 일부는 걸자마자 나간다.
+                          condition !== today
+                          ? `회차는 모두 현재가보다 ${condition === 'price_gte' ? '높아야' : '낮아야'} 합니다`
+                          : null,
     };
 }
 

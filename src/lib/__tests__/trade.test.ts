@@ -32,6 +32,15 @@ import {
     readRecent,
     readRegularOnly,
     readReservation,
+    canSplitFrom,
+    dailyBase,
+    dailyPrice,
+    firstPercent,
+    signedPct,
+    splitEnd,
+    splitStart,
+    stepDaily,
+    toDailyPct,
     readSplits,
     reasonText,
     recentEvents,
@@ -185,62 +194,167 @@ describe('isLiveOrder', () => {
     });
 });
 
-describe('readReservation', () => {
-    const input = (over: Partial<Parameters<typeof readReservation>[0]> = {}) => ({
-        when: 'open' as const,
-        pctText: '',
-        up: false,
-        price: 200,
-        open: 210,
-        previousClose: 190,
-        marketOpen: true,
-        ...over,
-    });
+describe('종가나 시가에서 몇 %', () => {
+    const quote = { price: 200, open: 210, previousClose: 190, marketOpen: true };
+    const read = (over: Partial<Parameters<typeof readReservation>[0]> = {}) =>
+        readReservation({ when: 'open', pct: -10, price: 200, quote, ...over });
 
-    it('시가와 전일 종가 기준은 %를 그대로 보낸다. 오늘의 가격은 알 수 있을 때만 보여준다', () => {
-        expect(readReservation(input({ when: 'open', pctText: '10' }))).toEqual({
+    it('%를 그대로 보내고, 지금 아는 기준으로 센 가격을 함께 준다', () => {
+        expect(read()).toEqual({
             reservation: { condition: 'price_lte', triggerBasis: 'open', triggerPct: -10 },
             at: 189,
             problem: null,
         });
-        expect(readReservation(input({ when: 'prev_close', pctText: '10', up: true }))).toEqual({
+        expect(read({ when: 'prev_close', pct: 10 })).toEqual({
             reservation: { condition: 'price_gte', triggerBasis: 'prev_close', triggerPct: 10 },
             at: 209,
             problem: null,
         });
-        for (const unknown of [{ marketOpen: false }, { open: null }]) {
-            expect(
-                readReservation(input({ when: 'prev_close', pctText: '3', ...unknown })),
-            ).toMatchObject({ at: null, problem: null });
-        }
+    });
+
+    it('기준: 열려 있으면 오늘 장의 것, 닫혀 있으면 방금 끝난 장의 종가다. 시가는 열려야 안다', () => {
+        expect(dailyBase('open', quote)).toBe(210);
+        expect(dailyBase('prev_close', quote)).toBe(190);
+        const closed = { ...quote, marketOpen: false };
+        expect(dailyBase('open', closed)).toBeNull();
+        expect(dailyBase('prev_close', closed)).toBe(200);
+        // 열린 직후에는 어제 시세가 섞여 있다: 전일 종가 자리에 그저께 종가가 들어 있다.
+        const justOpened = { ...quote, open: null };
+        expect(dailyBase('open', justOpened)).toBeNull();
+        expect(dailyBase('prev_close', justOpened)).toBeNull();
+        expect(dailyBase('prev_close', undefined)).toBeNull();
+        expect(dailyBase('prev_close', { ...closed, price: null })).toBeNull();
+    });
+
+    it('worst: 한계를 넘겨 쳐도 가격이 0 아래로 가지 않는다', () => {
+        expect(dailyPrice('prev_close', -3, quote)).toBe(184.3);
+        expect(dailyPrice('prev_close', -120, quote)).toBe(0);
+        expect(dailyPrice('open', 5, { ...quote, marketOpen: false })).toBeNull();
+        expect(read({ pct: -120 })).toMatchObject({ at: 0, reservation: null });
     });
 
     it('장 시작과 장 마감은 값이 필요 없다. 시세를 몰라도 걸 수 있다', () => {
-        expect(readReservation(input({ when: 'at_open', price: null }))).toEqual({
+        expect(read({ when: 'at_open', price: null })).toEqual({
             reservation: { condition: 'at_open' },
             at: null,
             problem: null,
         });
-        expect(readReservation(input({ when: 'at_close' })).reservation).toEqual({
-            condition: 'at_close',
-        });
+        expect(read({ when: 'at_close' }).reservation).toEqual({ condition: 'at_close' });
     });
 
     it.each([
-        ['% 없음', {}, '비율(%)을'],
-        ['% 0', { pctText: '0' }, '비율(%)을'],
-        ['내리는 % 과대', { when: 'open' as const, pctText: '91' }, '90%까지'],
-        ['오르는 % 과대', { when: 'open' as const, pctText: '101', up: true }, '100%까지'],
-        ['이미 지남(시가)', { when: 'open' as const, pctText: '4' }, '이미 $201.60'],
-        [
-            '이미 지남(전일 종가)',
-            { when: 'prev_close' as const, pctText: '5', up: true },
-            '이미 $199.50',
-        ],
+        ['% 없음', { pct: 0 }, '비율(%)을'],
+        ['서버가 0으로 읽는 %', { pct: 0.004 }, '비율(%)을'],
+        ['내리는 % 과대', { pct: -91 }, '90%까지'],
+        ['오르는 % 과대', { pct: 101 }, '100%까지'],
+        ['이미 지남(시가)', { pct: -4 }, '이미 $201.60'],
+        ['이미 지남(전일 종가)', { when: 'prev_close' as const, pct: 5 }, '이미 $199.50'],
     ])('worst: %s이면 걸 수 없다', (_name, over, problem) => {
-        const result = readReservation(input(over));
+        const result = read(over);
         expect(result.reservation).toBeNull();
         expect(result.problem).toContain(problem);
+    });
+
+    it('한계의 끝까지는 받는다', () => {
+        expect(read({ pct: -90 }).problem).toBeNull();
+        expect(read({ pct: 100 }).problem).toBeNull();
+        expect(read({ when: 'prev_close', pct: -0.01, price: 191 }).problem).toBeNull();
+    });
+
+    it('닫혀 있는 동안에는 지금 가격이 지나 있어도 막지 않는다. 다음 장의 일이다', () => {
+        const closed = { ...quote, marketOpen: false };
+        for (const price of [150, 250]) {
+            for (const pct of [-3, 3]) {
+                const result = read({ when: 'prev_close', pct, price, quote: closed });
+                expect(result.problem).toBeNull();
+                expect(result.at).toBe(pct > 0 ? 206 : 194);
+            }
+        }
+    });
+
+    it.each([
+        [5, 1, 6],
+        [5, -1, 4],
+        [1.5, -1, 1],
+        [1.5, 1, 2],
+        [-2.5, -1, -3],
+        [-2.5, 1, -2],
+        // 0은 방향이 없다.
+        [1, -1, -1],
+        [0.5, -1, -1],
+        [-1, 1, 1],
+        [-0.5, 1, 1],
+        [0, 1, 1],
+        [0, -1, -1],
+        [100, 1, 100],
+        [-90, -1, -90],
+        [500, 1, 100],
+    ] as const)('stepDaily: %d%에서 %d로 옮기면 %d%다', (from, direction, to) => {
+        expect(stepDaily(from, direction)).toBe(to);
+    });
+
+    it('부호와 숫자를 따로 들고 있는다. 숫자를 지워도 방향이 남는다', () => {
+        expect(toDailyPct(-3)).toEqual({ isUp: false, text: '3' });
+        expect(toDailyPct(5)).toEqual({ isUp: true, text: '5' });
+        expect(signedPct({ isUp: false, text: '2.5' })).toBe(-2.5);
+        expect(signedPct({ isUp: true, text: '' })).toBe(0);
+        expect(signedPct({ isUp: true, text: '.' })).toBe(0);
+    });
+
+    it('재기 시작하는 값은 그 일의 첫 배지다', () => {
+        expect(firstPercent('sell', 'limit')).toBe(5);
+        expect(firstPercent('sell', null)).toBe(5);
+        expect(firstPercent('sell', 'stop')).toBe(-3);
+        expect(firstPercent('buy', 'limit')).toBe(-3);
+        expect(firstPercent('buy', 'stop')).toBe(3);
+    });
+});
+
+describe('나눠 걸기를 채우는 값', () => {
+    it.each([
+        ['기다리는 매도', 'sell', 220, 'limit', true],
+        ['기다리는 매수', 'buy', 190, 'limit', true],
+        ['손절', 'sell', 190, 'stop', true],
+        ['돌파 매수', 'buy', 210, 'stop', true],
+        ['지금 낼 매도', 'sell', 199, 'limit', false],
+        ['지금 낼 매수', 'buy', 201, 'limit', false],
+        ['현재가', 'sell', 200, 'limit', false],
+        ['현재가 바로 위', 'sell', 200.19, 'limit', false],
+        ['현재가 바로 아래의 손절', 'sell', 199.81, 'stop', false],
+        ['시세가 이미 지나친 손절', 'sell', 210, 'stop', false],
+        ['시세가 이미 지나친 돌파 매수', 'buy', 190, 'stop', false],
+        ['가격 없음', 'sell', 0, 'limit', false],
+    ] as const)('%s에서 나눌 수 있는가', (_name, side, at, reads, can) => {
+        expect(canSplitFrom(side, at, reads, 200)).toBe(can);
+    });
+
+    it('시세를 모르면 적은 가격을 믿는다', () => {
+        expect(canSplitFrom('sell', 199, 'limit', null)).toBe(true);
+        expect(canSplitFrom('sell', 0, null, null)).toBe(false);
+    });
+
+    it('첫 가격은 그 일의 첫 배지고, 마지막 가격은 현재가 반대쪽으로 회차마다 3%씩이다', () => {
+        expect(splitStart('sell', null, 200)).toBeCloseTo(210);
+        expect(splitStart('buy', 'limit', 200)).toBeCloseTo(194);
+        // 하려던 일이 손절이면 손절의 첫 배지다.
+        expect(splitStart('sell', 'stop', 200)).toBeCloseTo(194);
+        expect(splitStart('buy', 'stop', 200)).toBeCloseTo(206);
+        expect(splitEnd('sell', 210, 200, 3)).toBe('222.00');
+        expect(splitEnd('sell', 190, 200, 3)).toBe('178.00');
+        expect(splitEnd('buy', 194, 200, 5)).toBe('170.00');
+        expect(splitEnd('buy', 210, 200, 2)).toBe('216.00');
+    });
+
+    it('첫 가격이 현재가와 같게 보이면 그 방향이 기다리는 쪽이다. 센트 아래의 차이로 손절이 되면 안 된다', () => {
+        expect(splitEnd('sell', 86.13, 86.1349, 2)).toBe('88.71');
+        expect(splitEnd('buy', 86.13, 86.1251, 2)).toBe('83.55');
+    });
+
+    it('edge: 모르면 비우고, 아무리 내려도 0 아래로 가지 않는다', () => {
+        expect(splitEnd('sell', 0, 200, 3)).toBe('');
+        expect(splitEnd('sell', 210, null, 3)).toBe('');
+        expect(Number(splitEnd('buy', 4, 200, 5))).toBeGreaterThan(0);
+        expect(splitEnd('buy', 0.9, 1, 3)).toBe('0.8400');
     });
 });
 
@@ -316,6 +430,33 @@ describe('나눠 걸기', () => {
             problem: null,
         });
         expect(readSplits(rows, 180)).toMatchObject({ condition: 'price_gte', problem: null });
+    });
+
+    it('worst: 무엇을 거는지는 가격을 정한 그때의 시세로 읽는다. 시세가 회차를 지나쳤다고 손절이 익절이 되지 않는다', () => {
+        const stops = [
+            { price: '190', quantity: '1' },
+            { price: '185', quantity: '3' },
+        ];
+        const passed = { condition: 'price_lte', problem: '회차는 모두 현재가보다 낮아야 합니다' };
+        expect(readSplits(stops, 188, 200)).toMatchObject(passed);
+        expect(readSplits(stops, 180, 200)).toMatchObject(passed);
+        expect(readSplits(stops, 199, 200)).toMatchObject({ ...passed, problem: null });
+        expect(readSplits(stops, 200, 180)).toMatchObject({
+            condition: 'price_gte',
+            problem: '회차는 모두 현재가보다 높아야 합니다',
+        });
+        // 그때부터 걸쳐 있었거나 그때의 시세를 모르면 지금 시세로 읽는다.
+        expect(readSplits(stops, 180, 188)).toMatchObject({ condition: 'price_gte' });
+        expect(readSplits(stops, 200, null)).toMatchObject({ condition: 'price_lte' });
+        // 시세를 못 읽는 동안에도 무엇을 걸던 것인지는 안다.
+        expect(readSplits(stops, null, 200)).toMatchObject({ condition: 'price_lte' });
+    });
+
+    it('수량이 모자라도 무엇을 거는지는 안다. 가격이 빠졌으면 모른다', () => {
+        const row = (price: string, quantity: string) => ({ price, quantity });
+        expect(readSplits([row('190', '1'), row('185', '')], 200).condition).toBe('price_lte');
+        expect(readSplits([row('190', '1'), row('', '1')], 200).condition).toBeNull();
+        expect(readSplits([row('190', '1'), row('210', '1')], 200).condition).toBeNull();
     });
 
     it.each([

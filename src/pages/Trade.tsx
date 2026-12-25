@@ -28,6 +28,7 @@ import { OrderPanel, type OrderForm } from '@/components/OrderPanel';
 import { MyOrders, OpenOrders, Waiting, type ListTab } from '@/components/MyOrders';
 import { StopTargetForm } from '@/components/StopTargetForm';
 import { sendingKey } from '@/lib/query-client';
+import { typedQuantity } from '@/lib/split-form';
 import { useChart } from '@/lib/useChart';
 import {
     useAccountsFollowOrders,
@@ -263,7 +264,7 @@ export function TradePage() {
         const last = written.current;
         if (last?.of !== place) return {};
         if (last.id === id) return last.form;
-        return last.form.side === side ? { quantityText: last.form.quantityText } : {};
+        return last.form.side === side ? { quantityText: typedQuantity(last.form) } : {};
     };
     const share = holding && myShare(holding);
     const avgPrice = share && share.avgPrice > 0 ? share.avgPrice : null;
@@ -437,7 +438,8 @@ export function TradePage() {
     const orderPanel = (opened: Opened, inSheet: boolean) =>
         symbol && (
             <OrderPanel
-                key={`${symbol}:${opened.id}`}
+                // 계좌나 종목을 바꾸면 바로 새 칸이다. 앞의 칸이 새 계좌로 한 번 더 그려지면, 거절돼 되돌아온 수량이 새 계좌의 것이 된다.
+                key={`${place}:${opened.id}`}
                 account={account}
                 symbol={symbol}
                 holding={holding}
@@ -707,8 +709,9 @@ export function TradePage() {
                     <div ref={topRef} className="flex min-w-0 flex-col gap-3">
                         {content}
                     </div>
-                    {/* 차트와 분석을 내려 읽어도 주문칸과 걸어 둔 것은 옆에 그대로 있다. */}
-                    <div className="scrollbar-hide sticky top-(--top) flex max-h-[calc(100dvh-var(--top))] flex-col gap-3 overflow-y-auto pt-2 pb-4">
+                    {/* 차트와 분석을 내려 읽어도 주문칸과 걸어 둔 것은 옆에 그대로 있다. 끝의 여백은 `pb-*`가 아니라 빈 칸이다: 안쪽 여백이 있으면
+                        아래에 붙는 주문 버튼이 그만큼 떠서 그 밑으로 내용이 비친다. */}
+                    <div className="scrollbar-hide sticky top-(--top) flex max-h-[calc(100dvh-var(--top))] flex-col gap-3 overflow-y-auto pt-2 after:h-1 after:shrink-0 after:content-['']">
                         {position}
                         {popup?.kind === 'exit' ? (
                             // 자르되(clip) 스크롤하는 칸으로 만들지 않는다. 그러면 거는 버튼이 화면 아래에 붙지 않는다.
