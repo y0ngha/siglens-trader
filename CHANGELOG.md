@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.57.1](https://github.com/y0ngha/siglens-trader/compare/v0.57.0...v0.57.1) (2026-12-25)
+
+
+### Bug Fixes
+
+* 답을 못 받은 예약을 다시 눌러도 하나만 걸고, 30일로 지금 내는 지정가가 다른 주문을 거두지 않게 한다 ([#135](https://github.com/y0ngha/siglens-trader/issues/135)) ([1c05629](https://github.com/y0ngha/siglens-trader/commit/1c05629a07fb54f0e3d764df8814e2a2e3854b6a))
+
 # [0.57.0](https://github.com/y0ngha/siglens-trader/compare/v0.56.0...v0.57.0) (2026-12-25)
 
 
