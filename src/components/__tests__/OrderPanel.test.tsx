@@ -1473,9 +1473,22 @@ describe('OrderPanel: 예약', () => {
             now30('200', '1');
             expect(summary()).toBe('대기 중인 매도 주문이 있어 더 팔 수 없습니다');
             expect(submitButton()).toBeDisabled();
+            const said = () => screen.getByText(/뺀 수량입니다/);
+            expect(said()).toHaveTextContent('봇 10주, 대기 중인 매도 3주를 뺀 수량입니다.');
             set('가격', '220');
             expect(how()).toContain('익절');
             expect(submitButton()).toBeEnabled();
+            // 빼지 않은 것을 뺐다고 하지 않는다.
+            expect(said()).toHaveTextContent(/^봇 10주를 뺀 수량입니다\.$/);
+        });
+
+        it('뺀 것이 없으면 그 줄은 보이지 않고 자리만 남는다. 사라지면 가격을 옮기던 버튼이 움직인다', () => {
+            const mineOnly = { ...holding, quantity: 3, botQuantity: 0 };
+            renderPanel({ holding: mineOnly, firstSide: 'sell', pendingSell: 3 });
+            now30('200', '1');
+            expect(screen.getByText(/뺀 수량입니다/)).not.toHaveClass('invisible');
+            set('가격', '220');
+            expect(screen.getByText(/뺀 수량입니다/)).toHaveClass('invisible');
         });
 
         it('살 때는 매수 예약이 묶은 현금까지 쓴다. 그보다 많으면 막는다', () => {
@@ -1864,6 +1877,20 @@ describe('OrderPanel: 예약', () => {
             const [first, second] = mocked.createCondition.mock.calls.map(([c]) => c);
             expect([first!.condition, second!.condition]).toEqual(['price_lte', 'price_gte']);
             expect(second!.requestId).toBe(first!.requestId);
+        });
+
+        it('worst: 다시 누른 회차 가운데 앞에서 걸린 것은 그렇다고 말하고, 나머지는 마저 건다', async () => {
+            mocked.createCondition.mockRejectedValueOnce(new TypeError('Load failed'));
+            renderPanel();
+            split('3', '190', '170', '3');
+            await press();
+            await screen.findByRole('alert');
+            mocked.createCondition.mockResolvedValueOnce({ ...placed, duplicate: true });
+            await press();
+            expect(await screen.findByRole('status')).toHaveTextContent(
+                '예약했습니다. NVDA 3주 3번에 나눠 지정가 매수, 평균 $180.00. 1건은 앞에서 이미 건 것입니다. 토스에 주문됐습니다.',
+            );
+            expect(mocked.createCondition).toHaveBeenCalledTimes(4);
         });
 
         it('worst: 중간에 답이 끊긴 회차는 실패했다고 하지 않는다. 대기 목록으로 보낸다', async () => {

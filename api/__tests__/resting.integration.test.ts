@@ -40,8 +40,20 @@ const { ctx } = vi.hoisted(() => ({
         splits: [] as Array<{ date: string; numerator: number; denominator: number }>,
         /** 적어 둔 가격을 읽지 못한다: 분할인지 가릴 수 없다. */
         marksDown: false,
+        /** 예약을 끝내는 데 이만큼 걸린다. */
+        endDelayMs: 0,
     },
 }));
+vi.mock('../../lib/db/conditional-orders', async (importOriginal) => {
+    const real = await importOriginal<typeof import('../../lib/db/conditional-orders')>();
+    return {
+        ...real,
+        endConditionalOrder: async (...args: Parameters<typeof real.endConditionalOrder>) => {
+            if (ctx.endDelayMs) await new Promise((ok) => setTimeout(ok, ctx.endDelayMs));
+            return real.endConditionalOrder(...args);
+        },
+    };
+});
 vi.mock('../../lib/db/stock-splits', async (importOriginal) => {
     const real = await importOriginal<typeof import('../../lib/db/stock-splits')>();
     return {
@@ -160,6 +172,7 @@ beforeEach(async () => {
     ctx.splits = [];
     ctx.quotes = {};
     ctx.marksDown = false;
+    ctx.endDelayMs = 0;
     meritz.books = true;
     meritz.listings = { INTC: 'OQ', NVDA: 'OQ' };
     meritz.holdings = [{ symbol: 'INTC', exch: 'OQ', qty: String(HELD), avg: '51.2' }];
@@ -1265,13 +1278,15 @@ describe('답을 받지 못한 주문', () => {
         expect(sentToMeritz()).toHaveLength(1);
     });
 
-    it('worst: 그사이 시세가 지나쳐 반대 방향의 예약으로 왔으면 하나 더 걸지 않는다. 앞의 것이 걸렸다고 답한다', async () => {
+    it('worst: 그사이 시세가 지나쳐 반대 방향의 예약으로 왔어도 하나 더 걸지 않는다. 앞의 것을 돌려준다', async () => {
         const requestId = crypto.randomUUID();
-        await dip({ requestId, triggerPrice: 52 });
+        const { body } = await dip({ requestId, triggerPrice: 52 });
         price(51.5);
         const again = await dip({ requestId, triggerPrice: 52, condition: 'price_gte' });
-        expect(again.status).toBe(409);
-        expect(again.body.error).toContain('이미 예약으로 들어갔습니다');
+        expect(again).toMatchObject({
+            status: 200,
+            body: { duplicate: true, order: { id: body.order.id, condition: 'price_lte' } },
+        });
         expect(await reservations()).toHaveLength(1);
         expect(sentToMeritz()).toEqual([['매수', 52, 10]]);
     });
@@ -2901,13 +2916,13 @@ describe('지금 내는 지정가는 30일이어도 직접 내는 주문이다(`
         },
     );
 
-    it('나가지 못했을 뿐이면 예약은 남아 1분 뒤 다시 낸다', async () => {
+    it('worst: 호출 한도로 나가지 못한 것도 남기지 않는다. 1분 뒤에 내면 그사이 직접 건 주문을 거둔다', async () => {
         refuse('sell', 'EGW00200', '초당 거래건수 초과');
         const { status, body } = await sellNow();
-        expect([status, body.order.state]).toEqual([200, 'scheduled']);
+        expect([status, body.error]).toEqual([409, 'EGW00200: 초당 거래건수 초과']);
         msw.resetHandlers();
-        await minute(22, '11:01', 52.5);
-        expect((await reservation(body.order.id)).status).toBe('triggered');
+        await manual({ limitPrice: 55 });
+        await isOver(body.error!);
     });
 
     it('worst: 답을 잃었으면 끝내지 않는다. 걸렸는지 확인하고 있다고 답한다', async () => {
@@ -2926,6 +2941,38 @@ describe('지금 내는 지정가는 30일이어도 직접 내는 주문이다(`
         const again = await sellNow({ requestId });
         expect(again.status).toBe(409);
         expect(again.body.error).toContain('주문을 내지 못하고 끝났습니다');
+    });
+
+    it('worst: 줄을 서서 기다리던 크론이, 거절하고 닫기 전에 끼어들지 못한다', async () => {
+        await manual({ limitPrice: 55 });
+        ctx.endDelayMs = 200;
+        // 팔 수 있는 수량을 늦게 준다. 그사이 크론이 이 예약을 보고 줄을 선다.
+        msw.use(
+            http.get(
+                `${BASE}/accounts/v1/me/overseas/holdings`,
+                async () => {
+                    await new Promise((resolve) => setTimeout(resolve, 300));
+                },
+                { once: true },
+            ),
+        );
+        const [{ status }] = await Promise.all([sellNow(), rest()]);
+        expect(status).toBe(409);
+        expect(atMeritz()).toEqual([['매도', 55, HELD]]);
+    });
+
+    it('worst: 서버가 시세를 못 읽었거나 막 개장했어도 크론에 넘기지 않는다. 적은 가격으로 지금 나간다', async () => {
+        ctx.quotes.INTC = {};
+        expect((await sellNow()).body.order.state).toBe('placed');
+        await clock(23, '09:30');
+        price(52.5);
+        expect((await sellNow({ quantity: 50 })).body.order.status).toBe('triggered');
+    });
+
+    it('worst: 장 마감에 팔 예약이 기다리고 있어도 지금 낸다. 크론은 그동안 익절을 새로 걸지 않지만, 이것은 사람이 누른 것이다', async () => {
+        await clock(22, '15:50');
+        await target({ condition: 'at_close', triggerPrice: undefined, validDays: undefined });
+        expect((await sellNow()).body.order.status).toBe('triggered');
     });
 
     it('누르는 사이 장이 닫혔으면 여느 예약처럼 다음 개장에 나간다', async () => {

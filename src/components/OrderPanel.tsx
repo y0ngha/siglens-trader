@@ -387,6 +387,13 @@ export function OrderPanel({
             : buyPrice && cash != null
               ? Math.floor(cash / buyPrice)
               : null;
+    /** 최대 수량에서 뺀 것. 걸어 두는 예약이면 대기 중인 매도는 빼지 않았다. */
+    const subtracted = [
+        holding?.botQuantity && `봇 ${holding.botQuantity}주`,
+        isDirect && pendingSell > 0 && `대기 중인 매도 ${pendingSell}주`,
+    ]
+        .filter(Boolean)
+        .join(', ');
     // 걸어 두는 매수는 현금으로 막지 않는다. 나갈 때의 가격과 현금은 지금 알 수 없다.
     const overMax = max != null && quantity > max && (isDirect || side === 'sell');
 
@@ -602,7 +609,7 @@ export function OrderPanel({
             // 회차마다 예약 하나. 서로 묶지 않는다(각자 가격에 닿을 때 나간다).
             const created: ConditionalOrder[] = [];
             /** 답을 못 받은 앞의 요청이 이미 건 것. */
-            let earlier: ConditionalOrder | null = null;
+            const earlier: ConditionalOrder[] = [];
             for (const content of parts!) {
                 try {
                     const { order, duplicate } = await once(
@@ -611,7 +618,7 @@ export function OrderPanel({
                     );
                     created.push(order);
                     putReservation(queryClient, order);
-                    if (duplicate) earlier = order;
+                    if (duplicate) earlier.push(order);
                 } catch (err) {
                     if (created.length === 0) throw err;
                     return { created, failure: err, earlier };
@@ -646,6 +653,12 @@ export function OrderPanel({
                     { list: 'open' },
                 );
             }
+            // 앞에서 건 것은 그때의 가격과 조건으로 걸려 있다. 지금 화면의 말로 적으면 안 된다.
+            const [first] = earlier;
+            const said =
+                first && created.length === 1
+                    ? `앞에서 이미 건 예약입니다. ${symbol} ${first.quantity}주 ${describeReservation(first)}.`
+                    : `예약했습니다. ${sent.summary}.${first ? ` ${earlier.length}건은 앞에서 이미 건 것입니다.` : ''}`;
             // 다음 주문은 처음부터다. 가격칸은 지금 가격으로 다시 채워진다.
             setSpecial(null);
             setAtText(null);
@@ -662,11 +675,7 @@ export function OrderPanel({
                     open: isWaiting,
                     ...(!isWaiting &&
                         sent.form.side === 'buy' && { bought: { broker: account.broker, symbol } }),
-                    // 앞에서 건 것이면 그때의 가격으로 걸려 있다. 지금 화면의 가격으로 적으면 안 된다.
-                    text: (earlier && created.length === 1
-                        ? `앞에서 이미 건 예약입니다. ${symbol} ${earlier.quantity}주 ${describeReservation(earlier)}. ${told}`
-                        : `예약했습니다. ${sent.summary}. ${told}`
-                    ).trim(),
+                    text: `${said} ${told}`.trim(),
                 },
                 { done: true, list: isWaiting ? 'open' : 'history' },
             );
@@ -1003,15 +1012,8 @@ export function OrderPanel({
             </div>
             <div className="text-2xs space-y-1 pt-0.5 break-keep text-neutral-500 empty:hidden">
                 {side === 'sell' && (holding?.botQuantity ?? 0) + pendingSell > 0 && (
-                    <p>
-                        {[
-                            holding?.botQuantity && `봇 ${holding.botQuantity}주`,
-                            pendingSell > 0 && `대기 중인 매도 ${pendingSell}주`,
-                        ]
-                            .filter(Boolean)
-                            .join(', ')}
-                        를 뺀 수량입니다.
-                    </p>
+                    // 가격을 옮기는 사이 이 줄이 사라지면 버튼이 움직인다. 할 말이 없어도 자리는 둔다.
+                    <p className={subtracted ? '' : 'invisible'}>{subtracted}를 뺀 수량입니다.</p>
                 )}
                 {side === 'sell' && reservedSell > 0 && (
                     <p>매도 예약 {reservedSell}주가 걸려 있습니다.</p>
