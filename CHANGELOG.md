@@ -1,5 +1,12 @@
 # Changelog
 
+# [0.57.0](https://github.com/y0ngha/siglens-trader/compare/v0.56.0...v0.57.0) (2026-12-25)
+
+
+### Features
+
+* 누르면 바로 반영되고, 적은 가격을 보고 주문의 종류를 앱이 정한다 ([#134](https://github.com/y0ngha/siglens-trader/issues/134)) ([80ab9ef](https://github.com/y0ngha/siglens-trader/commit/80ab9efd49a0e895333c5402576fca0f77eae0d4))
+
 # [0.56.0](https://github.com/y0ngha/siglens-trader/compare/v0.55.0...v0.56.0) (2026-12-24)
 
 
