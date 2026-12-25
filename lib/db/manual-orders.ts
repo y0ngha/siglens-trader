@@ -247,7 +247,7 @@ export async function noteCancel(db: Db, id: number, note: CancelNote): Promise<
 }
 
 /** 앱이 거둔 주문인가. 앱의 취소가 접수만 되고 이루어지지 않은 채 한참 뒤에 취소됐으면 아니다. */
-const isCanceledByApp = ({ rejectReason, cancelRequestedAt, resolvedAt }: ManualOrder) =>
+export const isCanceledByApp = ({ rejectReason, cancelRequestedAt, resolvedAt }: ManualOrder) =>
     !!rejectReason?.startsWith(BY_APP) &&
     (!cancelRequestedAt ||
         !resolvedAt ||
@@ -343,9 +343,10 @@ function afterCut(order: ManualOrder, wasCanceled?: boolean): Partial<Conditiona
         return { note: BLOCKED_OUTSIDE };
     }
     if (!isMarket) {
-        return isRefused
-            ? { note: `증권사가 지정가를 받지 않았습니다: ${why ?? '사유 없음'}` }
-            : {};
+        if (isRefused) return { note: `증권사가 지정가를 받지 않았습니다: ${why ?? '사유 없음'}` };
+        // 받아 놓고 거뒀다. 되풀이되면 이 장에는 다시 내지 않으므로(`api/_lib/resting.ts`) 왜 걸려 있지 않은지 적어 둔다.
+        const isDropped = order.status === 'canceled' && wasCanceled === false;
+        return isDropped ? { note: '증권사가 주문을 취소했습니다.' } : {};
     }
     if (isRefused) return { status: 'failed', note: `주문 거절: ${why ?? '사유 없음'}` };
     if (order.side === 'buy' && !isCanceledByApp(order)) {

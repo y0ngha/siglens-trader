@@ -12,6 +12,7 @@ import {
     getOpenReservationOrder,
     getReservationFills,
     getReservationOrders,
+    isCanceledByApp,
     isLiveManualOrder,
     isPartnerSelling,
     isUnsent,
@@ -63,6 +64,8 @@ export const restsAtBroker = ({ side, condition }: Pick<ConditionalOrder, 'side'
 
 /** 한 장에 이만큼 냈는데도 끝나지 않으면 무언가 잘못된 것이다. 더 내지 않는다. */
 export const MAX_PER_SESSION = 20;
+/** 증권사가 한 장에 이만큼 거뒀으면 이 장에서는 받지 않는 것이다. 한 번은 다시 걸어 본다. */
+const MAX_DROPS = 2;
 
 /** 증권사가 받지 않았다. 접수된 적이 없거나 호출 한도에 걸린 것처럼 나가지 못했을 뿐이면 다시 걸어 본다. */
 const isRefused = ({ status, rejectReason }: ManualOrder) =>
@@ -80,6 +83,9 @@ export type Whereabouts = 'placed' | 'checking' | 'scheduled' | 'watching';
 export const WAITS_REGULAR =
     '밤사이 가격이 크게 달라졌거나 주식 분할이 있어, 정규장에서 확인하고 주문합니다.';
 
+/** 증권사가 받아 놓고 거뒀다. 사람이 거뒀으면 예약이 끝나 여기까지 오지 않는다. */
+const isDropped = (o: ManualOrder) => o.status === 'canceled' && !isCanceledByApp(o);
+
 /** 이 장에서 이미 내 봤는데 증권사가 받지 않았는가. 고친 뒤면 앞선 거절은 옛 가격과 수량의 것이다. */
 function isRefusedIn(
     session: SessionWindow,
@@ -89,7 +95,11 @@ function isRefusedIn(
     const since = Math.max(session.start, (o.setAt ?? o.createdAt).getTime());
     const tried = orders.filter((x) => x.createdAt.getTime() >= since);
     const sent = tried.filter((x) => !isUnsent(x.rejectReason));
-    return tried.some(isRefused) || sent.length >= MAX_PER_SESSION;
+    return (
+        tried.some(isRefused) ||
+        tried.filter(isDropped).length >= MAX_DROPS ||
+        sent.length >= MAX_PER_SESSION
+    );
 }
 
 /** `orders`는 이 예약이 낸 주문 가운데 끝나지 않은 것과 지금 장에 낸 것이다(`getReservationOrders`). */

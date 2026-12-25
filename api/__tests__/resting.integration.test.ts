@@ -663,6 +663,67 @@ describe('정규장 밖에서도 지정가는 걸려 있다', () => {
         expect((await reservation(body.order.id)).status).toBe('triggered');
     });
 
+    describe('worst: 메리츠가 받아 놓고 잠시 뒤에 거둔다. 한 장에 같은 주문을 되풀이해 내지 않는다', () => {
+        const drop = () => Object.assign(meritz.orders.at(-1)!, { reason: 'DFD' });
+
+        it('데이장에서 두 번 거뒀으면 프리장에 낸다. 왜 걸려 있지 않은지 적어 둔다', async () => {
+            await clock(22, '21:00');
+            ctx.outside = 52.6;
+            const { body } = await target();
+            for (const at of ['21:01', '21:02', '21:03', '21:04']) {
+                drop();
+                await clock(22, at);
+                await rest();
+            }
+            expect(sentToMeritz()).toHaveLength(2);
+            expect(await reservation(body.order.id)).toMatchObject({
+                status: 'active',
+                state: 'scheduled',
+                startsAt: '2026-12-23T09:01:00.000Z',
+                note: '증권사가 주문을 취소했습니다.',
+            });
+            await clock(23, '04:01');
+            await rest();
+            expect(await reservation(body.order.id)).toMatchObject({ state: 'placed', note: null });
+        });
+
+        it('정규장에서 두 번 거뒀으면 앱이 지켜보다 값이 닿으면 시장가로 판다', async () => {
+            const { body } = await target();
+            for (const at of ['11:01', '11:02', '11:03', '11:04']) {
+                drop();
+                await minute(22, at, 52.5);
+            }
+            expect(sentToMeritz()).toHaveLength(2);
+            expect((await reservation(body.order.id)).state).toBe('watching');
+            await minute(22, '11:05', 53.6);
+            expect(sentToMeritz().at(-1)).toEqual(['매도', '시장가', HELD]);
+            expect((await reservation(body.order.id)).status).toBe('triggered');
+        });
+
+        it('고치면 처음부터 센다', async () => {
+            await clock(22, '21:00');
+            ctx.outside = 52.6;
+            const { body } = await target();
+            for (const at of ['21:01', '21:02', '21:03']) {
+                drop();
+                await clock(22, at);
+                await rest();
+            }
+            const { body: amended } = await amend(body.order.id, { triggerPrice: 54 });
+            expect(amended.order).toMatchObject({ state: 'placed', note: null });
+        });
+    });
+
+    it('앱이 거둔 것은 거절로 세지 않는다. 직접 내는 매도에 몇 번을 비켜 줘도 나머지를 다시 건다', async () => {
+        const { body } = await target();
+        for (const [i, at] of ['11:01', '11:02', '11:03'].entries()) {
+            expect((await manual({ quantity: 100 })).status).toBe(200);
+            await minute(22, at, 52.5);
+            expect(atMeritz()).toEqual([['매도', 53.5, HELD - 100 * (i + 1)]]);
+        }
+        expect((await reservation(body.order.id)).state).toBe('placed');
+    });
+
     it('지금 내는 30일 지정가를 받자마자 거뒀으면 나가지 못한 것이다. 예약으로 남기지 않는다', async () => {
         await clock(22, '21:00');
         ctx.outside = 52.6;

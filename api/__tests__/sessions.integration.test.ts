@@ -495,6 +495,22 @@ describe('어느 장에서 무엇이 어떤 순서로 일어나도 지정가 예
                     if ([...bySession.values()].some((n) => n > 1)) {
                         fail(`${when}: 예약 ${id}이 한 장에서 두 번 거절됐다`);
                     }
+                    // 받아 놓고 두 번 거둔 장에도 더 내지 않는다.
+                    const drops = of(id).filter(
+                        (o) =>
+                            o.status === 'canceled' &&
+                            o.cancelRequestedAt == null &&
+                            o.limitPrice != null &&
+                            o.createdAt.getTime() >= (setAt.get(id) ?? 0),
+                    );
+                    const sessionOf = (o: ManualOrder) => openSession(o.createdAt)?.start;
+                    const isRepeated = of(id).some(
+                        (o) =>
+                            o.limitPrice != null &&
+                            drops.filter((d) => d.id < o.id && sessionOf(d) === sessionOf(o))
+                                .length > 1,
+                    );
+                    if (isRepeated) fail(`${when}: 두 번 거둔 장에 예약 ${id}을 또 냈다`);
                 }
                 // 어디에도 보이지 않는 주문이 살아 있으면 안 된다.
                 for (const o of venue.live()) {
@@ -678,6 +694,12 @@ describe('어느 장에서 무엇이 어떤 순서로 일어나도 지정가 예
                         id: r.id,
                     });
                     log.push(`  취소 ${r.id} → ${status} ${body.error ?? ''}`);
+                },
+                '증권사가 거둠': async () => {
+                    // 토스는 하루가 끝나기 전에 거둔 적이 없고, 그러면 사람이 취소한 것과 가를 수 없다.
+                    if (venue.name === 'toss' || isShut()) return;
+                    venue.drop(() => true);
+                    log.push('  증권사가 걸려 있던 것을 모두 거뒀다');
                 },
                 '증권사 앱에서 취소': async () => {
                     if (isShut()) return;
@@ -907,6 +929,8 @@ describe('하루가 끝날 때: 토스는 19:50에 거뒀다고 말하고, 메�
         expect(await find(id)).toMatchObject({
             state: 'scheduled',
             startsAt: '2026-12-23T01:01:00.000Z',
+            // 날마다 있는 일이다. 증권사가 취소했다고 알리지 않는다.
+            note: null,
         });
         await ticks(22, ['20:01', '20:02']);
         expect(toss.state.orders).toHaveLength(2);
