@@ -1,5 +1,12 @@
 # Changelog
 
+# [0.60.0](https://github.com/y0ngha/siglens-trader/compare/v0.59.0...v0.60.0) (2026-12-25)
+
+
+### Features
+
+* 숨어 있던 예약 기능을 각각 묻는 자리로 옮긴다 ([#138](https://github.com/y0ngha/siglens-trader/issues/138)) ([acfe242](https://github.com/y0ngha/siglens-trader/commit/acfe2423755ef1c102e8db0056b4c5480a52daba))
+
 # [0.59.0](https://github.com/y0ngha/siglens-trader/compare/v0.58.0...v0.59.0) (2026-12-25)
 
 
