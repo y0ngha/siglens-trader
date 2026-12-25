@@ -17,6 +17,7 @@ import {
     isLiveOrder,
     isNoAnswer,
     levelsFor,
+    myAvgPrice,
     myShare,
     orderStart,
     orderStatus,
@@ -396,6 +397,14 @@ describe('내 몫', () => {
         ['봇의 것뿐', held({ botQuantity: 13, manualQuantity: 0 }), [13, 80, false]],
     ])('%s', (_name, h, [quantity, avgPrice, blended]) => {
         expect(myShare(h)).toEqual({ quantity, avgPrice, blended });
+    });
+    it.each([
+        ['내 평단을 안다', held({}), 50],
+        ['worst: 봇의 주식이 섞여 셀 수 없다', held({ manualAvgPrice: null }), null],
+        ['worst: 증권사가 평단을 주지 않았다', held({ botQuantity: 0, avgPrice: 0 }), null],
+        ['보유가 없다', undefined, null],
+    ])('손익을 셀 평단: %s', (_name, h, expected) => {
+        expect(myAvgPrice(h)).toBe(expected);
     });
 });
 

@@ -997,6 +997,48 @@ describe('OrderPanel: 지정가', () => {
         expect(screen.getByLabelText('가격')).toHaveValue('196.80');
     });
 
+    it('적은 가격이 하는 일은 가격칸의 이름이다. 아래 줄에 또 적지 않는다', () => {
+        renderPanel({ holding, firstSide: 'sell' });
+        limit();
+        const line = () => screen.getByTestId('order-how').textContent;
+        expect(screen.queryByTestId('price-role')).not.toBeInTheDocument();
+        expect(line()).toBe('지금 지정가로 팝니다');
+        for (const [price, role, text] of [
+            ['190', '손절', '$190.00까지 내리면 시장가로 팝니다'],
+            ['220', '익절', '토스에 지정가로 걸립니다'],
+        ] as const) {
+            set('가격', price);
+            expect(screen.getByTestId('price-role')).toHaveTextContent(role);
+            expect(line()).toBe(text);
+        }
+        // 버튼 위에는 금액만 있다. 손익은 가격 옆에 있다.
+        expect(screen.getAllByText('+$40.00 (+22.2%)')).toHaveLength(1);
+    });
+
+    it('살 때는 들고 있는 종목이어도 손익을 적지 않는다', () => {
+        renderPanel({ holding });
+        limit();
+        set('가격', '190');
+        expect(screen.queryByText(/^[+-]\$/)).not.toBeInTheDocument();
+        expect(screen.queryByText(/^[+-][\d.]+%$/, { selector: 'span.block' })).toBeNull();
+    });
+
+    it('+로 고르는 수량: 파는 것은 가진 만큼까지, 사는 것은 현금보다 많아도 된다', () => {
+        renderPanel({ holding });
+        limit();
+        // 현금 $1,000로는 5주까지다. 걸어 두는 매수의 현금은 나갈 때의 것이다.
+        set('수량', '5');
+        flip('수량 늘리기');
+        expect(screen.getByLabelText('수량')).toHaveValue('6');
+        choose('매도');
+        const max = Number(
+            /최대 (\d+)주/.exec(screen.getByRole('button', { name: /^최대/ }).textContent!)![1],
+        );
+        set('수량', String(max));
+        flip('수량 늘리기');
+        expect(screen.getByLabelText('수량')).toHaveValue(String(max));
+    });
+
     it('+, −는 고른 기준에서 1%씩이다. 손절, 익절 창과 같다', () => {
         vi.stubGlobal('localStorage', memoryStorage());
         renderPanel({ holding, firstSide: 'sell' });
@@ -1701,6 +1743,15 @@ describe('OrderPanel: 예약', () => {
             within(screen.getByRole('list', { name: '회차' }))
                 .getAllByRole('listitem')
                 .map((li) => [...li.querySelectorAll('input')].map((i) => i.value).join(' '));
+
+        it('마지막 가격의 +, −는 비었으면 첫 가격에서 시작한다', () => {
+            renderPanel();
+            special('split');
+            set('첫 가격', '180');
+            flip('마지막 가격 줄이기');
+            // $180은 현재가 $200에서 -10%다.
+            expect(screen.getByLabelText('마지막 가격')).toHaveValue('178.00');
+        });
 
         it('첫 가격에서 마지막 가격까지 예약 여러 개로 건다. 회차마다 한 줄이다', async () => {
             renderPanel();

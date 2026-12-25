@@ -1459,6 +1459,10 @@ describe('TradePage: 화면', () => {
         // 매수 예약은 이 창의 것이 아니다.
         const row = popup().getByRole('listitem');
         expect(row).toHaveTextContent('손절 $90.00 시장가 3주');
+        // 거기서 고쳐도 같은 가격칸이다. 평단 $100에서 센다.
+        await user.click(within(row).getByRole('button', { name: /수정$/ }));
+        expect(within(row).getByText('-$30.00 (-10.0%)')).toBeInTheDocument();
+        await user.click(within(row).getByRole('button', { name: /닫기$/ }));
         await user.click(within(row).getByRole('button', { name: /취소$/ }));
         expect(mockedApi.cancelCondition).toHaveBeenCalledWith(7);
     });

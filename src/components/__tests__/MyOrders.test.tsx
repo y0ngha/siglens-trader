@@ -929,6 +929,51 @@ describe('MyOrders', () => {
                 expect(price()).toHaveValue('360.00');
             });
 
+            it('worst: 평단은 그 주문의 계좌의 것이다. 같은 종목을 두 계좌가 들고 있어도 그렇다', async () => {
+                at(300);
+                const other = { ...account.holdings![1]!, avgPrice: 200 };
+                mocked.getManualOrders.mockResolvedValue([
+                    order({
+                        broker: 'meritz',
+                        symbol: 'TSLA',
+                        side: 'sell',
+                        quantity: 1,
+                        limitPrice: '330',
+                    }),
+                ]);
+                const meritz = { ...account, broker: 'meritz', holdings: [other] };
+                const user = renderList({ accounts: [account, meritz] });
+                await user.click(await screen.findByRole('button', { name: 'TSLA 매도 1주 정정' }));
+                expect(screen.getByText('+$130.00 (+65.0%)')).toBeInTheDocument();
+            });
+
+            it('들고 있는 종목을 더 사는 주문에는 손익이 없다', async () => {
+                at(300);
+                mocked.getManualOrders.mockResolvedValue([
+                    order({ symbol: 'TSLA', limitPrice: '270' }),
+                ]);
+                const user = renderList();
+                await user.click(await screen.findByRole('button', { name: 'TSLA 매수 5주 정정' }));
+                expect(await screen.findByText('현재가에서 -10.0%')).toBeInTheDocument();
+                expect(screen.queryByText(/^[+-]\$/)).not.toBeInTheDocument();
+                await user.click(screen.getByRole('radio', { name: '평단' }));
+                flip('평단 -5%');
+                expect(price()).toHaveValue('285.00');
+            });
+
+            it('익절은 목록에서도 가격칸에서도 초록이다. 손절은 빨강이다', async () => {
+                at(160);
+                mocked.getConditions.mockResolvedValue([
+                    reservation(),
+                    reservation({ id: 2, condition: 'price_gte', triggerPrice: '180' }),
+                ]);
+                const user = renderList();
+                expect(await screen.findByText('손절')).toHaveClass('text-red-400');
+                expect(screen.getByText('익절')).toHaveClass('text-green-400');
+                await user.click(screen.getByRole('button', { name: 'AAPL 익절 3주 수정' }));
+                expect(screen.getByTestId('price-role')).toHaveClass('text-green-400');
+            });
+
             it('정규장 밖이면 지금 거래되는 가격에서 잰다. +를 누르면 현재가에 붙는다', async () => {
                 at(200, { extended: { price: 191 } });
                 mocked.getManualOrders.mockResolvedValue([order()]);

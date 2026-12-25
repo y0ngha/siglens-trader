@@ -58,11 +58,20 @@ describe('PriceField', () => {
     });
 
     it('사는 가격이거나 평단을 모르면 손익이 없다', () => {
-        const { rerender } = render(<Harness first="198" />);
-        expect(screen.queryByText(/\$/)).not.toBeInTheDocument();
+        const { container, rerender } = render(<Harness first="198" />);
+        const row = container.querySelector('.\\@container')!;
+        expect(row).toHaveTextContent(/^가격 현재가에서 -1\.0%−\+$/);
         rerender(<Harness first="198" shares={3} avgPrice={null} />);
-        expect(screen.queryByText(/\$/)).not.toBeInTheDocument();
-        expect(screen.getByText('현재가에서 -1.0%')).toBeInTheDocument();
+        expect(row).toHaveTextContent(/^가격 현재가에서 -1\.0%−\+$/);
+    });
+
+    it('손익은 한 줄을 넘지 않게 천 달러부터 센트를 뺀다. 두 줄이 되면 아래의 버튼이 밀려난다', () => {
+        const { rerender } = render(<Harness first="198.01" shares={55} />);
+        expect(screen.getByText('+$990.55 (+10.0%)')).toBeInTheDocument();
+        rerender(<Harness first="198.01" shares={100} />);
+        expect(screen.getByText('+$1,801 (+10.0%)')).toBeInTheDocument();
+        fireEvent.change(box(), { target: { value: '161.99' } });
+        expect(screen.getByText('-$1,801 (-10.0%)')).toBeInTheDocument();
     });
 
     it('+, −는 고른 기준에서 1%씩, 정수 %에 맞춘다. 기준을 바꾸면 바로 그 기준이다', () => {
