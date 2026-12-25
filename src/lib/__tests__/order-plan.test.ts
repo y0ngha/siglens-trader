@@ -272,6 +272,15 @@ describe('planSpecial: 가격 하나로 정할 수 없는 예약이 하는 일',
             '05:55에 시장가로 팝니다',
         ],
         [
+            // 06:01에 보면 방금 지난 마감과 같은 글자다.
+            '다음 장의 장 마감',
+            {
+                special: 'at_close',
+                quote: { ...PRE, closesAt: new Date(2026, 11, 24, 6, 0).toISOString() },
+            },
+            '12. 24. 05:55에 시장가로 팝니다',
+        ],
+        [
             '장 마감(시각을 모름)',
             { special: 'at_close', quote: PRE },
             '마감 5분 전에 시장가로 팝니다',

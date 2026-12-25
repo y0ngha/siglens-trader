@@ -264,7 +264,6 @@ export function PriceField({
                     // 매수와 매도는 다른 배지들이다. 넘겨 둔 자리를 물려받지 않는다.
                     key={basisOf}
                     label={`${daily ? '퍼센트' : label} 고르기`}
-                    value={daily ? String(signedPct(daily.value)) : value}
                     wide={onDaily != null}
                     lead={
                         <BasisChoices
@@ -392,7 +391,7 @@ export function PercentField({
     return (
         <>
             <PercentRow {...field} isPlaced />
-            <ChipRow label="퍼센트 고르기" value={String(signedPct(field.daily.value))}>
+            <ChipRow label="퍼센트 고르기">
                 <PercentChips daily={field.daily} percents={percents} />
             </ChipRow>
         </>

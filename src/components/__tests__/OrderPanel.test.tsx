@@ -2039,6 +2039,53 @@ describe('OrderPanel: 예약', () => {
             expect(whens()).toEqual(['지금*', '장 마감', '다음 장']);
         });
 
+        it('worst: 고른 장 마감이 지나면 다음 장의 마감이고, 날짜가 보인다. 글자가 그대로면 오늘인 줄 안다', async () => {
+            vi.setSystemTime(new Date(2026, 11, 24, 5, 50));
+            const today = { ...quote, closesAt: new Date(2026, 11, 24, 6, 0).toISOString() };
+            const { rerender } = renderPanel({ quote: today, holding, firstSide: 'sell' });
+            choose('장 마감');
+            expect(how()).toBe('05:55에 시장가로 팝니다');
+            vi.setSystemTime(new Date(2026, 11, 24, 6, 1));
+            const closesAt = new Date(2026, 11, 25, 3, 0).toISOString();
+            rerender({ quote: { ...today, ...closed, session: 'after', closesAt } });
+            expect(whens()).toEqual(['장 시작', '장 마감*']);
+            expect(how()).toBe('12. 25. 02:55에 시장가로 팝니다');
+        });
+
+        it('worst: 시세가 오기 전에 누른 시장가도 고른 것이다. 저절로 지정가로 바뀌면 안 된다', () => {
+            const { rerender } = renderPanel({ quote: undefined });
+            // 아직 정하지 않았다.
+            expect(screen.getByRole('radio', { name: '시장가' })).not.toBeChecked();
+            choose('시장가');
+            rerender({ quote: { ...quote, marketOpen: false, session: 'after' } });
+            expect(screen.getByRole('radio', { name: '시장가' })).toBeChecked();
+            expect(submitButton()).toHaveTextContent(/^매수 예약$/);
+        });
+
+        it('주문이 나가면 다른 방식에 남겨 둔 것도 잊는다. 답을 기다리는 동안 고른 것은 남는다', async () => {
+            renderPanel({ holding, firstSide: 'sell' });
+            choose('장 마감');
+            choose('지정가');
+            set('가격', '210');
+            await press();
+            await screen.findByRole('status');
+            choose('시장가');
+            expect(whens()).toEqual(['지금*', '장 마감', '다음 장']);
+            // 종가에서 몇 %를 남겨 둔 채 시장가로 냈다.
+            choose('종가');
+            choose('시장가');
+            let answer!: () => void;
+            mocked.placeOrder.mockReturnValueOnce(
+                new Promise((ok) => (answer = () => ok({ order: order({ side: 'sell' }) }))),
+            );
+            await press();
+            choose('장 마감');
+            await act(async () => answer());
+            expect(whens()).toEqual(['지금', '장 마감*', '다음 장']);
+            choose('지정가');
+            expect(screen.queryByLabelText('퍼센트')).not.toBeInTheDocument();
+        });
+
         describe('답을 잃은 시장가', () => {
             const opensAt = '2026-12-28T14:30:00.000Z';
             const open = { ...quote, opensAt };
@@ -2953,6 +3000,57 @@ describe('OrderPanel: 예약', () => {
             expect(summary()).toBe('회차는 모두 현재가보다 낮아야 합니다');
             goBack();
             expect(how()).toBe('손절 $198.00까지 내리면 시장가로 팝니다');
+        });
+
+        it('worst: 답을 기다리는 동안 다른 주문을 적기 시작했으면 남은 회차로 덮지 않는다. 매수 회차가 손절 매도로 바뀐다', async () => {
+            let refuse!: (err: Error) => void;
+            mocked.createCondition
+                .mockResolvedValueOnce(placed)
+                .mockReturnValueOnce(new Promise((_, fail) => (refuse = fail)));
+            renderPanel({ holding: mine });
+            split('3', '190', '170', '3');
+            await press();
+            await waitFor(() => expect(mocked.createCondition).toHaveBeenCalledTimes(2));
+            choose('매도');
+            goBack();
+            choose('시장가');
+            set('수량', '2');
+            await act(async () => refuse(new ApiError(409, '{"error":"거부"}')));
+            expect(await screen.findByRole('alert')).toHaveTextContent(
+                '3건 중 1건만 예약했습니다.',
+            );
+            expect(summary()).toBe('토스에서 NVDA 2주 시장가 매도');
+            expect(screen.queryByRole('list', { name: '회차' })).not.toBeInTheDocument();
+        });
+
+        describe('시세를 못 읽는 동안', () => {
+            const lost = { ...quote, price: null };
+
+            it('worst: 고친 첫 가격은 시세가 오면 읽는다. 모르는 채로 지정가라고 정하면 손절이 지금 파는 주문이 된다', () => {
+                const { rerender } = renderPanel({ holding: mine, firstSide: 'sell' });
+                choose('지정가');
+                special('split');
+                rerender({ quote: lost });
+                set('첫 가격', '190');
+                goBack();
+                rerender({ quote });
+                expect(how()).toBe('손절 $190.00까지 내리면 시장가로 팝니다');
+                expect(screen.getByRole('radio', { name: '30일' })).toBeChecked();
+            });
+
+            it('worst: 손절에서 나누기 시작했으면 시세가 지나쳐 돌아와도 손절이다', () => {
+                const { rerender } = renderPanel({ holding: mine, firstSide: 'sell' });
+                choose('지정가');
+                set('가격', '190');
+                rerender({ quote: lost });
+                special('split');
+                expect(screen.getByLabelText('첫 가격')).toHaveValue('190');
+                rerender({ quote: { ...quote, price: 188 } });
+                expect(rows()).toEqual(['182.36 1', '176.72 1', '171.08 1']);
+                expect(submitButton()).toHaveTextContent(/^손절 걸기$/);
+                goBack();
+                expect(summary()).toBe('손절은 현재가보다 낮아야 합니다');
+            });
         });
 
         it('worst: 이미 고른 것을 또 눌러도 아무것도 바뀌지 않는다. 고친 회차가 사라지거나 손절이 익절이 되면 안 된다', () => {

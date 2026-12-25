@@ -356,8 +356,8 @@ export function OrderPanel({
     }, [isPriceShown, reads, source, side, atText, price]);
     // 시세를 모르는 채로 나누기 시작했거나 가격을 정했으면 처음 받은 시세로 센다.
     useEffect(() => {
-        if (split && price != null) setSplit(withQuote(split, price));
-    }, [split, price]);
+        if (split && price != null) setSplit(withQuote(side, split, price));
+    }, [side, split, price]);
 
     // 떠 있는 채로 뒤의 차트나 분석에서 다른 가격을 골랐다. 나눠 거는 중이면 첫 가격만 바꾼다. 방향이 다르면 새 주문이다: 고른 것은 "이
     // 가격에 매수"인데 매도 칸에 가격만 넣으면 반대로 나간다.
@@ -394,11 +394,8 @@ export function OrderPanel({
     /** 지금 하는 일: 걸어 두는 지정가인가, 지켜보는 손절이나 돌파 매수인가. 시세를 모르는 채로 적은 가격은 적은 그대로 나가는 지정가다. */
     const condition = parts ? parts.condition : dailyPct && conditionOf(dailyPct);
     const readAs: PriceReading =
-        (condition
-            ? readingOf(side, condition)
-            : parts
-              ? firstReading(side, split!, parts.first)
-              : reads) ?? 'limit';
+        (condition ? readingOf(side, condition) : split ? firstReading(side, split) : reads) ??
+        'limit';
     // 팔려고 거는 예약은 남아 있어야 하는 것(손절, 나눠 파는 익절)이라 30일로 시작한다. 지정가 하나는 당일 주문이다.
     const chosenDays = days[readAs] ?? (side === 'sell' && (special || readAs === 'stop') ? 30 : 1);
     const plan = special
@@ -633,6 +630,9 @@ export function OrderPanel({
             if (result.ok) {
                 setQuantityText('1');
                 setDays({});
+                // 보이지 않게 남겨 둔 것도 앞 주문의 것이다. 보이는 것은 그사이 고른 다음 주문의 것이라 둔다.
+                if (single === 'limit') setWhen(null);
+                else setDaily(null);
                 // 지금 내겠다고 고른 것은 나간 주문의 것이다. 남으면 이어서 손절을 걸려고 내린 가격이 바로 파는 주문이 된다.
                 setSource('picked');
             } else {
@@ -682,8 +682,11 @@ export function OrderPanel({
                 // 걸린 회차는 지우고 남은 것만 둔다. 그대로 두면 다시 누를 때 두 번 걸린다.
                 const left = withLeft(sent.form.split!, sent.rows!.slice(created.length));
                 const rest = { split: left, quantityText: left.quantityText! };
-                setSplit(rest.split);
-                setQuantityText(rest.quantityText);
+                // 답을 기다리는 동안 다른 주문을 적기 시작했으면 건드리지 않는다. 매도로 바꿔 둔 칸에 매수 회차를 넣으면 손절로 나간다.
+                if (split && side === sent.form.side) {
+                    setSplit(rest.split);
+                    setQuantityText(rest.quantityText);
+                }
                 if (!isUnknown(failure)) giveBack({ ...sent.form, ...rest });
                 const others = isUnknown(failure)
                     ? '그다음 것은 답을 받지 못해 걸렸을 수 있으니 대기 목록을 확인하세요.'
@@ -852,11 +855,7 @@ export function OrderPanel({
         }
         // 보이던 것에서 이어 간다: 손절로 적거나 나누던 것이면 손절의 첫 배지다. 시장가에서는 보이던 가격이 없다. 앞에서 적어 둔 손절을 따라가면
         // 고르지 않은 쪽에서 시작한다.
-        const aim = parts
-            ? firstReading(side, split!, parts.first)
-            : single === 'market'
-              ? null
-              : reads;
+        const aim = split ? firstReading(side, split) : single === 'market' ? null : reads;
         setDaily({ basis, pct: null, aim: { side, reads: aim } });
         setKind('limit');
         leaveSplit();
@@ -885,7 +884,7 @@ export function OrderPanel({
     const changeSplit = (on: boolean) => {
         if (on) return setSplit(splitFrom(side, reads));
         if (split!.firstText != null && parts!.first > 0) {
-            toPrice(split!.firstText, firstReading(side, split!, parts!.first), 'picked');
+            toPrice(split!.firstText, firstReading(side, split!), 'picked');
         } else {
             refill();
         }
@@ -1032,7 +1031,12 @@ export function OrderPanel({
     const priceArea = (
         // 호가창 옆에서는 바로 위가 방향이다. 줄로 가르지 않는다.
         <section className={book ? 'flex flex-col gap-2' : area}>
-            <Choices label="주문 방식" options={KINDS} value={kind} onChange={changeKind} />
+            <Choices
+                label="주문 방식"
+                options={KINDS}
+                value={split ? 'limit' : chosenKind}
+                onChange={changeKind}
+            />
             {priceField}
             {how}
         </section>

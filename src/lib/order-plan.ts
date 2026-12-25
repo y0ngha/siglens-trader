@@ -200,7 +200,10 @@ export function planSpecial({
         const at = quote?.closesAt && Date.parse(quote.closesAt) - BEFORE_CLOSE_MS;
         return {
             ...timed,
-            name: at ? `${clockText(at, now)}에` : '마감 5분 전에',
+            // 정규장이 아니면 다음 장의 마감이다. 날짜가 없으면 방금 지난 마감과 같은 글자다.
+            name: at
+                ? `${quote.marketOpen ? clockText(at, now) : shortDateTime(at)}에`
+                : '마감 5분 전에',
             problem: isClosing(quote, now) ? '마감이 5분도 남지 않았습니다' : null,
         };
     }

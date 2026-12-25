@@ -80,7 +80,8 @@ export function Choices<T extends string | number>({
     label: string;
     /** 색을 주면 골랐을 때 그 색이다(매수, 매도). */
     options: ReadonlyArray<readonly [value: T, text: string, tone?: string]>;
-    value: T;
+    /** 아직 정하지 않았으면 null이고, 떠 있는 칸이 없다. */
+    value: T | null;
     onChange: (value: T) => void;
     /** 배지와 한 줄에 놓는 높이. 누르는 자리는 그대로 44px이다. */
     small?: boolean;
@@ -167,38 +168,43 @@ export function Chip({
     );
 }
 
-/** `px-3`. */
-const ROW_PAD_PX = 12;
+/** 오른쪽 끝에서 배지가 흐려지는 폭(`pr-5`). */
+const FADE_PX = 20;
 /**
- * 옆으로 넘기는 추천들. 상자의 끝까지 닿아, 잘린 것이 아니라 더 있는 것으로 보인다. 배지를 정하는 것(`lead`)은 넘겨도 왼쪽에 남고, 좁은
+ * 옆으로 넘기는 추천들. 더 있는 것은 오른쪽 끝에서 흐려진다. **배지의 처음에서만 멈춘다**: 왼쪽이 잘린 가격($185.71의 "35.71")은 다른 가격으로
+ * 읽힌다. 저절로 넘기지 않는다: 적힌 가격은 바로 위 칸에 있고, 넘기면 앞의 %가 가려진다. 배지를 정하는 것(`lead`)은 넘겨도 왼쪽에 남고, 좁은
  * 칸(호가창 옆)에서는 윗줄로 올라간다. `lead`가 넓으면(`wide`) 더 일찍 올라간다: 옆에 배지가 둘은 보여야 한다.
  */
 export function ChipRow({
     label,
     lead,
     wide = false,
-    value,
     children,
 }: {
     label: string;
     /** 배지를 정하는 것(무엇에서 재는가). */
     lead?: ReactNode;
     wide?: boolean;
-    /** 지금 적혀 있는 값. 바뀔 때마다 그 배지가 보이게 넘긴다. */
-    value: string | null;
     children: ReactNode;
 }) {
     const ref = useRef<HTMLDivElement>(null);
-    // 적힌 값이 바뀔 때만 넘긴다. "현재가 -3%"는 시세가 오갈 때마다 고른 것이 됐다가 아니게 된다: 그때마다 넘기면 누르려던 배지가 손가락
-    // 밑에서 바뀐다.
-    useEffect(() => {
+    /** 이 배지가 흐려지지 않고 다 보이면서, 맨 앞이 어느 배지의 처음인 자리. 칸보다 넓은 배지면 그 배지의 처음이다. */
+    const stopFor = (chip: HTMLElement) => {
         const row = ref.current!;
-        const chip = row.querySelector<HTMLElement>('[aria-pressed="true"]');
-        if (!chip) return;
-        const most = chip.offsetLeft - ROW_PAD_PX;
-        const least = chip.offsetLeft + chip.offsetWidth + ROW_PAD_PX - row.clientWidth;
-        row.scrollLeft = Math.max(least, Math.min(most, row.scrollLeft));
-    }, [value]);
+        const least = chip.offsetLeft + chip.offsetWidth + FADE_PX - row.clientWidth;
+        const starts = ([...row.children] as HTMLElement[]).map(
+            (each) => each.offsetLeft - (row.firstElementChild as HTMLElement).offsetLeft,
+        );
+        const own = starts[[...row.children].indexOf(chip)]!;
+        return { least, stop: Math.min(own, starts.find((at) => at >= least) ?? own) };
+    };
+    // 끝까지 밀어도 배지의 처음에서 멈추게, 모자란 만큼 뒤에 빈칸을 둔다.
+    useEffect(() => {
+        const last = ref.current!.lastElementChild;
+        if (!last) return;
+        const { least, stop } = stopFor(last as HTMLElement);
+        ref.current!.style.setProperty('--tail', `${least > 0 ? Math.max(0, stop - least) : 0}px`);
+    });
     return (
         <div role="group" aria-label={label} className="@container -mx-3 -my-1.5">
             <div className={`flex flex-col ${wide ? '@xs:flex-row' : '@3xs:flex-row'}`}>
@@ -209,7 +215,20 @@ export function ChipRow({
                 )}
                 <div
                     ref={ref}
-                    className={`scrollbar-hide relative flex min-w-0 flex-1 gap-1.5 overflow-x-auto px-3 ${lead ? (wide ? '@xs:pl-1.5' : '@3xs:pl-1.5') : ''}`}
+                    // 끝에서 흐려진 배지를 눌렀으면 다 보이게 넘긴다.
+                    onClick={(e) => {
+                        const chip = (e.target as Element).closest('button');
+                        if (!chip) return;
+                        const { least, stop } = stopFor(chip);
+                        if (e.currentTarget.scrollLeft < least) e.currentTarget.scrollLeft = stop;
+                    }}
+                    className={`scrollbar-hide relative flex min-w-0 flex-1 snap-x snap-mandatory scroll-pr-5 scroll-pl-3 gap-1.5 overflow-x-auto [mask-image:linear-gradient(to_right,transparent,black_0.375rem,black_calc(100%-1.25rem),transparent)] pr-5 pl-3 *:snap-start after:-ml-1.5 after:w-(--tail) after:shrink-0 after:content-[''] motion-safe:scroll-smooth ${
+                        lead
+                            ? wide
+                                ? '@xs:scroll-pl-1.5 @xs:pl-1.5'
+                                : '@3xs:scroll-pl-1.5 @3xs:pl-1.5'
+                            : ''
+                    }`}
                 >
                     {children}
                 </div>

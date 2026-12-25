@@ -115,12 +115,16 @@ export function withLeft(form: SplitForm, left: SplitRow[]): SplitForm {
         edited: { rows: left, setAt },
     };
 }
-/** 시세를 모르는 채로 정한 것은 처음 받은 시세로 센다. */
-export function withQuote(form: SplitForm, price: number): SplitForm {
-    const { base, setAt, edited } = form;
+/**
+ * 시세를 모르는 채로 정한 것은 처음 받은 시세로 센다. 시작한 가격도 그때 다시 본다: 시세가 없는 동안 손절에서 나누기 시작했는데 그사이 시세가
+ * 지나쳤으면, 그 가격에서는 익절로 나뉜다.
+ */
+export function withQuote(side: Side, form: SplitForm, price: number): SplitForm {
+    const { base, setAt, edited, from, aim } = form;
     if (base != null && setAt != null && edited?.setAt !== null) return form;
     return {
         ...form,
+        from: base != null || canSplitFrom(side, Number(from), aim, price) ? from : null,
         base: base ?? price,
         setAt: setAt ?? price,
         edited: edited && { ...edited, setAt: edited.setAt ?? price },
@@ -130,9 +134,12 @@ export function withQuote(form: SplitForm, price: number): SplitForm {
 export const sharesOf = (rows: SplitRow[]) =>
     rows.reduce((sum, row) => sum + (Number(row.quantity) || 0), 0);
 
-/** 첫 가격이 무엇을 하려던 것인가: 정한 그때의 시세로 읽는다. 지웠으면 나누기 시작할 때 하려던 일이다. */
-export const firstReading = (side: Side, form: SplitForm, first: number): PriceReading | null =>
-    readPicked(side, first, form.base) ?? form.aim;
+/**
+ * 첫 가격으로 하려던 일. 고쳤으면 고친 그때의 시세로 읽고(모르면 null: 시세가 오면 읽는다), 손대지 않았거나 지웠으면 나누기 시작할 때 하려던
+ * 일이다.
+ */
+export const firstReading = (side: Side, { firstText, base, aim }: SplitForm) =>
+    Number(firstText) > 0 ? readPicked(side, Number(firstText), base) : aim;
 
 /** 적은 수량. 나누는 중이면 그 안에서 적은 것이 먼저다. */
 export const typedQuantity = (form: { split: SplitForm | null; quantityText: string }): string =>
