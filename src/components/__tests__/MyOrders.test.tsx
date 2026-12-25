@@ -12,6 +12,7 @@ import {
     type ManualOrder,
     type OutsideOrder,
 } from '@/lib/api';
+import { memoryStorage } from '@/lib/__tests__/memory-storage';
 import { humanUser } from '@/test-utils/human-user';
 
 vi.mock('@/lib/api', async (orig) => ({
@@ -26,6 +27,7 @@ vi.mock('@/lib/api', async (orig) => ({
         cancelCondition: vi.fn(),
         amendOrder: vi.fn(),
         amendCondition: vi.fn(),
+        getQuote: vi.fn(),
     },
 }));
 const mocked = vi.mocked(api);
@@ -859,8 +861,7 @@ describe('MyOrders', () => {
             await user.click(await screen.findByRole('button', { name: 'NVDA 매수 5주 정정' }));
             expect(screen.getByLabelText('바꿀 수량')).toHaveValue('3');
             expect(screen.getByRole('button', { name: '정정하기' })).toBeDisabled();
-            await user.click(screen.getByRole('button', { name: '가격 늘리기' }));
-            expect(screen.getByLabelText('가격')).toHaveValue('190.10');
+            field('가격', '190.10');
             await user.click(screen.getByRole('button', { name: '정정하기' }));
             expect(mocked.amendOrder).toHaveBeenCalledWith(1, { limitPrice: 190.1 });
             expect(await screen.findByRole('status')).toHaveTextContent('정정했습니다.');
@@ -900,6 +901,92 @@ describe('MyOrders', () => {
             expect(!!screen.queryByText('현재가를 지나면 바로 체결됩니다.')).toBe(asks);
             await user.click(screen.getByRole('button', { name: '정정하기' }));
             expect(mocked.amendOrder).toHaveBeenCalledTimes(asks ? 0 : 1);
+        });
+
+        describe('주문 창과 같은 가격칸이다', () => {
+            beforeEach(() => vi.stubGlobal('localStorage', memoryStorage()));
+            afterEach(() => void vi.unstubAllGlobals());
+            const price = () => screen.getByLabelText('가격');
+            const flip = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
+            const at = (now: number, over = {}) =>
+                mocked.getQuote.mockResolvedValue({ price: now, extended: null, ...over } as never);
+
+            it('보고 있지 않은 종목이어도 그 종목의 현재가와 내 평단에서 잰다', async () => {
+                at(110);
+                mocked.getManualOrders.mockResolvedValue([
+                    order({ symbol: 'TSLA', side: 'sell', quantity: 1, limitPrice: '330' }),
+                ]);
+                const user = renderList();
+                await user.click(await screen.findByRole('button', { name: 'TSLA 매도 1주 정정' }));
+                expect(mocked.getQuote).toHaveBeenCalledWith('TSLA', expect.anything());
+                // 평단 $300, 1주.
+                expect(await screen.findByText('현재가에서 +200.0%')).toBeInTheDocument();
+                expect(screen.getByText('+$30.00 (+10.0%)')).toBeInTheDocument();
+                await user.click(screen.getByRole('radio', { name: '평단' }));
+                flip('가격 늘리기');
+                expect(price()).toHaveValue('333.00');
+                flip('평단 +20%');
+                expect(price()).toHaveValue('360.00');
+            });
+
+            it('정규장 밖이면 지금 거래되는 가격에서 잰다. +를 누르면 현재가에 붙는다', async () => {
+                at(200, { extended: { price: 191 } });
+                mocked.getManualOrders.mockResolvedValue([order()]);
+                const user = renderList();
+                await user.click(await screen.findByRole('button', { name: 'NVDA 매수 5주 정정' }));
+                expect(await screen.findByText('현재가에서 -0.5%')).toBeInTheDocument();
+                flip('가격 늘리기');
+                expect(price()).toHaveValue('191.00');
+                // 산 적이 없는 종목이다.
+                expect(screen.getByRole('radio', { name: '평단' })).toBeDisabled();
+            });
+
+            it('worst: 시세를 못 읽어도 고칠 수 있다. +, −는 적힌 가격에서 움직인다', async () => {
+                mocked.getQuote.mockRejectedValue(new Error('offline'));
+                mocked.getManualOrders.mockResolvedValue([order()]);
+                const user = renderList();
+                await user.click(await screen.findByRole('button', { name: 'NVDA 매수 5주 정정' }));
+                flip('가격 줄이기');
+                expect(price()).toHaveValue('188.10');
+                await user.click(screen.getByRole('button', { name: '정정하기' }));
+                expect(mocked.amendOrder).toHaveBeenCalledWith(1, { limitPrice: 188.1 });
+            });
+
+            it.each([
+                [
+                    { side: 'sell', condition: 'price_lte' },
+                    'AAPL 손절 3주 수정',
+                    '손절 시장가',
+                    '-3%',
+                ],
+                [
+                    { side: 'sell', condition: 'price_gte' },
+                    'AAPL 익절 3주 수정',
+                    '익절 지정가',
+                    '+5%',
+                ],
+                [
+                    { side: 'buy', condition: 'price_lte' },
+                    'AAPL 매수 3주 수정',
+                    '저가 매수 지정가',
+                    '-3%',
+                ],
+                [
+                    { side: 'buy', condition: 'price_gte' },
+                    'AAPL 매수 3주 수정',
+                    '돌파 매수 시장가',
+                    '-3%',
+                ],
+            ] as const)('예약이면 무엇인지 이름에 적는다: %o', async (over, open, name, first) => {
+                at(160);
+                mocked.getConditions.mockResolvedValue([reservation(over)]);
+                const user = renderList();
+                await user.click(await screen.findByRole('button', { name: open }));
+                expect(screen.getByTestId('price-role').parentElement).toHaveTextContent(name);
+                expect(
+                    await screen.findByRole('button', { name: `현재가 ${first}` }),
+                ).toBeInTheDocument();
+            });
         });
 
         it('예약은 서버가 막아 주므로 묻지 않는다', async () => {

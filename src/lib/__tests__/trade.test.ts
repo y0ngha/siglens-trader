@@ -626,29 +626,23 @@ describe('예약이 어디에 있는가', () => {
         const sl = { side: 'sell', condition: 'price_lte' } as const;
         const at = (quote: Parameters<typeof routeText>[2]) => routeText('meritz', tp, quote, now);
         for (const session of ['day', 'pre', 'regular', 'after'] as const) {
-            expect(at({ marketOpen: session === 'regular', session })).toBe(
-                '지금 메리츠에 지정가로 주문됩니다.',
-            );
+            expect(at({ marketOpen: session === 'regular', session })).toBe('지금 메리츠로 주문');
         }
         // 모두 닫혀 있으면 정규장이 아니라 다음에 열리는 데이장이고, 서버는 1분 뒤에 낸다.
         const closed = { marketOpen: false, session: 'closed', tradesAt: opens } as const;
-        expect(at({ ...closed, opensAt: '2030-01-01T00:00:00Z' })).toBe(
-            '23:31에 메리츠에 지정가로 주문됩니다.',
-        );
-        expect(at(undefined)).toBe('장이 열리면 메리츠에 지정가로 주문됩니다.');
+        expect(at({ ...closed, opensAt: '2030-01-01T00:00:00Z' })).toBe('23:31에 메리츠로 주문');
+        expect(at(undefined)).toBe('장이 열리면 메리츠로 주문');
         // 시가나 전일 종가에서 센 것은 그 값이 정해지는 정규장부터다.
         const pct = { ...tp, triggerBasis: 'open' } as const;
         const pre = { marketOpen: false, session: 'pre', opensAt: opens } as const;
-        expect(routeText('meritz', pct, pre, now)).toBe('23:35에 메리츠에 지정가로 주문됩니다.');
-        expect(routeText('meritz', pct, { marketOpen: true }, now)).toBe(
-            '1분 안에 메리츠에 지정가로 주문됩니다.',
-        );
+        expect(routeText('meritz', pct, pre, now)).toBe('23:35에 메리츠로 주문');
+        expect(routeText('meritz', pct, { marketOpen: true }, now)).toBe('1분 안에 메리츠로 주문');
+        const watched = '정규장에서 앱이 감시';
         expect(routeText('meritz', sl, { marketOpen: true }, now)).toBe(
-            '이 앱이 지켜보다 시장가로 주문합니다. 메리츠 앱에는 보이지 않습니다.',
+            `${watched}(메리츠 앱에는 없음)`,
         );
-        expect(routeText('paper', sl, { marketOpen: true }, now)).toBe(
-            '이 앱이 지켜보다 시장가로 주문합니다.',
-        );
+        // 가상계좌에는 열어 볼 앱이 없다.
+        expect(routeText('paper', sl, { marketOpen: true }, now)).toBe(watched);
     });
 
     it.each([

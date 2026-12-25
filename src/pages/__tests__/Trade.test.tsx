@@ -713,7 +713,7 @@ describe('TradePage: 화면', () => {
             expect(quantity()).toHaveValue('3');
             await user.click(screen.getByRole('button', { name: 'buy 130' }));
             expect(popup().getByRole('textbox', { name: '가격' })).toHaveValue('130.00');
-            expect(popup().getByTestId('order-how')).toHaveTextContent('돌파 매수');
+            expect(popup().getByTestId('price-role')).toHaveTextContent('돌파 매수');
             expect(quantity()).toHaveValue('3');
         });
 
@@ -1601,7 +1601,7 @@ describe('TradePage: 화면', () => {
                 await user.click(screen.getByRole('button', { name: picked }));
                 expect(popup().getByRole('radio', { name: side })).toBeChecked();
                 expect(popup().getByRole('textbox', { name: '가격' })).toHaveValue(value);
-                expect(popup().getByTestId('order-how')).toHaveTextContent(does);
+                expect(popup().getByTestId('price-role')).toHaveTextContent(does);
             },
         );
 

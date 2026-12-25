@@ -57,6 +57,7 @@ export function Choices<T extends string | number>({
     value,
     onChange,
     small = false,
+    disabled,
     className = '',
 }: {
     label: string;
@@ -66,6 +67,8 @@ export function Choices<T extends string | number>({
     onChange: (value: T) => void;
     /** 배지와 한 줄에 놓는 높이. 누르는 자리는 그대로 44px이다. */
     small?: boolean;
+    /** 지금은 고를 수 없는 것. 흐리게 둔다. */
+    disabled?: T;
     className?: string;
 }) {
     return (
@@ -84,8 +87,9 @@ export function Choices<T extends string | number>({
                     type="button"
                     role="radio"
                     aria-checked={value === option}
+                    disabled={option === disabled}
                     onClick={() => onChange(option)}
-                    className={`relative min-h-11 min-w-0 flex-1 ${small ? 'text-2xs px-0.5' : 'p-1 text-xs'}`}
+                    className={`relative min-h-11 min-w-0 flex-1 disabled:opacity-40 ${small ? 'text-2xs px-0.5' : 'p-1 text-xs'}`}
                 >
                     <span
                         className={`flex items-center justify-center whitespace-nowrap ${
@@ -144,7 +148,10 @@ export function Chip({
 
 /** `px-3`. */
 const ROW_PAD_PX = 12;
-/** 옆으로 넘기는 추천들. 상자의 끝까지 닿아, 잘린 것이 아니라 더 있는 것으로 보인다. */
+/**
+ * 옆으로 넘기는 추천들. 상자의 끝까지 닿아, 잘린 것이 아니라 더 있는 것으로 보인다. 배지를 정하는 것(`lead`)은 넘겨도 왼쪽에 남고, 좁은
+ * 칸(호가창 옆)에서는 윗줄로 올라간다.
+ */
 export function ChipRow({
     label,
     lead,
@@ -152,41 +159,34 @@ export function ChipRow({
     children,
 }: {
     label: string;
-    /** 배지를 정하는 것(무엇에서 재는가). 넘겨도 왼쪽에 남는다. */
+    /** 배지를 정하는 것(무엇에서 재는가). */
     lead?: ReactNode;
     /** 지금 적혀 있는 값. 바뀔 때마다 그 배지가 보이게 넘긴다. */
     value: string | null;
     children: ReactNode;
 }) {
     const ref = useRef<HTMLDivElement>(null);
-    const leadRef = useRef<HTMLDivElement>(null);
     // 적힌 값이 바뀔 때만 넘긴다. "현재가 -3%"는 시세가 오갈 때마다 고른 것이 됐다가 아니게 된다: 그때마다 넘기면 누르려던 배지가 손가락
     // 밑에서 바뀐다.
     useEffect(() => {
         const row = ref.current!;
         const chip = row.querySelector<HTMLElement>('[aria-pressed="true"]');
         if (!chip) return;
-        const most = chip.offsetLeft - (leadRef.current?.offsetWidth ?? ROW_PAD_PX);
+        const most = chip.offsetLeft - ROW_PAD_PX;
         const least = chip.offsetLeft + chip.offsetWidth + ROW_PAD_PX - row.clientWidth;
         row.scrollLeft = Math.max(least, Math.min(most, row.scrollLeft));
     }, [value]);
     return (
-        <div
-            ref={ref}
-            role="group"
-            aria-label={label}
-            // 왼쪽에 남는 것이 있으면 왼쪽 여백은 그것이 갖는다. 줄에 두면 브라우저가 그만큼 안쪽에 붙인다.
-            className={`scrollbar-hide relative -mx-3 -my-1.5 flex items-center gap-1.5 overflow-x-auto pr-3 ${lead ? '' : 'pl-3'}`}
-        >
-            {lead && (
+        <div role="group" aria-label={label} className="@container -mx-3 -my-1.5">
+            <div className="flex flex-col @3xs:flex-row">
+                {lead && <div className="flex shrink-0 pl-3">{lead}</div>}
                 <div
-                    ref={leadRef}
-                    className="bg-card sticky left-0 z-10 -mr-1.5 shrink-0 pr-1.5 pl-3"
+                    ref={ref}
+                    className={`scrollbar-hide relative flex min-w-0 flex-1 gap-1.5 overflow-x-auto px-3 ${lead ? '@3xs:pl-1.5' : ''}`}
                 >
-                    {lead}
+                    {children}
                 </div>
-            )}
-            {children}
+            </div>
         </div>
     );
 }
@@ -199,30 +199,30 @@ export function Row({
     name,
     hint,
     tall = false,
-    aside,
     children,
 }: {
     name: ReactNode;
     hint?: ReactNode;
     /** 값을 적으면 사정이 두 줄로 생긴다. 그 자리를 미리 비워 두어, 연달아 누르는 버튼이 손가락 밑에서 움직이지 않게 한다. */
     tall?: boolean;
-    /** 이름과 조작하는 것 사이의 버튼. 세로 가운데에 맞춘다. */
-    aside?: ReactNode;
     children: ReactNode;
 }) {
     return (
         <div className="@container">
             <div
-                className={`flex flex-col gap-1 @2xs:flex-row @2xs:items-center @2xs:gap-3 ${tall ? '@2xs:min-h-15' : ''}`}
+                className={`flex flex-col gap-1 @2xs:flex-row @2xs:items-center @2xs:gap-2 ${tall ? '@2xs:min-h-15' : ''}`}
             >
                 <div
                     className={`flex min-w-0 flex-1 items-baseline justify-between gap-2 @2xs:block ${tall ? 'min-h-10 @2xs:min-h-0' : ''}`}
                 >
                     <div className="text-ink text-sm font-medium">{name}</div>
-                    {hint && <div className="text-2xs text-neutral-500 tabular-nums">{hint}</div>}
+                    {hint && (
+                        <div className="text-2xs text-right text-neutral-500 tabular-nums @2xs:text-left">
+                            {hint}
+                        </div>
+                    )}
                 </div>
-                {aside}
-                <div className="@2xs:w-48 @2xs:shrink-0">{children}</div>
+                <div className="@2xs:w-44 @2xs:shrink-0">{children}</div>
             </div>
         </div>
     );

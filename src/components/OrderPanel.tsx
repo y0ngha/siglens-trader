@@ -11,20 +11,22 @@ import {
     type Quote,
 } from '@/lib/api';
 import { OrderBook } from '@/components/OrderBook';
-import { CARD } from '@/components/Panel';
-import { SheetHead } from '@/components/Sheet';
-import { BasisChoice, PercentChips } from '@/components/PercentChips';
-import { LevelChips } from '@/components/PriceLadder';
-import { Chip, ChipRow, Choices, Row, Stepper } from '@/components/Stepper';
+import {
+    FIELD_CARD,
+    isPriceRole,
+    PriceChips,
+    PriceField,
+    QuantityField,
+    TradeHead,
+} from '@/components/PriceField';
+import { Choices } from '@/components/Stepper';
 import type { ToastMessage } from '@/components/Toast';
 import { once } from '@/lib/once';
 import { planOrder } from '@/lib/order-plan';
 import { sendingKey } from '@/lib/query-client';
 import { putOrder, putReservation, refreshMine, TRADING } from '@/lib/refresh';
-import { useBasis } from '@/lib/useBasis';
 import { useConfirm } from '@/lib/useConfirm';
 import {
-    absentText,
     AFTER_OPEN_MS,
     decimalInput,
     describeCondition,
@@ -34,12 +36,11 @@ import {
     integerInput,
     isNoAnswer,
     isUnknown,
-    levelsFor,
     MAX_SPLITS,
     monthText,
-    myShare,
+    myAvgPrice,
     orderStatus,
-    priceStep,
+    pricePresets,
     priceText,
     readPrice,
     readReservation,
@@ -63,9 +64,6 @@ import {
     type When,
 } from '@/lib/trade';
 
-/** 지정가가 현재가에서 이만큼 떨어져 있으면 잘못 친 가격일 수 있어 노란색으로 적는다. */
-const FAR_PRICE = 0.1;
-
 type Kind = 'market' | 'limit';
 const KINDS = [
     ['market', '시장가'],
@@ -80,13 +78,6 @@ const SPECIALS: ReadonlyArray<readonly [Special, string]> = [
     ['at_open', '정규장 시작'],
     ['at_close', '정규장 마감 직전'],
 ];
-const HOW_TONES: Record<string, string> = { 손절: 'text-red-400', 익절: 'text-green-400' };
-const PORTIONS = [10, 25, 50, 100];
-/** 기준(현재가, 평단)에서 몇 %. 기다리는 쪽이 먼저다: 매도는 익절 다음에 손절, 매수는 싸게 사기 다음에 돌파. */
-const PERCENTS = {
-    buy: [-1, -2, -3, -5, -10, -20, 3, 5],
-    sell: [1, 2, 3, 5, 10, 20, -3, -5, -10],
-} as const;
 /** 서버가 장 마감 예약을 내는 때(`api/cron/conditions.ts`). */
 const BEFORE_CLOSE_MS = 5 * 60_000;
 
@@ -292,9 +283,7 @@ export function OrderPanel({
 
     /** 지금 거래되는 가격: 정규장 밖이면 그 장의 가격, 아니면 정규장 가격. */
     const price = quote?.extended?.price ?? quote?.price ?? null;
-    const mine = holding && myShare(holding);
-    // 봇의 주식이 섞인 평단으로는 내 손익도, 평단 대비 %도 셀 수 없다.
-    const avgPrice = mine && !mine.blended && mine.avgPrice > 0 ? mine.avgPrice : null;
+    const avgPrice = myAvgPrice(holding);
     // 가격칸은 처음 한 번만 현재가로 채운다 — 시세를 따라 움직이면 누르는 순간의 가격이 본 가격과 다르다.
     useEffect(() => {
         if (kind === 'limit' && atText === null && price != null) {
@@ -483,18 +472,15 @@ export function OrderPanel({
     const isWordy = plan
         ? kind === 'limit' || (side === 'buy' && account.cash != null && reservedCash > 0)
         : !isTimed;
-    /** 버튼 위의 아랫줄: 언제까지, 어디로 어떻게, 현금 사정. 어떻게 나가는지는 적은 가격 아래에도 있다. */
+    /** 어디에 있게 되는지 여기서 말할 것. 지정가는 적은 가격 아래에 있다. */
+    const route = isStop ? plan.reservation && { side, ...plan.reservation } : planned;
+    /** 버튼 위의 아랫줄: 언제까지, 어디에, 현금 사정. */
     const notes = [
-        lasts,
-        planned && routeText(account.broker, planned, quote),
-        isStop && absentText(account.broker),
-        // 머리의 가격은 시간외 가격인데 지켜보는 예약은 그것을 보지 않는다.
-        (isStop || (planned && !resting)) && quote?.extended && '정규장 가격으로 지켜봅니다.',
+        [lasts, route && routeText(account.broker, route, quote)].filter(Boolean).join(', '),
         cashNote,
     ]
         .filter(Boolean)
-        .join(', ')
-        .replaceAll('., ', '. ');
+        .join('. ');
     const what = `${symbol} ${quantity}주`;
     const inParts = tranches && tranches.length > 1 ? `${tranches.length}번에 나눠 ` : '';
     /** 예약의 조건을 목록과 같은 모양으로. */
@@ -743,10 +729,15 @@ export function OrderPanel({
     /** 호가를 누르면 늘 그 가격의 지정가다. 싼 종목은 바로 옆 호가도 1%가 넘게 떨어져 있다. */
     const pickFromBook = (picked: number) => pickPrice(priceText(picked), 'limit');
     /**
-     * +, −는 가격을 조금 옮길 뿐이라 읽은 대로 둔다. 현재가를 넘어가도 그렇다: 손절선을 옮기던 손가락이 "지금 팔기"로 바뀐 버튼을 누르면 안
-     * 된다. 손절일 수 없는 가격이면 막고, 옆에서 지정가로 바꾸게 한다.
+     * +, −도 가격을 고르는 것이라 다시 읽는다: 현재가에서 두 번 내린 매도는 손절이다. 그대로 두 가지:
+     * - 손절. 손절선을 올리던 손가락이 "지금 팔기"로 바뀐 버튼을 누르면 안 된다. 손절일 수 없는 가격이면 막고, 옆에서 지정가로 바꾸게 한다.
+     * - 사람이 고른 것(바꾸기, 호가). 지금 가격으로 읽은 것과 다르면 그렇다.
      */
-    const writeStep = (text: string) => writePrice(text, reads ?? undefined);
+    const writeStep = (text: string) =>
+        writePrice(
+            text,
+            reads && (reads === 'stop' || reads !== readPrice(side, at, price)) ? reads : undefined,
+        );
     const changeKind = (next: Kind) => {
         setKind(next);
         // 저절로 채운 가격은 다시 고를 때 지금 가격으로 채운다. 직접 적은 가격은 둔다.
@@ -757,19 +748,10 @@ export function OrderPanel({
         setDays({});
         setReads(atText === autoText ? 'limit' : readPrice(next, at, price));
     };
-    const stepPrice = (text: string | null, set: (text: string) => void) => (direction: 1 | -1) => {
-        const from = Number(text) || price;
-        if (!from) return;
-        const step = priceStep(from);
-        set(priceText(Math.max(step, from + direction * step)));
-    };
     const changeQuantity = (text: string) => {
         setQuantityText(text);
         setEdited(null);
     };
-    const setQuantity = (next: number) =>
-        changeQuantity(String(Math.max(1, Math.floor(next) || 1)));
-
     const basisHint =
         special === 'open' || special === 'prev_close'
             ? reading?.at != null && `오늘 기준 ${usd(reading.at)}`
@@ -782,26 +764,9 @@ export function OrderPanel({
                   .filter(Boolean)
                   .join(', ');
 
-    const chips = levelsFor(side === 'buy' ? 'buy' : 'target', levels, price);
-    // 얼마에 팔지는 익절과 같은 물음이다. 거기서 고른 기준을 같이 쓴다.
-    const [chosenBasis, setBasis] = useBasis(side === 'sell' ? 'target' : 'buy');
-    const basis = avgPrice == null ? 'now' : chosenBasis;
-    const percentFrom = basis === 'avg' ? avgPrice : price;
-    /** 가격칸이 있는가. 시장가에서 배지를 누르면 그 가격의 지정가가 된다. */
-    const hasPrice = plan != null || splitting;
-    /** 지금 가격칸에 적혀 있는 것. 시장가면 없다. */
-    const typedPrice = splitting ? firstText : plan && kind === 'limit' ? atText : null;
     const changePct = (quote?.extended ?? quote)?.changePct;
-    /** 적은 가격이 지금 가격에서 얼마나 떨어져 있는가. 잘못 친 가격은 여기서 먼저 보인다. */
-    const awayText = (value: number) =>
-        !(value > 0) || price == null
-            ? null
-            : value === price
-              ? '현재가'
-              : `현재가에서 ${signed((value / price - 1) * 100, 1)}%`;
-
     /** 창에서는 바탕 위의 상자, 호가창 옆에서는 줄로 나눈 칸이다. */
-    const area = `flex flex-col gap-2 ${book ? 'border-line mt-1 border-t pt-3' : CARD}`;
+    const area = book ? 'border-line mt-1 flex flex-col gap-2 border-t pt-3' : FIELD_CARD;
     const sideChoice = (
         <Choices
             label="매수, 매도"
@@ -838,31 +803,31 @@ export function OrderPanel({
             </button>
         </div>
     );
+    // 얼마에 팔지는 익절과 같은 물음이다. 거기서 고른 기준을 같이 쓴다.
+    const basisOf = side === 'sell' ? ('target' as const) : ('buy' as const);
+    const reference = { price, avgPrice, basisOf };
+    /** 기다리는 쪽이 먼저다: 매도는 익절 다음에 손절, 매수는 싸게 사기 다음에 돌파. */
+    const presets =
+        side === 'sell'
+            ? [pricePresets('target', levels, price), pricePresets('stop', levels, price)]
+            : [pricePresets('buy', levels, price), { percents: [3, 5], levels: [] }];
+    /** 적은 가격이 하는 일. 가격칸의 이름이 되므로 아래에 또 적지 않는다. */
+    const role = plan && kind === 'limit' && isPriceRole(plan.name) ? plan.name : null;
     /** 가격칸 하나: 지정가의 가격이나, 나눠 걸기의 첫 가격. */
-    const priceRow = (name: string, value: string) => (
-        <Row
-            name={name}
-            hint={
-                <span
-                    className={
-                        price != null && Math.abs(Number(value) / price - 1) >= FAR_PRICE
-                            ? 'text-yellow-500'
-                            : ''
-                    }
-                >
-                    {awayText(Number(value))}
-                </span>
-            }
-        >
-            <Stepper
-                label={name}
-                decimal
-                value={value}
-                placeholder={price != null ? priceText(price) : undefined}
-                onChange={writePrice}
-                onStep={stepPrice(value, writeStep)}
-            />
-        </Row>
+    const priceField = (label: string, value: string) => (
+        <PriceField
+            label={label}
+            name={role ?? label}
+            value={value}
+            placeholder={price != null ? priceText(price) : undefined}
+            // 나눠 걸면 회차마다 가격이 다르다. 손익은 평균으로 아래에 적는다.
+            shares={plan && side === 'sell' ? quantity : undefined}
+            presets={presets}
+            onType={writePrice}
+            onStep={writeStep}
+            onPick={pickPrice}
+            {...reference}
+        />
     );
     const pctInput = (
         <div className="flex flex-wrap items-center gap-1">
@@ -907,11 +872,11 @@ export function OrderPanel({
         <div
             className={`border-line flex border-t pt-1.5 ${book ? 'flex-col gap-1.5' : '-mb-1.5 items-center justify-between gap-3'}`}
         >
-            <div className={`flex min-h-12 min-w-0 flex-col ${book ? '' : 'justify-center'}`}>
+            <div
+                className={`flex min-w-0 flex-col ${book ? 'min-h-12' : 'min-h-10 justify-center'}`}
+            >
                 <p className="text-xs break-keep text-neutral-200" data-testid="order-how">
-                    <b className={`font-semibold ${HOW_TONES[plan.name] ?? 'text-ink'}`}>
-                        {plan.name}
-                    </b>{' '}
+                    {!role && <b className="text-ink font-semibold">{plan.name} </b>}
                     {plan.text}
                 </p>
                 {plan.flip && (
@@ -933,83 +898,41 @@ export function OrderPanel({
             {specialChoice || (
                 <Choices label="주문 방식" options={KINDS} value={kind} onChange={changeKind} />
             )}
-            {plan && kind === 'limit' && priceRow('가격', atText ?? '')}
-            {splitting && priceRow('첫 가격', firstText)}
+            {plan && kind === 'limit' && priceField('가격', atText ?? '')}
+            {splitting && priceField('첫 가격', firstText)}
             {(special === 'open' || special === 'prev_close') && pctInput}
             {basisHint && (
                 <p className="text-2xs text-right break-keep text-neutral-500 tabular-nums">
                     {basisHint}
                 </p>
             )}
-            {percentFrom != null && hasPrice && (
-                <ChipRow
-                    // 방향을 바꾸면 다른 배지들이다. 넘겨 둔 자리를 물려받지 않는다.
-                    key={side}
-                    label="몇 %인 가격"
-                    value={typedPrice}
-                    lead={
-                        <BasisChoice
-                            label="% 기준"
-                            value={basis}
-                            hasAvg={avgPrice != null}
-                            onChange={setBasis}
-                        />
-                    }
-                >
-                    <PercentChips
-                        basis={basis}
-                        from={percentFrom}
-                        percents={PERCENTS[side]}
-                        text={typedPrice}
-                        onPick={pickPrice}
-                    />
-                </ChipRow>
-            )}
-            {chips.length > 0 && hasPrice && (
-                <ChipRow label="분석이 낸 가격" value={typedPrice}>
-                    <LevelChips
-                        levels={chips}
-                        onPick={(picked) => pickPrice(priceText(picked))}
-                        chosen={typedPrice == null ? null : Number(typedPrice)}
-                    />
-                </ChipRow>
+            {plan && kind === 'market' && (
+                <PriceChips
+                    label="가격"
+                    value={null}
+                    presets={presets}
+                    onPick={pickPrice}
+                    {...reference}
+                />
             )}
             {how}
         </section>
     );
     const quantityArea = (
         <section className={area}>
-            <Row
-                name="수량"
+            <QuantityField
+                value={quantityText}
+                max={max}
+                isCapped={side === 'sell'}
                 hint={
-                    side === 'buy'
-                        ? cash == null
-                            ? '현금 조회 실패'
-                            : // 예약이 묶은 돈까지 넣으면 계좌의 현금보다 많다. 같은 이름으로 다른 금액을 적지 않는다.
-                              `${cash === account.cash ? '현금' : '주문 가능'} ${usd(cash)}`
-                        : avgPrice != null && `평단 ${usd(avgPrice)}`
+                    side === 'buy' &&
+                    (cash == null
+                        ? '현금 조회 실패'
+                        : // 예약이 묶은 돈까지 넣으면 계좌의 현금보다 많다. 같은 이름으로 다른 금액을 적지 않는다.
+                          `${cash === account.cash ? '현금' : '주문 가능'} ${usd(cash)}`)
                 }
-            >
-                <Stepper
-                    label="수량"
-                    value={quantityText}
-                    onChange={changeQuantity}
-                    onStep={(direction) => setQuantity(quantity + direction)}
-                />
-            </Row>
-            <div className="-my-1.5 flex flex-wrap gap-x-1.5">
-                {PORTIONS.map((portion) => (
-                    <Chip
-                        key={portion}
-                        disabled={!max}
-                        active={portion === 100 ? !!max && quantity === max : undefined}
-                        onClick={() => setQuantity(((max ?? 0) * portion) / 100)}
-                        className={portion === 100 ? 'flex-[2] basis-24' : 'flex-1'}
-                    >
-                        {portion === 100 ? `최대${max == null ? '' : ` ${max}주`}` : `${portion}%`}
-                    </Chip>
-                ))}
-            </div>
+                onChange={changeQuantity}
+            />
             <div className="text-2xs space-y-1 pt-0.5 break-keep text-neutral-500 empty:hidden">
                 {side === 'sell' && (holding?.botQuantity ?? 0) + pendingSell > 0 && (
                     // 가격을 옮기는 사이 이 줄이 사라지면 버튼이 움직인다. 할 말이 없어도 자리는 둔다.
@@ -1046,15 +969,13 @@ export function OrderPanel({
                 )}
             </div>
             {splitting && (
-                <Row name="마지막 가격" hint={awayText(Number(splitEndText))}>
-                    <Stepper
-                        label="마지막 가격"
-                        decimal
-                        value={splitEndText}
-                        onChange={setSplitEndText}
-                        onStep={stepPrice(splitEndText || firstText, setSplitEndText)}
-                    />
-                </Row>
+                <PriceField
+                    label="마지막 가격"
+                    value={splitEndText}
+                    start={Number(firstText)}
+                    onType={setSplitEndText}
+                    {...reference}
+                />
             )}
             {rows && (
                 <ol className="space-y-1" aria-label="회차">
@@ -1149,27 +1070,15 @@ export function OrderPanel({
                     </div>
                 ) : (
                     <div className="flex flex-col gap-2">
-                        <SheetHead>
-                            <div className="flex items-center gap-3">
-                                <div className="w-36 shrink-0">{sideChoice}</div>
-                                {/* 뒤의 종목 머리는 자판이 올라오면 가려진다. 어느 계좌의 무엇인지 창에도 늘 있어야 한다. */}
-                                <div className="min-w-0 tabular-nums">
-                                    <p className="text-2xs truncate text-neutral-500">
-                                        {brokerLabel(account.broker)} {symbol}
-                                    </p>
-                                    <p className="truncate text-sm font-semibold">
-                                        {price != null && usd(price)}{' '}
-                                        {changePct != null && (
-                                            <span
-                                                className={`text-xs font-normal ${tone(changePct)}`}
-                                            >
-                                                {signed(changePct)}%
-                                            </span>
-                                        )}
-                                    </p>
-                                </div>
-                            </div>
-                        </SheetHead>
+                        <TradeHead
+                            broker={account.broker}
+                            symbol={symbol}
+                            avgPrice={avgPrice}
+                            price={price}
+                            changePct={changePct}
+                        >
+                            <div className="w-32">{sideChoice}</div>
+                        </TradeHead>
                         {areas}
                     </div>
                 )}
@@ -1213,37 +1122,44 @@ export function OrderPanel({
                         )}
                     </div>
                 )}
-                {/* 폭이 아주 좁으면 주문이 늘 두 줄이라 그 자리를 비워 둔다. */}
-                <div className="flex min-h-5.75 items-start justify-between gap-3 max-[22rem]:min-h-9.75">
-                    <p
-                        className="min-w-0 text-xs break-keep text-neutral-200"
-                        data-testid="order-summary"
-                    >
-                        {problem ?? `${brokerLabel(account.broker)}에서 ${summary}`}
-                    </p>
-                    {/* 수량을 잘못 넣은 것은 금액에서 가장 먼저 보인다. */}
-                    {!problem && amount != null && (
-                        <p className="text-ink shrink-0 text-sm font-semibold tabular-nums">
-                            {plan && kind === 'limit' && !isStop ? '' : '약 '}
-                            {usd(amount)}
-                        </p>
-                    )}
-                </div>
-                {/* 수량이나 가격을 연달아 누르는 동안 생기고 사라지는 말은 모두 이 자리다. 칸 옆에 생기면 버튼이 손가락 밑에서 밀려난다. */}
+                {/* 이 칸이 자라면 위의 버튼을 덮는다. 두 줄이 될 수 있는 만큼 비워 두고, 주문과 아랫줄이 그 자리를 나눠 쓴다. */}
                 <div
-                    className={`text-2xs flex items-start justify-between gap-3 ${isWordy ? 'min-h-9' : 'min-h-4.5'}`}
+                    className={
+                        isWordy
+                            ? 'min-h-14.75 max-[22rem]:min-h-18.75'
+                            : 'min-h-10.25 max-[22rem]:min-h-14.25'
+                    }
                 >
-                    <p
-                        className={`min-w-0 break-keep ${cashNote ? 'text-yellow-500' : 'text-neutral-500'}`}
-                        data-testid="order-notes"
-                    >
-                        {!problem && notes}
-                    </p>
-                    {!problem && amount != null && cost > 0 && (
-                        <p className={`shrink-0 tabular-nums ${tone(amount - cost)}`}>
-                            {signedUsd(amount - cost)} ({signed((amount / cost - 1) * 100, 1)}%)
+                    <div className="flex min-h-5.75 items-start justify-between gap-3">
+                        <p
+                            className="min-w-0 text-xs break-keep text-neutral-200"
+                            data-testid="order-summary"
+                        >
+                            {problem ?? `${brokerLabel(account.broker)}에서 ${summary}`}
                         </p>
-                    )}
+                        {/* 수량을 잘못 넣은 것은 금액에서 가장 먼저 보인다. */}
+                        {!problem && amount != null && (
+                            <p className="text-ink shrink-0 text-sm font-semibold tabular-nums">
+                                {plan && kind === 'limit' && !isStop ? '' : '약 '}
+                                {usd(amount)}
+                            </p>
+                        )}
+                    </div>
+                    {/* 수량이나 가격을 연달아 누르는 동안 생기고 사라지는 말은 모두 이 자리다. 칸 옆에 생기면 버튼이 손가락 밑에서 밀려난다. */}
+                    <div className="text-2xs flex items-start justify-between gap-3">
+                        <p
+                            className={`min-w-0 break-keep ${cashNote ? 'text-yellow-500' : 'text-neutral-500'}`}
+                            data-testid="order-notes"
+                        >
+                            {!problem && notes}
+                        </p>
+                        {/* 가격 하나를 적었으면 그 옆에 있다. */}
+                        {!problem && amount != null && cost > 0 && !(plan && kind === 'limit') && (
+                            <p className={`shrink-0 tabular-nums ${tone(amount - cost)}`}>
+                                {signedUsd(amount - cost)} ({signed((amount / cost - 1) * 100, 1)}%)
+                            </p>
+                        )}
+                    </div>
                 </div>
                 <button
                     type="button"

@@ -99,8 +99,12 @@ const special = (value: string) =>
     fireEvent.change(screen.getByRole('combobox', { name: '다른 방식' }), { target: { value } });
 const goBack = () =>
     fireEvent.click(screen.getByRole('button', { name: '시장가나 지정가로 돌아가기' }));
-/** 누르면 어떻게 되는지 적힌 줄. */
-const how = () => screen.queryByTestId('order-how')?.textContent ?? null;
+/** 적은 가격이 무엇을 하는가: 가격칸의 이름(손절, 익절)과 그 아래 줄. */
+const how = () => {
+    const text = screen.queryByTestId('order-how')?.textContent;
+    if (text == null) return null;
+    return [screen.queryByTestId('price-role')?.textContent, text].filter(Boolean).join(' ');
+};
 const flip = (name: string | RegExp) => fireEvent.click(screen.getByRole('button', { name }));
 /** 주문을 내는 큰 버튼. */
 const submitButton = () =>
@@ -775,7 +779,7 @@ describe('OrderPanel: 차트와 분석을 보면서 내는 낮은 모양', () =>
     it('머리에 방향과 어느 계좌의 무엇인지가 있다. 확인하는 사이 방향을 바꾸면 확인이 풀린다', async () => {
         renderPanel({ book: false, holding });
         const head = screen.getByRole('button', { name: '닫기' }).parentElement!;
-        expect(head).toHaveTextContent('토스 NVDA$200.00 +5.26%');
+        expect(head).toHaveTextContent('토스 NVDA, 평단 $180.00$200.00 +5.26%');
         await press(1);
         expect(submitButton()).toHaveTextContent('한 번 더');
         fireEvent.click(within(head).getByRole('radio', { name: '매도' }));
@@ -795,7 +799,8 @@ describe('OrderPanel: 차트와 분석을 보면서 내는 낮은 모양', () =>
         const place = screen.getByTestId('order-notes');
         expect(place).toBeEmptyDOMElement();
         // 두 줄이 될 수 있으면 두 줄 자리를 처음부터 비워 둔다.
-        expect(place.parentElement).toHaveClass('min-h-9');
+        const room = place.parentElement!.parentElement!;
+        expect(room).toHaveClass('min-h-14.75');
         set('수량', '3');
         expect(place).toHaveTextContent(/^매수 예약이 묶은 현금까지 쓰고,/);
         set('수량', '99');
@@ -806,8 +811,8 @@ describe('OrderPanel: 차트와 분석을 보면서 내는 낮은 모양', () =>
         set('가격', '190');
         choose('30일');
         set('수량', '3');
-        expect(place).toHaveTextContent('30일 동안, 지금 현금($400.00)보다 많습니다.');
-        expect(place.parentElement).toHaveClass('min-h-9');
+        expect(place).toHaveTextContent('30일 동안. 지금 현금($400.00)보다 많습니다.');
+        expect(room).toHaveClass('min-h-14.75');
     });
 
     it('적은 가격이 현재가에서 얼마나 떨어져 있는지 가격 옆에 적는다', () => {
@@ -846,7 +851,7 @@ describe('OrderPanel: 차트와 분석을 보면서 내는 낮은 모양', () =>
 describe('OrderPanel: 몇 %인 가격', () => {
     beforeEach(() => vi.stubGlobal('localStorage', memoryStorage()));
     afterEach(() => void vi.unstubAllGlobals());
-    const percents = (name = '몇 %인 가격') =>
+    const percents = (name = '가격 고르기') =>
         within(screen.getByRole('group', { name }))
             .getAllByRole('button')
             .map((b) => b.textContent);
@@ -857,8 +862,8 @@ describe('OrderPanel: 몇 %인 가격', () => {
         choose('매도');
         choose('지정가');
         choose('평단');
-        const down = ['-3%', '-5%', '-10%'];
-        expect(percents()).toEqual(['+1%', '+2%', '+3%', '+5%', '+10%', '+20%', ...down]);
+        // 익절 창의 것과 손절 창의 것이다.
+        expect(percents()).toEqual(['+5%', '+10%', '+20%', '-3%', '-5%', '-10%']);
         // 평단 $180에서 +20%.
         pick('평단 +20%');
         expect(screen.getByLabelText('가격')).toHaveValue('216.00');
@@ -910,7 +915,7 @@ describe('OrderPanel: 몇 %인 가격', () => {
         choose('평단');
         choose('매수');
         expect(screen.getByRole('radio', { name: '현재가' })).toBeChecked();
-        expect(percents()[0]).toBe('-1%');
+        expect(percents()).toEqual(['-3%', '-5%', '-10%', '+3%', '+5%']);
         unmount();
         expect(readExitBasis('target')).toBe('avg');
         renderPanel({ holding });
@@ -922,19 +927,23 @@ describe('OrderPanel: 몇 %인 가격', () => {
         rememberExitBasis('target', 'avg');
         rememberExitBasis('buy', 'avg');
         const { unmount } = renderPanel();
-        expect(screen.queryByRole('radio', { name: '평단' })).not.toBeInTheDocument();
+        // 빼지 않고 흐리게 둔다. 없으면 이 창에는 없는 기능인 줄 안다.
+        expect(screen.getByRole('radio', { name: '평단' })).toBeDisabled();
+        expect(screen.getByRole('radio', { name: '현재가' })).toBeChecked();
         pick('현재가 -10%');
         expect(screen.getByLabelText('가격')).toHaveValue('180.00');
         unmount();
         renderPanel({ holding: { ...holding, manualAvgPrice: null } });
         choose('매도');
-        expect(screen.queryByRole('radio', { name: '평단' })).not.toBeInTheDocument();
+        expect(screen.getByRole('radio', { name: '평단' })).toBeDisabled();
     });
 
     it('worst: 시세를 못 읽으면 현재가의 몇 %도 없다. 평단은 안다', () => {
         renderPanel({ holding, quote: undefined });
         choose('매도');
-        expect(screen.queryByRole('group', { name: '몇 %인 가격' })).not.toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: /^현재가 [+-]/ })).not.toBeInTheDocument();
+        choose('평단');
+        expect(percents()[0]).toBe('+5%');
     });
 });
 
@@ -974,16 +983,34 @@ describe('OrderPanel: 결과를 목록에 바로 넣는다', () => {
 describe('OrderPanel: 지정가', () => {
     const limit = () => fireEvent.click(screen.getByRole('radio', { name: '지정가' }));
 
-    it('현재가로 한 번 채우고 그 뒤로는 시세를 따라가지 않는다. 가격 버튼은 한 칸씩 움직인다', () => {
+    it('현재가로 한 번 채우고 그 뒤로는 시세를 따라가지 않는다. +, −는 지금 현재가에서 1%씩 움직인다', () => {
         const { rerender } = renderPanel();
         limit();
         expect(screen.getByLabelText('가격')).toHaveValue('200.00');
         rerender({ quote: { ...quote, price: 205 } });
         expect(screen.getByLabelText('가격')).toHaveValue('200.00');
-        fireEvent.click(screen.getByRole('button', { name: '가격 줄이기' }));
-        expect(screen.getByLabelText('가격')).toHaveValue('199.90');
-        fireEvent.click(screen.getByRole('button', { name: '가격 늘리기' }));
-        expect(screen.getByLabelText('가격')).toHaveValue('200.00');
+        // $200은 지금 $205에서 -2.4%다. 정수 %에 맞춘다.
+        flip('가격 늘리기');
+        expect(screen.getByLabelText('가격')).toHaveValue('200.90');
+        flip('가격 줄이기');
+        flip('가격 줄이기');
+        expect(screen.getByLabelText('가격')).toHaveValue('196.80');
+    });
+
+    it('+, −는 고른 기준에서 1%씩이다. 손절, 익절 창과 같다', () => {
+        vi.stubGlobal('localStorage', memoryStorage());
+        renderPanel({ holding, firstSide: 'sell' });
+        limit();
+        choose('평단');
+        // $200은 평단 $180에서 +11.1%다.
+        flip('가격 늘리기');
+        expect(screen.getByLabelText('가격')).toHaveValue('201.60');
+        flip('가격 늘리기');
+        expect(screen.getByLabelText('가격')).toHaveValue('203.40');
+        choose('현재가');
+        flip('가격 늘리기');
+        expect(screen.getByLabelText('가격')).toHaveValue('204.00');
+        vi.unstubAllGlobals();
     });
 
     it('시장가로 갔다 오면 저절로 채운 가격은 지금 가격이 된다. 직접 적은 가격은 그대로다', () => {
@@ -1031,10 +1058,11 @@ describe('OrderPanel: 지정가', () => {
         set('가격', '20');
         expect(screen.getByText('현재가에서 -90.0%')).toHaveClass('text-yellow-500');
         expect(submitButton()).toBeEnabled();
+        set('가격', '260');
+        expect(screen.getByText('현재가에서 +30.0%')).toHaveClass('text-yellow-500');
+        // 배지로 고르는 만큼은 잘못 친 가격이 아니다.
         set('가격', '240');
-        expect(screen.getByText('현재가에서 +20.0%')).toHaveClass('text-yellow-500');
-        set('가격', '195');
-        expect(screen.getByText('현재가에서 -2.5%')).not.toHaveClass('text-yellow-500');
+        expect(screen.getByText('현재가에서 +20.0%')).not.toHaveClass('text-yellow-500');
         set('가격', '');
         expect(summary()).toBe('가격을 입력하세요');
     });
@@ -1073,8 +1101,8 @@ describe('OrderPanel: 지정가', () => {
         });
         expect(screen.getByLabelText('가격')).toHaveValue('160.00');
         expect(screen.getByRole('button', { name: '현재가 $160.00' })).toBeInTheDocument();
-        set('가격', '200');
-        expect(screen.getByText('현재가에서 +25.0%')).toHaveClass('text-yellow-500');
+        set('가격', '220');
+        expect(screen.getByText('현재가에서 +37.5%')).toHaveClass('text-yellow-500');
     });
 
     describe('정규장이 아닐 때', () => {
@@ -1184,7 +1212,7 @@ describe('OrderPanel: 지정가', () => {
             );
         });
 
-        it('앱이 다르게 읽었으면 한 번에 바꾼다. 조금 옮겨도 그대로고, 새로 적으면 다시 읽는다', async () => {
+        it('앱이 다르게 읽었으면 한 번에 바꾼다. +, −로 옮겨도 고른 대로고, 새로 적으면 다시 읽는다', async () => {
             renderPanel({ holding, firstSide: 'sell' });
             limit();
             set('가격', '195');
@@ -1195,7 +1223,7 @@ describe('OrderPanel: 지정가', () => {
             expect(how()).toBe('지금 지정가로 팝니다');
             await press();
             expect(mocked.placeOrder).toHaveBeenCalledWith(
-                expect.objectContaining({ side: 'sell', limitPrice: 194.9 }),
+                expect.objectContaining({ side: 'sell', limitPrice: 194 }),
             );
             set('가격', '194');
             expect(how()).toContain('손절');
@@ -1205,21 +1233,37 @@ describe('OrderPanel: 지정가', () => {
             expect(how()).toBe('손절 $199.00까지 내리면 시장가로 팝니다');
         });
 
-        it('worst: +, −로 옮기는 동안에는 저절로 바뀌지 않는다. 더 싸게라도 팔려고 내리던 것이 손절이 되면 안 팔린다', () => {
+        it('worst: 현재가에서 −를 거듭 누르면 손절이다. 지정가로 두면 손절인 줄 알고 누른 것이 바로 팔린다', () => {
             renderPanel({ holding, firstSide: 'sell' });
             limit();
-            set('가격', '198.05');
-            for (let i = 0; i < 3; i++) flip('가격 줄이기');
-            expect(screen.getByLabelText('가격')).toHaveValue('197.75');
+            flip('가격 줄이기');
+            expect(screen.getByLabelText('가격')).toHaveValue('198.00');
             expect(how()).toBe('지금 지정가로 팝니다');
-            // 손절선을 올리다 현재가를 넘어도 "지금 팔기"가 되지 않는다. 막고, 옆에서 바꾸게 한다.
-            set('가격', '199.9');
-            flip('$199.90까지 내리면 팔기');
-            for (let i = 0; i < 4; i++) flip('가격 늘리기');
-            expect(screen.getByLabelText('가격')).toHaveValue('201.10');
-            expect(how()).toContain('손절 $201.10까지 내리면');
+            flip('가격 줄이기');
+            expect(screen.getByLabelText('가격')).toHaveValue('196.00');
+            expect(how()).toBe('손절 $196.00까지 내리면 시장가로 팝니다');
+            expect(submitButton()).toHaveTextContent(/^손절 걸기$/);
+            // 위로는 익절이다.
+            set('가격', '200');
+            flip('가격 늘리기');
+            expect(how()).toBe('익절 토스에 지정가로 걸립니다');
+        });
+
+        it('worst: 손절선을 올리다 현재가를 넘어도 "지금 팔기"가 되지 않는다. 막고, 옆에서 바꾸게 한다', () => {
+            renderPanel({ holding, firstSide: 'sell' });
+            limit();
+            set('가격', '196');
+            for (const [at, isBlocked] of [
+                ['198.00', false],
+                ['200.00', true],
+                ['202.00', true],
+            ] as const) {
+                flip('가격 늘리기');
+                expect(screen.getByLabelText('가격')).toHaveValue(at);
+                expect(how()).toContain(`손절 $${at}까지 내리면`);
+                expect(submitButton().hasAttribute('disabled')).toBe(isBlocked);
+            }
             expect(summary()).toBe('손절은 현재가보다 낮아야 합니다');
-            expect(submitButton()).toBeDisabled();
             flip('지정가로 팔기');
             expect(how()).toBe('익절 토스에 지정가로 걸립니다');
         });
@@ -1335,7 +1379,9 @@ describe('OrderPanel: 지정가', () => {
                 rerender({ quote: { ...quote, price } });
                 expect(screen.getByRole('radiogroup', { name: '유효 기간' })).toBeVisible();
                 // 바꾸는 줄이 생기고 사라지는 자리도 늘 비워 둔다.
-                expect(screen.getByTestId('order-how').parentElement).toHaveClass('min-h-12');
+                expect(screen.getByTestId('order-how').parentElement).toHaveClass(
+                    book ? 'min-h-12' : 'min-h-10',
+                );
             }
             // 적는 도중에 비워도 그렇다.
             set('가격', '');
@@ -1344,20 +1390,17 @@ describe('OrderPanel: 지정가', () => {
         }
     });
 
-    it('손절은 언제까지인지, 증권사 앱에 없다는 것, 정규장 가격만 본다는 것을 버튼 위에 적는다', () => {
+    it('손절은 언제까지인지, 증권사 앱에 없다는 것, 정규장에서만 본다는 것을 버튼 위에 적는다', () => {
         const closesAt = new Date(2026, 11, 24, 6, 0).toISOString();
         const monthUntil = new Date(2027, 0, 23, 6, 0).toISOString();
         const now = { ...quote, closesAt, monthUntil };
-        const { rerender } = renderPanel({ holding, firstSide: 'sell', quote: now });
+        renderPanel({ holding, firstSide: 'sell', quote: now });
         const notes = () => screen.getByTestId('order-notes').textContent;
         limit();
         set('가격', '190');
-        expect(notes()).toBe('1. 23. 06:00까지, 토스 앱에는 보이지 않습니다.');
+        expect(notes()).toBe('1. 23. 06:00까지, 정규장에서 앱이 감시(토스 앱에는 없음)');
         choose('오늘만');
-        expect(notes()).toBe('12. 24. 06:00까지, 토스 앱에는 보이지 않습니다.');
-        const extended = { price: 199, change: -1, changePct: -0.5, volume: null, source: 'fmp' };
-        rerender({ quote: { ...now, marketOpen: false, session: 'pre', extended } });
-        expect(notes()).toContain('보이지 않습니다. 정규장 가격으로 지켜봅니다.');
+        expect(notes()).toBe('12. 24. 06:00까지, 정규장에서 앱이 감시(토스 앱에는 없음)');
         // 증권사에 걸리는 것은 끝을 증권사가 정한다.
         set('가격', '210');
         expect(notes()).toBe('당일 유효');
@@ -1586,7 +1629,7 @@ describe('OrderPanel: 예약', () => {
             expect(summary()).toContain('전일 종가보다 3% 오르면');
         });
 
-        it('증권사에 걸 수 없는 것은 이 앱에만 있고 정규장 가격으로 본다고 누르기 전에 말한다', () => {
+        it('증권사에 걸 수 없는 것은 이 앱에만 있고 정규장에서만 본다고 누르기 전에 말한다', () => {
             const extended = {
                 price: 160,
                 change: -40,
@@ -1598,11 +1641,9 @@ describe('OrderPanel: 예약', () => {
             const notes = () => screen.getByTestId('order-notes').textContent;
             special('prev_close');
             set('퍼센트', '3');
-            expect(notes()).toBe('당일 유효, 장이 열리면 토스에 지정가로 주문됩니다.');
+            expect(notes()).toBe('당일 유효, 장이 열리면 토스로 주문');
             choose('오르면');
-            expect(notes()).toBe(
-                '당일 유효, 이 앱이 지켜보다 시장가로 주문합니다. 토스 앱에는 보이지 않습니다. 정규장 가격으로 지켜봅니다.',
-            );
+            expect(notes()).toBe('당일 유효, 정규장에서 앱이 감시(토스 앱에는 없음)');
             // 시각 예약은 가격을 보지 않는다.
             special('at_open');
             expect(notes()).toBe('');
@@ -1941,11 +1982,12 @@ describe('OrderPanel: 분석이 낸 가격', () => {
         { price: 220, kind: 'target' },
     ];
     const chips = () =>
-        within(screen.getByRole('group', { name: '분석이 낸 가격' }))
+        within(screen.getByRole('group', { name: '가격 고르기' }))
             .getAllByRole('button')
-            .map((b) => b.textContent);
+            .map((b) => b.textContent)
+            .filter((text) => text!.includes('$'));
 
-    it('매수에는 진입가와 지지, 매도에는 저항과 목표가를 내놓는다. 누르면 그 가격의 지정가가 된다', async () => {
+    it('매수에는 진입가와 지지, 매도에는 익절과 손절에 쓸 가격을 내놓는다. 누르면 그 가격의 지정가가 된다', async () => {
         renderPanel({ levels, holding });
         expect(chips()).toEqual(['AI 진입 $195.00', '지지 $190.00']);
         const user = humanUser();
@@ -1953,7 +1995,13 @@ describe('OrderPanel: 분석이 낸 가격', () => {
         expect(screen.getByRole('radio', { name: '지정가' })).toBeChecked();
         expect(summary()).toBe('토스에서 NVDA 1주 $190.00 지정가 매수');
         await user.click(screen.getByRole('radio', { name: '매도' }));
-        expect(chips()).toEqual(['저항 $210.00', 'AI 목표 $220.00']);
+        // 익절할 가격 다음에 손절할 가격이다.
+        expect(chips()).toEqual([
+            '저항 $210.00',
+            'AI 목표 $220.00',
+            '지지 $190.00',
+            'AI 손절 $180.00',
+        ]);
     });
 
     /** "팔 가격 참고" 옆의 것들. */
@@ -2052,11 +2100,10 @@ describe('OrderPanel: 분석이 낸 가격', () => {
         expect(how()).toBe('돌파 매수 $201.00까지 오르면 시장가로 삽니다');
     });
 
-    it('edge: 분석이 없거나 시세를 모르면 줄을 비워 두지 않고 뺀다', () => {
+    it('edge: 분석이 없거나 시세를 모르면 그 가격은 없다. 지지인지 저항인지 알 수 없다', () => {
         const { rerender } = renderPanel({ levels: [] });
-        const group = () => screen.queryByRole('group', { name: '분석이 낸 가격' });
-        expect(group()).not.toBeInTheDocument();
+        expect(chips()).toEqual([]);
         rerender({ levels, quote: { ...quote, price: null } });
-        expect(group()).not.toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: /\$190\.00/ })).not.toBeInTheDocument();
     });
 });

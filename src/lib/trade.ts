@@ -180,11 +180,10 @@ export const AFTER_OPEN_MS = 60_000;
 /** 시가 · 전일 종가 대비 %는 그날의 기준을 믿을 수 있을 때부터다(`OPEN_SETTLE_MINUTES`). */
 const BASIS_AFTER_OPEN_MS = 5 * 60_000;
 
-/** 앱이 지켜보는 예약은 증권사 앱에 없다. 가상계좌에는 열어 볼 앱이 없다. */
-export const absentText = (broker: string) =>
-    broker === 'paper' ? '' : `${brokerLabel(broker)} 앱에는 보이지 않습니다.`;
-
-/** 지금 걸면 어떻게 되는가. 걸기 전에 적는다: 익절은 증권사에 주문되고 손절은 이 앱에만 있다. */
+/**
+ * 지금 걸면 어디에 어떻게 있게 되는가. 걸기 전에 적는다: 익절은 증권사에 주문되고, 손절은 이 앱에만 있다. 증권사 앱에 없는 손절을 있는 줄 알면 안
+ * 된다. 건 뒤에는 목록이 같은 말로 적는다(`whereText`).
+ */
 export function routeText(
     broker: string,
     o: Reserved & { triggerBasis?: TriggerBasis | null },
@@ -193,15 +192,16 @@ export function routeText(
 ): string {
     const name = brokerLabel(broker);
     if (!restsAtBroker(o)) {
-        return ['이 앱이 지켜보다 시장가로 주문합니다.', absentText(broker)].join(' ').trim();
+        // 가상계좌에는 열어 볼 앱이 없다.
+        return `정규장에서 앱이 감시${broker === 'paper' ? '' : `(${name} 앱에는 없음)`}`;
     }
     // 지정가는 열려 있는 장이면 어디서나 걸린다. 시가나 전일 종가에서 센 것은 그 값이 정해지는 정규장부터다.
     const isOpen = o.triggerBasis ? quote?.marketOpen : quote && sessionOf(quote) !== 'closed';
-    if (isOpen) return `${o.triggerBasis ? '1분 안에' : '지금'} ${name}에 지정가로 주문됩니다.`;
+    if (isOpen) return `${o.triggerBasis ? '1분 안에' : '지금'} ${name}로 주문`;
     const opening = o.triggerBasis ? quote?.opensAt : quote?.tradesAt;
     const wait = o.triggerBasis ? BASIS_AFTER_OPEN_MS : AFTER_OPEN_MS;
     const at = opening ? `${clockText(Date.parse(opening) + wait, now)}에` : '장이 열리면';
-    return `${at} ${name}에 지정가로 주문됩니다.`;
+    return `${at} ${name}로 주문`;
 }
 /** 지금 30일로 걸면 언제까지인가. */
 export const monthText = (quote: Pick<Quote, 'monthUntil'> | undefined) =>
@@ -272,6 +272,9 @@ const exitName = (o: Pick<ConditionalOrder, 'condition'>) =>
 /** 무엇을 하는 예약인가: 매수, 손절, 익절, 매도. */
 export const reservedAction = (o: Pick<ConditionalOrder, 'side' | 'condition'>) =>
     o.side === 'buy' ? '매수' : exitName(o);
+/** 그 가격에서 하려는 일. 가격칸의 이름이 된다. */
+export const priceRole = (o: Pick<ConditionalOrder, 'side' | 'condition'>) =>
+    o.side === 'sell' ? exitName(o) : restsAtBroker(o) ? '저가 매수' : '돌파 매수';
 export const reservationName = (o: Pick<ConditionalOrder, 'side' | 'condition'>) =>
     `${reservedAction(o)} 예약`;
 
@@ -445,6 +448,25 @@ export function levelsFor(
     return action === 'target' ? above : below;
 }
 
+/** 가격을 대신 적어 주는 것: 기준(현재가, 평단)에서 몇 %와 분석이 낸 가격. */
+export interface PricePresets {
+    percents: readonly number[];
+    levels: PriceLevel[];
+    /** 고를 수 없는 가격인가. */
+    isBlocked?: (price: number) => boolean;
+}
+const PERCENTS: Record<LevelAction, readonly number[]> = {
+    buy: [-3, -5, -10],
+    stop: [-3, -5, -10],
+    target: [5, 10, 20],
+};
+/** 이 일에 쓸 가격들. 주문, 손절, 익절, 정정이 같이 쓴다. */
+export const pricePresets = (
+    action: LevelAction,
+    levels: ChartData['levels'],
+    price: number | null,
+): PricePresets => ({ percents: PERCENTS[action], levels: levelsFor(action, levels, price) });
+
 /** 산 가격에 이보다 가까우면 팔 가격이 아니다. 저항을 뚫을 때 사면 그 저항이 바로 아래의 "손절"로 나온다. */
 const EXIT_GAP = 0.01;
 /** 이 가격에 사면 어디서 팔지: 분석이 낸 가격을 가까운 것부터 `count`개씩. 근거(지지, 저항, AI)를 이름에 적는다. */
@@ -489,6 +511,12 @@ export function myShare(
         avgPrice: h.manualAvgPrice ?? h.avgPrice,
         blended: h.manualAvgPrice == null,
     };
+}
+
+/** 내 평단. 보유가 없거나, 봇의 주식이 섞여 내 손익도 평단 대비 %도 셀 수 없으면 null이다. */
+export function myAvgPrice(h: Parameters<typeof myShare>[0] | undefined): number | null {
+    const mine = h && myShare(h);
+    return mine && !mine.blended && mine.avgPrice > 0 ? mine.avgPrice : null;
 }
 
 export type ExitSide = 'stop' | 'target';

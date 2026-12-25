@@ -1,0 +1,286 @@
+import { useState } from 'react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Waiting } from '../MyOrders';
+import { OrderPanel } from '../OrderPanel';
+import { PriceChips, PriceField, QuantityField } from '../PriceField';
+import { StopTargetForm } from '../StopTargetForm';
+import { api, type Account, type ManualOrder, type Quote } from '@/lib/api';
+import { memoryStorage } from '@/lib/__tests__/memory-storage';
+import { EMPTY_EXIT, readExitBasis, rememberExitBasis } from '@/lib/trade';
+
+vi.mock('lightweight-charts', () => ({}));
+vi.mock('@/lib/api', async (orig) => ({
+    ...(await orig<typeof import('@/lib/api')>()),
+    api: { getQuote: vi.fn() },
+}));
+
+beforeEach(() => vi.stubGlobal('localStorage', memoryStorage()));
+afterEach(() => void vi.unstubAllGlobals());
+
+const press = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
+const box = () => screen.getByRole<HTMLInputElement>('textbox', { name: '가격' });
+
+describe('PriceField', () => {
+    type Props = Partial<Parameters<typeof PriceField>[0]>;
+    function Harness({ first = '', ...props }: Props & { first?: string }) {
+        const [text, setText] = useState(first);
+        return (
+            <PriceField
+                label="가격"
+                value={text}
+                price={200}
+                avgPrice={180}
+                basisOf="target"
+                presets={[{ percents: [5, 10], levels: [] }]}
+                onType={setText}
+                {...props}
+            />
+        );
+    }
+
+    it('이름 아래에 평단에서의 손익과 현재가에서의 거리를 적는다', () => {
+        const { unmount } = render(<Harness first="198" shares={3} />);
+        expect(screen.getByText('+$54.00 (+10.0%)')).toHaveClass('text-green-400');
+        expect(screen.getByText('현재가에서 -1.0%')).toBeInTheDocument();
+        fireEvent.change(box(), { target: { value: '171' } });
+        expect(screen.getByText('-$27.00 (-5.0%)')).toHaveClass('text-red-400');
+        fireEvent.change(box(), { target: { value: '200' } });
+        expect(screen.getAllByText('현재가')).toHaveLength(2);
+        // 비었으면 지어내지 않는다.
+        fireEvent.change(box(), { target: { value: '' } });
+        expect(screen.queryByText(/현재가에서|\$/)).not.toBeInTheDocument();
+        unmount();
+        // 수량을 지운 동안에는 금액 없이 몇 %인지만.
+        render(<Harness first="198" shares={0} />);
+        expect(screen.getByText('+10.0%')).toBeInTheDocument();
+    });
+
+    it('사는 가격이거나 평단을 모르면 손익이 없다', () => {
+        const { rerender } = render(<Harness first="198" />);
+        expect(screen.queryByText(/\$/)).not.toBeInTheDocument();
+        rerender(<Harness first="198" shares={3} avgPrice={null} />);
+        expect(screen.queryByText(/\$/)).not.toBeInTheDocument();
+        expect(screen.getByText('현재가에서 -1.0%')).toBeInTheDocument();
+    });
+
+    it('+, −는 고른 기준에서 1%씩, 정수 %에 맞춘다. 기준을 바꾸면 바로 그 기준이다', () => {
+        render(<Harness first="200" />);
+        press('가격 늘리기');
+        expect(box()).toHaveValue('202.00');
+        // worst: 적힌 가격은 그대로인데 버튼이 앞의 기준으로 움직이면 안 된다.
+        fireEvent.click(screen.getByRole('radio', { name: '평단' }));
+        expect(box()).toHaveValue('202.00');
+        press('가격 늘리기');
+        // $202는 평단 $180에서 +12.2%다.
+        expect(box()).toHaveValue('203.40');
+        press('가격 줄이기');
+        press('가격 줄이기');
+        expect(box()).toHaveValue('199.80');
+        expect(readExitBasis('target')).toBe('avg');
+    });
+
+    it('비었으면 현재가에서, 따로 정한 가격이 있으면 거기서 시작한다', () => {
+        const { unmount } = render(<Harness />);
+        press('가격 줄이기');
+        expect(box()).toHaveValue('198.00');
+        unmount();
+        render(<Harness start={190} />);
+        press('가격 줄이기');
+        // $190은 현재가에서 -5%다.
+        expect(box()).toHaveValue('188.00');
+    });
+
+    it('worst: 시세를 못 읽어도 적은 가격에서는 움직인다. 적은 것도 없으면 가만히 있는다', () => {
+        render(<Harness price={null} avgPrice={null} />);
+        press('가격 늘리기');
+        expect(box()).toHaveValue('');
+        fireEvent.change(box(), { target: { value: '50' } });
+        press('가격 늘리기');
+        expect(box()).toHaveValue('50.50');
+        expect(screen.queryByRole('button', { name: /^현재가/ })).not.toBeInTheDocument();
+    });
+
+    it('worst: 평단이 없으면 흐리게 두고 현재가에서 잰다. 앞에서 평단을 골랐어도 그렇다', () => {
+        rememberExitBasis('target', 'avg');
+        const { rerender } = render(<Harness avgPrice={null} />);
+        expect(screen.getByRole('radio', { name: '평단' })).toBeDisabled();
+        expect(screen.getByRole('radio', { name: '현재가' })).toBeChecked();
+        press('현재가 +10%');
+        expect(box()).toHaveValue('220.00');
+        // 사고 나면 고른 기준으로 돌아온다.
+        rerender(<Harness />);
+        expect(screen.getByRole('radio', { name: '평단' })).toBeChecked();
+        press('평단 +10%');
+        expect(box()).toHaveValue('198.00');
+    });
+
+    it('적고, 옮기고, 고르는 것을 따로 알린다. 고를 수 없는 배지는 흐리다', () => {
+        const [onType, onStep, onPick] = [vi.fn(), vi.fn(), vi.fn()];
+        const level = { price: 190, kind: 'support', name: '지지' } as const;
+        render(
+            <Harness
+                {...{ first: '200', onType, onStep, onPick }}
+                presets={[{ percents: [5, 10], levels: [level], isBlocked: (to) => to > 215 }]}
+            />,
+        );
+        fireEvent.change(box(), { target: { value: '201' } });
+        press('가격 늘리기');
+        press('현재가 +5%');
+        press('지지 $190.00');
+        expect(onType.mock.calls).toEqual([['201']]);
+        expect(onStep.mock.calls).toEqual([['202.00']]);
+        expect(onPick.mock.calls).toEqual([['210.00'], ['190.00']]);
+        expect(screen.getByRole('button', { name: '현재가 +10%' })).toBeDisabled();
+    });
+
+    it('1달러 미만은 소수 넷째 자리까지다', () => {
+        render(<Harness first="0.52" price={0.52} avgPrice={0.5} shares={100} />);
+        press('가격 늘리기');
+        expect(box()).toHaveValue('0.5252');
+    });
+
+    it('현재가에서 30% 넘게 떨어진 가격은 노란색이다. 배지로 고르는 만큼은 아니다', () => {
+        render(<Harness first="240" />);
+        expect(screen.getByText('현재가에서 +20.0%')).not.toHaveClass('text-yellow-500');
+        fireEvent.change(box(), { target: { value: '20' } });
+        expect(screen.getByText('현재가에서 -90.0%')).toHaveClass('text-yellow-500');
+    });
+});
+
+it('PriceChips: 가격칸 없이도 기준과 배지를 고른다(시장가에서 누르면 그 가격의 지정가가 된다)', () => {
+    const onPick = vi.fn();
+    render(
+        <PriceChips
+            label="가격"
+            value={null}
+            price={200}
+            avgPrice={180}
+            basisOf="buy"
+            presets={[{ percents: [-5], levels: [] }]}
+            onPick={onPick}
+        />,
+    );
+    press('현재가 -5%');
+    fireEvent.click(screen.getByRole('radio', { name: '평단' }));
+    press('평단 -5%');
+    expect(onPick.mock.calls).toEqual([['190.00'], ['171.00']]);
+});
+
+describe('QuantityField', () => {
+    const setup = (over: Partial<Parameters<typeof QuantityField>[0]> = {}) => {
+        const onChange = vi.fn();
+        const field = { value: '3', max: 10, onChange, ...over };
+        render(<QuantityField {...field} />);
+        return onChange;
+    };
+    it('최대의 몇 %를 적는다. 한 주보다 적어지지 않는다', () => {
+        const onChange = setup({ max: 5 });
+        for (const name of ['10%', '50%', '최대 5주']) press(name);
+        expect(onChange.mock.calls).toEqual([['1'], ['2'], ['5']]);
+    });
+    it('worst: 파는 수량은 +로 최대를 넘지 않는다. 넘게 적었으면 최대로 돌아온다', () => {
+        const onChange = setup({ value: '10', isCapped: true });
+        press('수량 늘리기');
+        expect(onChange).toHaveBeenLastCalledWith('10');
+    });
+    it('사는 수량은 최대를 넘을 수 있다. 걸어 두는 매수의 현금은 나갈 때의 것이다', () => {
+        const onChange = setup({ value: '10' });
+        press('수량 늘리기');
+        expect(onChange).toHaveBeenLastCalledWith('11');
+    });
+    it.each([
+        [null, '최대'],
+        [0, '최대 0주'],
+    ])('최대를 모르거나(%s) 없으면 고를 수 없다', (max, name) => {
+        setup({ max });
+        for (const text of ['50%', name]) {
+            expect(screen.getByRole('button', { name: text })).toBeDisabled();
+        }
+    });
+});
+
+describe('세 곳이 같다: 매도 창, 손절과 익절 창, 대기 목록의 정정', () => {
+    const quote = { symbol: 'AAPL', price: 200, marketOpen: true, session: 'regular' } as Quote;
+    const holding = {
+        symbol: 'AAPL',
+        quantity: 10,
+        avgPrice: 180,
+        currentPrice: 200,
+        botQuantity: 0,
+        manualQuantity: 10,
+        manualAvgPrice: 180,
+    };
+    const account: Account = { broker: 'toss', cash: 1000, error: null, holdings: [holding] };
+    const wrap = (node: React.ReactNode) =>
+        render(<QueryClientProvider client={new QueryClient()}>{node}</QueryClientProvider>);
+    const places = {
+        '매도 창': () => {
+            wrap(
+                <OrderPanel
+                    account={account}
+                    symbol="AAPL"
+                    holding={holding}
+                    pendingSell={0}
+                    quote={quote}
+                    firstSide="sell"
+                    book={false}
+                    start={{ price: 210, reads: 'limit' }}
+                    onResult={vi.fn()}
+                />,
+            );
+            fireEvent.change(screen.getByRole('textbox', { name: '수량' }), {
+                target: { value: '10' },
+            });
+            return '가격';
+        },
+        '손절과 익절 창': () => {
+            wrap(
+                <StopTargetForm
+                    broker="toss"
+                    symbol="AAPL"
+                    avgPrice={180}
+                    price={200}
+                    maxQuantity={10}
+                    exits={[]}
+                    levels={[]}
+                    quote={quote}
+                    draft={{ ...EMPTY_EXIT, target: '210.00' }}
+                    onDraft={vi.fn()}
+                    onDone={vi.fn()}
+                />,
+            );
+            return '익절 가격';
+        },
+        '대기 목록의 정정': async () => {
+            vi.mocked(api).getQuote.mockResolvedValue(quote);
+            const order = {
+                id: 1,
+                broker: 'toss',
+                symbol: 'AAPL',
+                side: 'sell',
+                quantity: 10,
+                limitPrice: '210',
+                status: 'pending',
+                filledQuantity: 0,
+            } as ManualOrder;
+            wrap(<Waiting orders={[order]} reservations={[]} accounts={[account]} />);
+            press('AAPL 매도 10주 정정');
+            await screen.findByText('현재가에서 +5.0%');
+            return '가격';
+        },
+    };
+
+    it.each(Object.keys(places) as Array<keyof typeof places>)('%s', async (name) => {
+        const label = await places[name]();
+        const input = screen.getByRole('textbox', { name: label });
+        expect(input).toHaveValue('210.00');
+        const chips = within(screen.getByRole('group', { name: `${label} 고르기` }));
+        expect(chips.getAllByRole('radio').map((r) => r.textContent)).toEqual(['현재가', '평단']);
+        const texts = chips.getAllByRole('button').map((b) => b.textContent);
+        expect(texts.slice(0, 3)).toEqual(['+5%', '+10%', '+20%']);
+        const row = input.closest('.\\@container')!;
+        expect(row).toHaveTextContent('+$300.00 (+16.7%)현재가에서 +5.0%');
+    });
+});
