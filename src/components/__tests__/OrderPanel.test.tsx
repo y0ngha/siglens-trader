@@ -1379,6 +1379,22 @@ describe('OrderPanel: 지정가', () => {
             expect(mocked.placeOrder).not.toHaveBeenCalled();
         });
 
+        it('worst: 익절로 바꾼 가격이 한 번에 현재가를 지나 내려와도 손절이다(평단 기준은 현재가를 건너뛴다)', () => {
+            vi.stubGlobal('localStorage', memoryStorage());
+            renderPanel({ holding, firstSide: 'sell' });
+            limit();
+            choose('평단');
+            // 평단 $180에서 +11%, +12%. 현재가는 $200이다.
+            flip('가격 줄이기');
+            flip('가격 늘리기');
+            expect(screen.getByLabelText('가격')).toHaveValue('201.60');
+            flip('지정가로 팔기');
+            expect(how()).toBe('익절 토스에 지정가로 걸립니다');
+            flip('가격 줄이기');
+            expect(how()).toBe('손절 $199.80까지 내리면 시장가로 팝니다');
+            vi.unstubAllGlobals();
+        });
+
         it('worst: 지금 팔겠다고 고른 것도 현재가 위로 올렸다 내려오면 손절이다', () => {
             renderPanel({ holding, firstSide: 'sell' });
             limit();
@@ -1433,6 +1449,19 @@ describe('OrderPanel: 지정가', () => {
             choose('매도');
             rerender({ quote: { ...quote, price: 198 } });
             choose('지정가');
+            expect(how()).toBe('손절 $194.00까지 내리면 시장가로 팝니다');
+        });
+
+        it('worst: 읽지 않은 채로 되살린 가격은 처음 고른 가격이 아니라 지금 적힌 가격으로 읽는다', () => {
+            const saved = () =>
+                ({
+                    side: 'sell',
+                    kind: 'limit',
+                    atText: '194.00',
+                    reads: null,
+                    source: 'picked',
+                }) as const;
+            renderPanel({ holding, start: { price: 210, reads: 'limit' }, saved });
             expect(how()).toBe('손절 $194.00까지 내리면 시장가로 팝니다');
         });
 

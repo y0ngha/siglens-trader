@@ -1057,6 +1057,19 @@ describe('MyOrders', () => {
                 expect(mocked.amendOrder).toHaveBeenCalledWith(1, { limitPrice: 100.5 });
             });
 
+            it('바로 체결될 값이면 멀어지는 쪽으로 옮겨도 묻는다. 수량만 줄이면 묻지 않는다', async () => {
+                at(180);
+                mocked.getManualOrders.mockResolvedValue([order()]);
+                const user = renderList();
+                await user.click(await screen.findByRole('button', { name: 'NVDA 매수 5주 정정' }));
+                await screen.findByText('현재가에서 +5.6%');
+                field('가격', '189');
+                expect(screen.getByText('바로 체결되는 가격입니다.')).toBeInTheDocument();
+                field('가격', '190');
+                field('바꿀 수량', '4');
+                expect(screen.queryByText(/바로 체결/)).not.toBeInTheDocument();
+            });
+
             it('worst: 닿지 않아도 체결되는 쪽으로 많이 옮겼으면 묻는다. 화면의 시세보다 실제 값이 먼저 움직였을 수 있다', async () => {
                 at(100);
                 mocked.getManualOrders.mockResolvedValue([

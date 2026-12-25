@@ -1078,9 +1078,9 @@ function EditForm({
     const { data: quote, dataUpdatedAt } = useQuote(symbol);
     const isStale = useStale(dataUpdatedAt, symbol);
     const price = isStale ? null : (quote?.extended?.price ?? quote?.price ?? null);
-    /** 옮겨서 현재가에 닿았다. */
+    /** 바꾼 가격이 바로 체결될 값인가. */
     const reaches =
-        toward != null && price != null && change * toward > 0 && (value - price) * toward >= 0;
+        toward != null && price != null && change !== 0 && (value - price) * toward >= 0;
     // 화면의 시세보다 실제 값이 먼저 움직였을 수 있어, 닿지 않아도 많이 옮겼으면 묻는다.
     const sooner = reaches || (toward != null && change * toward >= SOONER_CHANGE);
     const ask = far || more || sooner;

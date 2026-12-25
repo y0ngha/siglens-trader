@@ -222,7 +222,10 @@ export function OrderPanel({
         () => first.atText ?? (start ? priceText(start.price) : null),
     );
     const [autoText, setAutoText] = useState(first.autoText ?? null);
-    const [reads, setReads] = useState(first.reads ?? start?.reads ?? null);
+    // 아직 읽지 않은 채(null)로 되살린 가격을 처음 고른 가격의 것으로 읽지 않는다.
+    const [reads, setReads] = useState(
+        first.reads === undefined ? (start?.reads ?? null) : first.reads,
+    );
     const [source, setSource] = useState<PriceSource>(first.source ?? (start ? 'picked' : 'typed'));
     /** 적은 가격을 무엇으로 읽을지 정한다. */
     const setReading = (next: PriceReading | null, by: PriceSource) => {
