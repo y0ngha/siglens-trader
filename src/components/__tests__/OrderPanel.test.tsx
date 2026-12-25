@@ -583,7 +583,8 @@ describe('OrderPanel: 보낸 뒤', () => {
             }
             await press();
             expect(mocked.placeOrder).not.toHaveBeenCalled();
-            expect(sent()[1]).toEqual(sent()[0]);
+            // 이제 지금 나가는 지정가라는 것만 다르다.
+            expect(sent()[1]).toEqual({ ...sent()[0], direct: true });
         });
 
         it.each([
@@ -607,6 +608,39 @@ describe('OrderPanel: 보낸 뒤', () => {
                 expect(again.requestId).toBe(sent()[0]!.requestId);
             },
         );
+
+        it.each([
+            ['at_open', 'opensAt', '2026-12-28T14:30:00.000Z', '2026-12-29T14:30:00.000Z'],
+            ['at_close', 'closesAt', '2026-12-28T21:00:00.000Z', '2026-12-29T21:00:00.000Z'],
+        ] as const)(
+            'worst: %s 예약의 답을 잃은 사이 그 장이 열리거나 닫혀도 번호는 같다. 다르면 오늘과 내일 두 번 산다',
+            async (when, key, then, next) => {
+                lose();
+                const at = (time: string) => ({ ...quote, [key]: time });
+                const { rerender } = renderPanel({ quote: at(then) });
+                special(when);
+                await press();
+                await screen.findByRole('alert');
+                rerender({ quote: at(next) });
+                await press();
+                await waitFor(() => expect(sent()).toHaveLength(2));
+                // 서버가 견줄 때는 지금 화면이 적은 것이다.
+                expect(sent().map((c) => c.expects)).toEqual([then, next]);
+                expect(sent()[1]!.requestId).toBe(sent()[0]!.requestId);
+            },
+        );
+
+        it('장 시작의 답을 잃고 장 마감을 고르면 다른 예약이다', async () => {
+            lose();
+            renderPanel({ quote: { ...quote, opensAt: '2026-12-28T14:30:00.000Z' } });
+            special('at_open');
+            await press();
+            await screen.findByRole('alert');
+            special('at_close');
+            await press();
+            await waitFor(() => expect(sent()).toHaveLength(2));
+            expect(sent()[1]!.requestId).not.toBe(sent()[0]!.requestId);
+        });
 
         it('worst: 다시 누르는 사이 시세가 바뀌어도 같은 번호, 같은 가격이다. 새 번호면 두 번 걸린다', async () => {
             mocked.createCondition.mockRejectedValueOnce(new TypeError('Failed to fetch'));
@@ -1370,8 +1404,13 @@ describe('OrderPanel: 예약', () => {
             '아직 토스에 주문되지 않았습니다: 팔 수 있는 NVDA 주식이 없습니다.',
         ],
         [
-            { state: 'watching', note: '증권사가 지정가를 받지 않았습니다: price-out-of-range' },
-            '증권사가 지정가를 받지 않았습니다: 가격이 허용 범위를 벗어났습니다. 이 앱이 지켜봅니다.',
+            {
+                side: 'buy',
+                condition: 'price_lte',
+                state: 'watching',
+                note: '증권사가 지정가를 받지 않았습니다: price-out-of-range',
+            },
+            '증권사가 지정가를 받지 않았습니다: 가격이 허용 범위를 벗어났습니다. 이 앱이 지켜보다 시장가로 주문합니다.',
         ],
         [{ state: null, status: 'triggered' }, '토스에서 바로 체결됐습니다.'],
     ] as const)('결과는 서버가 말한 대로다: %o', async (over, text) => {
@@ -1401,6 +1440,75 @@ describe('OrderPanel: 예약', () => {
         expect(summary()).toBe('3주까지 팔 수 있습니다');
         set('수량', '3');
         expect(submitButton()).toBeEnabled();
+    });
+
+    describe('지금 나가는 지정가를 30일로', () => {
+        const now30 = (at: string, quantity: string) => {
+            choose('지정가');
+            set('가격', at);
+            choose('30일');
+            set('수량', quantity);
+        };
+
+        it('기간만 다르다. 서버도 직접 내는 주문으로 다루게 그렇다고 알린다', async () => {
+            renderPanel({ holding, firstSide: 'sell' });
+            now30('200', '3');
+            expect(how()).toBe('지금 지정가로 팝니다');
+            await press();
+            expect(mocked.createCondition).toHaveBeenCalledWith({
+                broker: 'toss',
+                symbol: 'NVDA',
+                side: 'sell',
+                quantity: 3,
+                condition: 'price_gte',
+                triggerPrice: 200,
+                validDays: 30,
+                direct: true,
+                requestId: expect.any(String),
+            });
+        });
+
+        it('worst: 대기 중인 매도가 묶은 주식은 팔 수 없다. 걸어 두는 익절은 막지 않는다', () => {
+            renderPanel({ holding, firstSide: 'sell', pendingSell: 3 });
+            now30('200', '1');
+            expect(summary()).toBe('대기 중인 매도 주문이 있어 더 팔 수 없습니다');
+            expect(submitButton()).toBeDisabled();
+            const said = () => screen.getByText(/뺀 수량입니다/);
+            expect(said()).toHaveTextContent('봇 10주, 대기 중인 매도 3주를 뺀 수량입니다.');
+            set('가격', '220');
+            expect(how()).toContain('익절');
+            expect(submitButton()).toBeEnabled();
+            // 빼지 않은 것을 뺐다고 하지 않는다.
+            expect(said()).toHaveTextContent(/^봇 10주를 뺀 수량입니다\.$/);
+        });
+
+        it('뺀 것이 없으면 그 줄은 보이지 않고 자리만 남는다. 사라지면 가격을 옮기던 버튼이 움직인다', () => {
+            const mineOnly = { ...holding, quantity: 3, botQuantity: 0 };
+            renderPanel({ holding: mineOnly, firstSide: 'sell', pendingSell: 3 });
+            now30('200', '1');
+            expect(screen.getByText(/뺀 수량입니다/)).not.toHaveClass('invisible');
+            set('가격', '220');
+            expect(screen.getByText(/뺀 수량입니다/)).toHaveClass('invisible');
+        });
+
+        it('살 때는 매수 예약이 묶은 현금까지 쓴다. 그보다 많으면 막는다', () => {
+            renderPanel({ account: { ...account, cash: 400 }, reservedCash: 400 });
+            now30('200', '3');
+            expect(screen.getByTestId('order-notes')).toHaveTextContent(
+                '매수 예약이 묶은 현금까지 쓰고, 그 예약은 남은 현금으로 다시 겁니다.',
+            );
+            expect(submitButton()).toBeEnabled();
+            set('수량', '5');
+            expect(summary()).toBe('4주까지 살 수 있습니다');
+        });
+
+        it('정규장이 아니면 다음 개장의 일이다. 지금의 대기로 막지 않고, 서버에도 알리지 않는다', async () => {
+            const pre: Quote = { ...quote, marketOpen: false, session: 'pre' };
+            renderPanel({ holding, firstSide: 'sell', pendingSell: 3, quote: pre });
+            now30('200', '3');
+            await press();
+            expect(mocked.createCondition.mock.calls[0]![0]).not.toHaveProperty('direct');
+        });
     });
 
     describe('드물게 쓰는 방식', () => {
@@ -1707,11 +1815,13 @@ describe('OrderPanel: 예약', () => {
                     {},
                     {},
                     {
+                        side: 'buy',
+                        condition: 'price_lte',
                         state: 'watching',
                         note: '증권사가 지정가를 받지 않았습니다: insufficient-buying-power',
                     },
                 ],
-                '2건: 토스에 주문됐습니다. 1건: 증권사가 지정가를 받지 않았습니다: 주문 가능 금액이 부족합니다. 이 앱이 지켜봅니다.',
+                '2건: 토스에 주문됐습니다. 1건: 증권사가 지정가를 받지 않았습니다: 주문 가능 금액이 부족합니다. 이 앱이 지켜보다 시장가로 주문합니다.',
             ],
             ['다 걸렸다', [{}, {}, {}], '평균 $180.00. 토스에 주문됐습니다.'],
         ])('회차마다 어떻게 됐는지 말한다: %s', async (_name, answers, text) => {
@@ -1752,6 +1862,37 @@ describe('OrderPanel: 예약', () => {
             expect(ids).toHaveLength(3);
             expect(ids[2]).toBe(ids[1]);
             expect(ids[1]).not.toBe(ids[0]);
+        });
+
+        it('worst: 답을 잃은 사이 시세가 회차를 모두 지나쳐 돌파 매수가 돼도 번호는 같다. 서버가 견주어 하나 더 걸지 않는다', async () => {
+            mocked.createCondition.mockRejectedValue(new TypeError('Load failed'));
+            const { rerender } = renderPanel();
+            split('2', '199.5', '199', '2');
+            await press();
+            await screen.findByRole('alert');
+            rerender({ quote: { ...quote, price: 198 } });
+            expect(summary()).toContain('가격이 오르면');
+            await press();
+            await waitFor(() => expect(mocked.createCondition).toHaveBeenCalledTimes(2));
+            const [first, second] = mocked.createCondition.mock.calls.map(([c]) => c);
+            expect([first!.condition, second!.condition]).toEqual(['price_lte', 'price_gte']);
+            expect(second!.requestId).toBe(first!.requestId);
+        });
+
+        it('worst: 다시 누른 회차 가운데 앞에서 걸린 것은 그렇다고 말하고, 나머지는 마저 건다', async () => {
+            mocked.createCondition.mockRejectedValueOnce(new TypeError('Load failed'));
+            renderPanel();
+            split('3', '190', '170', '3');
+            await press();
+            await screen.findByRole('alert');
+            // 그때의 말로 적는다. 그사이 시세가 지나쳤으면 지금 화면의 말과 다르다.
+            const already = { side: 'buy', condition: 'price_lte', triggerPrice: '190' };
+            mocked.createCondition.mockResolvedValueOnce({ ...reserved(already), duplicate: true });
+            await press();
+            expect(await screen.findByRole('status')).toHaveTextContent(
+                '예약했습니다. NVDA 3주 3번에 나눠 지정가 매수, 평균 $180.00. 1건은 앞에서 이미 건 것입니다($190.00 지정가). 토스에 주문됐습니다.',
+            );
+            expect(mocked.createCondition).toHaveBeenCalledTimes(4);
         });
 
         it('worst: 중간에 답이 끊긴 회차는 실패했다고 하지 않는다. 대기 목록으로 보낸다', async () => {

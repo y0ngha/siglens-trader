@@ -14,6 +14,8 @@ import {
     quoteToRest,
     rest,
     REST_AFTER_MS,
+    restAtOnce,
+    restsAtBroker,
     whereIs,
     type Whereabouts,
 } from './_lib/resting.js';
@@ -205,7 +207,8 @@ async function create(body: Record<string, unknown>): Promise<Response> {
             already.broker === broker &&
             already.symbol === symbol &&
             already.side === side &&
-            already.condition === condition;
+            // 나눠 건 회차는 그사이 시세가 모두 지나치면 방향만 뒤집혀 온다. 하나 더 걸면 두 번 산다.
+            (already.condition === condition || Number(already.triggerPrice) === triggerPrice);
         if (!isSame) return json({ error: '이미 쓴 요청 번호입니다.' }, 409);
         // 취소되거나 실패한 것을 돌려주면 화면은 걸었다고 말한다. 걸려 있지 않은 손절을 있는 줄 알면 안 된다. 화면은 이 답을 받으면 새
         // 번호를 쓰므로 한 번 더 누르면 새로 걸린다. 체결된 것은 그대로 돌려준다: 화면이 체결됐다고 말하고, 또 걸면 두 번 산다.
@@ -248,7 +251,7 @@ async function create(body: Record<string, unknown>): Promise<Response> {
     if (refusal) return json({ error: refusal }, 409);
     // 걸려 있는 짝(익절)의 체결을 먼저 적는다. 건 뒤에 알게 되면, 지금 남은 주식에 맞춘 이 손절의 수량에서 빠진다.
     if (groupId !== null) await inOrderQueue(broker, symbol, () => settleRestingSoon(db, symbol));
-    const order = await runWithBroker(broker, () =>
+    const insert = () =>
         insertConditionalOrder(db, {
             symbol,
             side,
@@ -263,8 +266,19 @@ async function create(body: Record<string, unknown>): Promise<Response> {
                 (side === 'sell' && !timed ? crypto.randomUUID() : null),
             expiresAt,
             requestId: requestId as string | undefined,
-        }),
-    );
+        });
+    // 화면이 "지금"이라고 적은 지정가다. 누르는 사이 장이 닫혔으면 여느 예약이다: 다음 개장에 나간다.
+    const isNow =
+        body.direct === true &&
+        isEtRegularSessionOpen(now) &&
+        triggerBasis === null &&
+        restsAtBroker({ side, condition });
+    if (isNow) {
+        const { order, refusal } = await restAtOnce(db, { broker, symbol }, insert, now);
+        if (refusal) return json({ error: refusal }, 409);
+        return viewOf(db, (await getConditionalOrder(db, order.id)) ?? order, now);
+    }
+    const order = await runWithBroker(broker, insert);
     // 여기서부터는 못 해도 예약은 걸렸다. 증권사에 걸지 못했으면 크론이 1분 안에 다시 건다.
     try {
         const quote = await fetchLivePriceDetail(symbol, { log: false });

@@ -25,6 +25,8 @@ export interface OrderPlan {
     /** 예약으로 건다. null이면 지금 내는 주문이다. */
     reservation: Reservation | null;
     validDays?: number;
+    /** 걸어 두는 것이 아니라 지금 바로 사고판다. 30일로 걸어도(예약이어도) 그렇다. */
+    isNow: boolean;
     problem: string | null;
     /** 내는 버튼의 글자. */
     action: string;
@@ -69,6 +71,7 @@ export function planOrder({
         text: '',
         flip: null,
         reservation: null,
+        isNow: false,
         problem: null,
         action: label,
         ...over,
@@ -82,7 +85,7 @@ export function planOrder({
         if (!quote || price == null) {
             return plan({ problem: '시세를 읽지 못했습니다. 지정가로는 주문할 수 있습니다' });
         }
-        if (quote.marketOpen) return plan({});
+        if (quote.marketOpen) return plan({ isNow: true });
         return plan({
             name: opens,
             text: `시장가로 ${does}`,
@@ -134,6 +137,7 @@ export function planOrder({
             price != null && isPast(side, at, price)
                 ? { to: 'stop', text: `${usd(at)}까지 ${sells ? '내리면 팔기' : '오르면 사기'}` }
                 : null,
+        isNow: !waits && !isLater,
         ...(isReserved && {
             reservation: { condition: sells ? 'price_gte' : 'price_lte', triggerPrice: at },
             validDays: days,

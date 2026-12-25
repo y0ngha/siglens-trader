@@ -227,7 +227,8 @@ export function reservedText(o: ConditionalOrder, asked: number, now: number = D
                 ? `아직 ${name}에 주문되지 않았습니다: ${why}.`
                 : `${at ? `${at}에` : '곧'} ${name}에 주문됩니다.`;
         case 'watching':
-            return `${why ? `${why}. ` : ''}${at ? `${at}부터 ` : ''}이 앱이 지켜봅니다.`;
+            // 지정가로 건 것을 증권사가 받지 않았으면, 이제는 시장가로 나간다.
+            return `${why ? `${why}. ` : ''}${at ? `${at}부터 ` : ''}이 앱이 ${restsAtBroker(o) ? '지켜보다 시장가로 주문합니다' : '지켜봅니다'}.`;
         default:
             return '';
     }
