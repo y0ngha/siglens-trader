@@ -66,7 +66,7 @@ vi.mock('../../lib/db/stock-splits', async (importOriginal) => {
 });
 vi.mock('../_lib/db', () => ({ getDb: () => ctx.db }));
 vi.mock('../_lib/extended-price', () => ({
-    tradedPrice: async (_symbol: string, _broker: string, regular: number) => regular,
+    tradedPrice: async (_symbol: string, regular: number) => regular,
 }));
 vi.mock('../../lib/data/live-price', () => ({
     fetchLivePrice: async (symbol: string) => ctx.quotes[symbol]?.price ?? null,
@@ -1982,8 +1982,9 @@ describe('손절의 시장가가 다 팔지 못하고 끝났다', () => {
     it('worst: 거래소를 물어보는 조회가 실패해 내 보지도 못한 것은 거절이 아니다. 다음 분에 다시 낸다', async () => {
         meritz.listings.AMD = 'OQ';
         price(100, {}, 'AMD');
-        const { body } = await dip({ symbol: 'AMD', condition: 'price_gte', triggerPrice: 103 });
+        // 시세를 물을 때 거래소를 알게 되므로 그 전부터 끊는다.
         msw.use(http.get(`${BASE}/market/v1/overseas/prices`, () => HttpResponse.error()));
+        const { body } = await dip({ symbol: 'AMD', condition: 'price_gte', triggerPrice: 103 });
         await clock(22, '11:01');
         price(104, {}, 'AMD');
         await watch();
@@ -2228,8 +2229,8 @@ describe('손절의 시장가가 다 팔지 못하고 끝났다', () => {
     it('worst: 보내지 못한 것도 횟수로 세지 않는다. 연결이 30분 끊겼다고 손절이 끝나면 안 된다', async () => {
         meritz.listings.SOFI = 'OQ';
         price(100, {}, 'SOFI');
-        const { body } = await dip({ symbol: 'SOFI', condition: 'price_gte', triggerPrice: 103 });
         msw.use(http.get(`${BASE}/market/v1/overseas/prices`, () => HttpResponse.error()));
+        const { body } = await dip({ symbol: 'SOFI', condition: 'price_gte', triggerPrice: 103 });
         for (let i = 1; i <= 30; i++) {
             await clock(22, `11:${String(i).padStart(2, '0')}`);
             price(104, {}, 'SOFI');

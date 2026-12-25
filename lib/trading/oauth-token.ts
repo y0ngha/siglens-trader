@@ -88,11 +88,19 @@ export function createTokenManager(cfg: TokenManagerConfig) {
 
     // dev(Redis 미설정): 프로세스 로컬 캐시로 재발급 storm 방지 (토스는 재발급 시 이전 토큰 무효화)
     let devToken: { token: string; expiresAt: number } | null = null;
+    let issuing: Promise<string> | null = null;
     async function issueDevToken(): Promise<string> {
         if (devToken && devToken.expiresAt > Date.now()) return devToken.token;
-        const { token, ttl } = await issueToken();
-        devToken = { token, expiresAt: Date.now() + ttl * 1000 };
-        return token;
+        // 함께 나간 조회 둘이 각자 발급하면 앞의 토큰이 무효가 된다.
+        issuing ??= issueToken()
+            .then(({ token, ttl }) => {
+                devToken = { token, expiresAt: Date.now() + ttl * 1000 };
+                return token;
+            })
+            .finally(() => {
+                issuing = null;
+            });
+        return issuing;
     }
 
     // 항상 락 안에서만 발급한다(언락 발급 금지 — one-token-per-client 불변식).

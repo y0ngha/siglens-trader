@@ -207,8 +207,8 @@ export interface Quote {
         changePct: number | null;
         /** 그 장의 누적 거래량. 모르면 null. */
         volume: number | null;
-        /** 체결 시각(ms). 주는 곳이 말하지 않으면 null. */
-        at?: number | null;
+        /** 체결 시각(ms). */
+        at?: number;
         /** 가격을 준 곳: 증권사 이름이나 `fmp`. */
         source: string;
     } | null;
@@ -658,12 +658,8 @@ export const api = {
                 body: JSON.stringify({ hash }),
             },
         ),
-    /** `broker`는 시간외 시세를 먼저 물을 계좌다. */
-    getQuote: (symbol: string, broker?: string, signal?: AbortSignal) =>
-        fetchJson<Quote>(
-            `/quote?symbol=${encodeURIComponent(symbol)}${broker ? `&broker=${encodeURIComponent(broker)}` : ''}`,
-            { signal },
-        ),
+    getQuote: (symbol: string, signal?: AbortSignal) =>
+        fetchJson<Quote>(`/quote?symbol=${encodeURIComponent(symbol)}`, { signal }),
     /** `extended`면 정규장 밖의 봉과 가격까지 보고 읽는다. */
     getChart: (symbol: string, timeframe: ChartTimeframe, extended = false, signal?: AbortSignal) =>
         fetchJson<ChartData>(

@@ -1,6 +1,5 @@
 import type { Bar, MarketDataProvider, Timeframe } from '@y0ngha/siglens-core';
 import { extendedPrice } from './extended-price.js';
-import { configuredBrokers } from '../../lib/broker-context.js';
 import { etDateOf, etDayStart } from '../../lib/analysis/daily-bars.js';
 import { FmpMarketProvider } from '../../lib/data/fmp-market-data-provider.js';
 import { sessionAt, type SessionWindow } from '../../lib/market-session.js';
@@ -56,7 +55,7 @@ export const extendedBarsProvider: MarketDataProvider = {
         const [bars, latest] = await Promise.all([
             provider.getBars(options),
             'start' in session && options.before === undefined
-                ? extendedPrice(options.symbol, configuredBrokers()[0]!, session).catch((err) => {
+                ? extendedPrice(options.symbol, session).catch((err) => {
                       throw new Error('시간외 시세를 읽지 못했습니다.', { cause: err });
                   })
                 : null,

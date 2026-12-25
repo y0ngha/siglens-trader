@@ -182,6 +182,19 @@ export class OrderNotFoundError extends Error {
  * 브로커 추상체. 구현체는 `toss/`·`meritz/`이고 `broker.ts`가 `BROKER` env로 고른다.
  * 계약(값을 못 읽을 때 throw / null / 0 중 무엇인지)은 `toss/`의 각 함수 주석이 기준이다.
  */
+/** 정규장의 시세. 정규장이 닫혀 있으면 마지막 정규장의 것이다. 시간외 체결은 섞지 않는다. 못 읽은 값은 null이다. */
+export interface RegularQuote {
+    price: number;
+    /** 그 장이 견주는 전일 종가. */
+    previousClose: number | null;
+    open: number | null;
+    dayHigh: number | null;
+    dayLow: number | null;
+    volume: number | null;
+    /** 마지막 체결의 시각(epoch ms). 끝난 장의 것이면 그 장의 마감이다. */
+    at: number;
+}
+
 export interface Broker {
     /** `limitPrice`가 있으면 지정가(당일 유효), 없으면 시장가. 지정가는 바로 체결되지 않으면 `pending`으로 돌아온다. */
     executeBuyOrder(
@@ -212,6 +225,13 @@ export interface Broker {
         symbol: string,
         session: SessionWindow,
     ): Promise<ExtendedPrice | null | undefined>;
+    /**
+     * 정규장의 시세. 개장했는데 오늘 체결이 아직 없으면 앞 장의 것이다(`at`이 앞 장의 마감이다). 그런 종목이 없거나, 마지막 장의 것이
+     * 없거나, 이 계좌가 시세를 주지 않으면(가상 계좌) `null`이다. 조회 실패는 throw한다.
+     */
+    getRegularQuote(symbol: string): Promise<RegularQuote | null>;
+    /** 종목 이름. 모르면 `null`, 조회 실패는 throw. */
+    getStockName(symbol: string): Promise<string | null>;
     /** 없는 주문이면 `OrderNotFoundError`, 그 밖의 조회 실패도 throw. */
     getOrder(orderId: string): Promise<OrderDetail>;
     listBrokerOrders(symbol: string, fromKst: string, toKst: string): Promise<BrokerOrderSummary[]>;

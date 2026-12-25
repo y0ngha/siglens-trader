@@ -40,7 +40,7 @@ export function etDayStart(now: Date): Date {
         : new Date(Date.parse(`${date}T05:00:00Z`));
 }
 
-/** 정규장 밖에서 거래되는 장: 데이장(주간거래), 프리장, 애프터장. `regular`는 오늘 정규장의 시세를 증권사에 물을 때만 쓴다. */
+/** 장 하나: 데이장(주간거래), 프리장, 정규장, 애프터장. */
 export interface SessionWindow {
     kind: 'day' | 'pre' | 'after' | 'regular';
     /** 그 장의 시작과 끝(epoch ms, 끝은 미포함). 체결이 이 장의 것인지 본다. */
@@ -54,8 +54,8 @@ export interface ExtendedPrice {
     price: number;
     /** 그 장의 누적 거래량. 모르면 null(0이 아니다). */
     volume: number | null;
-    /** 체결 시각(epoch ms). 주는 곳이 시각을 말하지 않으면 null. */
-    at: number | null;
+    /** 체결 시각(epoch ms). */
+    at: number;
 }
 
 const MINUTE_MS = 60_000;
@@ -100,7 +100,7 @@ export function sessionAt(now: Date): MarketSession {
     return minute < afterEnd ? window('after', close, afterEnd) : { kind: 'closed' };
 }
 
-/** 오늘의 정규장. 정규장이 열려 있을 때 부른다. */
+/** 그날(ET)의 정규장. 거래일에 부른다. */
 export function regularSession(now: Date): SessionWindow {
     const midnight = etDayStart(now).getTime();
     return {
@@ -108,6 +108,16 @@ export function regularSession(now: Date): SessionWindow {
         start: midnight + REGULAR_OPEN * MINUTE_MS,
         end: midnight + usMarketCloseMinute(now) * MINUTE_MS,
     };
+}
+
+/** `at`보다 앞에 끝난 마지막 정규장. */
+export function lastRegularSession(at: Date): SessionWindow {
+    for (let t = at.getTime(); ; t -= 24 * HOUR_MS) {
+        const day = new Date(t);
+        if (!isUsTradingDay(day)) continue;
+        const session = regularSession(day);
+        if (session.end <= at.getTime()) return session;
+    }
 }
 
 /** `at`이 속한 거래일이 끝나는 시각: 그 뒤 첫 거래일의 20:00(ET, 조기 마감일은 17:00). 당일 주문은 이때까지다. */

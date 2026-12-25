@@ -18,13 +18,14 @@ import {
     type ConditionalOrder,
 } from '../../lib/db/conditional-orders.js';
 import type { Db } from '../../lib/db/index.js';
-import { fetchLivePriceDetail, type LivePriceDetail } from '../../lib/data/live-price.js';
+import type { LivePriceDetail } from '../../lib/data/live-price.js';
 import { etDayStart, etMinutesOfDay } from '../../lib/analysis/daily-bars.js';
 import { regularSession } from '../../lib/market-session.js';
 import { isConditionMet, isTimed } from '../_lib/condition-trigger.js';
 import { perBroker } from '../_lib/brokers.js';
 import { adoptLostOrders, cancelPartner, inOrderQueue } from '../_lib/manual-orders.js';
 import { hasOutsideBuy } from '../_lib/open-orders.js';
+import { regularQuote } from '../_lib/regular-quote.js';
 import { MAX_PER_SESSION, whereIs } from '../_lib/resting.js';
 import { OPEN_MINUTE, todaysQuote } from '../_lib/session.js';
 import { isSplitPending, NO_SPLITS, settleSplits, withPriorClose } from '../_lib/stock-splits.js';
@@ -129,7 +130,7 @@ async function handler(req: Request): Promise<Response> {
     const minutesLeft = minutesUntilUsMarketClose(now, etMinutesOfDay(now));
     const openedAt = new Date(etDayStart(now).getTime() + OPEN_MINUTE * MINUTE_MS);
     const quoteOf = (symbol: string): Promise<LivePriceDetail | null> =>
-        fetchLivePriceDetail(symbol, { log: false }).catch(() => null);
+        regularQuote(symbol).catch(() => null);
     const todays = (quote: LivePriceDetail | null | undefined) => todaysQuote(quote, now);
     // 시각 예약은 가격을 보지 않지만, 나갈 때의 수량은 분할을 반영한 것이어야 한다. 증권사에 걸려 있는 예약의 종목도 읽는다: 오늘 본
     // 가격을 적어 두어야 내일 아침에 분할을 알아본다.

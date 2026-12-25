@@ -5,6 +5,7 @@ const m = vi.hoisted(() => ({
     auth: vi.fn(),
     sessionOpen: vi.fn(),
     quote: vi.fn(),
+    name: vi.fn(),
     config: vi.fn(),
     openPositions: vi.fn(),
     positionBySymbol: vi.fn(),
@@ -50,8 +51,9 @@ vi.mock('../../lib/market-session', async (orig) => ({
 vi.mock('../_lib/extended-price', () => ({
     extendedPrice: (...a: unknown[]) => m.extended(...a),
 }));
-vi.mock('../../lib/data/live-price', () => ({
-    fetchLivePriceDetail: (...a: unknown[]) => m.quote(...a),
+vi.mock('../_lib/regular-quote', () => ({
+    regularQuote: (...a: unknown[]) => m.quote(...a),
+    stockName: (...a: unknown[]) => m.name(...a),
 }));
 // 분할은 실제 DB로 따로 본다(`api/__tests__/stock-splits.integration.test.ts`).
 vi.mock('../_lib/stock-splits', () => ({ isAwaitingSplit: async () => false }));
@@ -158,6 +160,7 @@ beforeEach(() => {
     m.botOrders.mockResolvedValue([]);
     m.hasExits.mockResolvedValue(false);
     m.extended.mockResolvedValue(null);
+    m.name.mockResolvedValue('애플');
     m.cash.mockResolvedValue(1000);
     m.holdings.mockResolvedValue([]);
     m.sellable.mockResolvedValue(10);
@@ -196,7 +199,7 @@ describe('GET /api/quote', () => {
         const body = await (await quoteGET(get('/api/quote?symbol=aapl'))).json();
         expect(body).toEqual({
             symbol: 'AAPL',
-            name: null,
+            name: '애플',
             price: 102,
             previousClose: 100,
             change: 2,
@@ -214,7 +217,8 @@ describe('GET /api/quote', () => {
             extended: null,
             extendedFailed: false,
         });
-        expect(m.quote).toHaveBeenCalledWith('AAPL', { log: false });
+        expect(m.quote).toHaveBeenCalledWith('AAPL');
+        expect(m.name).toHaveBeenCalledWith('AAPL');
         expect(m.extended).not.toHaveBeenCalled();
     });
 
@@ -256,12 +260,12 @@ describe('GET /api/quote', () => {
         },
     );
 
-    describe('장이 열렸는데 FMP가 아직 어제 시세를 줄 때', () => {
+    describe('장이 열렸는데 오늘 체결이 아직 없을 때', () => {
         const openedAt = Date.parse('2026-12-22T14:30:00Z');
         const ask = async (at: number) => {
             vi.useFakeTimers({ toFake: ['Date'], now: openedAt + 20_000 });
             m.quote.mockResolvedValue({
-                source: 'fmp_quote',
+                source: 'toss',
                 price: 2.62,
                 previousClose: 2.95,
                 open: 2.82,
@@ -276,70 +280,47 @@ describe('GET /api/quote', () => {
                 vi.useRealTimers();
             }
         };
-        const yesterday = Date.parse('2026-12-21T21:00:00Z');
 
-        it('증권사에 오늘 장의 체결을 물어 그것을 준다. 등락은 어제 종가 대비고, 어제의 고가와 거래량은 싣지 않는다', async () => {
-            m.extended.mockResolvedValue({
-                price: 3.05,
-                volume: null,
-                at: openedAt,
-                source: 'toss',
-            });
-            const body = await ask(yesterday);
-            expect(body).toMatchObject({
-                price: 3.05,
+        it('어제 종가라고 알린다. 등락을 지어내지 않고, 어제의 고가와 거래량을 오늘 것이라고 싣지 않는다', async () => {
+            expect(await ask(Date.parse('2026-12-21T21:00:00Z'))).toMatchObject({
+                price: 2.62,
                 previousClose: 2.62,
-                waiting: false,
+                waiting: true,
+                change: null,
+                changePct: null,
                 open: null,
                 dayHigh: null,
+                dayLow: null,
                 volume: null,
-                extended: null,
-            });
-            expect(body.changePct).toBeCloseTo(16.41, 1);
-            expect(m.extended.mock.calls[0][2]).toEqual({
-                kind: 'regular',
-                start: openedAt,
-                end: Date.parse('2026-12-22T21:00:00Z'),
             });
         });
 
-        it('worst: 증권사도 모르면 어제 종가라고 알린다. 등락을 지어내지 않는다', async () => {
-            for (const answer of [() => null, () => Promise.reject(new Error('403'))]) {
-                m.extended.mockImplementation(async () => answer());
-                expect(await ask(yesterday)).toMatchObject({
-                    price: 2.62,
-                    waiting: true,
-                    change: null,
-                    changePct: null,
-                });
-            }
-        });
-
-        it('오늘의 체결이면 묻지 않는다', async () => {
-            expect(await ask(openedAt)).toMatchObject({ previousClose: 2.95, waiting: false });
-            expect(m.extended).not.toHaveBeenCalled();
+        it('오늘의 체결이면 그대로 준다', async () => {
+            expect(await ask(openedAt)).toMatchObject({
+                previousClose: 2.95,
+                waiting: false,
+                dayHigh: 2.9,
+                volume: 37_000_000,
+            });
         });
     });
 
     describe('정규장 밖', () => {
         const after = { kind: 'after', start: 1, end: 2 };
-        const ask = async (query = '') =>
-            (await quoteGET(get(`/api/quote?symbol=AAPL${query}`))).json();
+        const ask = async () => (await quoteGET(get('/api/quote?symbol=AAPL'))).json();
         beforeEach(() => {
             m.session.mockReturnValue(after);
             m.quote.mockResolvedValue({
                 source: 'fmp_quote',
                 price: 200,
                 previousClose: 160,
-                name: 'Apple Inc.',
                 volume: 5_000,
             });
         });
 
         it('지금 거래되는 가격을 정규장 종가와 섞지 않고 따로 싣는다. 등락은 종가 대비다', async () => {
             m.extended.mockResolvedValue({ price: 205, volume: 70, at: 1, source: 'fmp' });
-            expect(await ask('&broker=meritz')).toMatchObject({
-                name: 'Apple Inc.',
+            expect(await ask()).toMatchObject({
                 price: 200,
                 changePct: 25,
                 volume: 5_000,
@@ -355,13 +336,12 @@ describe('GET /api/quote', () => {
                 },
                 extendedFailed: false,
             });
-            expect(m.extended).toHaveBeenCalledWith('AAPL', 'meritz', after);
-            await ask();
-            expect(m.extended).toHaveBeenLastCalledWith('AAPL', 'toss', after);
+            expect(m.extended).toHaveBeenCalledWith('AAPL', after);
         });
 
         it('체결이 없는 것과 못 읽은 것을 가른다', async () => {
             m.extended.mockResolvedValue(null);
+            m.name.mockResolvedValue('애플');
             expect(await ask()).toMatchObject({ extended: null, extendedFailed: false });
             m.extended.mockRejectedValue(new Error('403'));
             expect(await ask()).toMatchObject({
@@ -378,10 +358,6 @@ describe('GET /api/quote', () => {
                 price: null,
                 extended: { price: 205, change: null, changePct: null },
             });
-        });
-
-        it('설정에 없는 계좌는 400', async () => {
-            expect((await quoteGET(get('/api/quote?symbol=AAPL&broker=kiwoom'))).status).toBe(400);
         });
     });
 

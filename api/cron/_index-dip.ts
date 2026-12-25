@@ -1,8 +1,8 @@
 import type { Db } from '../../lib/db/index.js';
 import { getIndexDipRows, type CronDecisionInput } from '../../lib/db/queries.js';
-import { fetchLivePriceDetail } from '../../lib/data/live-price.js';
 import { etDateOf, fetchDailyBars } from '../../lib/analysis/daily-bars.js';
 import { INDEX_DIP_SYMBOLS, decideIndexDip, foldIndexDip } from '../../lib/strategy/index-dip.js';
+import { botQuote } from '../_lib/regular-quote.js';
 
 /**
  * 두 번째 트랙(지수 저가 마감 매수)의 **가상 장부** — 주문을 내지 않는다. 가상 매수·매도를 결정 행으로
@@ -17,7 +17,7 @@ export async function runIndexDipTrack(db: Db, now: Date): Promise<CronDecisionI
     const today = etDateOf(now);
     const rows: CronDecisionInput[] = [];
     for (const symbol of INDEX_DIP_SYMBOLS) {
-        const { price } = await fetchLivePriceDetail(symbol);
+        const { price } = await botQuote(symbol);
         const bars = price ? await fetchDailyBars(symbol, price, now) : null;
         if (!bars) {
             const reason = price ? 'bars_unavailable' : 'no_live_price';

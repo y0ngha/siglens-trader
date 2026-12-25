@@ -19,6 +19,7 @@ import {
     whereIs,
     type Whereabouts,
 } from './_lib/resting.js';
+import { regularQuote } from './_lib/regular-quote.js';
 import { nextSession, OPEN_SETTLE_MINUTES, priceExpiry } from './_lib/session.js';
 import { markPrice, splitRefusal } from './_lib/stock-splits.js';
 import {
@@ -42,7 +43,6 @@ import {
     isLiveManualOrder,
 } from '../lib/db/manual-orders.js';
 import { configuredBrokers, runWithBroker } from '../lib/broker-context.js';
-import { fetchLivePriceDetail } from '../lib/data/live-price.js';
 import { regularSession } from '../lib/market-session.js';
 import { UnknownOutcomeError } from '../lib/trading/types.js';
 
@@ -281,7 +281,7 @@ async function create(body: Record<string, unknown>): Promise<Response> {
     const order = await runWithBroker(broker, insert);
     // 여기서부터는 못 해도 예약은 걸렸다. 증권사에 걸지 못했으면 크론이 1분 안에 다시 건다.
     try {
-        const quote = await fetchLivePriceDetail(symbol, { log: false });
+        const quote = await regularQuote(symbol);
         // 밤에 건 예약이 다음 날 분할을 만나도 견줄 가격이 있어야 한다.
         await markPrice(db, symbol, quote);
         const usable = quoteToRest(order, quote, now);
@@ -344,7 +344,7 @@ async function amend(id: number, body: Record<string, unknown>): Promise<Respons
             ? {}
             : { triggerPct: round2(triggerPct), condition: directionOf(triggerPct) }),
     };
-    const quote = await fetchLivePriceDetail(row.symbol, { log: false }).catch(() => null);
+    const quote = await regularQuote(row.symbol).catch(() => null);
     if (triggerPrice !== undefined || triggerPct !== undefined) {
         // 방향은 그대로라, 현재가 너머로 고치면 1분 안에(장이 닫혀 있으면 열리자마자) 주문이 체결된다. 걸 때처럼
         // 여기서도 막는다.
@@ -358,7 +358,7 @@ async function amend(id: number, body: Record<string, unknown>): Promise<Respons
             triggerPct:
                 changes.triggerPct === undefined ? row.triggerPct : String(changes.triggerPct),
         };
-        const price = await tradedPrice(row.symbol, row.broker, quote.price, now);
+        const price = await tradedPrice(row.symbol, quote.price, now);
         // 시가와 전일 종가는 날마다 다시 정해진다. 장이 끝났으면 지금 아는 것은 지난 장의 기준이다.
         const knowable = row.triggerBasis == null || isEtRegularSessionOpen(now);
         if (knowable && isConditionMet(next, { ...quote, price }, now)) {

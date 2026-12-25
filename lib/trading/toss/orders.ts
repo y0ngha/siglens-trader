@@ -1,6 +1,13 @@
+import { isEtRegularSessionOpen } from '@y0ngha/siglens-core';
 import { tossFetch, TossApiError } from './client.js';
 import { unlessRefused } from './refusal.js';
-import { isWithin, type ExtendedPrice, type SessionWindow } from '../../market-session.js';
+import {
+    etDateOf,
+    isWithin,
+    regularSession,
+    type ExtendedPrice,
+    type SessionWindow,
+} from '../../market-session.js';
 import { parseDecimal } from '../../validation.js';
 import {
     dateOrNull,
@@ -10,6 +17,7 @@ import {
     positiveOrNull,
     validateOrderInputs,
 } from '../_util.js';
+import { regularQuoteOf, type DailyBar } from '../regular-quote.js';
 import { OrderNotFoundError } from '../types.js';
 import type {
     IssueOrderRequest,
@@ -21,6 +29,7 @@ import type {
     TossOrderStatus,
     BrokerOrderSummary,
     OpenOrder,
+    RegularQuote,
     ReservedOrder,
 } from '../types.js';
 
@@ -239,6 +248,65 @@ export async function getExtendedPrice(
     const price = positiveOrNull(row?.lastPrice);
     const at = Date.parse(row?.timestamp ?? '');
     return price != null && isWithin(at, session) ? { price, volume: null, at } : null;
+}
+
+interface CandleRaw {
+    /** 일봉이면 그 거래일의 ET 자정. */
+    timestamp?: string;
+    openPrice?: string;
+    highPrice?: string;
+    lowPrice?: string;
+    closePrice?: string;
+    volume?: string;
+}
+
+async function dailyBars(symbol: string): Promise<DailyBar[]> {
+    const page = await tossFetch<{ candles?: CandleRaw[] }>('GET', '/api/v1/candles', {
+        // 오늘과 전일이면 된다. 데이장에 다음 장의 봉이 먼저 생겨도 모자라지 않게 넉넉히 받는다.
+        query: { symbol, interval: '1d', count: '5' },
+    });
+    return (page?.candles ?? []).flatMap((c) => {
+        const day = dateOrNull(c.timestamp);
+        if (!day) return [];
+        const bar = {
+            date: etDateOf(day),
+            open: positiveOrNull(c.openPrice),
+            high: positiveOrNull(c.highPrice),
+            low: positiveOrNull(c.lowPrice),
+            close: positiveOrNull(c.closePrice),
+            volume: positiveOrNull(c.volume),
+        };
+        return [bar];
+    });
+}
+
+/** 토스에 없는 종목이면 null이다. */
+const unlessUnknown = (err: unknown): null => {
+    if (err instanceof TossApiError && err.status === 404) return null;
+    throw err;
+};
+
+export async function getRegularQuote(symbol: string): Promise<RegularQuote | null> {
+    const sym = symbol.toUpperCase();
+    const now = new Date();
+    const read = await Promise.all([
+        dailyBars(sym),
+        isEtRegularSessionOpen(now) ? getExtendedPrice(sym, regularSession(now)) : null,
+    ]).catch(unlessUnknown);
+    return read && regularQuoteOf(...read, now);
+}
+
+/** ETF는 한글 이름 자리에 종목 코드가 온다(2026-12-25 실측). 그때는 영문 이름이다. */
+export async function getStockName(symbol: string): Promise<string | null> {
+    const sym = symbol.toUpperCase();
+    const rows = await tossFetch<Array<{ symbol: string; name?: string; englishName?: string }>>(
+        'GET',
+        '/api/v1/stocks',
+        { query: { symbols: sym } },
+    ).catch(unlessUnknown);
+    const row = Array.isArray(rows) ? rows.find((r) => r.symbol === sym) : undefined;
+    const names = [row?.name, row?.englishName].map((name) => name?.trim());
+    return names.find((name) => name && name.toUpperCase() !== sym) ?? null;
 }
 
 interface OrderListRaw {

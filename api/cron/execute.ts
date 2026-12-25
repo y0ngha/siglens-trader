@@ -72,7 +72,7 @@ import {
     etMinutesOfDay,
     fetchDailyBars,
 } from '../../lib/analysis/daily-bars.js';
-import { fetchLivePriceDetail } from '../../lib/data/live-price.js';
+import { botQuote } from '../_lib/regular-quote.js';
 import { sleep } from '../../lib/sleep.js';
 import type { LivePriceDetail } from '../../lib/data/live-price.js';
 import { isUsMarketOpen } from '../../lib/trading/account.js';
@@ -341,7 +341,7 @@ async function handler(req: Request): Promise<Response> {
                     console.warn('[execute] 시세 프리페치가 실행 마감으로 잘렸다');
                     break;
                 }
-                const detail = await fetchLivePriceDetail(sym).catch(
+                const detail = await botQuote(sym).catch(
                     (err): LivePriceDetail => ({
                         source: 'fmp_quote',
                         price: null,
@@ -365,7 +365,7 @@ async function handler(req: Request): Promise<Response> {
                         deadlineHit = true;
                         break;
                     }
-                    const detail = await fetchLivePriceDetail(sym).catch(
+                    const detail = await botQuote(sym).catch(
                         (err): LivePriceDetail => ({
                             source: 'fmp_quote',
                             price: null,
@@ -402,7 +402,7 @@ async function handler(req: Request): Promise<Response> {
                         deadlineHit = true;
                         break;
                     }
-                    const again = await fetchLivePriceDetail(sym).catch(
+                    const again = await botQuote(sym).catch(
                         (): LivePriceDetail => ({ source: 'fmp_quote', price: null }),
                     );
                     if (
@@ -923,7 +923,7 @@ async function handler(req: Request): Promise<Response> {
                     if (isStopHit(price, stopPrice)) {
                         // 시세 한 점으로 전량을 팔지 않는다 — 다시 받아 그 값도 손절 아래일 때만 판다.
                         // 재조회가 실패하면 그대로 판다(청산은 막지 않는다, 원칙 7).
-                        const confirm = await fetchLivePriceDetail(position.symbol).catch(
+                        const confirm = await botQuote(position.symbol).catch(
                             (): LivePriceDetail => ({ source: 'fmp_quote', price: null }),
                         );
                         if (

@@ -69,7 +69,7 @@ vi.mock('../../lib/db/stock-splits', async (importOriginal) => {
     };
 });
 vi.mock('../_lib/extended-price', () => ({
-    tradedPrice: async (_symbol: string, _broker: string, regular: number) => ctx.traded ?? regular,
+    tradedPrice: async (_symbol: string, regular: number) => ctx.traded ?? regular,
 }));
 vi.mock('../_lib/db', () => ({ getDb: () => ctx.db }));
 vi.mock('../../lib/data/live-price', () => ({

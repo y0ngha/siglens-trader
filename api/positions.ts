@@ -1,6 +1,7 @@
 import { getDb } from './_lib/db.js';
 import { isAuthenticated } from './_lib/auth.js';
 import { nextExitPrice, readExitRules } from './_lib/exit-rules.js';
+import { regularQuote } from './_lib/regular-quote.js';
 import {
     closeAfterTradingDays,
     decisionTimeOf,
@@ -8,15 +9,14 @@ import {
     tradingDaysSince,
 } from './_lib/session.js';
 import { getOpenPositions } from '../lib/db/queries.js';
-import { fetchLivePrice } from '../lib/data/live-price.js';
 import { fetchDailyBars } from '../lib/analysis/daily-bars.js';
 
 /**
- * 현재가(FMP quote)와 MA5 회복 목표가를 붙인다. DB에는 현재가 칼럼이 없다 — 붙이지 않으면
+ * 현재가와 MA5 회복 목표가를 붙인다. DB에는 현재가 칼럼이 없다 — 붙이지 않으면
  * 대시보드가 매수가로 대체해 평가액·수익률이 영원히 0%로 보인다. 조회 실패는 null(UI가 대체 표시).
  */
 async function withMarket<T extends { symbol: string }>(p: T, now: Date) {
-    const price = await fetchLivePrice(p.symbol);
+    const { price } = await regularQuote(p.symbol);
     const bars = price == null ? null : await fetchDailyBars(p.symbol, null, now);
     const target = bars ? nextExitPrice(bars, now) : null;
     return {

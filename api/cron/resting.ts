@@ -3,12 +3,12 @@ import { verifyCronSecret } from '../_lib/cron-auth.js';
 import { perBroker } from '../_lib/brokers.js';
 import { getDb } from '../_lib/db.js';
 import { refreshManualOrders } from '../_lib/manual-orders.js';
+import { regularQuote } from '../_lib/regular-quote.js';
 import { cancelStray, rest, restsAtBroker, whereIs } from '../_lib/resting.js';
 import { todaysQuote } from '../_lib/session.js';
 import { settleSplits, withPriorClose } from '../_lib/stock-splits.js';
 import { getActiveConditionalOrders } from '../../lib/db/conditional-orders.js';
 import { getReservationOrders } from '../../lib/db/manual-orders.js';
-import { fetchLivePriceDetail } from '../../lib/data/live-price.js';
 import { regularSession } from '../../lib/market-session.js';
 
 /**
@@ -53,7 +53,7 @@ async function handler(req: Request): Promise<Response> {
     const quotes = new Map(
         await Promise.all(
             symbols.map(async (s) => {
-                const quote = await fetchLivePriceDetail(s, { log: false }).catch(() => null);
+                const quote = await regularQuote(s).catch(() => null);
                 return [s, quote] as const;
             }),
         ),

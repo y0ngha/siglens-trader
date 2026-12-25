@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { isWithin, sessionAt, tradingDayEnd, type SessionWindow } from '../market-session';
+import {
+    isWithin,
+    lastRegularSession,
+    sessionAt,
+    tradingDayEnd,
+    type SessionWindow,
+} from '../market-session';
 
 const iso = (ms: number) => new Date(ms).toISOString();
 const at = (utc: string) => {
@@ -100,5 +106,21 @@ describe('isWithin', () => {
             false,
             false,
         ]);
+    });
+});
+
+describe('lastRegularSession: 앞에 끝난 마지막 정규장', () => {
+    it.each([
+        ['장중에는 앞 거래일의 장', '2026-12-22T17:00:00Z', '2026-12-21T21:00'],
+        ['마감한 순간부터 오늘 장', '2026-12-22T21:00:00Z', '2026-12-22T21:00'],
+        ['프리장', '2026-12-22T12:00:00Z', '2026-12-21T21:00'],
+        ['월요일의 데이장은 금요일 장', '2026-12-21T02:00:00Z', '2026-12-18T21:00'],
+        ['성탄절과 주말에는 조기 마감한 24일 장', '2026-12-27T12:00:00Z', '2026-12-24T18:00'],
+        ['서머타임이 끝난 다음 날 새벽', '2026-11-02T05:30:00Z', '2026-10-30T20:00'],
+        ['서머타임이 시작된 다음 날 새벽', '2026-03-09T04:30:00Z', '2026-03-06T21:00'],
+    ])('%s', (_name, now, end) => {
+        const session = lastRegularSession(new Date(now));
+        expect(iso(session.end)).toBe(`${end}:00.000Z`);
+        expect(session.kind).toBe('regular');
     });
 });

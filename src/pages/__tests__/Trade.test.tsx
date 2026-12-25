@@ -408,20 +408,17 @@ describe('TradePage: 계좌와 종목', () => {
             );
         });
 
-        it('고른 계좌의 증권사에 먼저 묻는다. 계좌를 바꿔도 가격이 사라지지 않는다', async () => {
+        it('계좌를 바꿔도 같은 시세다. 가격이 사라지지 않고 다시 묻지도 않는다', async () => {
             mockedApi.getQuote.mockResolvedValue(quote());
             const user = renderPage('/trade?symbol=NVDA');
             await waitFor(() =>
-                expect(mockedApi.getQuote).toHaveBeenLastCalledWith(
-                    'NVDA',
-                    'toss',
-                    expect.anything(),
-                ),
+                expect(screen.getByTestId('quote-price')).toHaveTextContent('$200.00'),
             );
-            mockedApi.getQuote.mockReturnValue(new Promise(() => {}));
+            expect(mockedApi.getQuote).toHaveBeenLastCalledWith('NVDA', expect.anything());
+            const asked = mockedApi.getQuote.mock.calls.length;
             await user.click(screen.getByRole('radio', { name: /가상계좌/ }));
-            expect(mockedApi.getQuote).toHaveBeenLastCalledWith('NVDA', 'paper', expect.anything());
             expect(screen.getByTestId('quote-price')).toHaveTextContent('$200.00');
+            expect(mockedApi.getQuote).toHaveBeenCalledTimes(asked);
         });
     });
 

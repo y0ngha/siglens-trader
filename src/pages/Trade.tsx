@@ -157,14 +157,12 @@ export function TradePage() {
     const holding = account?.holdings?.find((h) => h.symbol === symbol);
     const broker = account?.broker;
     const quote = useQuery({
-        queryKey: ['quote', symbol, broker] as const,
-        queryFn: ({ queryKey: [, qSymbol, qBroker], signal }) =>
-            api.getQuote(qSymbol as string, qBroker, signal),
+        // 시세는 계좌의 것이 아니라 시장의 것이다. 계좌를 바꿔도 같은 시세를 본다.
+        queryKey: ['quote', symbol] as const,
+        queryFn: ({ queryKey: [, qSymbol], signal }) => api.getQuote(qSymbol as string, signal),
         enabled: symbol != null,
         refetchInterval: QUOTE_REFRESH_MS,
         staleTime: 0,
-        // 계좌를 바꿔도 같은 종목의 시세다. 새 답이 올 때까지 가격을 지우지 않는다.
-        placeholderData: (previous) => (previous?.symbol === symbol ? previous : undefined),
     });
     const stale = useStale(quote.dataUpdatedAt, symbol);
     const orders = useManualOrders();

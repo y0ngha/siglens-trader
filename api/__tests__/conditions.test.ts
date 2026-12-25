@@ -79,8 +79,7 @@ vi.mock('../_lib/stock-splits', () => {
     };
 });
 vi.mock('../_lib/extended-price', () => ({
-    tradedPrice: (_symbol: string, _broker: string, regular: number) =>
-        Promise.resolve(m.traded ?? regular),
+    tradedPrice: (_symbol: string, regular: number) => Promise.resolve(m.traded ?? regular),
 }));
 
 import { GET, POST, MAX_ACTIVE_CONDITIONS } from '../conditions';

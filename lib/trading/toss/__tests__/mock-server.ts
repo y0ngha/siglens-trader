@@ -36,6 +36,12 @@ export const state = {
     holdings: {} as Record<string, number>,
     avgPrice: 100,
     prices: {} as Record<string, number>,
+    /** 종목마다 마지막 체결의 가격과 시각(KST). 시간외까지 담는다. */
+    trades: {} as Record<string, { lastPrice: string; timestamp: string | null }>,
+    /** 종목마다의 일봉, 최근 것부터: `[거래일의 ET 자정(KST), 시가, 고가, 저가, 종가, 거래량]`. */
+    candles: {} as Record<string, Array<[string, string, string, string, string, string]>>,
+    /** 종목마다의 한글 이름과 영문 이름. */
+    names: {} as Record<string, [string, string]>,
     orders: [] as FakeOrder[],
     /** 접수된 취소와 정정을 몇 번째 조회에서 확정하는가. 0이면 바로. */
     settleAfter: 0,
@@ -54,6 +60,9 @@ export function resetState(): void {
         holdings: {},
         avgPrice: 100,
         prices: {},
+        trades: {},
+        candles: {},
+        names: {},
         orders: [],
         settleAfter: 0,
         rejectReplace: false,
@@ -336,6 +345,46 @@ export const handlers = [
     api('get', '/api/v1/market-calendar/US', ({ url }) =>
         ok({ today: { date: url.searchParams.get('date'), regularMarket: {} } }),
     ),
-    api('get', '/api/v1/prices', () => ok([]), false),
+    api(
+        'get',
+        '/api/v1/prices',
+        ({ url }) => {
+            const symbol = url.searchParams.get('symbols')!;
+            const trade = state.trades[symbol];
+            return ok(trade ? [{ symbol, currency: 'USD', ...trade }] : []);
+        },
+        false,
+    ),
+    api(
+        'get',
+        '/api/v1/candles',
+        ({ url }) => {
+            const rows = state.candles[url.searchParams.get('symbol')!];
+            if (!rows) return fail(404, 'stock-not-found', '종목을 찾을 수 없습니다.');
+            const candles = rows
+                .slice(0, Number(url.searchParams.get('count')))
+                .map(([timestamp, openPrice, highPrice, lowPrice, closePrice, volume]) => ({
+                    timestamp,
+                    openPrice,
+                    highPrice,
+                    lowPrice,
+                    closePrice,
+                    volume,
+                    currency: 'USD',
+                }));
+            return ok({ candles, nextBefore: null });
+        },
+        false,
+    ),
+    api(
+        'get',
+        '/api/v1/stocks',
+        ({ url }) => {
+            const symbol = url.searchParams.get('symbols')!;
+            const [name, englishName] = state.names[symbol] ?? [];
+            return name ? ok([{ symbol, name, englishName }]) : ok([]);
+        },
+        false,
+    ),
     api('get', '/api/v1/orderbook', () => ok({ asks: [], bids: [] }), false),
 ];
