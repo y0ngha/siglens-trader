@@ -108,8 +108,8 @@ export function priceLadder(price: number, levels: number): { asks: number[]; bi
 export function describeCondition(
     o: Pick<ConditionalOrder, 'condition' | 'triggerPrice' | 'triggerBasis' | 'triggerPct'>,
 ): string {
-    if (o.condition === 'at_open') return '장이 열리면';
-    if (o.condition === 'at_close') return '장 마감 직전에';
+    if (o.condition === 'at_open') return '정규장이 열리면';
+    if (o.condition === 'at_close') return '정규장 마감 직전에';
     if (o.triggerBasis) {
         const pct = Number(o.triggerPct);
         return `${o.triggerBasis === 'open' ? '시가' : '전일 종가'}보다 ${Math.abs(pct)}% ${
@@ -314,8 +314,8 @@ export const briefReservation = (o: ConditionalOrder) =>
         : `${triggerText(o)}${goesAsLimit(o) ? '' : ' 시장가'}`;
 /** 걸어 둔 매도 예약 하나: "손절 $2.37". */
 function describeExit(o: ConditionalOrder): string {
-    if (o.condition === 'at_open') return '장 시작에 매도';
-    if (o.condition === 'at_close') return '장 마감에 매도';
+    if (o.condition === 'at_open') return '정규장 시작에 매도';
+    if (o.condition === 'at_close') return '정규장 마감에 매도';
     return `${exitName(o)} ${triggerText(o)}`;
 }
 /**

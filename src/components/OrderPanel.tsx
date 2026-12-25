@@ -77,8 +77,8 @@ const SPECIALS: ReadonlyArray<readonly [Special, string]> = [
     ['split', '나눠 걸기'],
     ['open', '시가 대비 %'],
     ['prev_close', '전일 종가 대비 %'],
-    ['at_open', '장 시작'],
-    ['at_close', '장 마감 직전'],
+    ['at_open', '정규장 시작'],
+    ['at_close', '정규장 마감 직전'],
 ];
 const HOW_TONES: Record<string, string> = { 손절: 'text-red-400', 익절: 'text-green-400' };
 const PORTIONS = [10, 25, 50, 100];

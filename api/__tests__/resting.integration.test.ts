@@ -39,8 +39,8 @@ const { ctx } = vi.hoisted(() => ({
         db: null as unknown,
         quotes: {} as Record<string, Partial<LivePriceDetail>>,
         splits: [] as Array<{ date: string; numerator: number; denominator: number }>,
-        /** 분할 목록을 읽지 못한다. */
-        splitsDown: false,
+        /** 분할 목록을 앞으로 이만큼 읽지 못한다. */
+        splitsFail: 0,
         /** 정규장 밖에서 지금 거래되는 가격. 없으면 그 장의 체결이 아직 없다. */
         outside: null as number | null,
         /** 적어 둔 가격을 읽지 못한다: 분할인지 가릴 수 없다. */
@@ -84,7 +84,7 @@ vi.mock('../../lib/data/live-price', () => ({
 }));
 vi.mock('../../lib/data/fmp-splits', () => ({
     fetchStockSplits: async () => {
-        if (ctx.splitsDown) throw new Error('FMP splits 429');
+        if (ctx.splitsFail-- > 0) throw new Error('FMP splits 429');
         return ctx.splits;
     },
 }));
@@ -191,7 +191,7 @@ beforeEach(async () => {
     // 시험의 시계는 뒤로 간다. 앞 시험의 답을 방금 받은 것으로 돌려쓰면 안 된다.
     for (const broker of ['meritz', 'paper']) forgetOpenOrders(broker);
     ctx.splits = [];
-    ctx.splitsDown = false;
+    ctx.splitsFail = 0;
     ctx.outside = null;
     ctx.quotes = {};
     ctx.marksDown = false;
@@ -779,11 +779,54 @@ describe('정규장 밖에서도 지정가는 걸려 있다', () => {
         it('worst: 목록을 못 읽어도, 이 장의 체결이 앞 장에서 적어 둔 가격과 가까우면 낸다. FMP가 답하지 않는다고 밀리지 않는다', async () => {
             await asleep();
             const { body } = await target();
-            ctx.splitsDown = true;
+            ctx.splitsFail = Infinity;
             ctx.outside = 52.9;
             await clock(27, '20:01');
             await rest();
             expect((await reservation(body.order.id)).state).toBe('placed');
+        });
+
+        it('FMP가 매 분 거절하는 때에 걸렸으면 그 틱에 한 번 더 묻는다. 매 분 같은 때 도는 크론이 늘 거기에 걸리면 안 된다', async () => {
+            await asleep();
+            const { body } = await target();
+            ctx.splitsFail = 1;
+            await clock(27, '20:01');
+            await rest();
+            expect((await reservation(body.order.id)).state).toBe('placed');
+        });
+
+        it('데이장에 거는 그 자리에서도 같다. 바로 내지 않고, 왜 언제인지 말한다', async () => {
+            await clock(22, '21:00');
+            ctx.outside = 62;
+            const { body } = await target({ triggerPrice: 70 });
+            expect(body.order).toMatchObject({
+                state: 'scheduled',
+                startsAt: '2026-12-23T14:31:00.000Z',
+                note: expect.stringContaining('정규장에서 확인하고'),
+            });
+            expect(meritz.orders).toEqual([]);
+        });
+
+        it('worst: 걸 때 확인하지 못했으면 바로 내지 않는다. 크론이 1분 안에 다시 보고 낸다', async () => {
+            await clock(22, '21:00');
+            ctx.splitsFail = Infinity;
+            const { body } = await target();
+            expect(body.order).toMatchObject({ state: 'scheduled', startsAt: null, note: null });
+            expect(meritz.orders).toEqual([]);
+            ctx.splitsFail = 0;
+            await rest();
+            expect((await reservation(body.order.id)).state).toBe('placed');
+        });
+
+        it('며칠 전에 본 가격과는 견주지 않는다. 그사이 장에서 진짜로 움직였을 수 있다', async () => {
+            const { body } = await target({ triggerPrice: 70 });
+            await watch();
+            // 23일에는 서버가 멈춰 있었고 그 장에서 18% 올랐다. 이어서 24일의 데이장이다.
+            await clock(23, '20:06');
+            price(62, { at: Date.parse('2026-12-23T21:00:00Z') });
+            ctx.outside = 62.5;
+            await rest();
+            expect(await reservation(body.order.id)).toMatchObject({ state: 'placed', note: null });
         });
 
         it('내일로 적힌 분할은 아직 오지 않았다. 오늘은 걸고, 나눈 날의 데이장에는 걸지 않는다', async () => {
@@ -810,12 +853,12 @@ describe('정규장 밖에서도 지정가는 걸려 있다', () => {
         it('worst: 목록도 못 읽고 이 장의 체결도 없으면 내지 않고 다음 분에 다시 본다. 정규장까지 미루지는 않는다', async () => {
             await asleep();
             const { body } = await target();
-            ctx.splitsDown = true;
+            ctx.splitsFail = Infinity;
             await clock(27, '20:01');
             await rest();
             expect(meritz.orders).toEqual([]);
             expect(await reservation(body.order.id)).toMatchObject({ startsAt: null, note: null });
-            ctx.splitsDown = false;
+            ctx.splitsFail = 0;
             await clock(27, '20:02');
             await rest();
             expect((await reservation(body.order.id)).state).toBe('placed');

@@ -1094,7 +1094,7 @@ describe('OrderPanel: 지정가', () => {
             expect(screen.getByRole('radio', { name: '지정가' })).toBeChecked();
             choose('시장가');
             expect(how()).toBe('12. 28. 23:31에 시장가로 삽니다');
-            expect(summary()).toBe('토스에서 장이 열리면 NVDA 1주 시장가 매수');
+            expect(summary()).toBe('토스에서 정규장이 열리면 NVDA 1주 시장가 매수');
             expect(submitButton()).toHaveTextContent(/^매수 예약$/);
             await press();
             expect(mocked.placeOrder).not.toHaveBeenCalled();
@@ -1620,7 +1620,7 @@ describe('OrderPanel: 예약', () => {
             });
             special('at_open');
             expect(screen.queryByRole('radiogroup', { name: '유효 기간' })).not.toBeInTheDocument();
-            expect(summary()).toBe('토스에서 장이 열리면 NVDA 1주 시장가 매수');
+            expect(summary()).toBe('토스에서 정규장이 열리면 NVDA 1주 시장가 매수');
             expect(screen.getByText('12. 24. 23:31, 개장 1분 뒤')).toBeInTheDocument();
             special('at_close');
             expect(screen.getByText('12. 24. 05:55, 마감 5분 전')).toBeInTheDocument();

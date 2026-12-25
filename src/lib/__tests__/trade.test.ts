@@ -158,8 +158,8 @@ describe('describeCondition', () => {
         [{ condition: 'price_gte', triggerPrice: '150.5' }, '$150.50 이상이 되면'],
         [{ triggerBasis: 'open', triggerPct: '-3' }, '시가보다 3% 내리면'],
         [{ triggerBasis: 'prev_close', triggerPct: '2.5' }, '전일 종가보다 2.5% 오르면'],
-        [{ condition: 'at_open' }, '장이 열리면'],
-        [{ condition: 'at_close' }, '장 마감 직전에'],
+        [{ condition: 'at_open' }, '정규장이 열리면'],
+        [{ condition: 'at_close' }, '정규장 마감 직전에'],
         [{}, '- 이하가 되면'],
     ])('%j → %s', (over, text) => {
         expect(describeCondition(row(over))).toBe(text);
@@ -463,7 +463,7 @@ describe('걸어 둔 매도 예약', () => {
                 ],
                 10,
             ),
-        ).toBe('장 시작에 매도, 장 마감에 매도');
+        ).toBe('정규장 시작에 매도, 정규장 마감에 매도');
     });
 
     it('내 주식과 수량이 다르면 몇 주인지 적고, 손절이 모자라면 안다', () => {
@@ -486,7 +486,7 @@ describe('걸어 둔 매도 예약', () => {
         );
         expect(say({ expiresAt: until(31) })).toBe('손절 $2.37');
         // 장 시작 매도는 그때 끝나는 것이 당연하다.
-        expect(say({ condition: 'at_open', expiresAt: until(24) })).toBe('장 시작에 매도');
+        expect(say({ condition: 'at_open', expiresAt: until(24) })).toBe('정규장 시작에 매도');
     });
 
     it('edge: 셋까지만 적고 나머지는 건수로. 없으면 빈 글자', () => {
@@ -599,7 +599,7 @@ describe('예약이 어디에 있는가', () => {
             },
             '전일 종가보다 2.5% 낮은 가격에 지정가',
         ],
-        [{ condition: 'at_close', triggerPrice: null }, '장 마감 직전에 시장가'],
+        [{ condition: 'at_close', triggerPrice: null }, '정규장 마감 직전에 시장가'],
         // 증권사가 오늘 지정가를 받지 않아 지켜보다 시장가로 낸 익절이 기다리고 있다.
         [{ atMarket: true }, '$53.50 이상이 되면 시장가'],
     ] as const)('무엇이 나가는가: %o → %s', (over, text) => {

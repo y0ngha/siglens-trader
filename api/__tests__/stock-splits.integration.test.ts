@@ -461,6 +461,16 @@ describe('가격으로 알아보기', () => {
         expect(await positions()).toEqual([[30, 98, 80, 'open']]);
     });
 
+    it('증권사의 전일 종가가 아직 옛 기준이어도 FMP의 것이 새 기준이면 분할이다. 30분을 기다리지 않는다', async () => {
+        await seenThursday(1000);
+        await position();
+        ctx.splits = [{ ...TEN_FOR_ONE, date: '2026-12-17' }];
+        clock('18', '09:31');
+        ctx.quotes.AAPL = quote(101, 100);
+        expect((await settle(101, 1000)).hold.size).toBe(0);
+        expect(await positions()).toEqual([[30, 98, 80, 'open']]);
+    });
+
     it('worst: 며칠 전에 나눈 종목의 폭락: 우리가 반영한 분할이면 바로, 모르는 분할이면 30분 뒤에 판단한다', async () => {
         const HALF = { date: '2026-12-16', numerator: 2, denominator: 1 };
         await seenThursday(100);
