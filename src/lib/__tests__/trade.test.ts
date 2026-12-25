@@ -649,11 +649,15 @@ describe('예약이 어디에 있는가', () => {
             { state: 'scheduled', note: '팔 수 있는 INTC 주식이 없습니다.' },
             '아직 메리츠에 주문되지 않았습니다: 팔 수 있는 INTC 주식이 없습니다.',
         ],
-        [{ state: 'watching' }, '이 앱이 지켜봅니다.'],
-        [{ state: 'watching', startsAt: opens }, '23:30부터 이 앱이 지켜봅니다.'],
+        [{ condition: 'price_lte', state: 'watching' }, '이 앱이 지켜봅니다.'],
+        [
+            { condition: 'price_lte', state: 'watching', startsAt: opens },
+            '23:30부터 이 앱이 지켜봅니다.',
+        ],
         [
             { state: 'watching', note: '증권사가 지정가를 받지 않았습니다: 3001: 주문가격 오류' },
-            '증권사가 지정가를 받지 않았습니다: 3001: 주문가격 오류. 이 앱이 지켜봅니다.',
+            // 지정가로 건 것이다. 이제는 시장가로 나간다고 말한다.
+            '증권사가 지정가를 받지 않았습니다: 3001: 주문가격 오류. 이 앱이 지켜보다 시장가로 주문합니다.',
         ],
         [{ state: undefined }, ''],
     ] as const)('건 뒤에: %o → %s', (over, text) => {

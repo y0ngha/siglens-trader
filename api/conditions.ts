@@ -21,6 +21,7 @@ import { nextSession, OPEN_SETTLE_MINUTES, priceExpiry } from './_lib/session.js
 import { markPrice, splitRefusal } from './_lib/stock-splits.js';
 import {
     CONDITIONS,
+    endConditionalOrder,
     expireConditionalOrders,
     getActiveConditionalOrders,
     getConditionalOrder,
@@ -202,15 +203,19 @@ async function create(body: Record<string, unknown>): Promise<Response> {
     if (already) {
         // 답을 받지 못해 다시 눌렀다. 앞에서 건 예약을 돌려준다.
         const isSame =
-            already.broker === broker &&
-            already.symbol === symbol &&
-            already.side === side &&
-            already.condition === condition;
+            already.broker === broker && already.symbol === symbol && already.side === side;
         if (!isSame) return json({ error: '이미 쓴 요청 번호입니다.' }, 409);
         // 취소되거나 실패한 것을 돌려주면 화면은 걸었다고 말한다. 걸려 있지 않은 손절을 있는 줄 알면 안 된다. 화면은 이 답을 받으면 새
         // 번호를 쓰므로 한 번 더 누르면 새로 걸린다. 체결된 것은 그대로 돌려준다: 화면이 체결됐다고 말하고, 또 걸면 두 번 산다.
         const ended = ALREADY_ENDED[already.status];
-        return ended ? json({ error: ended }, 409) : viewOf(db, already, now, true);
+        if (ended) return json({ error: ended }, 409);
+        // 그사이 시세가 회차를 모두 지나쳐, 싸게 사려던 것이 돌파 매수로 왔다. 걸면 두 번 사고, 앞의 것을 돌려주면 지금 확인한 것이 걸린 줄 안다.
+        if (already.condition !== condition) {
+            const error =
+                '앞에서 누른 것이 이미 예약으로 들어갔습니다. 대기와 내역을 확인하세요. 새로 걸려면 한 번 더 누르세요.';
+            return json({ error }, 409);
+        }
+        return viewOf(db, already, now, true);
     }
     // 앞의 요청은 바로 내는 주문이었다. 그 뒤에 장이 닫혀 이번에는 예약으로 왔다.
     if (requestId && (await getManualOrderByRequest(db, requestId as string))) {
@@ -271,7 +276,13 @@ async function create(body: Record<string, unknown>): Promise<Response> {
         // 밤에 건 예약이 다음 날 분할을 만나도 견줄 가격이 있어야 한다.
         await markPrice(db, symbol, quote);
         const usable = quoteToRest(order, quote, now);
-        if (usable) await rest(db, order, usable, now);
+        const direct = body.direct === true;
+        const refused = usable && (await rest(db, order, usable, now, direct));
+        if (direct && refused) {
+            // 지금 내는 지정가다. 예약으로 남겨 두면 1분 뒤 직접 건 주문을 거두고 나가거나 시장가로 나간다. 누른 것이 아니다.
+            await endConditionalOrder(db, order.id, 'failed', refused);
+            return json({ error: refused }, 409);
+        }
     } catch (err) {
         console.warn('[conditions] 예약한 뒤의 일을 마치지 못함', symbol, String(err));
     }

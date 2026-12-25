@@ -137,6 +137,13 @@ interface Pressed {
     rows: SplitRow[] | null;
 }
 
+/**
+ * 예약에서 사람이 적은 것만. 답을 잃은 사이 바뀌는 것은 뺀다: 장이 열리면 다음 장이 되는 `expects`, 시세가 회차를 모두 지나치면 뒤집히는
+ * 회차의 방향. 넣으면 다시 누른 것이 다른 요청이 되어 두 번 산다.
+ */
+const writtenOf = ({ expects: _, ...content }: NewReservation) =>
+    content.triggerPrice ? { ...content, condition: 'by-price' } : content;
+
 /** 결과를 부모에게 넘길 때 같이 주는 것. */
 export interface ResultInfo {
     /** 주문칸이 아직 떠 있어 결과를 스스로 보여준다. 답이 오기 전에 창을 닫았거나 다른 화면으로 옮겼으면 false다. */
@@ -363,23 +370,25 @@ export function OrderPanel({
           });
     const isReserved = plan == null || plan.reservation != null;
     const isStop = plan != null && kind === 'limit' && readAs === 'stop';
+    /** 직접 내는 주문인가. 지금 나가는 지정가는 30일이어도 그렇다: 기간만 다르고, 지금 가진 것으로만 낸다. */
+    const isDirect = plan != null && (!isReserved || plan.isNow);
 
-    // 팔 수 있는 수량은 봇 몫과 대기 중인 매도를 뺀 것이다. 예약은 나갈 때 서버가 다시 보므로 대기 매도를 빼지 않는다.
+    // 팔 수 있는 수량은 봇 몫과 대기 중인 매도를 뺀 것이다. 걸어 두는 예약은 나갈 때 서버가 다시 보므로 대기 매도를 빼지 않는다.
     const buyPrice = plan && kind === 'limit' && at > 0 ? at : price;
     // 예약끼리는 서로의 현금을 쓰지 못한다. 먼저 값에 닿은 것이 쓴다.
-    const cash = account.cash == null ? null : account.cash + (isReserved ? 0 : reservedCash);
+    const cash = account.cash == null ? null : account.cash + (isDirect ? reservedCash : 0);
     // 보유를 못 읽었으면 0주가 아니라 모르는 것이다. 막지 않고, 낼 때 서버가 다시 확인한다.
     const holdingsUnknown = side === 'sell' && account.holdings == null;
     const max =
         side === 'sell'
             ? holdingsUnknown
                 ? null
-                : Math.max(0, (holding?.manualQuantity ?? 0) - (isReserved ? 0 : pendingSell))
+                : Math.max(0, (holding?.manualQuantity ?? 0) - (isDirect ? pendingSell : 0))
             : buyPrice && cash != null
               ? Math.floor(cash / buyPrice)
               : null;
-    // 예약 매수는 현금으로 막지 않는다. 나갈 때의 가격과 현금은 지금 알 수 없다.
-    const overMax = max != null && quantity > max && (!isReserved || side === 'sell');
+    // 걸어 두는 매수는 현금으로 막지 않는다. 나갈 때의 가격과 현금은 지금 알 수 없다.
+    const overMax = max != null && quantity > max && (isDirect || side === 'sell');
 
     const reading =
         special && special !== 'split'
@@ -460,9 +469,9 @@ export function OrderPanel({
     const cashNote =
         side !== 'buy' || !overCash || overMax
             ? null
-            : isReserved
-              ? `지금 현금(${usd(account.cash!)})보다 많습니다.`
-              : '매수 예약이 묶은 현금까지 쓰고, 그 예약은 남은 현금으로 다시 겁니다.';
+            : isDirect
+              ? '매수 예약이 묶은 현금까지 쓰고, 그 예약은 남은 현금으로 다시 겁니다.'
+              : `지금 현금(${usd(account.cash!)})보다 많습니다.`;
     /** 가격이나 수량을 누르는 동안 버튼 위의 말이 두 줄까지 늘 수 있는가. 그러면 그 자리를 미리 비운다. */
     const isWordy = plan
         ? kind === 'limit' || (side === 'buy' && account.cash != null && reservedCash > 0)
@@ -596,8 +605,9 @@ export function OrderPanel({
             let earlier: ConditionalOrder | null = null;
             for (const content of parts!) {
                 try {
-                    const { order, duplicate } = await once(asked ?? content, (requestId) =>
-                        api.createCondition({ ...content, requestId }),
+                    const { order, duplicate } = await once(
+                        asked ?? writtenOf(content),
+                        (requestId) => api.createCondition({ ...content, requestId }),
                     );
                     created.push(order);
                     putReservation(queryClient, order);
@@ -693,6 +703,7 @@ export function OrderPanel({
                         {
                             ...base,
                             ...(isTimed ? { expects } : { validDays }),
+                            ...(isDirect && { direct: true }),
                             quantity,
                             ...reservation,
                         },

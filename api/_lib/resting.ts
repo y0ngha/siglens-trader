@@ -102,18 +102,29 @@ const isSellDue = async (db: Db, o: ConditionalOrder, quote: LivePriceDetail, no
                 : isConditionMet(x, quote, now)),
     );
 
+/** 주문을 내지 못했거나 증권사가 받지 않았으면 그 까닭. 걸렸거나, 걸렸는지 모르거나, 아직 낼 때가 아니면 null이다. */
+type Refusal = string | null;
+
 /** `rest`의 본체. 이미 그 계좌·종목의 줄(`inOrderQueue`)에 서 있을 때 부른다. */
 async function restQueued(
     db: Db,
     o: ConditionalOrder,
     quote: LivePriceDetail,
     now: Date,
-    /** 고치느라 방금 취소한 주문에서 풀린 것. */
-    released: { freed?: number; expectedCash?: number } = {},
-): Promise<void> {
+    {
+        isDirect = false,
+        ...released
+    }: {
+        /** 고치느라 방금 취소한 주문에서 풀린 것. */
+        freed?: number;
+        expectedCash?: number;
+        /** 사람이 지금 내는 지정가다. 직접 내는 주문처럼 직접 건 다른 주문을 거두지 않고, 모자라면 그만큼만 걸지도 않는다. */
+        isDirect?: boolean;
+    } = {},
+): Promise<Refusal> {
     const at = triggerPriceOf(o, quote, now);
-    if (at == null || !(at > 0)) return;
-    if (now.getTime() < regularSession(now).start + REST_AFTER_MS) return;
+    if (at == null || !(at > 0)) return null;
+    if (now.getTime() < regularSession(now).start + REST_AFTER_MS) return null;
     // 줄을 서는 사이 끝났거나, 고쳤거나, 이미 걸렸으면 내지 않는다.
     const fresh = await getConditionalOrder(db, o.id);
     if (
@@ -127,7 +138,7 @@ async function restQueued(
         // 짝인 손절이 낸 시장가의 결말을 아직 모른다. 지금 걸면 둘 다 나갈 수 있다.
         (await isPartnerSelling(db, fresh))
     ) {
-        return;
+        return null;
     }
     // 이미 그 값이면 지금 나가야 하니 막고 있는 주문을 치운다. 아니면 걸어 두기만 하는 것이라 다른 주문을 건드리지 않는다.
     const touched = isConditionMet(o, quote, now);
@@ -136,22 +147,31 @@ async function restQueued(
         side: o.side as 'buy' | 'sell',
         quantity: fresh.quantity,
         limitPrice: Number(limitPriceText(at)),
-        upTo: true,
-        clears: touched ? undefined : 'none',
+        upTo: !isDirect,
+        clears: isDirect ? 'reserved' : touched ? undefined : 'none',
         conditionId: o.id,
         ...released,
     });
     const { error, order } = (await res.json()) as { error?: string; order?: ManualOrder };
     // 증권사가 받지 않은 까닭은 주문을 닫을 때 적혔다(`settleReservation`).
-    if (order?.status === 'rejected') return;
+    if (order?.status === 'rejected') {
+        return isRefused(order) ? ((await getConditionalOrder(db, o.id))?.note ?? null) : null;
+    }
     // 주문을 내지 못했으면(팔 주식이 없다, 다른 주문이 묶고 있다) 까닭을 적는다. 증권사 앱에 왜 없는지 화면이 말해야 한다.
     const note = order ? null : (error ?? `HTTP ${res.status}`);
     if (note !== fresh.note) await noteCondition(db, o.id, note);
+    return note;
 }
 
 /** 예약 하나를 증권사에 지정가로 건다. `quote`는 오늘 장의 시세다. 못 걸었으면 크론이 다음 분에 다시 본다. */
-export const rest = (db: Db, o: ConditionalOrder, quote: LivePriceDetail, now: Date) =>
-    inOrderQueue(o.broker, o.symbol, () => restQueued(db, o, quote, now));
+export const rest = (
+    db: Db,
+    o: ConditionalOrder,
+    quote: LivePriceDetail,
+    now: Date,
+    isDirect = false,
+): Promise<Refusal> =>
+    inOrderQueue(o.broker, o.symbol, () => restQueued(db, o, quote, now, { isDirect }));
 
 /**
  * 방금 걸거나 고친 예약을 바로 걸 수 있으면 그 시세. %로 정한 것과 오늘 시세를 못 받은 것은 크론이 1분 안에 건다: 기준과 분할을

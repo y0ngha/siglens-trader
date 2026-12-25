@@ -70,6 +70,8 @@ describe('planOrder: 적은 가격이 무엇을 하는지 정한다', () => {
             expect(plan.reservation).toEqual(condition && { condition, triggerPrice: at });
             expect(plan.validDays).toBe(condition ? days : undefined);
             expect([plan.action, plan.problem]).toEqual([action, null]);
+            // 30일이어도 지금 나가는 것은 지금 나가는 것이다.
+            expect(plan.isNow).toBe(text.startsWith('지금'));
         },
     );
 
@@ -87,6 +89,7 @@ describe('planOrder: 적은 가격이 무엇을 하는지 정한다', () => {
         // 지금 팔릴 가격이어도 30일이면 예약이다. 정규장이 열려야 나간다.
         const near = make({ at: 100, days: 30, quote: PRE });
         expect([said(near), near.action]).toEqual(['23:31에 지정가로 팝니다', '매도 예약']);
+        expect([near.isNow, make({ at: 100, quote: PRE }).isNow]).toEqual([false, true]);
     });
 
     it('장이 닫혀 있으면 증권사가 받지 않는다. 앱이 맡아 두었다가 다음 개장에 낸다', () => {
@@ -121,6 +124,7 @@ describe('planOrder: 적은 가격이 무엇을 하는지 정한다', () => {
         const plan = make({ kind: 'market', quote: now });
         expect(said(plan)).toBe(text);
         expect([plan.reservation, plan.action, plan.problem]).toEqual([reservation, action, null]);
+        expect(plan.isNow).toBe(reservation === null);
     });
 
     it('worst: 장이 막 열렸는데 시세가 아직 개장 전의 것이면 잠깐 막는다. "장 시작"으로 걸면 하루 뒤에 나간다', () => {
