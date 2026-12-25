@@ -16,6 +16,8 @@ import {
     endedText,
     errorText,
     exitPrices,
+    goesAsLimit,
+    isMet,
     isUnknown,
     monthText,
     partnerGroup,
@@ -149,17 +151,27 @@ export function StopTargetForm({
             : [];
     });
     /** 누르면 어디에 있게 되는가. 손대지 않은 쪽이 지금 어디에 있는지는 위 목록이 말한다. */
-    const routes = [...plans].reverse().map(({ side, plan }) => {
+    const routes = [...plans].reverse().map(({ side }) => {
         const condition = side === 'stop' ? 'price_lte' : 'price_gte';
-        const resized = plan.kind === 'replace' && plan.old.quantity !== quantity;
-        return [
-            `${EXIT_NAME[side]}은`,
-            resized && `${plan.old.quantity}주에서 ${quantity}주로 바꿔`,
-            routeText(broker, { side: 'sell', condition }, quote),
-        ]
-            .filter(Boolean)
-            .join(' ');
+        return `${EXIT_NAME[side]}은 ${routeText(broker, { side: 'sell', condition }, quote)}`;
     });
+    /** 수량이 바뀌는 것. 줄어들면 남은 주식에 손절이 없다. */
+    const resized = plans.flatMap(({ side, plan }) =>
+        plan.kind === 'replace' && plan.old.quantity !== quantity
+            ? [`${EXIT_NAME[side]} ${plan.old.quantity}주는 ${quantity}주가 됩니다.`]
+            : [],
+    );
+    /** 걸어 둔 것이 어떻게 되는가. 정한 것과 다르게 알기 쉬워 진하게 적는다. */
+    const changes = [
+        ...resized.map((text) => `걸어 둔 ${text}`),
+        ...(untouched.length > 0 ? [`걸어 둔 ${untouched.join(', ')}는 그대로입니다.`] : []),
+    ].join(' ');
+
+    /** 손대지 않은 익절은 걸어 둔 그대로다: 증권사가 받지 않아 시장가로 나갈 것일 수 있다. */
+    const goesLimit = (side: ExitSide) => {
+        const [old] = draft[side] == null ? sameSide(side, exits ?? []) : [];
+        return side === 'target' && (old == null || goesAsLimit(old));
+    };
 
     const mounted = useRef(true);
     useEffect(() => {
@@ -320,7 +332,7 @@ export function StopTargetForm({
                         <PriceField
                             label={`${EXIT_NAME[side]} 가격`}
                             name={EXIT_NAME[side]}
-                            how={side === 'stop' ? '시장가' : '지정가'}
+                            how={goesLimit(side) ? '지정가' : '시장가'}
                             value={shown[side] ?? ''}
                             placeholder={
                                 !exits
@@ -343,8 +355,11 @@ export function StopTargetForm({
                                     ...pricePresets(side, levels, price),
                                     // 현재가가 이미 지난 비율은 걸 수 없다(걸면 곧바로 팔린다).
                                     isBlocked: (to) =>
-                                        price != null &&
-                                        (side === 'stop' ? to >= price : to <= price),
+                                        isMet(
+                                            side === 'stop' ? 'price_lte' : 'price_gte',
+                                            to,
+                                            price,
+                                        ),
                                 },
                             ]}
                             onType={(text) => onDraft({ ...draft, [side]: text })}
@@ -368,7 +383,7 @@ export function StopTargetForm({
                 {/* 말이 늘어도 이 칸이 자라 위의 +를 덮지 않게 자리를 비워 둔다. */}
                 <p
                     role={problem ? 'alert' : undefined}
-                    className={`min-h-9 break-keep max-[23rem]:min-h-13 ${
+                    className={`break-keep ${exits?.length ? 'min-h-13' : 'min-h-9 max-[23rem]:min-h-13'} ${
                         problem ? 'text-xs text-red-400' : 'text-2xs text-neutral-500'
                     }`}
                 >
@@ -376,12 +391,10 @@ export function StopTargetForm({
                         (routes.length > 0 && (
                             <>
                                 {[...routes, monthText(quote)].join(', ')}
-                                {untouched.length > 0 && (
+                                {changes && (
                                     <>
                                         {'. '}
-                                        <span className="text-neutral-200">
-                                            걸어 둔 {untouched.join(', ')}는 그대로입니다.
-                                        </span>
+                                        <span className="text-neutral-200">{changes}</span>
                                     </>
                                 )}
                             </>

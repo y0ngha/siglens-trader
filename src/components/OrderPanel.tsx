@@ -35,6 +35,7 @@ import {
     exitHints,
     integerInput,
     isNoAnswer,
+    isPast,
     isUnknown,
     MAX_SPLITS,
     monthText,
@@ -42,6 +43,7 @@ import {
     orderStatus,
     pricePresets,
     priceText,
+    readPicked,
     readPrice,
     readReservation,
     readSplits,
@@ -93,6 +95,8 @@ export interface OrderForm {
     autoText: string | null;
     /** 적은 가격을 무엇으로 읽었는가. 적은 그때 정하고, 시세가 움직였다고 바꾸지 않는다. */
     reads: PriceReading | null;
+    /** 그렇게 읽으라고 사람이 골랐는가(바꾸기, 호가). +, −로 옮겨도 그대로 둔다. */
+    isByHand: boolean;
     quantityText: string;
     pctText: string;
     up: boolean;
@@ -217,6 +221,12 @@ export function OrderPanel({
     );
     const [autoText, setAutoText] = useState(first.autoText ?? null);
     const [reads, setReads] = useState(first.reads ?? start?.reads ?? null);
+    const [isByHand, setIsByHand] = useState(first.isByHand ?? false);
+    /** 적은 가격을 무엇으로 읽을지 정한다. 저절로 읽은 것이면 사람이 고른 것은 잊는다. */
+    const setReading = (next: PriceReading | null, byHand = false) => {
+        setReads(next);
+        setIsByHand(byHand);
+    };
     const [quantityText, setQuantityText] = useState(first.quantityText ?? '1');
     const [pctText, setPctText] = useState(first.pctText ?? '');
     const [up, setUp] = useState(first.up ?? false);
@@ -236,6 +246,7 @@ export function OrderPanel({
             atText,
             autoText,
             reads,
+            isByHand,
             quantityText,
             pctText,
             up,
@@ -252,6 +263,7 @@ export function OrderPanel({
             atText,
             autoText,
             reads,
+            isByHand,
             quantityText,
             pctText,
             up,
@@ -289,7 +301,7 @@ export function OrderPanel({
         if (kind === 'limit' && atText === null && price != null) {
             setAutoText(priceText(price));
             setAtText(priceText(price));
-            setReads('limit');
+            setReading('limit');
         }
     }, [kind, atText, price]);
     // 시세를 모르는 채로 적었으면 처음 받은 시세로 읽는다.
@@ -306,7 +318,7 @@ export function OrderPanel({
         setKind('limit');
         setAtText(priceText(start.price));
         setAutoText(null);
-        setReads(start.reads);
+        setReading(start.reads);
         if (side === firstSide && special === 'split') return;
         setSpecial(null);
         if (side === firstSide) return;
@@ -648,7 +660,7 @@ export function OrderPanel({
             // 다음 주문은 처음부터다. 가격칸은 지금 가격으로 다시 채워진다.
             setSpecial(null);
             setAtText(null);
-            setReads(null);
+            setReading(null);
             setPctText('');
             setSplits(2);
             setSplitEndText('');
@@ -705,7 +717,12 @@ export function OrderPanel({
                     ],
                 }),
         ...(plan && {
-            asked: { ...base, quantity, kind, ...(kind === 'limit' && { at, readAs, chosenDays }) },
+            asked: {
+                ...base,
+                quantity,
+                kind,
+                ...(kind === 'limit' && { at, readAs, chosenDays }),
+            },
         }),
     };
     const { armed, press } = useConfirm(
@@ -714,30 +731,31 @@ export function OrderPanel({
         JSON.stringify([request, summary, action, plan?.name, plan?.text, problem]),
     );
 
-    /** 가격을 새로 적거나 골랐다. 지금 시세로 무엇인지 읽는다. */
-    const writePrice = (text: string, read = readPrice(side, Number(text), price)) => {
+    const putPrice = (text: string, next: PriceReading | null, byHand = false) => {
         setAtText(text);
         setAutoText(null);
-        setReads(read);
+        setReading(next, byHand);
     };
-    /** 가격을 골랐다. 나눠 거는 중이면 첫 가격이고, 아니면 지정가칸에 넣는다. */
-    const pickPrice = (text: string, read?: PriceReading) => {
+    const typePrice = (text: string) => putPrice(text, readPrice(side, Number(text), price));
+    /** 배지나 호가를 눌렀다. 나눠 거는 중이면 첫 가격이고, 아니면 지정가칸에 넣는다. */
+    const pickPrice = (text: string, chosen?: PriceReading) => {
         setKind('limit');
         if (!splitting) setSpecial(null);
-        writePrice(text, read);
+        putPrice(text, chosen ?? readPicked(side, Number(text), price), chosen != null);
     };
     /** 호가를 누르면 늘 그 가격의 지정가다. 싼 종목은 바로 옆 호가도 1%가 넘게 떨어져 있다. */
     const pickFromBook = (picked: number) => pickPrice(priceText(picked), 'limit');
     /**
-     * +, −도 가격을 고르는 것이라 다시 읽는다: 현재가에서 두 번 내린 매도는 손절이다. 그대로 두 가지:
+     * +, −로 옮긴 가격도 고른 가격이다: 현재가 아래로 내린 매도는 손절이다. 그대로 두는 것은 셋이다.
      * - 손절. 손절선을 올리던 손가락이 "지금 팔기"로 바뀐 버튼을 누르면 안 된다. 손절일 수 없는 가격이면 막고, 옆에서 지정가로 바꾸게 한다.
-     * - 사람이 고른 것(바꾸기, 호가). 지금 가격으로 읽은 것과 다르면 그렇다.
+     * - 사람이 고른 것(바꾸기, 호가).
+     * - 지나치지 않는 쪽으로 옮긴 지정가. 창을 연 뒤 시세가 올랐으면 +를 눌러도 아직 현재가 아래다. 올리던 매도가 손절이 되면 안 된다.
      */
-    const writeStep = (text: string) =>
-        writePrice(
-            text,
-            reads && (reads === 'stop' || reads !== readPrice(side, at, price)) ? reads : undefined,
-        );
+    const stepPrice = (text: string) => {
+        const isPassing = isPast(side, Number(text), at || price || 0);
+        const isKept = reads === 'stop' || isByHand || (reads === 'limit' && !isPassing);
+        putPrice(text, isKept ? reads : readPicked(side, Number(text), price), isByHand);
+    };
     const changeKind = (next: Kind) => {
         setKind(next);
         // 저절로 채운 가격은 다시 고를 때 지금 가격으로 채운다. 직접 적은 가격은 둔다.
@@ -746,7 +764,7 @@ export function OrderPanel({
     const changeSide = (next: Side) => {
         setSide(next);
         setDays({});
-        setReads(atText === autoText ? 'limit' : readPrice(next, at, price));
+        setReading(atText === autoText ? 'limit' : readPrice(next, at, price));
     };
     const changeQuantity = (text: string) => {
         setQuantityText(text);
@@ -810,7 +828,7 @@ export function OrderPanel({
     const presets =
         side === 'sell'
             ? [pricePresets('target', levels, price), pricePresets('stop', levels, price)]
-            : [pricePresets('buy', levels, price), { percents: [3, 5], levels: [] }];
+            : [pricePresets('buy', levels, price), pricePresets('breakout', [], price)];
     /** 적은 가격이 하는 일. 가격칸의 이름이 되므로 아래에 또 적지 않는다. */
     const role = plan && kind === 'limit' && isPriceRole(plan.name) ? plan.name : null;
     /** 가격칸 하나: 지정가의 가격이나, 나눠 걸기의 첫 가격. */
@@ -823,8 +841,8 @@ export function OrderPanel({
             // 나눠 걸면 회차마다 가격이 다르다. 손익은 평균으로 아래에 적는다.
             shares={plan && side === 'sell' ? quantity : undefined}
             presets={presets}
-            onType={writePrice}
-            onStep={writeStep}
+            onType={typePrice}
+            onStep={stepPrice}
             onPick={pickPrice}
             {...reference}
         />
@@ -882,7 +900,7 @@ export function OrderPanel({
                 {plan.flip && (
                     <button
                         type="button"
-                        onClick={() => setReads(plan.flip!.to)}
+                        onClick={() => setReading(plan.flip!.to, true)}
                         className="text-2xs relative self-start text-blue-400 before:absolute before:-inset-x-2 before:-inset-y-3.5"
                     >
                         {plan.flip.text} <span aria-hidden>›</span>

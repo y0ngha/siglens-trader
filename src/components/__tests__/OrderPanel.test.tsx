@@ -13,7 +13,7 @@ import {
 } from '@/lib/api';
 import { memoryStorage } from '@/lib/__tests__/memory-storage';
 import { makeQueryClient } from '@/lib/query-client';
-import { readExitBasis, rememberExitBasis } from '@/lib/trade';
+import { priceText, readExitBasis, rememberExitBasis } from '@/lib/trade';
 import { humanUser } from '@/test-utils/human-user';
 
 vi.mock('lightweight-charts', () => ({}));
@@ -1275,20 +1275,90 @@ describe('OrderPanel: 지정가', () => {
             expect(how()).toBe('손절 $199.00까지 내리면 시장가로 팝니다');
         });
 
-        it('worst: 현재가에서 −를 거듭 누르면 손절이다. 지정가로 두면 손절인 줄 알고 누른 것이 바로 팔린다', () => {
-            renderPanel({ holding, firstSide: 'sell' });
+        it.each([200, 200.4, 200.6, 38.2301, 0.5123])(
+            '현재가 $%d에서 −를 누르면 손절, +를 누르면 익절이다. 센트에 따라 달라지지 않는다',
+            (price) => {
+                renderPanel({ holding, firstSide: 'sell', quote: { ...quote, price } });
+                limit();
+                expect(how()).toBe('지금 지정가로 팝니다');
+                flip('가격 줄이기');
+                expect(how()).toMatch(/^손절 .+까지 내리면 시장가로 팝니다$/);
+                expect(submitButton()).toHaveTextContent(/^손절 걸기$/);
+                choose('시장가');
+                limit();
+                set('가격', priceText(price));
+                flip('가격 늘리기');
+                expect(how()).toBe('익절 토스에 지정가로 걸립니다');
+                choose('매수');
+                set('가격', priceText(price));
+                flip('가격 늘리기');
+                expect(how()).toMatch(/^돌파 매수 .+까지 오르면 시장가로 삽니다$/);
+                set('가격', priceText(price));
+                flip('가격 줄이기');
+                expect(how()).toBe('저가 매수 토스에 지정가로 걸립니다');
+            },
+        );
+
+        it('worst: −를 누르는 사이 시세가 오르거나 끊겨도 손절이다. 지정가로 남으면 손절인 줄 알고 누른 것이 바로 팔린다', async () => {
+            const { rerender } = renderPanel({ holding, firstSide: 'sell' });
             limit();
+            rerender({ quote: { ...quote, price: 203 } });
             flip('가격 줄이기');
-            expect(screen.getByLabelText('가격')).toHaveValue('198.00');
-            expect(how()).toBe('지금 지정가로 팝니다');
-            flip('가격 줄이기');
-            expect(screen.getByLabelText('가격')).toHaveValue('196.00');
-            expect(how()).toBe('손절 $196.00까지 내리면 시장가로 팝니다');
-            expect(submitButton()).toHaveTextContent(/^손절 걸기$/);
-            // 위로는 익절이다.
-            set('가격', '200');
+            rerender({ quote: { ...quote, price: 203.01 } });
+            for (let i = 0; i < 4; i++) flip('가격 줄이기');
+            expect(how()).toContain('손절 $');
+            // 시세를 못 읽는 동안 내린 것도 시세가 오면 손절이다.
+            set('가격', '203');
+            rerender({ quote: undefined });
+            for (let i = 0; i < 3; i++) flip('가격 줄이기');
+            expect(how()).toBe('지금 시세를 모른 채 지정가로 팝니다');
+            rerender({ quote: { ...quote, price: 203 } });
+            expect(how()).toContain('손절 $');
+            await press();
+            expect(mocked.placeOrder).not.toHaveBeenCalled();
+            expect(mocked.createCondition).toHaveBeenCalledWith(
+                expect.objectContaining({ condition: 'price_lte' }),
+            );
+        });
+
+        it('worst: 창을 연 뒤 시세가 올랐으면 +를 눌러도 아직 현재가 아래다. 올리던 매도가 손절이 되면 안 된다', () => {
+            const { rerender } = renderPanel({ holding, firstSide: 'sell' });
+            limit();
+            rerender({ quote: { ...quote, price: 206 } });
             flip('가격 늘리기');
+            // $200은 $206에서 -2.9%다.
+            expect(screen.getByLabelText('가격')).toHaveValue('201.88');
+            expect(how()).toBe('지금 지정가로 팝니다');
+            for (let i = 0; i < 3; i++) flip('가격 늘리기');
             expect(how()).toBe('익절 토스에 지정가로 걸립니다');
+        });
+
+        it('worst: 현재가 바로 아래의 AI 손절과 지지도 손절이다. 지정가로 내면 손절인 줄 알고 바로 판다', async () => {
+            const levels: NonNullable<Props['levels']> = [
+                { price: 199.3, kind: 'stop' },
+                { price: 199.6, kind: 'support' },
+            ];
+            renderPanel({ holding, firstSide: 'sell', levels });
+            flip('지지 $199.60');
+            expect(how()).toBe('손절 $199.60까지 내리면 시장가로 팝니다');
+            flip('AI 손절 $199.30');
+            expect(how()).toBe('손절 $199.30까지 내리면 시장가로 팝니다');
+            await press();
+            expect(mocked.placeOrder).not.toHaveBeenCalled();
+            expect(mocked.createCondition).toHaveBeenCalledWith(
+                expect.objectContaining({ condition: 'price_lte', triggerPrice: 199.3 }),
+            );
+        });
+
+        it('호가로 고른 지정가는 1% 안쪽이어도, +, −로 옮겨도 지정가다. 배지를 누르면 다시 읽는다', async () => {
+            renderPanel({ holding, firstSide: 'sell' });
+            await humanUser().click(
+                await screen.findByRole('button', { name: '매수 호가 $199.90' }),
+            );
+            for (let i = 0; i < 3; i++) flip('가격 줄이기');
+            expect(how()).toBe('지금 지정가로 팝니다');
+            flip('현재가 -3%');
+            expect(how()).toContain('손절 $');
         });
 
         it('worst: 손절선을 올리다 현재가를 넘어도 "지금 팔기"가 되지 않는다. 막고, 옆에서 바꾸게 한다', () => {

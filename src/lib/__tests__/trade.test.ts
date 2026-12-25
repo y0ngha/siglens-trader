@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+    isMet,
     botExitFacts,
     brokerReservationText,
     clockText,
@@ -1056,6 +1057,18 @@ describe('분석이 낸 가격', () => {
     });
 });
 
+describe('isMet: 걸자마자 나갈 조건', () => {
+    it.each([
+        ['price_lte', 99, 100, false],
+        ['price_lte', 100, 100, true],
+        ['price_gte', 101, 100, false],
+        ['price_gte', 100, 100, true],
+        ['price_gte', 1, null, false],
+    ] as const)('%s $%d, 현재가 %s → %s', (condition, at, now, expected) => {
+        expect(isMet(condition, at, now)).toBe(expected);
+    });
+});
+
 describe('orderStart: 고른 가격으로 주문칸을 열 때', () => {
     it.each([
         ['buy', 90, 100, 'limit'],
@@ -1064,10 +1077,13 @@ describe('orderStart: 고른 가격으로 주문칸을 열 때', () => {
         ['sell', 90, 100, 'stop'],
         // 차트에서 고른 가격은 거기까지 가면 하려는 것이다. 바로 아래여도 그렇다.
         ['sell', 99.8, 100, 'stop'],
-        // 현재가 그대로이거나 현재가를 모르면 지정가다.
         ['buy', 100, 100, 'limit'],
         ['sell', 100, 100, 'limit'],
-        ['buy', 110, null, 'limit'],
+        // 화면에 현재가와 같게 보이는 가격은 현재가다. 손절로 걸면 걸자마자 나간다.
+        ['sell', 38.23, 38.2301, 'limit'],
+        ['buy', 0.5123, 0.51228, 'limit'],
+        // 현재가를 모르면 읽지 않는다. 시세가 오면 그때 읽는다.
+        ['buy', 110, null, null],
     ] as const)('%s %d, 현재가 %s → %s', (side, price, now, reads) => {
         expect(orderStart(side, price, now)).toEqual({ price, reads });
     });
@@ -1137,7 +1153,7 @@ describe('손절, 익절칸', () => {
         });
     });
 
-    it('고른 기준은 쪽마다 남는다. 고른 적이 없거나 저장소를 못 쓰면 현재가다', () => {
+    it('고른 기준은 쪽마다 남는다. 고른 적이 없으면 현재가다. 저장소를 못 써도 지금 화면에서는 고른 대로다', () => {
         vi.stubGlobal('localStorage', memoryStorage());
         expect(readExitBasis('stop')).toBe('now');
         rememberExitBasis('stop', 'avg');
@@ -1146,8 +1162,13 @@ describe('손절, 익절칸', () => {
             throw new Error('denied');
         };
         vi.stubGlobal('localStorage', { getItem: denied, setItem: denied });
-        rememberExitBasis('stop', 'avg');
-        expect(readExitBasis('stop')).toBe('now');
+        expect(readExitBasis('target')).toBe('now');
+        rememberExitBasis('target', 'avg');
+        expect(readExitBasis('target')).toBe('avg');
+        // 저장할 수 있게 되면 저장한 것이 먼저다.
+        vi.stubGlobal('localStorage', memoryStorage());
+        rememberExitBasis('target', 'now');
+        expect(readExitBasis('target')).toBe('now');
         vi.unstubAllGlobals();
     });
 });

@@ -35,7 +35,7 @@ import {
     useManualOrders,
     useOutsideOrders,
 } from '@/lib/useMyOrders';
-import { useQuote } from '@/lib/useQuote';
+import { useQuote, useStale } from '@/lib/useQuote';
 import { useWide } from '@/lib/useWide';
 import {
     clockText,
@@ -813,16 +813,6 @@ export function TradePage() {
 }
 
 /** 새 시세를 받은 지 오래됐는가. */
-function useStale(updatedAt: number, symbol: string | null): boolean {
-    const [stale, setStale] = useState(false);
-    useEffect(() => {
-        setStale(false);
-        const timer = setTimeout(() => setStale(updatedAt > 0), STALE_MS);
-        return () => clearTimeout(timer);
-    }, [updatedAt, symbol]);
-    return stale;
-}
-
 /** 보이는 가격을 믿으면 안 되는 이유. 주문 창이 종목 머리를 덮으므로 창 안에도 같이 놓는다. */
 function QuoteWarning({
     waiting,
@@ -845,8 +835,6 @@ function QuoteWarning({
 
 /** 끌어올린 줄이 창이나 종목 머리에 바싹 붙지 않게 두는 틈. */
 const SPOT_GAP_PX = 8;
-/** 이만큼 새 시세가 없으면 묵은 시세라고 적는다. 멈춘 가격은 살아 있는 것처럼 보인다. */
-const STALE_MS = 15_000;
 const shares = new Intl.NumberFormat('ko-KR', { notation: 'compact', maximumFractionDigits: 1 });
 
 const OLD_TRADE_MIN = 10;

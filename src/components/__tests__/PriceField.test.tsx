@@ -90,6 +90,19 @@ describe('PriceField', () => {
         expect(readExitBasis('target')).toBe('avg');
     });
 
+    it('worst: 같은 기준을 쓰는 칸은 함께 바뀐다. 보이는 기준과 다른 데서 움직이면 안 된다', () => {
+        render(
+            <>
+                <Harness first="190" />
+                <Harness label="마지막 가격" first="210" presets={undefined} />
+            </>,
+        );
+        fireEvent.click(screen.getByRole('radio', { name: '평단' }));
+        press('마지막 가격 늘리기');
+        // $210은 평단 $180에서 +16.7%다.
+        expect(screen.getByRole('textbox', { name: '마지막 가격' })).toHaveValue('210.60');
+    });
+
     it('비었으면 현재가에서, 따로 정한 가격이 있으면 거기서 시작한다', () => {
         const { unmount } = render(<Harness />);
         press('가격 줄이기');

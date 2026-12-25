@@ -997,40 +997,85 @@ describe('MyOrders', () => {
                 expect(mocked.amendOrder).toHaveBeenCalledWith(1, { limitPrice: 188.1 });
             });
 
+            const held = { state: 'placed' } as const;
             it.each([
-                [
-                    { side: 'sell', condition: 'price_lte' },
-                    'AAPL 손절 3주 수정',
-                    '손절 시장가',
-                    '-3%',
-                ],
-                [
-                    { side: 'sell', condition: 'price_gte' },
-                    'AAPL 익절 3주 수정',
-                    '익절 지정가',
-                    '+5%',
-                ],
-                [
-                    { side: 'buy', condition: 'price_lte' },
-                    'AAPL 매수 3주 수정',
-                    '저가 매수 지정가',
-                    '-3%',
-                ],
-                [
-                    { side: 'buy', condition: 'price_gte' },
-                    'AAPL 매수 3주 수정',
-                    '돌파 매수 시장가',
-                    '-3%',
-                ],
-            ] as const)('예약이면 무엇인지 이름에 적는다: %o', async (over, open, name, first) => {
-                at(160);
-                mocked.getConditions.mockResolvedValue([reservation(over)]);
+                ['sell', 'price_lte', {}, '손절', '손절 시장가', ['-3%', '-5%', '-10%']],
+                ['sell', 'price_gte', held, '익절', '익절 지정가', ['+5%', '+10%', '+20%']],
+                // 증권사가 받지 않아 앱이 지켜보는 익절은 시장가로 나간다.
+                ['sell', 'price_gte', {}, '익절', '익절 시장가', ['+5%', '+10%', '+20%']],
+                ['buy', 'price_lte', held, '매수', '저가 매수 지정가', ['-3%', '-5%', '-10%']],
+                ['buy', 'price_gte', {}, '매수', '돌파 매수 시장가', ['+3%', '+5%']],
+            ] as const)(
+                '예약이면 무엇인지 이름에 적고, 그 일에 맞는 배지를 준다: %s %s %o',
+                async (side, condition, over, action, name, percents) => {
+                    at(160);
+                    mocked.getConditions.mockResolvedValue([
+                        reservation({ side, condition, ...over }),
+                    ]);
+                    const user = renderList();
+                    const edit = `AAPL ${action} 3주 수정`;
+                    await user.click(await screen.findByRole('button', { name: edit }));
+                    expect(screen.getByTestId('price-role').parentElement).toHaveTextContent(name);
+                    await screen.findByRole('button', { name: `현재가 ${percents[0]}` });
+                    const chips = within(screen.getByRole('group', { name: /가격 고르기$/ }));
+                    expect(chips.getAllByRole('button').map((b) => b.textContent)).toEqual(
+                        percents,
+                    );
+                },
+            );
+
+            it('worst: 걸자마자 나갈 가격은 고를 수 없다. 평단이 현재가보다 높으면 평단 -3%도 현재가 위다', async () => {
+                at(80);
+                mocked.getConditions.mockResolvedValue([
+                    reservation({ broker: 'toss', symbol: 'TSLA', triggerPrice: '70' }),
+                ]);
+                const other = { ...account.holdings![1]!, avgPrice: 85 };
+                const user = renderList({ account: { ...account, holdings: [other] } });
+                await user.click(await screen.findByRole('button', { name: 'TSLA 손절 3주 수정' }));
+                await user.click(screen.getByRole('radio', { name: '평단' }));
+                expect(screen.getByRole('button', { name: '평단 -3%' })).toBeDisabled();
+                expect(screen.getByRole('button', { name: '평단 -10%' })).toBeEnabled();
+            });
+
+            it('worst: 현재가에 닿는 정정은 바로 체결된다. 한 번 더 묻는다', async () => {
+                at(100);
+                mocked.getManualOrders.mockResolvedValue([
+                    order({ side: 'sell', quantity: 1, limitPrice: '101' }),
+                ]);
                 const user = renderList();
-                await user.click(await screen.findByRole('button', { name: open }));
-                expect(screen.getByTestId('price-role').parentElement).toHaveTextContent(name);
-                expect(
-                    await screen.findByRole('button', { name: `현재가 ${first}` }),
-                ).toBeInTheDocument();
+                await user.click(await screen.findByRole('button', { name: 'NVDA 매도 1주 정정' }));
+                await screen.findByText('현재가에서 +1.0%');
+                flip('가격 줄이기');
+                expect(price()).toHaveValue('100.00');
+                expect(screen.getByText('바로 체결되는 가격입니다.')).toBeInTheDocument();
+                await user.click(screen.getByRole('button', { name: '정정하기' }));
+                expect(mocked.amendOrder).not.toHaveBeenCalled();
+                // 아직 현재가 위면 묻지 않는다.
+                field('가격', '100.5');
+                expect(screen.queryByText(/바로 체결/)).not.toBeInTheDocument();
+                await user.click(screen.getByRole('button', { name: '정정하기' }));
+                expect(mocked.amendOrder).toHaveBeenCalledWith(1, { limitPrice: 100.5 });
+            });
+
+            it('worst: 새 시세가 한동안 오지 않으면 현재가를 모르는 것으로 둔다. 묵은 가격에서 몇 %라고 하지 않는다', async () => {
+                vi.useFakeTimers({
+                    shouldAdvanceTime: true,
+                    now: new Date('2026-12-22T18:00:00Z'),
+                });
+                at(100);
+                mocked.getManualOrders.mockResolvedValue([
+                    order({ side: 'sell', limitPrice: '110' }),
+                ]);
+                renderList();
+                fireEvent.click(await screen.findByRole('button', { name: 'NVDA 매도 5주 정정' }));
+                await screen.findByText('현재가에서 +10.0%');
+                mocked.getQuote.mockRejectedValue(new Error('offline'));
+                await act(() => vi.advanceTimersByTimeAsync(21_000));
+                expect(screen.queryByText(/현재가에서/)).not.toBeInTheDocument();
+                expect(screen.queryByRole('button', { name: /^현재가/ })).not.toBeInTheDocument();
+                // 그래도 고칠 수 있다. 얼마나 옮겼는지로 묻는다.
+                field('가격', '108');
+                expect(screen.getByText('현재가를 지나면 바로 체결됩니다.')).toBeInTheDocument();
             });
         });
 

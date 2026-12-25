@@ -30,7 +30,7 @@ import {
 } from '@/lib/refresh';
 import { APPEAR_MS, useConfirm } from '@/lib/useConfirm';
 import { FIRST_PAGE, useConditions, useManualOrders, useOutsideOrders } from '@/lib/useMyOrders';
-import { useQuote } from '@/lib/useQuote';
+import { useQuote, useStale } from '@/lib/useQuote';
 import {
     briefReservation,
     brokerReservationText,
@@ -39,8 +39,10 @@ import {
     endedText,
     errorText,
     exitsOf,
+    goesAsLimit,
     hasNoStop,
     isLiveOrder,
+    isMet,
     isNoAnswer,
     myAvgPrice,
     myShare,
@@ -1013,7 +1015,7 @@ function WaitingRow({
 
 /** 가격을 이만큼 넘게 바꾸면 잘못 친 것일 수 있어 한 번 더 확인받는다. */
 const BIG_CHANGE = 0.1;
-/** 지정가가 체결되는 쪽으로 이만큼 움직이면 묻는다. 한두 칸 따라가는 정정은 한 번에 나가야 한다. */
+/** 시세를 모를 때, 지정가가 체결되는 쪽으로 이만큼 움직이면 묻는다. */
 const SOONER_CHANGE = 0.01;
 
 /**
@@ -1021,7 +1023,7 @@ const SOONER_CHANGE = 0.01;
  * 체결되는 쪽으로 움직일 때만 확인을 또 받는다.
  */
 function EditForm({
-    of: { symbol, broker, side, condition, accounts },
+    of: { symbol, broker, side, condition, state, atMarket, accounts },
     field,
     toward,
     quantity,
@@ -1037,9 +1039,8 @@ function EditForm({
         symbol: string;
         broker: string;
         side: Side;
-        condition?: ConditionalOrder['condition'];
         accounts: Account[];
-    };
+    } & Partial<Pick<ConditionalOrder, 'condition' | 'state' | 'atMarket'>>;
     /** 가격이나 %. 장 시작, 장 마감 예약은 고칠 것이 수량뿐이라 null이다. */
     field: { label: string; value: string; step?: number } | null;
     /** 지정가가 어느 쪽으로 움직이면 바로 체결될 수 있나: 매수는 위(1), 매도는 아래(-1). 예약은 서버가 막아 준다. */
@@ -1073,31 +1074,47 @@ function EditForm({
     // 잘못 친 숫자가 그대로 나가지 않게: 가격이 크게 바뀌거나 수량이 늘면 두 번 누른다.
     const far = Math.abs(change) >= BIG_CHANGE;
     const more = nextQuantity > from;
-    const sooner = toward != null && change * toward >= SOONER_CHANGE;
+    // 보고 있는 종목이 아닐 수 있다. 시세를 못 읽거나 묵었으면 모르는 것으로 둔다. 그래도 고칠 수는 있다.
+    const { data: quote, dataUpdatedAt } = useQuote(symbol);
+    const isStale = useStale(dataUpdatedAt, symbol);
+    const price = isStale ? null : (quote?.extended?.price ?? quote?.price ?? null);
+    // 현재가에 닿는 지정가는 바로 체결된다. 시세를 모르면 그쪽으로 얼마나 옮겼는지로 본다.
+    const sooner =
+        toward != null &&
+        change * toward > 0 &&
+        (price == null ? change * toward >= SOONER_CHANGE : (value - price) * toward >= 0);
     const ask = far || more || sooner;
     const { armed, press } = useConfirm(save, [valueText, quantityText].join('|'));
-    // 보고 있는 종목이 아닐 수 있다. 시세를 못 읽어도 고칠 수는 있다.
-    const { data: quote } = useQuote(symbol);
-    const price = quote?.extended?.price ?? quote?.price ?? null;
     const holding = accounts
         .find((a) => a.broker === broker)
         ?.holdings?.find((h) => h.symbol === symbol);
     const sells = side === 'sell';
-    const isStop = condition != null && !restsAtBroker({ side, condition });
-    const action = !sells ? 'buy' : isStop ? 'stop' : 'target';
+    const isWatched = condition != null && !restsAtBroker({ side, condition });
+    const action = isWatched ? (sells ? 'stop' : 'breakout') : sells ? 'target' : 'buy';
+    // 증권사가 받지 않아 시장가로 나갈 익절도 있다. 가격을 고치면 지정가로 다시 낸다.
+    const goesLimit =
+        condition != null &&
+        !isWatched &&
+        (change !== 0 || goesAsLimit({ side, condition, state: state ?? null, atMarket }));
     return (
         <div className="mt-2 flex flex-col gap-1.5">
             {field && !field.step && (
                 <PriceField
                     label={field.label}
                     name={condition ? priceRole({ side, condition }) : field.label}
-                    how={condition && (isStop ? '시장가' : '지정가')}
+                    how={condition && (goesLimit ? '지정가' : '시장가')}
                     value={valueText}
                     shares={sells ? nextQuantity : undefined}
                     price={price}
                     avgPrice={myAvgPrice(holding)}
-                    basisOf={action}
-                    presets={[pricePresets(action, [], price)]}
+                    basisOf={action === 'breakout' ? 'buy' : action}
+                    presets={[
+                        {
+                            ...pricePresets(action, [], price),
+                            // 예약은 걸자마자 나갈 가격을 서버가 받지 않는다.
+                            isBlocked: (to) => condition != null && isMet(condition, to, price),
+                        },
+                    ]}
                     onType={setValueText}
                 />
             )}
@@ -1134,7 +1151,10 @@ function EditForm({
                         {far &&
                             `지금 걸린 가격보다 ${Math.round(Math.abs(change) * 100)}% ${change > 0 ? '높습니다' : '낮습니다'}. `}
                         {more && `수량을 ${from}주에서 ${nextQuantity}주로 늘립니다. `}
-                        {sooner && '현재가를 지나면 바로 체결됩니다.'}
+                        {sooner &&
+                            (price == null
+                                ? '현재가를 지나면 바로 체결됩니다.'
+                                : '바로 체결되는 가격입니다.')}
                     </>
                 )}
             </p>
